@@ -361,6 +361,21 @@ else()
     message(STATUS "libsecret not found - LLM API key stays environment-only")
 endif()
 
+# WebP decoding for the store front's art (Windows asks the WIC codec and falls
+# back to the bundled libwebp; there is no WIC here, so libwebp decodes it and
+# stb_image handles everything else). Optional: without it only WebP art fails
+# to decode, the build and the rest of the art pipeline stay intact.
+pkg_check_modules(LIBWEBP libwebp)
+if(LIBWEBP_FOUND)
+    list(APPEND PLATFORM_LIBRARIES ${LIBWEBP_LIBRARIES})
+    include_directories(SYSTEM ${LIBWEBP_INCLUDE_DIRS})
+    link_directories(${LIBWEBP_LIBRARY_DIRS})
+    add_compile_definitions(SUNSHINE_HAVE_LIBWEBP)
+    message(STATUS "libwebp ${LIBWEBP_VERSION} found - store front art decodes WebP")
+else()
+    message(STATUS "libwebp not found - store front WebP art will not decode")
+endif()
+
 list(APPEND PLATFORM_LIBRARIES
         dl
         pulse
