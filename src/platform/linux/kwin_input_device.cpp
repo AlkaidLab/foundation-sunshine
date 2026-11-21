@@ -5,11 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <vector>
 
 using namespace std::string_view_literals;
 
@@ -113,6 +118,11 @@ namespace platf::kwin_input {
 #if defined(SUNSHINE_HAVE_SDBUS)
 
   namespace {
+    /// How long a freshly created touchscreen may take to show up on the session bus.
+    constexpr auto kObjectWaitBudget { std::chrono::milliseconds { 2000 } };
+    /// Poll interval while waiting for that object.
+    constexpr auto kObjectWaitStep { std::chrono::milliseconds { 50 } };
+
     /// Owns a user-session bus for the duration of one call. sd-bus is not thread safe,
     /// so every call gets its own connection (same pattern as the clipboard host).
     struct bus_t {
@@ -144,7 +154,107 @@ namespace platf::kwin_input {
       sd_bus_error_free(&dbus_error);
       return true;
     }
+
+    /// Introspection XML of @p path, empty when the object does not exist (yet).
+    std::string
+    introspect_xml(sd_bus *bus, const std::string &path) {
+      sd_bus_error dbus_error = SD_BUS_ERROR_NULL;
+      sd_bus_message *reply = nullptr;
+      const int rc = sd_bus_call_method(bus, "org.kde.KWin", path.c_str(), "org.freedesktop.DBus.Introspectable",
+                                        "Introspect", &dbus_error, &reply, "");
+      sd_bus_error_free(&dbus_error);
+      if (rc < 0 || !reply) {
+        return {};
+      }
+      const char *xml = nullptr;
+      const bool read = sd_bus_message_read(reply, "s", &xml) >= 0 && xml;
+      std::string result = read ? xml : std::string {};
+      sd_bus_message_unref(reply);
+      return result;
+    }
+
+    /// One string property, empty when unset or refused.
+    std::string
+    read_string_property(sd_bus *bus, const std::string &path, const char *property) {
+      sd_bus_error dbus_error = SD_BUS_ERROR_NULL;
+      char *value = nullptr;
+      const int rc = sd_bus_get_property_string(bus, "org.kde.KWin", path.c_str(), "org.kde.KWin.InputDevice",
+                                                property, &dbus_error, &value);
+      sd_bus_error_free(&dbus_error);
+      std::string result = (rc >= 0 && value) ? value : std::string {};
+      free(value);
+      return result;
+    }
+
+    /**
+     * Resolve a kernel event node ("event30") to the D-Bus object KWin published for it.
+     *
+     * @details Older KWin builds name the object after the kernel node; others use a
+     *          counter and expose the kernel name as the `sysName` property. Guessing the
+     *          path works for the first scheme only, and it fails silently — so try the
+     *          direct path first (one call instead of N) and fall back to enumerating the
+     *          container's children.
+     * @return The object path, or empty when KWin has not published the device yet.
+     */
+    std::string
+    resolve_object_path(sd_bus *bus, const std::string &event_node) {
+      constexpr std::string_view base { "/org/kde/KWin/InputDevice/" };
+      const std::string direct = std::string { base } + event_node;
+      if (!introspect_xml(bus, direct).empty()) {
+        return direct;
+      }
+
+      const auto children = nodes_from_introspection(introspect_xml(bus, std::string { base }.substr(0, base.size() - 1)));
+      for (const auto &child : children) {
+        const std::string path = std::string { base } + child;
+        if (child == event_node || read_string_property(bus, path, "sysName") == event_node) {
+          return path;
+        }
+      }
+      return {};
+    }
+
+    enum class map_state_e {
+      applied,
+      /// KWin has not published the object yet; retrying is worthwhile.
+      object_missing,
+      /// The object exists but refused a property write; retrying is not.
+      refused,
+    };
+
+    map_state_e
+    apply_on(sd_bus *bus, const std::string &event_node, const mapping_t &mapping, std::string *error) {
+      const auto path = resolve_object_path(bus, event_node);
+      if (path.empty()) {
+        if (error) {
+          *error = "KWin has no InputDevice object for " + event_node + " yet";
+        }
+        return map_state_e::object_missing;
+      }
+
+      bool ok = true;
+      if (!mapping.output_name.empty()) {
+        ok = set_property(bus, path, "outputName", "s", mapping.output_name.c_str(), error) && ok;
+      }
+      ok = set_property(bus, path, "mapToWorkspace", "b", static_cast<int>(mapping.map_to_workspace), error) && ok;
+      return ok ? map_state_e::applied : map_state_e::refused;
+    }
   }  // namespace
+
+  std::vector<std::string>
+  nodes_from_introspection(std::string_view xml) {
+    std::vector<std::string> nodes;
+    constexpr std::string_view marker { "<node name=\"" };
+    for (auto pos = xml.find(marker); pos != std::string_view::npos; pos = xml.find(marker, pos + marker.size())) {
+      const auto begin = pos + marker.size();
+      const auto end = xml.find('"', begin);
+      if (end == std::string_view::npos) {
+        break;
+      }
+      nodes.emplace_back(xml.substr(begin, end - begin));
+    }
+    return nodes;
+  }
 
   bool
   available() {
@@ -174,14 +284,7 @@ namespace platf::kwin_input {
       }
       return false;
     }
-
-    const std::string path = "/org/kde/KWin/InputDevice/" + event_node;
-    bool ok = true;
-    if (!mapping.output_name.empty()) {
-      ok = set_property(session.bus, path, "outputName", "s", mapping.output_name.c_str(), error) && ok;
-    }
-    ok = set_property(session.bus, path, "mapToWorkspace", "b", static_cast<int>(mapping.map_to_workspace), error) && ok;
-    return ok;
+    return apply_on(session.bus, event_node, mapping, error) == map_state_e::applied;
   }
 
   void
@@ -197,22 +300,66 @@ namespace platf::kwin_input {
       return;
     }
 
-    const auto outputs = enabled_outputs();
-    const auto mapping = plan_mapping(outputs, streamed_output);
-    for (const auto &node : nodes) {
-      std::string error;
-      if (apply(node, mapping, &error)) {
-        BOOST_LOG(info) << "KWin touch mapping: "sv << node << " -> output "sv
-                        << mapping.output_name << " (workspace-wide coordinates)"sv;
-      } else {
-        // Not fatal: an older KWin may not expose the property, and the session still
-        // works for pointer input.
-        BOOST_LOG(debug) << "KWin touch mapping: could not configure "sv << node << ": "sv << error;
+    bus_t session;
+    if (!session) {
+      BOOST_LOG(debug) << "KWin touch mapping: no session bus, leaving the device alone"sv;
+      return;
+    }
+
+    const auto mapping = plan_mapping(enabled_outputs(), streamed_output);
+    const auto deadline = std::chrono::steady_clock::now() + kObjectWaitBudget;
+    std::set<std::string> pending { nodes.begin(), nodes.end() };
+    std::string error;
+    bool waited = false;
+
+    while (!pending.empty()) {
+      for (auto it = pending.begin(); it != pending.end();) {
+        error.clear();
+        switch (apply_on(session.bus, *it, mapping, &error)) {
+          case map_state_e::applied:
+            BOOST_LOG(info) << "KWin touch mapping: "sv << *it << " -> output "sv << mapping.output_name
+                            << " (workspace-wide coordinates)"sv;
+            it = pending.erase(it);
+            break;
+          case map_state_e::refused:
+            // Not fatal: an older KWin may not expose the property, and the session still
+            // works for pointer input.
+            BOOST_LOG(warning) << "KWin touch mapping: compositor refused the mapping for "sv
+                               << *it << ": "sv << error;
+            it = pending.erase(it);
+            break;
+          case map_state_e::object_missing:
+            waited = true;
+            ++it;
+            break;
+        }
       }
+
+      if (pending.empty() || std::chrono::steady_clock::now() >= deadline) {
+        break;
+      }
+      std::this_thread::sleep_for(kObjectWaitStep);
+    }
+
+    if (!pending.empty()) {
+      // This is the failure mode from the field: the device exists, we have no mapping, and
+      // KWin silently drops every touch event. Say so at warning level instead of debug.
+      BOOST_LOG(warning) << "KWin touch mapping: "sv << pending.size()
+                         << " synthetic touch device(s) have no compositor object after "sv
+                         << kObjectWaitBudget.count() << " ms ("sv << error
+                         << "); touch input will be dropped for them"sv;
+    } else if (waited) {
+      BOOST_LOG(debug) << "KWin touch mapping: device object appeared after waiting"sv;
     }
   }
 
 #else
+
+  std::vector<std::string>
+  nodes_from_introspection(std::string_view xml) {
+    (void) xml;
+    return {};
+  }
 
   bool
   available() {

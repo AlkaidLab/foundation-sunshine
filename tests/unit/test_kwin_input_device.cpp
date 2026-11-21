@@ -50,6 +50,31 @@ TEST(KwinInputDevice, FallsBackToAnEnabledOutputWhenNothingIsStreamed) {
   expect_workspace_wide(mapping);
 }
 
+TEST(KwinInputDevice, ReadsTheChildObjectsOfAnIntrospectionReply) {
+  // KWin's InputDevice objects are published under /org/kde/KWin/InputDevice/, sometimes
+  // named after the kernel event node and sometimes after a counter; the mapping has to
+  // enumerate them, so the reply has to be parsed rather than pattern-matched by hand.
+  const std::string xml =
+    "<node>\n"
+    "  <interface name=\"org.kde.KWin.InputDevice\">\n"
+    "    <property name=\"sysName\" type=\"s\" access=\"read\"/>\n"
+    "  </interface>\n"
+    "  <node name=\"event30\"/>\n"
+    "  <node name=\"1\"/>\n"
+    "</node>\n";
+
+  const auto nodes = platf::kwin_input::nodes_from_introspection(xml);
+
+  ASSERT_EQ(2u, nodes.size());
+  EXPECT_EQ("event30", nodes[0]);
+  EXPECT_EQ("1", nodes[1]);
+}
+
+TEST(KwinInputDevice, IgnoresMalformedIntrospectionReplies) {
+  EXPECT_TRUE(platf::kwin_input::nodes_from_introspection("").empty());
+  EXPECT_TRUE(platf::kwin_input::nodes_from_introspection("<node><node name=\"unterminated").empty());
+}
+
 TEST(KwinInputDevice, LeavesTheOutputAloneWhenNothingIsEnabled) {
   // No enabled connector: KWin's own guess is as good as ours, and forcing a name that
   // does not exist would only make the property set fail.

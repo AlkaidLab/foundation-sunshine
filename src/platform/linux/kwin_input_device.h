@@ -72,6 +72,15 @@ namespace platf::kwin_input {
   find_event_nodes(std::string_view device_name);
 
   /**
+   * @brief Child node names of one `org.freedesktop.DBus.Introspectable.Introspect` reply.
+   * @details KWin names these objects after a counter in some versions and after the kernel
+   *          event node in others, so the mapping has to enumerate them instead of guessing
+   *          a path. Only `<node name="..."/>` children of the reply's root are returned.
+   */
+  std::vector<std::string>
+  nodes_from_introspection(std::string_view xml);
+
+  /**
    * @brief Whether KWin owns its name on the session bus.
    */
   bool
@@ -89,6 +98,14 @@ namespace platf::kwin_input {
    * @details Called right after the device is created and again after every display
    *          configuration change, because the set of enabled outputs changes with it
    *          (a virtual display appears and the physical one may go away).
+   *
+   *          KWin only publishes the D-Bus object once libinput has reported `deviceAdded`,
+   *          which happens after inputtino returns from `create()`. A single attempt right
+   *          after creation therefore fails with "No such object path" and the device is
+   *          left pointing at whatever output KWin guessed — on a laptop that is the
+   *          internal panel, and with it disabled every touch event is dropped. So this
+   *          waits (bounded) for the object to appear and retries; a refused property is
+   *          not retried, and nothing here ever fails a session.
    * @param streamed_output The connector being streamed, when known.
    */
   void
