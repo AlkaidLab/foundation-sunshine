@@ -21,11 +21,12 @@
 非 KDE 桌面走合成器）、远程麦克风、ABR 前台检测
 （KWin / wlroots toplevel / niri IPC / X11 四个生产者）、托盘/向导/打包。
 
-**剩余待办：8 项**（2026-11-21 全量复核，统一编号见 §十一）。上游 `d4508310..9e5dcb8f`
+**剩余待办：6 项**（2026-11-21 全量复核，统一编号见 §十一）。上游 `d4508310..9e5dcb8f`
 的 68 个提交已合并（§十），同步期修掉 2 处编译硬断点、1 处行为缺口、3 个语义冲突文件，
-并把 DS5 体感速率（键 101）接上——原可做清单里的 3 项因此结案。当前分布：
-**真实可做未做 8 项**（§十一 A-1，其中 2 项建议动手：G01 KWin 虚拟触屏竞态、G03 sparxie 平台层；
-其余 6 项按需或明确不做）、
+并把 DS5 体感速率（键 101）接上；随后又把可做清单里建议动手的两项落地——G01 KWin
+虚拟触屏对象竞态（`da7ba028`，§7.8）与 G03 sparxie 平台层取图/解码（`b4be7db3`，§6.31）——
+原可做清单里的 5 项因此结案。当前分布：
+**真实可做未做 6 项**（§十一 A-1，均为按需/低优先或明确不做）、
 **4 项等上游或被上游阻塞**（§十一 A-2）、
 **已评估收束 6 项**（§十一 A-3 = §一 §1.5 帧管线契约 / §1.7 音频位深；§二 §2.7 DS5 sidecar /
 §2.8 NVENC 直连 / §2.9 Tauri 面板 / §2.11 VAAPI 4:4:4 —— 每项都写明证据与"什么条件变化才重新开启"）、
@@ -774,7 +775,7 @@ XWayland 在每一个 Wayland 会话里都应答 RandR 读，KScreen 只要 `ksc
 缺的两件事：未知事件类型打警告、触点表溢出（>16）时先取消全部再安置新触点。
 `tests/unit/test_touch_plan.cpp` 14 例覆盖上述全部路径，不碰 uinput。
 
-### 7.8 ⚠ KWin 虚拟触屏的输出归属——已知缺陷，未修（2026-10-22，用户报告触发，非同步缺口）
+### 7.8 ✅ KWin 虚拟触屏的输出归属（2026-10-22 用户报告触发；2026-11-21 补上对象就绪等待，`da7ba028`）
 
 §7.7 修好事件语义后用户仍报"什么都点不动"。这一轮证据链指向**合成器**而不是我们的事件：
 
@@ -832,6 +833,19 @@ Windows 没有这两层：绝对触控天然覆盖整个虚拟桌面。于是本
 **诚实边界**：本机没有 Moonlight 客户端可做端到端手势验证（uinput 节点是 `0600 root:root`，
 合成器靠 logind `TakeDevice` 打开，探针只能证明设备声明了 BTN_TOUCH + `INPUT_PROP_DIRECT` +
 16 槽位）。真机两指手势的确认在用户侧。
+
+**2026-11-21 已修**（`da7ba028`，`src/platform/linux/kwin_input_device.{h,cpp}`）：
+
+- 不再猜路径：`resolve_object_path()` 先试 `<event node>`，失败后枚举
+  `/org/kde/KWin/InputDevice` 的子对象、用 `sysName` 属性对照（`nodes_from_introspection()`
+  解析 `Introspect` 回复，纯函数、有单测）。
+- 对象尚未发布时按 2 s / 50 ms 预算重试（`kObjectWaitBudget`、`kObjectWaitStep`），
+  写入被明确拒绝则不重试；`map_state_e { applied, object_missing, refused }` 区分三种结果。
+- 预算耗尽仍无对象时打 **warning**，不再只有一行 debug。
+
+验证：`tests/unit/test_kwin_input_device.cpp` 增两例（正常解析、畸形 XML 返回空），
+`KwinInputDevice*` 10 例 9 通过 1 跳过（`LiveAppliesToARealDevice` 需真实串流）；
+`test_sunshine` 基线不变。KDE 真机手势确认仍在用户侧。
 
 ---
 
@@ -1032,26 +1046,26 @@ UNAVAILABLE。现在：`src/ds5/tuning_runtime.h` 新增 `default_motion_report_
 
 ---
 
-## 十一、全量缺口清单（2026-11-21 复核，基线 `4a9f97d5`）
+## 十一、全量缺口清单（2026-11-21 复核，基线 `b4be7db3`）
 
 口径：**"缺口"= 上游或本 fork Windows 树上已有、Linux 侧还没做到的功能与细节**。已落地的不列，
-已评估收束的归 A-3，本质做不到的归 A-4。共 **28 项在册**：可做未做 **8**、等上游 **4**、
-已收束 **6**、不可移植 **10**；另有 3 项已评估为"不是缺口"。
+已评估收束的归 A-3，本质做不到的归 A-4。共 **28 项在册**：可做未做 **6**、等上游 **4**、
+已收束 **6**、不可移植 **10**，另有 **5 项已在同步期或之后落地**（G01/G03/G04/G10/G11）；
+另有 3 项已评估为"不是缺口"。
 
-### A-1 真实可做、尚未做（8 项，其中 2 项建议动手）
+### A-1 真实可做、尚未做（6 项，均为按需/低优先或明确不做）
 
 | 编号 | 项 | 代码位置 | 影响 | 建议 |
 | --- | --- | --- | --- | --- |
-| G01 | KWin 虚拟触屏 D-Bus 对象竞态 | `src/platform/linux/kwin_input_device.cpp:178` 猜对象路径，`apply()` 无重试 | KDE Wayland 下触控整场失效，日志只有一行 debug | **建议动手**：改为枚举 KWin 设备列表或重试到对象出现 |
-| G02 | 游戏库扫描只剩 Steam | `src/app_scan/libraries.cpp:58-62 refuse_non_windows()`；scanner 另在 `:374`/`:424` 拦 epic/gog | 7 个启动器（xbox/ea/ubisoft/battlenet/riot/hoyoplay/wegame/sparxie）不能自动导入 | 按需。Linux 侧路径解析要重写，非机械移植 |
-| G03 | sparxie 平台层 12 个空桩 | `src/sparxie/platform.cpp:538-545`（`#else` 自 540 起），`host.cpp:820`、`runtime.cpp:146` 亦受影响 | 官方封面/图库全失效，23 条路由空转 | **建议动手**：`src/http/client.cpp` + libwebp 补 |
+| G02 | 游戏库扫描只剩 Steam | `src/app_scan/libraries.cpp:58-62 refuse_non_windows()`；scanner 另在 `:374`/`:424` 拦 epic/gog | 7 个 Windows 启动器（xbox/ea/ubisoft/battlenet/riot/hoyoplay/wegame）在 Linux 上并不存在 | 按需。要新增的是 Heroic/Lutris/Bottles 等 Linux 原生启动器（新 `Source` 值 + 新扫描器 + Web UI 列），不是机械移植 |
 | G05 | `driver_failed` 遥测触发点缺失 | HEAD 无；#1341 的共享位在合并树 `vdd_utils.cpp:422/483/487`、`windows/input.cpp:294/325`、`mic_redirect.cpp:195/211` | 诊断少三类事件，不阻断 | 低优先 |
 | G06 | HDR→SDR 转换层 | `src/video.cpp:3721` `runtime_status.conversion_path.clear()`；Windows `display_vram.cpp:2334/665` | SDR 客户端看 HDR 桌面会过曝/发灰 | 不做（D3D11 着色器阶段，Linux 无对等物） |
 | G07 | HLG 分析源 | `kmsgrab.cpp:1069/1064`、`video.cpp:2807/3639/3735` | HLG 桌面完全无法启用，也没有亮度分析源 | 不做（上游 #1387 亦只做 Windows 方法 B） |
 | G08 | DisplayID 扩展块 | `vdd_edid.h:24`（`kMaxDtdPixelClockHz=655350000.0`）、`:105`；`vdd_edid.cpp:75/197` | 超高刷/深色宽色域 EDID 表达受限 | 等真实需求 |
 | G09 | 远端麦克风 S16 | `src/platform/linux/audio.cpp:752`（`PA_SAMPLE_S16LE` 单声道；null-sink 才是 float，`:47`） | 客人送 float 时多一次服务端转换 | 可做不值（无损） |
 
-已完成、从本表移出的三项：G04 DS5 体感速率（`4a9f97d5`）、G10 发送背压（`fef4aac4`）、
+已完成、从本表移出的五项：G01 KWin 虚拟触屏对象竞态（`da7ba028`，§7.8）、G03 sparxie 平台层
+取图/解码（`b4be7db3`，§6.31）、G04 DS5 体感速率（`4a9f97d5`）、G10 发送背压（`fef4aac4`）、
 G11 两处编译硬断点（`011a8ee8`）。
 
 ### A-2 等上游或被上游阻塞（4 项）
@@ -1088,6 +1102,7 @@ Big Screen 快捷方式（`src/default_apps.h:32-36`、`src/main.cpp:667-670`）
 ### 文档勘误（本次一并修正）
 
 1. §1.7 原写"麦克风混音侧同样是 float32"——错，实为 `audio.cpp:752` 的 `PA_SAMPLE_S16LE` 单声道。
-2. §7.8 标题是 ✅，正文却写"⚠ 已知缺陷（未修）"——改为 ⚠。
+2. §7.8 标题原为 ✅，正文却写"⚠ 已知缺陷（未修）"——本轮先改为 ⚠，随后 G01 落地又把
+   标题与正文一起改成"已修 2026-11-21"，状态与证据对齐。
 3. §2.11 的 `src/video.cpp:1764-1770` → `:1838-1844`；§10.5 的 `kmsgrab.cpp:1031` → `:1069`；
    §10.2 的 `:610-624/:772-787` → `:614/:674/:779`。

@@ -69,6 +69,15 @@ outside such a guard — `src/platform/linux/sdbus_session.h` and
 `mutter_display.h` are the patterns to copy. Verify with a fake pkg-config that
 hides libsystemd (recipe and results: LINUX_MIGRATION_REPORT.md §6.25).
 
+The store front's WebP art needs libwebp, also optional: `linux.cmake` runs
+`pkg_check_modules(LIBWEBP libwebp)` and defines `SUNSHINE_HAVE_LIBWEBP` only when
+found, so a tree without it builds and only WebP art fails to decode
+(`src/sparxie/platform.cpp`). PNG/JPEG go through the vendored `src/stb_image.h`,
+whose implementation lives in `src/sparxie/art.cpp` — include the header, never
+define `STB_IMAGE_IMPLEMENTATION` twice. `tests/sparxie/` is a standalone project
+that links CURL::libcurl and libwebp itself; build it with
+`cmake -S tests/sparxie -B .cache/sparxie-build` when touching that layer.
+
 Packaging (`packaging/arch-local/`, installs prebuilt tree, no compile in makepkg):
 `cmake -B build ...` (refreshes the binary version stamp) → `ninja -C build sunshine`
 → `makepkg -f`. The PKGBUILD derives `pkgver` from that stamp itself
@@ -151,12 +160,11 @@ User installs packages themselves (sudo needs a password).
 - Only one sunshine instance at a time (ports 47984/47989/47990/48010).
 - The virtual touchscreen only reaches KWin when its `org.kde.KWin.InputDevice` object gets
   `outputName` + `mapToWorkspace` (`src/platform/linux/kwin_input_device.cpp`); with no output
-  KWin drops touch events outright. That object path is currently **guessed** from the kernel
-  node (`:178` `"/org/kde/KWin/InputDevice/" + event_node`), but KWin only publishes it after
-  libinput reports `deviceAdded` — applying right after inputtino creates the device fails with
-  `could not configure event31: mapToWorkspace: No such object path`, and the session then has
-  no touch at all with nothing but a debug line. Retry the apply until the object exists, and
-  prefer enumerating KWin's own device list over guessing from `/sys/class/input`.
+  KWin drops touch events outright. KWin publishes that object only after libinput reports
+  `deviceAdded`, so `sync_our_touch_devices()` resolves it by introspection — the node-named
+  path first, then the children of `/org/kde/KWin/InputDevice` matched by their `sysName`
+  property — and retries for `kObjectWaitBudget` (2 s, 50 ms steps) before warning. A refused
+  write is not retried; do not go back to guessing the path from `/sys/class/input`.
 - `kscreen-doctor -o` takes ~23 ms when idle but **seconds** while KWin re-enumerates after a
   uevent — never let one probe timeout decide anything. Use the tri-state compositor probe with
   `kCompositorSurfaceBudget` (15 s) in `vdd_utils.cpp`; `kscreen_backend.h:kProbeTimeout` is

@@ -1040,6 +1040,58 @@ Linux 后端没有"有序拓扑"这个原语，每个合成器给的是**每输�
 只能由用户在自己的 Plasma 会话里用手机重新连接确认；代码路径把"没被列出"变成
 一条明确的错误日志，而不是拖到 503。
 
+### 6.30 KWin 触屏对象的就绪等待（`kwin_input_device` 重试）
+
+§6.29 的 `mapToWorkspace` 写入在真实会话里偶发
+`could not configure event31: mapToWorkspace: No such object path`，然后整场没有触控：
+KWin 只在 libinput 上报 `deviceAdded` 之后才在 D-Bus 上发布
+`/org/kde/KWin/InputDevice/<event node>`，而我们在 inputtino 创建设备后立刻写入，
+对象还不存在；`apply()` 当时会因失败返回、`sync_our_touch_devices()` 只打一行 debug，
+设备就此被永久放弃。
+
+修法（`src/platform/linux/kwin_input_device.cpp`）：
+
+- 对象路径不再从内核节点猜测后盲写：`resolve_object_path()` 先试
+  `<event node>`，再枚举 `/org/kde/KWin/InputDevice` 的子对象、用各自的 `sysName`
+  属性匹配（`nodes_from_introspection()` 解析 `Introspect` 回复，纯函数、可测）。
+- 引入 `map_state_e { applied, object_missing, refused }`：对象还没发布时
+  `sync_our_touch_devices()` 在 2 s 预算内以 50 ms 步长重试（`kObjectWaitBudget` /
+  `kObjectWaitStep`），一旦对象出现就写入；写被明确拒绝时不重试，避免打转。
+- 预算耗尽仍无对象时升为 **warning**（原来是 debug 一行），失败不再无声。
+
+验证：`tests/unit/test_kwin_input_device.cpp` 新增两例（正常 XML 解析出 `event30`、
+畸形 XML 返回空），`KwinInputDevice*` 10 例 9 通过、1 跳过（`LiveAppliesToARealDevice`
+需要真实串流会话）；整机 `test_sunshine` 基线不变。KWin 侧的效果仍需在 Plasma 会话里
+用手机连接确认。
+
+### 6.31 sparxie 平台层：Linux 上的取图与解码
+
+`src/sparxie/platform.cpp` 的非 Windows 半区原来是 12 个空桩：
+`host_http_get`/`host_http_post_json` 恒 `nullopt`、`host_decode_image`/`host_decode_webp`
+恒空、`host_process_running` 恒 false、`host_raise_game_priority` 恒 0、
+`host_list_roots` 只返回 `/`。结果是从 `host.cpp` 到 23 条 `src/confighttp/sparxie.cpp`
+路由全都空转：官方封面、图标、Hero 图一律为空。
+
+现在按 Windows 半区的语义实现（`WinHTTP` → libcurl、WIC → stb_image + libwebp）：
+
+| 函数 | Linux 实现 | 与 Windows 对齐的边界 |
+|---|---|---|
+| `host_http_get` / `host_http_post_json` | libcurl，`https://` 前缀校验、UA `foundation-art/1`、自动解压、只认 200 | 32 MiB 响应上限、60 s 总超时、8 s 连接超时、`cancelled()` 在传输中可中断、POST 带 `Content-Type: application/json` |
+| `host_decode_webp` | 系统 libwebp（`pkg-config libwebp`，`SUNSHINE_HAVE_LIBWEBP`） | `WebPGetInfo` 先查尺寸，`kMaxDecodedPixels = 40'000'000`，RGBA |
+| `host_decode_image` | WebP 走 libwebp，其余走 `sparxie::decode_image()`（stb_image，已在 `art.cpp` 内） | 诊断串写明解码器与失败阶段 |
+| `host_process_running` | 读 `/proc/<pid>/{comm,exe}`，比较镜像名 | `comm` 被内核截到 15 字符，长名按截断前缀匹配 |
+| `host_raise_game_priority` | 轮询匹配进程，`setpriority(-5)`，首个命中后再看 20 s | 已经是更优先级的进程不动；返回真正提升的个数 |
+| `host_list_roots` | 读 `/proc/self/mountinfo`，取 `/media`、`/run/media`、`/mnt` 下的挂载点 | 每个卷一条 `drive` 条目，`/` 永远第一条 |
+
+CMake：`cmake/compile_definitions/linux.cmake` 用 `pkg_check_modules(LIBWEBP libwebp)`
+追加 `PLATFORM_LIBRARIES` 并定义 `SUNSHINE_HAVE_LIBWEBP`（可选依赖：找不到时只是 WebP 图
+解不出来，构建与其余取图链路不受影响）；`tests/sparxie/CMakeLists.txt` 的三个独立目标
+补 `CURL::libcurl` 与 libwebp。
+
+验证：新增 `tests/sparxie/test_host_platform_linux.cpp` 8 例（拒绝明文 HTTP、取消、
+PNG 往返解码、解码失败诊断、残缺 WebP、自身进程识别、根卷列表）全过；
+`tests/sparxie` 全套 251 例通过；整机 `test_sunshine` 与其余 101 个 ctest 套件基线不变。
+
 ## 七、功能可用性矩阵
 
 ### ✅ 完整可用
