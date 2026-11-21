@@ -21,11 +21,15 @@
 非 KDE 桌面走合成器）、远程麦克风、ABR 前台检测
 （KWin / wlroots toplevel / niri IPC / X11 四个生产者）、托盘/向导/打包。
 
-**剩余待办：0 项。** 终局分布：
-**已评估收束 6 项**（§一 §1.5 帧管线契约 / §1.7 音频位深；§二 §2.7 DS5 sidecar / §2.8 NVENC 直连 /
-§2.9 Tauri 面板 / §2.11 VAAPI 4:4:4 —— 每项都写明证据与"什么条件变化才重新开启"）、
-**1 项等上游定义协议**（§2.1b 剪贴板 file-offer，本树两端都没有生产者）、
-**9 项本质不可移植**（§三，含 Windows 对应物与 Linux 现状）。
+**剩余待办：8 项**（2026-11-21 全量复核，统一编号见 §十一）。上游 `d4508310..9e5dcb8f`
+的 68 个提交已合并（§十），同步期修掉 2 处编译硬断点、1 处行为缺口、3 个语义冲突文件，
+并把 DS5 体感速率（键 101）接上——原可做清单里的 3 项因此结案。当前分布：
+**真实可做未做 8 项**（§十一 A-1，其中 2 项建议动手：G01 KWin 虚拟触屏竞态、G03 sparxie 平台层；
+其余 6 项按需或明确不做）、
+**4 项等上游或被上游阻塞**（§十一 A-2）、
+**已评估收束 6 项**（§十一 A-3 = §一 §1.5 帧管线契约 / §1.7 音频位深；§二 §2.7 DS5 sidecar /
+§2.8 NVENC 直连 / §2.9 Tauri 面板 / §2.11 VAAPI 4:4:4 —— 每项都写明证据与"什么条件变化才重新开启"）、
+**10 项本质不可移植**（§十一 A-4 = §三，含 Windows 对应物与 Linux 现状）。
 判定依据分三类：**本机没有验收对象**（无 DS5 硬件 / 无 wlroots、GNOME 会话）、
 **本机驱动没有该能力**（nvidia VAAPI 只解码）、
 **收益已被替代路径吃掉**（WebUI 覆盖面板、avcodec 覆盖 NVENC 直连、PipeWire 无损转换覆盖位深）。
@@ -170,8 +174,9 @@
 
 - **结论**：不处理。差异真实存在，但代价是一次**无损**转换。
 - **证据（本次复核）**：
-  - Linux：`src/platform/linux/audio.cpp` 建的虚拟 sink 固定 48 kHz / float（`format=float`，
-    `PA_SAMPLE_FLOAT32`），麦克风混音侧同样是 float32（`Audio.cpp` 的 `pa_sample_spec`）。
+  - Linux：`src/platform/linux/audio.cpp` 建的虚拟 sink 固定 48 kHz / float（`:47`，`PA_SAMPLE_FLOAT32`）；
+    **虚拟麦克风是 S16 单声道**（`:752`，`PA_SAMPLE_S16LE`，客人送回 float 时由 PipeWire 在服务端
+    无损转换），两者不一样，早先的版本把麦克风侧也写成了 float32，已更正。
   - Windows：`src/platform/windows/audio.cpp:87-122` 用 PolicyConfig COM 按客户端位深建设备
     （`wBitsPerSample` 16/24/32 + `WAVE_FORMAT_EXTENSIBLE`），为的是避免 WASAPI 重采样。
   - Linux 侧转换发生在 PipeWire 服务端，float32 正是服务端原生格式 ⇒ 无量化损失，只是多一次
@@ -432,7 +437,7 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
   - 本机 VAAPI 驱动是 `/usr/lib/dri/nvidia_drv_video.so`（`libva-nvidia-driver`），**只实现解码**：
     `nm -D` 只导出 `__vaDriverInit_1_0`，`strings` 里 `NvEncodeAPICreateInstance|nvEncode|NvEncoder`
     命中 **0** 次 ⇒ 它不会暴露任何编码 entrypoint。
-  - `src/video.cpp:1764-1770` 的 vaapi 条目第三对格式仍是 `AV_PIX_FMT_NONE, AV_PIX_FMT_NONE`
+  - `src/video.cpp:1838-1844` 的 vaapi 条目第三对格式仍是 `AV_PIX_FMT_NONE, AV_PIX_FMT_NONE`
     （无 444），与文档记录一致；`get_va_profile()` 虽能把 `HEVC_REXT` 映射到 `Main444/Main444_10`，
     但探测会因驱动不支持而自然拒绝。
 - **重启判据**：本机换成 Intel/AMD iGPU（或出现带编码的 VAAPI 驱动），且确有 HEVC 4:4:4 的保真
@@ -769,7 +774,7 @@ XWayland 在每一个 Wayland 会话里都应答 RandR 读，KScreen 只要 `ksc
 缺的两件事：未知事件类型打警告、触点表溢出（>16）时先取消全部再安置新触点。
 `tests/unit/test_touch_plan.cpp` 14 例覆盖上述全部路径，不碰 uinput。
 
-### 7.8 ✅ KWin 虚拟触屏的输出归属（2026-10-22，用户报告触发，非同步缺口）
+### 7.8 ⚠ KWin 虚拟触屏的输出归属——已知缺陷，未修（2026-10-22，用户报告触发，非同步缺口）
 
 §7.7 修好事件语义后用户仍报"什么都点不动"。这一轮证据链指向**合成器**而不是我们的事件：
 
@@ -943,3 +948,146 @@ Linux 桩不再需要；`src/confighttp/diagnostics.cpp` 只把上游的 `/api/u
 `NvhttpApps.StreamsLargeAssetOverTlsAndPreservesNotFoundAndBadArguments`（缺
 `/usr/share/sunshine/box.png`），外加 headless 的 `EncoderVariants/EncoderTest: SetUpTestSuite`
 （缺 `cap_sys_admin`）。
+
+---
+
+## 十、2026-11-21 上游同步（`d4508310..9e5dcb8f`，68 个提交，**已合并**）
+
+2026-11-21 合并完成（merge commit `011a8ee8`），配套两个修复提交：`fef4aac4`（发送背压不再阻塞广播线程）、
+`4a9f97d5`（DS5 体感速率随 tuning 档案可调）。区间规模 432 文件 +30221/−3046，`src/platform/linux/`
+零上游改动。结论不变：**0 个新功能缺口**，同步期实际处理 **2 处编译硬断点、1 处行为缺口、3 个语义冲突
+文件、1 处低成本可见差异**，并补了 1 组构建前置条件。
+
+| 组 | 提交 | 自动继承 | 仅 Windows | 需 Linux 跟进 |
+| --- | --- | --- | --- | --- |
+| 流媒体 / HDR | 11 | 8 | 1（#1387 着色器） | 2（§10.1、§10.2） |
+| 网络 / 遥测 / 设置 | 7 | 7 | 0 | 0 |
+| 启动 / 崩溃 / 会话 | 7 | 5 | 2（#1328 #1346） | 1（#1328 改名，§10.1） |
+| DualSense | 7 | 5 | 0 | 1（§10.4） |
+| 安装器 / USB-IP / 构建 / Web | 36 | 11（含 web 源 8） | 约 20 | 0（3 个新测试目标在 Linux 上通过，无需门控） |
+
+### §10.1 编译硬断点（已修）
+
+| 提交 | 断点 | 做法 |
+| --- | --- | --- |
+| `c3b8d103` #1352 | 共享 `hdr_bitstream::insert()` 删除，改 `copy_with_metadata(codec, bitstream, units, out)`（`src/video_hdr_bitstream.h:88`），契约要求入参 span 不得指向 `out` | `src/video.cpp:2881` 的 Vivid T.35 拼接改为独立 unit 缓冲 + 独立输出帧；`tests/unit/test_video_hdr_bitstream.cpp:463` 同步移植到新 API |
+| `3be88ffb` #1328 | `is_any_rdp_session_active()` → `is_current_session_rdp()` | 共享侧由上游改，Linux 桩 `src/display_device/vdd_utils.h:50` 跟着改名（语义恒 false） |
+
+### §10.2 行为缺口（已修）
+
+`d2d3c860` #1390 把广播层锁换成快照，但 `platf::send_batch()` / `send()` 在 Linux 侧仍是
+`poll(-1)` 死等（HEAD 上为 `src/platform/linux/misc.cpp:614`、`:674`、`:779`），永不回报
+`would_block`；配上 `c5b85aa7` #1388 的 10 s join 预算，"结束串流卡住"会退化成"10 秒后
+`debug_trap`"。现三条发送路径（GSO 分段、`sendmmsg`、单包 `send`）遇到 `EAGAIN`/`EWOULDBLOCK`
+即置 `send_info.would_block = true` 返回 false，入口处先清标志；契约见
+`src/platform/datagram_send.h:50`/`:87` 与 `src/streaming/broadcast_send.h:71`/`:89`。
+
+### §10.3 语义冲突（3 个文件，均按"保留 Linux 行为 + 接新契约"解决）
+
+- `src/rtsp.cpp`：保留 per-client `image_available` 能力位，同时采纳上游的 `agent_state` / `note_offer`。
+- `src/video.cpp`：保留 Linux 专属 HDR / Vivid / DV / `hw_analysis` 成员，丢弃上游已删的 sps/vps 局部量；
+  帧率窗口取上游版本。
+- `src/clipboard_bridge.cpp`：Linux clipboard host 的 inbound listener 与 `image_available` 门控保留，
+  `agent_state` 决策取上游返回值。
+
+### §10.4 低成本可见差异（已跟进）
+
+`c40b6a46` #1354 后 Windows DS5 默认 250 Hz 且键 101 可调，Linux 固定 100 Hz、键 101 被判
+UNAVAILABLE。现在：`src/ds5/tuning_runtime.h` 新增 `default_motion_report_rate_hz()`
+（Windows 250 / Linux 100，保住 uhid 路径实测基线），描述符第 101 行与状态初值都用它；
+`src/platform/linux/input/inputtino_gamepad.cpp` 发 `motion_event_state()` 时取运行时值；
+`key_implemented()` 对键 101 在 native 守卫之前返回 true。Windows 侧行为不变。
+
+### §10.5 本次同步带来的构建前置条件
+
+1. **配置期硬依赖 `python3 ≥ 3.8`**（`cmake/targets/common.cmake:6`，生成
+   `error_templates.generated.inc`，#1391）。
+2. **foundation-ui 钉到 `3eac607c`**（`scripts/ci/foundation-ui.sha`）。该版本起 web 源码
+   import `@material/web/*`，sibling 检出的旧 node_modules 不含这些包，必须重新
+   `npm ci`；本机把 checker 放在 `.cache/foundation-ui` 并用 `-DFOUNDATION_UI_DIR=` 指过去
+   （`.cache/` 已在 `.gitignore`）。
+3. **Boost 组件**：共享 `src/vdd_client_identity.cpp:8` 用 `boost/uuid/name_generator_sha1.hpp`，
+   `uuid` 需从 `if(WIN32)` 列表移到公共 `BOOST_COMPONENTS`（`cmake/dependencies/Boost_Sunshine.cmake`）。
+4. **nlohmann 3.12 + GCC 14**：`std::optional<json>` 返回处必须显式构造，否则模板转换算符与
+   optional 构造二义（`src/telemetry/events.cpp:755`、`error_report.cpp:246`/`:261`、`service.cpp:234`）。
+5. 上游新增 `web_install_unit_tests` / `installer_dir_tests` / `installer_webview2_tests` 三个无条件
+   测试目标；Linux 上三个都通过，**不需要**按 AGENTS.md 的 `if (WIN32)` 惯例排除。
+
+### §10.6 同步后的测试基线
+
+`ctest` 共 **102 个 suite**。`test_sunshine` **1531 例：1524 通过 / 6 跳过 / 1 环境失败**
+（`NvhttpApps.StreamsLargeAssetOverTlsAndPreservesNotFoundAndBadArguments` 期望 200 得 404——
+本机缺 `/usr/share/sunshine` 资产，AGENTS.md 已记；`EncoderVariants/EncoderTest` 的
+`SetUpTestSuite` 仍因缺 `cap_sys_admin` 失败）。`ds5_tuning_unit_tests` 60/60。
+一条环境相关：`ConfigHttpRoutes.ChunkedCoverUpload…` 写 `platf::appdata()/covers`，在
+`$HOME` 只读的环境里报 400 "Failed to create file"，把 `XDG_CONFIG_HOME` 指到可写目录即通过
+——不是回归。
+
+### §10.7 既有缺口（非本次引入）
+
+`src/sparxie/platform.cpp:538-545` 的 12 个空桩、HDR→SDR / HLG 整层缺失
+（`src/platform/linux/kmsgrab.cpp:1069` 明确报 `Unsupported HDR EOTF: HLG`）、
+`driver_failed` 遥测无 Linux 触发点、§5.1 PyroWave、§5.6 DS5 原生投递、§5.7 MAT。
+以上全部并入 §十一 统一编号，本节的提交级结论不再重复。
+
+---
+
+## 十一、全量缺口清单（2026-11-21 复核，基线 `4a9f97d5`）
+
+口径：**"缺口"= 上游或本 fork Windows 树上已有、Linux 侧还没做到的功能与细节**。已落地的不列，
+已评估收束的归 A-3，本质做不到的归 A-4。共 **28 项在册**：可做未做 **8**、等上游 **4**、
+已收束 **6**、不可移植 **10**；另有 3 项已评估为"不是缺口"。
+
+### A-1 真实可做、尚未做（8 项，其中 2 项建议动手）
+
+| 编号 | 项 | 代码位置 | 影响 | 建议 |
+| --- | --- | --- | --- | --- |
+| G01 | KWin 虚拟触屏 D-Bus 对象竞态 | `src/platform/linux/kwin_input_device.cpp:178` 猜对象路径，`apply()` 无重试 | KDE Wayland 下触控整场失效，日志只有一行 debug | **建议动手**：改为枚举 KWin 设备列表或重试到对象出现 |
+| G02 | 游戏库扫描只剩 Steam | `src/app_scan/libraries.cpp:58-62 refuse_non_windows()`；scanner 另在 `:374`/`:424` 拦 epic/gog | 7 个启动器（xbox/ea/ubisoft/battlenet/riot/hoyoplay/wegame/sparxie）不能自动导入 | 按需。Linux 侧路径解析要重写，非机械移植 |
+| G03 | sparxie 平台层 12 个空桩 | `src/sparxie/platform.cpp:538-545`（`#else` 自 540 起），`host.cpp:820`、`runtime.cpp:146` 亦受影响 | 官方封面/图库全失效，23 条路由空转 | **建议动手**：`src/http/client.cpp` + libwebp 补 |
+| G05 | `driver_failed` 遥测触发点缺失 | HEAD 无；#1341 的共享位在合并树 `vdd_utils.cpp:422/483/487`、`windows/input.cpp:294/325`、`mic_redirect.cpp:195/211` | 诊断少三类事件，不阻断 | 低优先 |
+| G06 | HDR→SDR 转换层 | `src/video.cpp:3721` `runtime_status.conversion_path.clear()`；Windows `display_vram.cpp:2334/665` | SDR 客户端看 HDR 桌面会过曝/发灰 | 不做（D3D11 着色器阶段，Linux 无对等物） |
+| G07 | HLG 分析源 | `kmsgrab.cpp:1069/1064`、`video.cpp:2807/3639/3735` | HLG 桌面完全无法启用，也没有亮度分析源 | 不做（上游 #1387 亦只做 Windows 方法 B） |
+| G08 | DisplayID 扩展块 | `vdd_edid.h:24`（`kMaxDtdPixelClockHz=655350000.0`）、`:105`；`vdd_edid.cpp:75/197` | 超高刷/深色宽色域 EDID 表达受限 | 等真实需求 |
+| G09 | 远端麦克风 S16 | `src/platform/linux/audio.cpp:752`（`PA_SAMPLE_S16LE` 单声道；null-sink 才是 float，`:47`） | 客人送 float 时多一次服务端转换 | 可做不值（无损） |
+
+已完成、从本表移出的三项：G04 DS5 体感速率（`4a9f97d5`）、G10 发送背压（`fef4aac4`）、
+G11 两处编译硬断点（`011a8ee8`）。
+
+### A-2 等上游或被上游阻塞（4 项）
+
+| 编号 | 项 | 位置 | 阻塞点 |
+| --- | --- | --- | --- |
+| G12 | 剪贴板 file-offer | `src/clipboard_bridge.h:58 kKindFileOffer=4`、`clipboard_wire.h:54` | 上游 Windows 端也没有生产者，不是移植缺口 |
+| G13 | PyroWave 编码后端 | `src/pyrowave/runtime.cpp:114`；RTSP 不广告 `src/rtsp.cpp:1358` | 等上游定义协议（§5.1） |
+| G14 | DS5 原生触觉投递 | `src/platform/linux/input/inputtino.cpp:132/143` | third-party inputtino 无 PCM 接口（§5.6） |
+| G15 | Dolby MAT 实况采集 | `src/mat_live_session.h:20` | Windows 独占采集栈（§5.7） |
+
+### A-3 已评估收束（6 项）
+
+| 编号 | 项 | 位置 | 收束理由 |
+| --- | --- | --- | --- |
+| G16 | frame_contract | `src/platform/common.h:838` 基类 false，唯一 override 在 `platform/windows/display.h:388` | §1.5 |
+| G17 | 音频位深匹配 | Linux sink float32 vs Windows PolicyConfig | §1.7（本轮修正了 §1.7 对麦克风侧的表述） |
+| G18 | DS5 sidecar | `src/platform/windows/ds5/{ds5_native_client,ds5_pad_audio,ds5_paced_reply}` | §2.7 |
+| G19 | NVENC 直连 | `cmake/compile_definitions/linux.cmake:110-118` 只编 `nvenc/frame_budget` | §2.8 |
+| G20 | Tauri 控制面板 | — | §2.9 |
+| G21 | VAAPI 4:4:4 | `src/video.cpp:1838-1844` 第三对 `AV_PIX_FMT_NONE` | §2.11 |
+
+### A-4 本质不可移植（10 项，详见 §三）
+
+Zako Direct / WGC / rtx_hdr·TrueHDR / AMF / HLG→DV P8.4 / ZakoVDD 硬件光标（Linux 用 KMS 光标平面，
+`kmsgrab.cpp:996-1024`）/ 触摸键盘（`src/touch_keyboard_session.h` 非 Win no-op）/ nvprefs /
+服务包装器·UAC·GFE / §5.4 DLSS NR·RTX HDR·Game Bar。
+
+### A-5 已确认"不是缺口"（3 项）
+
+vulkan_hdr_bridge（Linux Vulkan 路径不需要）、virtual_microphone（PA null-sink，`audio.cpp:706-770`）、
+Big Screen 快捷方式（`src/default_apps.h:32-36`、`src/main.cpp:667-670`）。
+
+### 文档勘误（本次一并修正）
+
+1. §1.7 原写"麦克风混音侧同样是 float32"——错，实为 `audio.cpp:752` 的 `PA_SAMPLE_S16LE` 单声道。
+2. §7.8 标题是 ✅，正文却写"⚠ 已知缺陷（未修）"——改为 ⚠。
+3. §2.11 的 `src/video.cpp:1764-1770` → `:1838-1844`；§10.5 的 `kmsgrab.cpp:1031` → `:1069`；
+   §10.2 的 `:610-624/:772-787` → `:614/:674/:779`。

@@ -24,10 +24,12 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline: 82 suites, 81 pass; the single Encoder SetUpTestSuite
-                           # failure inside test_sunshine is headless-only (needs cap_sys_admin)
-                           # (1174 cases, 1167 pass, 6 skip, 1 env-dependent failure: NvhttpApps
-                           #  needs /usr/share/sunshine/box.png)
+cd build && ctest          # baseline: 102 suites, 100 pass; the Encoder SetUpTestSuite failure
+                           # inside test_sunshine is headless-only (needs cap_sys_admin)
+                           # (1531 cases, 1524 pass, 6 skip, 1 env-dependent failure: NvhttpApps
+                           #  needs /usr/share/sunshine/assets). ConfigHttpRoutes' cover upload
+                           # writes platf::appdata() — under a read-only $HOME, set
+                           # XDG_CONFIG_HOME to a writable dir or it reports 400.
 ```
 
 Three source prerequisites are not in this repo (upstream CI clones them into sibling dirs):
@@ -37,6 +39,10 @@ Three source prerequisites are not in this repo (upstream CI clones them into si
   `"foundation-ui": "file:../ds5-ui-m3e"` — check out `AlkaidLab/foundation-ui` at
   `scripts/ci/foundation-ui.sha`, `npm ci`, and point `-DFOUNDATION_UI_DIR=` at it.
   Without it `ninja` fails on `'.../ds5-ui-m3e/package.json', needed by 'web-ui.stamp'`.
+  The upstream sibling is read-only here, so this checkout lives at `.cache/foundation-ui`
+  (ignored by git). Since pin `3eac607c` the web sources import `@material/web/*`, so a
+  reused checkout needs a fresh `npm ci` — `ninja` otherwise fails resolving those imports.
+  In this sandbox `~/.npm` is read-only: pass `npm ci --cache $PWD/.cache/npm-cache`.
 - **`third-party/build-deps`** is a ~1.8 GB pack; a full fetch is reset by TLS every time.
   Use a sparse partial clone: `git fetch --depth=1 --filter=blob:none origin dist`,
   `remote.origin.partialclonefilter=blob:none`,
