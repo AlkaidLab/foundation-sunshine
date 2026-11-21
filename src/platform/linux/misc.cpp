@@ -484,6 +484,7 @@ namespace platf {
   bool
   send_batch(batched_send_info_t &send_info) {
     auto sockfd = (int) send_info.native_socket;
+    send_info.would_block = false;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -604,20 +605,13 @@ namespace platf {
         // actual failures and return to the caller.
         auto bytes_sent = sendmsg(sockfd, &msg, 0);
         if (bytes_sent < 0) {
-          // If there's no send buffer space, wait for some to be available
-          if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
-            }
-
-            // Try to send again
-            continue;
+          // Local backpressure: the sockets are non-blocking, so report the drop
+          // instead of waiting. The broadcast thread already consumed this
+          // frame's time slot; stalling it here is what the paced sender must
+          // never do.
+          if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            send_info.would_block = true;
+            return false;
           }
 
           BOOST_LOG(verbose) << "sendmsg() failed: "sv << errno;
@@ -664,20 +658,10 @@ namespace platf {
       while (blocks_sent < send_info.block_count) {
         int msgs_sent = sendmmsg(sockfd, &msgs[blocks_sent], send_info.block_count - blocks_sent, 0);
         if (msgs_sent < 0) {
-          // If there's no send buffer space, wait for some to be available
-          if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
-            }
-
-            // Try to send again
-            continue;
+          // Same as the GSO path: backpressure is a drop, not a wait.
+          if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            send_info.would_block = true;
+            return false;
           }
 
           BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
@@ -694,6 +678,7 @@ namespace platf {
   bool
   send(send_info_t &send_info) {
     auto sockfd = (int) send_info.native_socket;
+    send_info.would_block = false;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -769,23 +754,13 @@ namespace platf {
 
     auto bytes_sent = sendmsg(sockfd, &msg, 0);
 
-    // If there's no send buffer space, wait for some to be available
-    while (bytes_sent < 0 && errno == EAGAIN) {
-      struct pollfd pfd;
-
-      pfd.fd = sockfd;
-      pfd.events = POLLOUT;
-
-      if (poll(&pfd, 1, -1) != 1) {
-        BOOST_LOG(warning) << "poll() failed: "sv << errno;
-        break;
-      }
-
-      // Try to send again
-      bytes_sent = sendmsg(sockfd, &msg, 0);
-    }
-
     if (bytes_sent < 0) {
+      // Local backpressure on a non-blocking socket is a transient drop the
+      // caller accounts for; waiting here would stall the broadcast thread.
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        send_info.would_block = true;
+        return false;
+      }
       BOOST_LOG(warning) << "sendmsg() failed: "sv << errno;
       return false;
     }
