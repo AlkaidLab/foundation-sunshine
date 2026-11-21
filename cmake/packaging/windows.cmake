@@ -132,6 +132,9 @@ install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install_portable.bat"
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/uninstall_portable.bat"
         DESTINATION "."
         COMPONENT application)
+install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/shell/remove-shell-menus.ps1"
+        DESTINATION "scripts"
+        COMPONENT application)
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/languages/"
         DESTINATION "scripts/languages"
         COMPONENT application)
@@ -168,15 +171,20 @@ configure_file(
         "${GENERATED_USBIP_INSTALL_SCRIPT}"
         @ONLY)
 install(FILES "${GENERATED_USBIP_INSTALL_SCRIPT}"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/usbip/usbip-package.ps1"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/usbip/usbip-package-functions.psm1"
         DESTINATION "scripts"
         COMPONENT usbip)
 # The root-hub guard is always installed (the assets component), not with the USB/IP component: the Panel runs it around its
 # own runtime install of usbip-win2 too (issue #1272), and the recovery steps name it.
-install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/usbip/usbip-roothub-guard.ps1"
+install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/usbip/usbip-package-ownership.psm1"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/usbip/usbip-roothub-guard.ps1"
         DESTINATION "scripts"
         COMPONENT assets)
+install(FILES "${CMAKE_SOURCE_DIR}/third_party/licenses/usbip-win2/LICENSE"
+        DESTINATION "licenses/usbip-win2" COMPONENT usbip)
 if(USBIP_AVAILABLE)
-  install(FILES "${USBIP_INSTALLER}"
+  install(DIRECTORY "${USBIP_PAYLOAD_DIR}/"
           DESTINATION "scripts/usbip"
           COMPONENT usbip)
 endif()

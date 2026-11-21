@@ -212,5 +212,35 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(self.gate(adapter_config="failure"), 1)
 
 
+class SizeBudgetTest(unittest.TestCase):
+    def setUp(self):
+        self.build = load()["jobs"]["build_win"]
+
+    def test_the_size_budget_runs_on_the_finished_installer_before_the_assets_are_renamed(self):
+        names = [s.get("name") for s in self.build["steps"]]
+        gate = step(self.build, "Installer size budget")
+        self.assertEqual(gate["if"], "needs.changes.outputs.package == 'true'")
+        self.assertGreater(names.index("Installer size budget"), names.index("Run the installer worker (smoke test)"))
+        self.assertLess(names.index("Installer size budget"), names.index("Rename release assets"))
+        self.assertIn("scripts/ci/check-size-budget.py", gate["run"])
+        self.assertIn("artifacts/sunshine-windows-installer.exe", gate["run"])
+        for measured in ("sunshine-windows-portable.zip", "::Sunshine/sunshine.exe", "::Sunshine/assets/gui/sunshine-gui.exe"):
+            self.assertIn(measured, gate["run"])
+        # a failing script must fail the step: pwsh does not stop on a native exit code by itself
+        self.assertIn("exit $LASTEXITCODE", gate["run"])
+
+
+    def test_the_symbols_of_every_build_are_kept_as_an_artifact_of_their_own(self):
+        # a pre-release (and its Symbols-x64.zip) is deleted once two newer ones exist: the artifact outlives it by name
+        keep = step(self.build, "Keep the symbols of this build")
+        self.assertEqual(keep["if"], "needs.changes.outputs.package == 'true'")
+        self.assertEqual(keep["with"]["name"], "sunshine-symbols-${{ needs.setup_release.outputs.release_tag }}")
+        self.assertEqual(keep["with"]["path"], "artifacts/Sunshine.*.Symbols-x64.zip")
+        self.assertEqual(keep["with"]["retention-days"], 90)
+        self.assertEqual(keep["with"]["if-no-files-found"], "error")
+        names = [s.get("name") for s in self.build["steps"]]
+        self.assertGreater(names.index("Keep the symbols of this build"), names.index("Rename release assets"))
+
+
 if __name__ == "__main__":
     unittest.main()

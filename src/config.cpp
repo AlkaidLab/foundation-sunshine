@@ -572,6 +572,9 @@ namespace config {
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
+    "enabled",  // network_external_check
+    {},  // network_external_endpoint
+    "enabled",  // network_bypass_proxy
     {
       "1280x720"s,
       "1920x1080"s,
@@ -645,7 +648,7 @@ namespace config {
     47989,  // Base port number
     "ipv4",  // Address family
     {},  // Bind address
-    config_session_binding::mode_e::automatic,  // Interactive session binding
+    config_session_binding::default_mode,  // Capture session binding
     file_handler::path_to_utf8(platf::appdata() / "sunshine.log"),  // log file
     false,  // restore_log - 默认不恢复日志文件
     50,  // max_log_size_mb - 默认50MB，超过自动轮转
@@ -1544,6 +1547,9 @@ namespace config {
       nvhttp.external_endpoints = public_address::join_endpoints(list.endpoints);
     }
     string_f(vars, "stun_servers", nvhttp.stun_servers);
+    string_f(vars, "network_external_check", nvhttp.network_external_check);
+    string_f(vars, "network_external_endpoint", nvhttp.network_external_endpoint);
+    string_f(vars, "network_bypass_proxy", nvhttp.network_bypass_proxy);
     {
       const auto list = nat_discovery::parse_server_list(nvhttp.stun_servers);
       if (!list.rejected.empty()) {
@@ -1685,16 +1691,11 @@ namespace config {
     string_restricted_f(vars, "address_family", sunshine.address_family, { "ipv4"sv, "both"sv });
     string_f(vars, "bind_address", sunshine.bind_address);
 
-    int session_binding_value = static_cast<int>(sunshine.session_binding);
-    int_between_f(
-      vars,
-      std::string { config_session_binding::key },
-      session_binding_value,
-      {
-        static_cast<int>(config_session_binding::mode_e::automatic),
-        static_cast<int>(config_session_binding::mode_e::console),
-      });
-    sunshine.session_binding = static_cast<config_session_binding::mode_e>(session_binding_value);
+    const auto session_binding_key = std::string { config_session_binding::key };
+    if (const auto binding = vars.find(session_binding_key); binding != vars.end()) {
+      sunshine.session_binding = config_session_binding::parse_or_default(binding->second);
+      vars.erase(binding);
+    }
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);
@@ -2052,6 +2053,12 @@ namespace config {
       BOOST_LOG(warning) << "Failed to update config: " << e.what();
       return false;
     }
+  }
+
+  void
+  with_config_file_locked(const std::function<void()> &work) {
+    std::lock_guard lock { config_file_mutex };
+    work();
   }
 
   std::optional<std::map<std::string, std::string>>

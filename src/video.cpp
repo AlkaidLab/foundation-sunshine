@@ -800,8 +800,6 @@ namespace video {
       hw_analysis_counter = other.hw_analysis_counter;
       hw_analysis_sequence = other.hw_analysis_sequence;
       hw_analysis_frame = std::move(other.hw_analysis_frame);
-      sps = std::move(other.sps);
-      vps = std::move(other.vps);
 
       inject = other.inject;
 
@@ -930,16 +928,13 @@ namespace video {
     avcodec_ctx_t avcodec_ctx;
     std::unique_ptr<platf::avcodec_encode_device_t> device;
 
-    std::vector<packet_raw_t::replace_t> replacements;
+    std::shared_ptr<const std::vector<packet_raw_t::replace_t>> replacements;
     frame_timestamp_ring_t frame_timestamps;
 
     // Scene-aware temporal state is session-local so a new stream cannot inherit
     // metadata history from the previous stream.
     hdr_metadata::dynamic_metadata_temporal_state_t dynamic_metadata_temporal;
     uint16_t dynamic_metadata_target_peak_nits = 1000;
-
-    cbs::nal_t sps;
-    cbs::nal_t vps;
 
     // inject sps/vps data into idr pictures
     int inject;
@@ -1424,7 +1419,7 @@ namespace video {
 
     config_t config;
     int frame_nr;
-    void *channel_data;
+    std::uint64_t channel_data;
   };
 
   struct sync_session_t {
@@ -2047,6 +2042,12 @@ namespace video {
   std::string
   active_encoder_name() {
     const auto encoder = encoder_status_valid.load(std::memory_order_acquire) ? current_encoder() : nullptr;
+    return encoder ? std::string { encoder->name } : std::string {};
+  }
+
+  std::string
+  session_encoder_name() {
+    const auto encoder = current_encoder();
     return encoder ? std::string { encoder->name } : std::string {};
   }
 
@@ -2752,7 +2753,7 @@ namespace video {
     int64_t frame_nr,
     avcodec_encode_session_t &session,
     safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<platf::frame_pipeline_trace_t> pipeline_trace) {
     const auto submitted_frame_index = static_cast<uint64_t>(frame_nr);
@@ -2765,9 +2766,6 @@ namespace video {
     frame->pts = frame_nr;
 
     auto &ctx = session.avcodec_ctx;
-
-    auto &sps = session.sps;
-    auto &vps = session.vps;
 
     // Linux hardware devices convert in the platform device, so refresh the
     // analyzer from a sampled download before the metadata block below reads
@@ -2877,9 +2875,16 @@ namespace video {
         if (session.dolby_vision_.enabled()) {
           session.dolby_vision_.inject(av_packet->pts, bitstream);
         }
-        if (!vivid_units.empty() &&
-            !hdr_bitstream::insert(session.vivid_codec, vivid_units, bitstream)) {
-          BOOST_LOG(debug) << "HDR Vivid: no SEI insertion point in this access unit; skipping"sv;
+        if (!vivid_units.empty()) {
+          // copy_with_metadata() takes the units separately: the output buffer must
+          // not alias the bitstream it walks, so splice into a fresh vector.
+          std::vector<std::uint8_t> spliced;
+          if (hdr_bitstream::copy_with_metadata(session.vivid_codec, bitstream, vivid_units, spliced)) {
+            bitstream = std::move(spliced);
+          }
+          else {
+            BOOST_LOG(debug) << "HDR Vivid: no SEI insertion point in this access unit; skipping"sv;
+          }
         }
         const auto injected_size = (int) bitstream.size();
         if (injected_size != av_packet->size) {
@@ -2899,27 +2904,22 @@ namespace video {
       }
 
       if (session.inject) {
+        auto replacements = std::make_shared<std::vector<packet_raw_t::replace_t>>();
+        const auto add = [&](const auto &nalu) {
+          replacements->emplace_back(
+            std::string_view((const char *) nalu.old.begin(), nalu.old.size()),
+            std::string_view((const char *) nalu._new.begin(), nalu._new.size()));
+        };
         if (session.inject == 1) {
-          auto h264 = cbs::make_sps_h264(ctx.get(), av_packet);
-
-          sps = std::move(h264.sps);
+          add(cbs::make_sps_h264(ctx.get(), av_packet).sps);
         }
         else {
-          auto hevc = cbs::make_sps_hevc(ctx.get(), av_packet);
-
-          sps = std::move(hevc.sps);
-          vps = std::move(hevc.vps);
-
-          session.replacements.emplace_back(
-            std::string_view((char *) std::begin(vps.old), vps.old.size()),
-            std::string_view((char *) std::begin(vps._new), vps._new.size()));
+          const auto hevc = cbs::make_sps_hevc(ctx.get(), av_packet);
+          add(hevc.vps);
+          add(hevc.sps);
         }
-
         session.inject = 0;
-
-        session.replacements.emplace_back(
-          std::string_view((char *) std::begin(sps.old), sps.old.size()),
-          std::string_view((char *) std::begin(sps._new), sps._new.size()));
+        session.replacements = std::move(replacements);
       }
 
       if (av_packet && av_packet->pts >= 0) {
@@ -2933,7 +2933,7 @@ namespace video {
         }
       }
 
-      packet->replacements = &session.replacements;
+      if (packet->is_idr()) packet->replacements = session.replacements;
       packet->channel_data = channel_data;
       perf::record_encoded_frame(session.perf_session_id);
       packets->raise(std::move(packet));
@@ -2947,7 +2947,7 @@ namespace video {
     int64_t frame_nr,
     nvenc_encode_session_t &session,
     safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<platf::frame_pipeline_trace_t> pipeline_trace) {
     const auto submitted_frame_index = static_cast<uint64_t>(frame_nr);
@@ -2998,7 +2998,7 @@ namespace video {
     amf::amf_encoded_frame encoded_frame,
     amf_encode_session_t &session,
     safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data) {
+    std::uint64_t channel_data) {
     if (encoded_frame.fatal) {
       // Encoder is in unrecoverable state (device lost or repeated failures);
       // propagate fatal so the session reinitializes instead of silently
@@ -3033,7 +3033,7 @@ namespace video {
   }
 
   int
-  collect_amf_outputs(encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data) {
+  collect_amf_outputs(encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, std::uint64_t channel_data) {
     auto amf_session = dynamic_cast<amf_encode_session_t *>(&session);
     if (!amf_session) return 0;
 
@@ -3054,7 +3054,7 @@ namespace video {
     int64_t frame_nr,
     amf_encode_session_t &session,
     safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<platf::frame_pipeline_trace_t> pipeline_trace) {
     const auto submitted_frame_index = static_cast<uint64_t>(frame_nr);
@@ -3096,7 +3096,7 @@ namespace video {
     int64_t frame_nr,
     std::unique_ptr<encode_session_t> &session_ptr,
     safe::mail_raw_t::queue_t<packet_t> &packets,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<platf::frame_pipeline_trace_t> pipeline_trace,
     const encoder_rebuild_context_t *rebuild_context = nullptr) {
@@ -4072,7 +4072,7 @@ namespace video {
     std::unique_ptr<platf::encode_device_t> encode_device,
     safe::signal_t &reinit_event,
     const encoder_t &encoder,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events,
     std::function<std::unique_ptr<encode_session_t>()> session_factory = {},
     std::function<void()> backend_failure_handler = {}) {
@@ -4818,7 +4818,7 @@ namespace video {
   capture_async(
     safe::mail_t mail,
     config_t &config,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events,
     int packet_size) {
     auto shutdown_event = mail->event<bool>(mail::shutdown);
@@ -5223,7 +5223,7 @@ namespace video {
   capture(
     safe::mail_t mail,
     config_t config,
-    void *channel_data,
+    std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events,
     int packet_size) {
     // The encoder is taken once for this session. Nothing resets it to null any more (the probe publishes a new snapshot or leaves the old one), so this
@@ -5298,7 +5298,7 @@ namespace video {
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto encode_start = std::chrono::steady_clock::now();
     while (!packets->peek()) {
-      if (encode(1, session, packets, nullptr, {}, {})) {
+      if (encode(1, session, packets, 0, {}, {})) {
         return -1;
       }
       // Timeout protection: if encoding takes more than 5 seconds, it's likely hung
@@ -5544,7 +5544,7 @@ namespace video {
     // Test HDR and YUV444 support
     {
 #ifdef _WIN32
-      const bool is_rdp_session = !is_running_as_system_user && display_device::w_utils::is_any_rdp_session_active();
+      const bool is_rdp_session = !is_running_as_system_user && display_device::w_utils::is_current_session_rdp();
 #else
       const bool is_rdp_session = false;
 #endif

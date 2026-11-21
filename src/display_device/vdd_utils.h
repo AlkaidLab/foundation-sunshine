@@ -47,7 +47,7 @@ namespace display_device {
 
   namespace w_utils {
     inline bool
-    is_any_rdp_session_active() {
+    is_current_session_rdp() {
       return false;
     }
   }  // namespace w_utils

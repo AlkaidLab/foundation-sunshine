@@ -89,6 +89,10 @@ temphidtrace*
 # Windows NUL device artifact
 nul
 
+# Local scratch: upstream probe worktrees, the foundation-ui checkout the Web UI
+# build is pointed at, npm caches
+.cache/
+
 # Driver binaries (downloaded at build time via FetchDriverDeps.cmake)
 src_assets/windows/misc/vdd/driver/*.dll
 src_assets/windows/misc/vdd/driver/*.inf

@@ -314,23 +314,23 @@ namespace platf {
 
       LPWSTR username = nullptr;
       DWORD bytes_returned = 0;
-    const bool user_query_succeeded = WTSQuerySessionInformationW(
+      const bool user_query_succeeded = WTSQuerySessionInformationW(
         WTS_CURRENT_SERVER_HANDLE,
         session.SessionId,
         WTSUserName,
         &username,
-      &bytes_returned);
-    const bool has_user = user_query_succeeded &&
-                          username != nullptr &&
-                          username[0] != L'\0';
+        &bytes_returned);
+      const bool has_user = user_query_succeeded &&
+                            username != nullptr &&
+                            username[0] != L'\0';
       if (username != nullptr) {
         WTSFreeMemory(username);
       }
-    if (!user_query_succeeded) {
-      WTSFreeMemory(session_info);
-      return { invalid_session_id, true };
-    }
-    if (!has_user) {
+      if (!user_query_succeeded) {
+        WTSFreeMemory(session_info);
+        return { invalid_session_id, true };
+      }
+      if (!has_user) {
         continue;
       }
 
@@ -338,7 +338,7 @@ namespace platf {
       if (session.SessionId == console_session_id) {
         const auto selected_session_id = session.SessionId;
         WTSFreeMemory(session_info);
-      return { selected_session_id, false };
+        return { selected_session_id, false };
       }
 
       LPWSTR protocol = nullptr;
@@ -368,37 +368,34 @@ namespace platf {
 
     WTSFreeMemory(session_info);
     if (active_rdp_session_id != invalid_session_id) {
-    return { active_rdp_session_id, false };
+      return { active_rdp_session_id, false };
     }
-  return { active_user_session_id, false };
+    return { active_user_session_id, false };
   }
 
-  /**
-   * @brief Obtain the current sessions user's primary token with elevated privileges.
-   * @return The user's token. If user has admin capability it will be elevated, otherwise it will be a limited token. On error, `nullptr`.
-   */
-  HANDLE
-  retrieve_users_token(bool elevated) {
+  static HANDLE
+  retrieve_user_token(bool elevated, config_session_binding::user_token_purpose_e purpose) {
     constexpr DWORD invalid_session_id = 0xFFFFFFFF;
     HANDLE userToken;
     TOKEN_ELEVATION_TYPE elevationType;
     DWORD dwSize;
 
-    // Get the session ID of the active user's interactive session. The
-    // Console binding keeps the console-only behavior.
+    // The capture policy applies to launched applications. The GUI credential
+    // instead follows the active interactive user, even when Core is in the
+    // physical console session.
     DWORD session_id = invalid_session_id;
-    if (config::sunshine.session_binding == config_session_binding::mode_e::console) {
-      session_id = WTSGetActiveConsoleSessionId();
+    if (purpose == config_session_binding::user_token_purpose_e::capture &&
+        config::sunshine.session_binding == config_session_binding::mode_e::console) {
+      session_id = config_session_binding::user_token_session(purpose, config::sunshine.session_binding,
+        WTSGetActiveConsoleSessionId(), invalid_session_id);
     }
     else {
       const auto selection = find_active_user_session_id();
       if (selection.query_failed) {
         return nullptr;
       }
-      session_id = selection.session_id;
-      if (session_id == invalid_session_id) {
-        session_id = WTSGetActiveConsoleSessionId();
-      }
+      session_id = config_session_binding::user_token_session(purpose, config::sunshine.session_binding,
+        WTSGetActiveConsoleSessionId(), selection.session_id);
     }
     if (invalid_session_id == session_id) {
       // No active user session is expected while Windows is at the sign-in
@@ -452,6 +449,16 @@ namespace platf {
 
     // We don't need to do anything for TokenElevationTypeFull users here, because they're already elevated.
     return userToken;
+  }
+
+  HANDLE
+  retrieve_users_token(bool elevated) {
+    return retrieve_user_token(elevated, config_session_binding::user_token_purpose_e::capture);
+  }
+
+  HANDLE
+  retrieve_interactive_users_token(bool elevated) {
+    return retrieve_user_token(elevated, config_session_binding::user_token_purpose_e::gui);
   }
 
   bool
@@ -2079,29 +2086,30 @@ namespace platf {
     });
   }
 
+  // MS-SOCKADDR-INET-20261120 (Members): share IPv4/IPv6 destination storage.
+  static void
+  set_send_destination(WSAMSG &msg, SOCKADDR_INET &destination, const boost::asio::ip::address &address, uint16_t port) {
+    msg.name = reinterpret_cast<PSOCKADDR>(&destination);
+    if (address.is_v6()) {
+      destination.Ipv6 = to_sockaddr(address.to_v6(), port);
+      msg.namelen = sizeof(destination.Ipv6);
+    }
+    else {
+      destination.Ipv4 = to_sockaddr(address.to_v4(), port);
+      msg.namelen = sizeof(destination.Ipv4);
+    }
+  }
+
   // Use UDP segmentation offload if it is supported by the OS. If the NIC is capable, this will use
-  // hardware acceleration to reduce CPU usage. Support for USO was introduced in Windows 10 20H1.
+  // hardware acceleration to reduce CPU usage (MS-UDP-USO-20261120, Overview).
   bool
   send_batch(batched_send_info_t &send_info) {
     ensure_address_change_watcher();
 
     WSAMSG msg;
 
-    // Convert the target address into a SOCKADDR
-    SOCKADDR_IN taddr_v4;
-    SOCKADDR_IN6 taddr_v6;
-    if (send_info.target_address.is_v6()) {
-      taddr_v6 = to_sockaddr(send_info.target_address.to_v6(), send_info.target_port);
-
-      msg.name = (PSOCKADDR) &taddr_v6;
-      msg.namelen = sizeof(taddr_v6);
-    }
-    else {
-      taddr_v4 = to_sockaddr(send_info.target_address.to_v4(), send_info.target_port);
-
-      msg.name = (PSOCKADDR) &taddr_v4;
-      msg.namelen = sizeof(taddr_v4);
-    }
+    SOCKADDR_INET destination;
+    set_send_destination(msg, destination, send_info.target_address, send_info.target_port);
 
     auto const max_bufs_per_msg = send_info.payload_buffers.size() + (send_info.headers ? 1 : 0);
 
@@ -2175,7 +2183,10 @@ namespace platf {
     // unsupported-USO error is indistinguishable from an invalid-source error here; the
     // self-heal logic lives in the unbatched send() fallback path instead.
     DWORD bytes_sent;
-    return WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+    // MS-WSASENDMSG-20261120 (Return value): a would-block batch was not accepted.
+    const bool sent = WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+    send_info.would_block = !sent && WSAGetLastError() == WSAEWOULDBLOCK;
+    return sent;
   }
 
   bool
@@ -2184,21 +2195,8 @@ namespace platf {
 
     WSAMSG msg;
 
-    // Convert the target address into a SOCKADDR
-    SOCKADDR_IN taddr_v4;
-    SOCKADDR_IN6 taddr_v6;
-    if (send_info.target_address.is_v6()) {
-      taddr_v6 = to_sockaddr(send_info.target_address.to_v6(), send_info.target_port);
-
-      msg.name = (PSOCKADDR) &taddr_v6;
-      msg.namelen = sizeof(taddr_v6);
-    }
-    else {
-      taddr_v4 = to_sockaddr(send_info.target_address.to_v4(), send_info.target_port);
-
-      msg.name = (PSOCKADDR) &taddr_v4;
-      msg.namelen = sizeof(taddr_v4);
-    }
+    SOCKADDR_INET destination;
+    set_send_destination(msg, destination, send_info.target_address, send_info.target_port);
 
     WSABUF bufs[2];
     DWORD bufcount = 0;
@@ -2231,12 +2229,11 @@ namespace platf {
     msg.Control.len = cmbuflen;
 
     DWORD bytes_sent;
-    if (WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) == SOCKET_ERROR) {
-      handle_wsasendmsg_failure(WSAGetLastError());
-      return false;
-    }
-
-    return true;
+    const bool sent = WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+    const auto error = sent ? 0 : WSAGetLastError();
+    send_info.would_block = error == WSAEWOULDBLOCK;
+    if (!sent && !send_info.would_block) handle_wsasendmsg_failure(error);
+    return sent;
   }
 
   class qos_t: public deinit_t {
@@ -2619,7 +2616,7 @@ namespace platf {
   query_session_locked() {
     PWSTR buffer = nullptr;
     DWORD size = 0;
-    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTSGetActiveConsoleSessionId(),
+    if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
           WTSSessionInfoEx, &buffer, &size)) {
       return std::nullopt;
     }

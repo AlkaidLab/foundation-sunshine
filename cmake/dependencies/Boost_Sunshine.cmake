@@ -69,6 +69,11 @@ set(BOOST_COMPONENTS
         regex
         system
         thread
+        # src/vdd_client_identity.cpp is shared code (per-client virtual display
+        # identity) and includes boost/uuid/name_generator_sha1.hpp, so the
+        # header library must be in the include path on every platform. On
+        # Windows it was already here; Linux needs it too.
+        uuid
 )
 # Networking uses Boost.System error codes and their compatibility target.
 
@@ -77,7 +82,6 @@ if(WIN32)
     list(APPEND BOOST_COMPONENTS
             algorithm
             preprocessor
-            uuid
     )
 endif()
 
