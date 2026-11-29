@@ -1762,7 +1762,11 @@
       "ready": "Ready",
       "unknown": "알 수 없음"
     },
-    "warnings": "warnings"
+    "warnings": "warnings",
+    "setup_account": {
+      "action": "계정 만들기",
+      "message": "다른 기기에서 로그인하려면 웹 UI 계정을 먼저 만들어 주세요"
+    }
   },
   "index": {
     "check_updates": "업데이트 확인",
@@ -2159,6 +2163,7 @@
     "show_password": "비밀번호 표시",
     "success": "성공!",
     "username": "사용자명",
-    "welcome_success": "이 페이지는 곧 새로고침 될 것이며, 브라우저에서 다시 로그인을 해야 합니다."
+    "welcome_success": "계정이 생성되었습니다. Foundation Sunshine 을 열고 있습니다…",
+    "password_length": "비밀번호는 12~128자여야 합니다"
   }
 }

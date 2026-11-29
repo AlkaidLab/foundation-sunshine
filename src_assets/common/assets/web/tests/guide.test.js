@@ -81,28 +81,30 @@ test('the progress of the Web UI is kept under its own key', () => {
 })
 
 test('credentials: the host answer decides, a network failure has its own message', async () => {
-  const restore = host({ '/api/password': () => ({ status: 'true' }) })
-  assert.deepEqual(await postCredentials({ newUsername: 'a', newPassword: 'b', confirmNewPassword: 'b' }), { ok: true })
+  const restore = host({ '/api/auth/setup': () => ({ status: true }) })
+  assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'a-long-password' }), { ok: true })
+  assert.deepEqual(await postCredentials({ username: '  sunshine  ', password: 'a-long-password' }), { ok: true })
   restore()
-  const refused = host({ '/api/password': { status: 'false', error: 'Password too weak' } })
-  assert.deepEqual(await postCredentials({}), { ok: false, error: 'Password too weak' })
-  refused()
-  const empty = host({ '/api/password': { status: false } })
-  assert.deepEqual(await postCredentials({}), { ok: false, error: 'welcome.server_error' })
-  empty()
+  const taken = host({ '/api/auth/setup': new Response(JSON.stringify({ error: 'Setup already completed' }), { status: 409, headers: { 'content-type': 'application/json' } }) })
+  assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'a-long-password' }), { ok: false, alreadyDone: true })
+  taken()
+  const failed = host({ '/api/auth/setup': new Response(JSON.stringify({ error: 'Failed to save credentials' }), { status: 500, headers: { 'content-type': 'application/json' } }) })
+  assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'a-long-password' }), { ok: false, error: 'welcome.server_error' })
+  failed()
+  assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'short' }), { ok: false, error: 'welcome.password_length' })
   const original = globalThis.fetch
   globalThis.fetch = async () => { throw new Error('offline') }
   const logged = console.error
   console.error = () => {}
-  assert.deepEqual(await postCredentials({}), { ok: false, error: 'welcome.network_error' })
+  assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'a-long-password' }), { ok: false, error: 'welcome.network_error' })
   console.error = logged
   globalThis.fetch = original
 })
 
 test('立即跳转 leaves at once and the redirect that was waiting does not come twice', async () => {
-  const restore = host({ '/api/password': { status: true } }, [])
+  const restore = host({ '/api/auth/setup': { status: true } }, [])
   const moved = []
-  const result = await createAccountCallback((key) => key, { redirectMs: 60, navigate: (to) => moved.push(to) })({ username: 'sunshine', password: 'pw', confirm: 'pw' })
+  const result = await createAccountCallback((key) => key, { redirectMs: 60, navigate: (to) => moved.push(to) })({ username: 'sunshine', password: 'a-long-password', confirm: 'a-long-password' })
   result.now()
   assert.deepEqual(moved, ['/'])
   await new Promise((resolve) => setTimeout(resolve, 120))
@@ -110,22 +112,29 @@ test('立即跳转 leaves at once and the redirect that was waiting does not com
   restore()
 })
 
-test('the account step leaves for the sign-in after a good answer', async () => {
+test('the account step leaves for the app after a good answer', async () => {
   const calls = []
-  const restore = host({ '/api/password': { status: true } }, calls)
+  const restore = host({ '/api/auth/setup': { status: true } }, calls)
   const moved = []
   const create = createAccountCallback((key) => key, { redirectMs: 0, navigate: (to) => moved.push(to) })
-  const result = await create({ username: 'sunshine', password: 'pw', confirm: 'pw' })
+  const result = await create({ username: 'sunshine', password: 'a-long-password', confirm: 'a-long-password' })
   await new Promise((resolve) => setTimeout(resolve, 5))
   assert.equal(result.ok, true)
   assert.equal(result.leave, true)
   assert.equal(typeof result.now, 'function', 'the guide offers 立即跳转')
   assert.deepEqual(moved, ['/'])
-  assert.deepEqual(calls[0].body, { newUsername: 'sunshine', newPassword: 'pw', confirmNewPassword: 'pw' })
+  assert.deepEqual(calls[0].body, { username: 'sunshine', password: 'a-long-password' })
   restore()
-  const bad = host({ '/api/password': { status: false, error: 'welcome.password_mismatch' } })
-  const failed = await createAccountCallback((key) => `T:${key}`, { redirectMs: 0, navigate: () => assert.fail('must not leave') })({ username: 'a', password: 'b', confirm: 'c' })
-  assert.deepEqual(failed, { ok: false, error: 'T:welcome.error T:welcome.password_mismatch' })
+  const taken = host({ '/api/auth/setup': new Response(JSON.stringify({ error: 'Setup already completed' }), { status: 409, headers: { 'content-type': 'application/json' } }) })
+  const movedToLogin = []
+  const again = createAccountCallback((key) => key, { redirectMs: 0, navigate: (to) => movedToLogin.push(to) })
+  const second = await again({ username: 'sunshine', password: 'a-long-password', confirm: 'a-long-password' })
+  assert.equal(second.ok, false)
+  assert.deepEqual(movedToLogin, ['/login'])
+  taken()
+  const bad = host({ '/api/auth/setup': new Response(JSON.stringify({ error: 'Failed to save credentials' }), { status: 500, headers: { 'content-type': 'application/json' } }) })
+  const failed = await createAccountCallback((key) => `T:${key}`, { redirectMs: 0, navigate: () => assert.fail('must not leave') })({ username: 'a', password: 'a-long-password', confirm: 'b' })
+  assert.deepEqual(failed, { ok: false, error: 'T:welcome.error T:welcome.server_error' })
   bad()
 })
 

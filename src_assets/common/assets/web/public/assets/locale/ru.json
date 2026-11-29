@@ -1762,7 +1762,11 @@
       "ready": "Ready",
       "unknown": "Неизвестно"
     },
-    "warnings": "warnings"
+    "warnings": "warnings",
+    "setup_account": {
+      "action": "Создать аккаунт",
+      "message": "Создайте аккаунт веб-интерфейса, чтобы входить с других устройств"
+    }
   },
   "index": {
     "check_updates": "Проверить обновления",
@@ -2159,6 +2163,7 @@
     "show_password": "Показать пароль",
     "success": "Успешно!",
     "username": "Имя пользователя",
-    "welcome_success": "Эта страница скоро перезагрузится и ваш браузер запросит новые учетные данные"
+    "welcome_success": "Аккаунт создан. Открываем Foundation Sunshine…",
+    "password_length": "Пароль должен содержать от 12 до 128 символов"
   }
 }

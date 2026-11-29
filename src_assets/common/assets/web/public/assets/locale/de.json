@@ -1762,7 +1762,11 @@
       "ready": "Ready",
       "unknown": "Unbekannt"
     },
-    "warnings": "warnings"
+    "warnings": "warnings",
+    "setup_account": {
+      "action": "Konto erstellen",
+      "message": "Erstelle dein Web-UI-Konto, um dich auf anderen Geräten anzumelden"
+    }
   },
   "index": {
     "check_updates": "Nach Updates suchen",
@@ -2159,6 +2163,7 @@
     "show_password": "Passwort anzeigen",
     "success": "Erfolgreich!",
     "username": "Benutzername",
-    "welcome_success": "Diese Seite wird bald neu geladen, Ihr Browser wird Sie nach den neuen Anmeldeinformationen fragen"
+    "welcome_success": "Konto erstellt. Weiter zu Foundation Sunshine…",
+    "password_length": "Das Passwort muss 12 bis 128 Zeichen lang sein"
   }
 }

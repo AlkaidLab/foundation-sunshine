@@ -1762,7 +1762,11 @@
       "ready": "Hazır",
       "unknown": "Bilinmiyor"
     },
-    "warnings": "uyarı"
+    "warnings": "uyarı",
+    "setup_account": {
+      "action": "Hesap oluştur",
+      "message": "Diğer cihazlardan oturum açmak için Web arayüzü hesabınızı oluşturun"
+    }
   },
   "index": {
     "check_updates": "Güncellemeleri denetle",
@@ -2159,6 +2163,7 @@
     "show_password": "Şifreyi göster",
     "success": "Başarılı!",
     "username": "Kullanıcı Adı",
-    "welcome_success": "Bu sayfa yakında yeniden yüklenecek, tarayıcınız sizden yeni kimlik bilgilerinizi isteyecek"
+    "welcome_success": "Hesap oluşturuldu. Foundation Sunshine açılıyor…",
+    "password_length": "Şifre 12 ile 128 karakter arasında olmalıdır"
   }
 }

@@ -1762,7 +1762,11 @@
       "ready": "Ready",
       "unknown": "Sconosciuto"
     },
-    "warnings": "warnings"
+    "warnings": "warnings",
+    "setup_account": {
+      "action": "Crea account",
+      "message": "Crea il tuo account della Web UI per accedere da altri dispositivi"
+    }
   },
   "index": {
     "check_updates": "Cerca aggiornamenti",
@@ -2159,6 +2163,7 @@
     "show_password": "Mostra password",
     "success": "Operazione riuscita!",
     "username": "Nome utente",
-    "welcome_success": "Questa pagina verrà ricaricata, il tuo browser ti richiederà le nuove credenziali"
+    "welcome_success": "Account creato. Accesso a Foundation Sunshine…",
+    "password_length": "La password deve contenere da 12 a 128 caratteri"
   }
 }
