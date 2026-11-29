@@ -113,7 +113,7 @@
       <MFooter v-if="ready && apps.length">{{ $t('apps.applications_desc') }}</MFooter>
       <MSceneFab v-if="isLoaded">
         <!-- 添加: one FAB; where the host can scan, a FAB menu of 手动添加 and 扫描游戏库 (M3 Expressive FAB menu in place of two stacked FABs) -->
-        <MFabMenu v-if="canScan() || spxAvailable" icon="add" :label="$t('apps.add_new')" :items="fabItems" @select="onFab" />
+        <MFabMenu v-if="canScan() || spxAvailable" class="apps-fab-menu" icon="add" :label="$t('apps.add_new')" :items="fabItems" @select="onFab" />
         <MFab v-else class="apps-fab" extended icon="add" :label="$t('apps.add_new')" @click="newApp" />
       </MSceneFab>
     </MPage>
@@ -634,7 +634,10 @@ onMounted(async () => {
   const request = /^#guide-(scan|add|restore)$/.exec(window.location.hash)?.[1]
   if (!request) return
   window.history.replaceState(null, '', window.location.pathname + window.location.search)
-  if (request === 'add') newApp()
+  if (request === 'add') {
+    // the header button may have opened the editor during the load: keep what the user typed
+    if (!editingApp.value) newApp()
+  }
   else if (request === 'restore') restoreDefaultApps()
   else if (canScan()) openScanOptions()
 })
@@ -660,7 +663,7 @@ const handleScanEdit = (app) => {
       0 6px 16px color-mix(in srgb, var(--md-sys-color-shadow) 24%, transparent);
   }
 
-  .apps-fab :deep(.m-fabmenu__fab) {
+  .apps-fab-menu :deep(.m-fabmenu__fab) {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline) 70%, transparent);
   }
 </style>
