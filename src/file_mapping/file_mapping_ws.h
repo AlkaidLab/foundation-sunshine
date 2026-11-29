@@ -96,11 +96,17 @@ namespace file_mapping_ws {
     session_state_e state() const;
     const std::string &peer_uuid() const;
 
-    inbound_result_t handle_text(std::string_view text);
+    inbound_result_t
+    handle_text(
+      std::string_view text,
+      std::optional<std::chrono::steady_clock::time_point> authentication_deadline = std::nullopt);
     inbound_result_t handle_binary(const std::uint8_t *data, std::size_t size);
 
   private:
-    inbound_result_t handle_hello(const nlohmann::json &body);
+    inbound_result_t
+    handle_hello(
+      const nlohmann::json &body,
+      std::optional<std::chrono::steady_clock::time_point> authentication_deadline);
     inbound_result_t handle_job_status(const nlohmann::json &body);
     inbound_result_t handle_cancel(const nlohmann::json &body);
     inbound_result_t handle_operation(file_mapping::rpc::parse_result_t parsed);

@@ -14,6 +14,7 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -338,8 +339,18 @@ TEST_F(FileMappingWsListener, RecoversWhenConfiguredPortIsReleased) {
   EXPECT_EQ(blocked.at("session_token"), "");
   EXPECT_TRUE(blocked.at("diagnostics").contains("start_error"));
 
-  // Keep the port busy through the first retry.
-  std::this_thread::sleep_for(1200ms);
+  const auto bind_failures = [](const nlohmann::json &response) {
+    return std::stoul(response.at("diagnostics").value("bind_failures", "0"));
+  };
+  const auto retry_deadline = std::chrono::steady_clock::now() + 5s;
+  auto retrying = blocked;
+  while (bind_failures(retrying) < 2 && std::chrono::steady_clock::now() < retry_deadline) {
+    std::this_thread::sleep_for(20ms);
+    retrying = capability();
+  }
+  ASSERT_GE(bind_failures(retrying), 2u) << retrying.dump();
+  EXPECT_EQ(retrying.at("listening"), false);
+
   blocker->stop();
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   auto recovered = capability();
@@ -351,6 +362,7 @@ TEST_F(FileMappingWsListener, RecoversWhenConfiguredPortIsReleased) {
   EXPECT_EQ(recovered.at("port"), port);
   EXPECT_FALSE(recovered.at("session_token").get<std::string>().empty());
   EXPECT_FALSE(recovered.at("diagnostics").contains("start_error"));
+  EXPECT_FALSE(recovered.at("diagnostics").contains("bind_failures"));
 }
 
 TEST_F(FileMappingWsListener, CancelsPendingBindOnClearingMappingsOrStopping) {

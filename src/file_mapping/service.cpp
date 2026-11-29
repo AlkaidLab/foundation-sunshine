@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <thread>
 #include <utility>
 
@@ -25,6 +26,7 @@ namespace file_mapping {
       std::uint16_t port = 0;
       bool retry_pending = false;
       std::string error;
+      std::size_t bind_failures = 0;
     };
 
     boost::asio::io_context io;
@@ -75,7 +77,8 @@ namespace file_mapping {
       if (status_.error != result.error || status_.retry_pending != result.retryable_bind_error) {
         BOOST_LOG(warning) << "File mapping WebSocket server unavailable: "sv << result.error;
       }
-      status_ = { 0, result.retryable_bind_error, std::move(result.error) };
+      const auto bind_failures = result.retryable_bind_error ? status_.bind_failures + 1 : 0;
+      status_ = { 0, result.retryable_bind_error, std::move(result.error), bind_failures };
       if (status_.retry_pending) {
         bind_retry.expires_after(delay);
         bind_retry.async_wait([this, delay](boost::system::error_code ec) {
@@ -192,6 +195,9 @@ namespace file_mapping {
       state.error = std::move(status.error);
       if (!state.error.empty()) {
         state.diagnostics["start_error"] = state.error;
+      }
+      if (status.bind_failures != 0) {
+        state.diagnostics["bind_failures"] = std::to_string(status.bind_failures);
       }
       if (state.enabled && status.port != 0) {
         state.listening = true;

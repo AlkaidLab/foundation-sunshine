@@ -160,7 +160,7 @@ namespace file_mapping_ws {
         close_with_error("WebSocket text frame exceeds configured size limit");
         return;
       }
-      result = core_.handle_text(beast::buffers_to_string(read_buffer_.data()));
+      result = core_.handle_text(beast::buffers_to_string(read_buffer_.data()), authentication_timer_.expiry());
     }
     else {
       if (read_buffer_.size() > config_.max_binary_frame_bytes) {
