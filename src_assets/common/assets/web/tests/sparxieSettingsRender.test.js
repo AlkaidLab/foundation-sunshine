@@ -48,10 +48,11 @@ const appOf = (game) => fx.apps.find((a) => a.sparxie.game === game && a.sparxie
 const checked = (html, kind, label) => new RegExp(`role="${kind}"[^>]*aria-checked="(true|false)"[^>]*aria-label="${label}"`).exec(html)?.[1]
 const appOfAny = (game) => fx.apps.find((a) => a.sparxie.game === game).sparxie
 
-test('Zenless Zone Zero: the five file items are drawn with their Chinese names, three-position items as segments and the rest as menus', async () => {
+test('Zenless Zone Zero: the four supported file items are drawn with their Chinese names, three-position items as segments and the rest as menus', async () => {
   const html = await render({ app: appOf('zzz'), game: 'zzz', read: fx.gameSettings.zzz })
   const lines = text(html)
-  for (const n of ['游戏内帧率上限', '垂直同步', '画质', '渲染精度', 'HDR']) assert.ok(lines.includes(n), `${n}: ${lines.join(' | ')}`)
+  for (const n of ['游戏内帧率上限', '垂直同步', '画质', '渲染精度']) assert.ok(lines.includes(n), `${n}: ${lines.join(' | ')}`)
+  assert.ok(!lines.includes('HDR'), 'Zenless does not expose the unverified HDR metadata as a control')
   for (const word of ['30', '60', '不限', '0.8', '1.0', '1.2']) assert.ok(lines.includes(word), `segment ${word}`)
   assert.equal(checked(html, 'radio', '60'), 'true', 'the 60 fps segment is selected')
   assert.ok(!lines.some((l) => /读不到|无法读取|HTTP|接口|字段/.test(l)), 'no developer wording')
@@ -67,7 +68,7 @@ test('Zenless Zone Zero: the render scale (0.8, 1.0, 1.2) is segments, not a sli
 test('Zenless Zone Zero, file not decodable: the file items are not drawn, one short line says so', async () => {
   const lines = text(await render({ app: appOf('zzz'), game: 'zzz', read: fx.gameSettings.zzzUnreadable }))
   const line = lines.find((l) => l.startsWith('这个版本的游戏不支持修改：'))
-  assert.ok(line && line.startsWith('这个版本的游戏不支持修改：游戏内帧率上限、垂直同步、画质、渲染精度、HDR'), lines.join(' | '))
+  assert.ok(line && line.startsWith('这个版本的游戏不支持修改：游戏内帧率上限、垂直同步、画质、渲染精度'), lines.join(' | '))
   for (const n of ['垂直同步', '渲染精度', 'HDR', '画质']) assert.ok(!lines.includes(n), `${n} is not drawn as an item`)
   for (const n of ['分辨率', '显示模式']) assert.ok(!lines.includes(n), `${n} is the 显示 choice's, not an item of the grid`)
 })
@@ -190,7 +191,7 @@ test('a captured stringified block draws the same page as the typed one: the sto
   assert.equal(checked(fromText, 'radio', '中'), 'true')
   assert.equal(checked(fromText, 'radio', '1.2'), 'true')
   assert.equal(checked(fromText, 'switch', '垂直同步'), 'false', 'the text "false" is not a switch that is on')
-  assert.equal(checked(fromText, 'switch', 'HDR'), 'false')
+  assert.equal(checked(fromText, 'switch', 'HDR'), undefined, 'a legacy ZZZ HDR value is ignored')
 })
 
 // A captured Star Rail application drawn with what the game really holds. The live answer of GET /api/sparxie/game-settings
