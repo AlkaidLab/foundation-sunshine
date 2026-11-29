@@ -2,8 +2,8 @@
  * @file src/stream.cpp
  * @brief Definitions for the streaming protocols.
  */
-#include "process.h"
 #include "endpoint_refresh.h"
+#include "process.h"
 #include "spatial_transport/mat_live_session.h"
 
 #include <algorithm>
@@ -75,12 +75,16 @@ extern "C" {
 #include "rtsp.h"
 #include "src/log_text.h"
 #include "stream.h"
+#ifdef _WIN32
+  #include "usb_stream_tunnel.h"
+#endif
 #include "streaming/broadcast_send.h"
+#include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
-#include "streaming/session_join_stage.h"
 #include "streaming/measured_bitrate.h"
 #include "streaming/perf_recorder.h"
+#include "streaming/session_join_stage.h"
 #include "streaming/video_pacing.h"
 #include "sync.h"
 #include "thread_safe.h"
@@ -95,6 +99,9 @@ extern "C" {
 #include "telemetry/hooks.h"
 #include "telemetry/telemetry.h"
 #include "text_context/bridge.h"
+#ifdef _WIN32
+  #include "platform/windows/display_device/windows_utils.h"
+#endif
 
 /* Older client headers predate the optional absolute-actuator feedback flag.
  * The native Windows path still forwards the extension when advertised,
@@ -662,6 +669,10 @@ namespace stream {
 
     struct {
       std::string ping_payload;
+#ifdef _WIN32
+      std::shared_ptr<usb_stream_tunnel::video_channel> direct_usb;
+      std::atomic_bool direct_usb_waiting_idr { false };
+#endif
 
       int lowseq;
       udp::endpoint peer;
@@ -778,7 +789,7 @@ namespace stream {
 
   static void
   log_endpoint_refresh_summary(const session_t &session, std::string_view type,
-                               const endpoint_refresh_stats_t &stats) {
+    const endpoint_refresh_stats_t &stats) {
     BOOST_LOG(info) << "endpoint_auto_refresh: " << type << " summary"
                     << ", client=" << logging::quoted_name(session.client_name)
                     << ", session=" << session.launch_session_id
@@ -1404,6 +1415,21 @@ namespace stream {
     }
 
     return result;
+  }
+
+  std::size_t
+  max_encodable_frame_bytes(int packetsize) noexcept {
+    static_assert(sizeof(video_packet_raw_t) == 32, "Video packet header must be 32 bytes");
+    // Mirrors videoBroadcastThread: one RS block is packetsize + MAX_RTP_HEADER_SIZE bytes and
+    // holds a video_packet_raw_t followed by packetsize - sizeof(NV_VIDEO_PACKET) encoded bytes;
+    // the short frame header leads the first block. Each data packet therefore fills exactly one
+    // block whether or not the per-packet headers are counted, so the frame needs
+    // ceil((frame + header) / payload_blocksize) data packets and no more than
+    // video_fec::max_data_shards_per_frame of them.
+    const auto payload_blocksize = packetsize - static_cast<int>(sizeof(NV_VIDEO_PACKET));
+    if (payload_blocksize <= 0) return 0;
+    return video_fec::max_data_shards_per_frame * static_cast<std::size_t>(payload_blocksize) -
+           sizeof(video_short_frame_header_t);
   }
 
   std::vector<uint8_t>
@@ -2118,7 +2144,6 @@ namespace stream {
       session->video.idr_events->raise(true);
     });
 
-    // 辅助函数：处理分辨率变更
     auto handle_resolution_change = [](session_t *session, int new_width, int new_height) {
       int old_width = session->config.monitor.width;
       int old_height = session->config.monitor.height;
@@ -2126,36 +2151,22 @@ namespace stream {
       BOOST_LOG(info) << "Dynamic resolution change requested: " << old_width << "x" << old_height
                       << " -> " << new_width << "x" << new_height;
 
-      // 验证分辨率范围
       constexpr int MAX_RESOLUTION = 16384;
       if (new_width <= 0 || new_width > MAX_RESOLUTION || new_height <= 0 || new_height > MAX_RESOLUTION) {
         BOOST_LOG(warning) << "Invalid resolution value: " << new_width << "x" << new_height;
         return;
       }
 
-      // 检查分辨率是否真的改变了
       if (old_width == new_width && old_height == new_height) {
         BOOST_LOG(debug) << "Resolution unchanged, ignoring request";
         return;
       }
 
-      // 检测是否是旋转导致的宽高互换（例如：1920x1080 -> 1080x1920）
       bool is_rotation = (old_width == new_height && old_height == new_width);
       if (is_rotation) {
         BOOST_LOG(info) << "Detected display rotation: width and height swapped";
       }
 
-      // 更新会话配置
-      session->config.monitor.width = new_width;
-      session->config.monitor.height = new_height;
-      perf::update_session_display(
-        session->launch_session_id,
-        session->config.monitor.width,
-        session->config.monitor.height,
-        session->config.monitor.framerate);
-
-      // 创建临时的 launch_session_t 来更新显示设备配置
-      // 注意：必须按照结构体声明顺序初始化字段
       rtsp_stream::launch_session_t temp_launch_session {};
       temp_launch_session.id = session->launch_session_id;
       temp_launch_session.client_cert_uuid = session->client_cert_uuid;
@@ -2164,9 +2175,6 @@ namespace stream {
       temp_launch_session.height = new_height;
       temp_launch_session.fps = session->config.monitor.framerate;
       temp_launch_session.enable_hdr = session->enable_hdr;
-      // Keep the synthetic-HDR state and the resolved frame pipeline policy in
-      // sync with the active session; dropping them would re-parse the display
-      // prep decision and flip the source display to HDR mid-stream.
       temp_launch_session.synthetic_hdr = session->synthetic_hdr;
       temp_launch_session.frame_pipeline_policy = session->frame_pipeline_policy;
       temp_launch_session.frame_pipeline_policy_resolved = session->frame_pipeline_policy_resolved;
@@ -2205,8 +2213,6 @@ namespace stream {
         }
       }
 
-      // 更新显示设备配置（重新配置模式）
-      // 注意：这也会触发捕获端和编码器的重新初始化，以适配新的分辨率
       if (is_rotation) {
         BOOST_LOG(info) << "Reconfiguring display device for rotation: " << old_width << "x" << old_height
                         << " -> " << new_width << "x" << new_height;
@@ -2216,29 +2222,24 @@ namespace stream {
                         << " -> " << new_width << "x" << new_height;
       }
 
-      if (active_display_resolved) {
-        const bool display_reconfigured = stream::session::run_display_reconfiguration_if_single_video_session([&]() {
-          const auto result = display_device::session_t::get().configure_display(config::video, temp_launch_session, true);
-          if (!result) {
-            BOOST_LOG(warning) << "Dynamic display reconfiguration failed: " << result.message;
-          }
-        });
-        if (!display_reconfigured) {
-          BOOST_LOG(info) << "Skipping display device reconfiguration for the dynamic resolution request because other streaming sessions are active";
-        }
-      }
-      else {
-        BOOST_LOG(info) << "Dynamic stream resolution updated without changing the unavailable capture display";
+      bool applied = false;
+      const bool allowed = active_display_resolved && stream::session::run_display_reconfiguration_if_single_video_session([&]() {
+        const auto result = display_device::session_t::get().configure_display(config::video, temp_launch_session, true);
+        applied = result.result == display_device::session_t::configure_result_t::result_e::success;
+        if (!applied) BOOST_LOG(warning) << "Dynamic display reconfiguration not applied: " << result.message;
+      });
+      if (!streaming::commit_display_resolution(allowed, applied, [&]() {
+            session->config.monitor.width = new_width;
+            session->config.monitor.height = new_height;
+            perf::update_session_display(session->launch_session_id, new_width, new_height, session->config.monitor.framerate);
+          })) {
+        BOOST_LOG(warning) << "Dynamic resolution request was not applied";
+        return;
       }
 
-      // 请求 IDR 帧以确保客户端能正确显示新分辨率
-      // 这对于旋转场景特别重要，因为宽高互换需要新的关键帧
       session->video.idr_events->raise(true);
 
-      // 注意：编码器和触摸端口的更新会在捕获端重新初始化时自动处理
-      // - 编码器会在重新初始化时使用新的宽高（通过 config.monitor.width/height）
-      // - 触摸端口会在视频捕获循环中通过 make_port() 自动更新
-      BOOST_LOG(info) << "Dynamic stream resolution updated: " << new_width << "x" << new_height
+      BOOST_LOG(info) << "Dynamic display configuration applied: " << new_width << "x" << new_height
                       << (is_rotation ? " (rotation detected)" : "");
     };
 
@@ -3512,11 +3513,11 @@ namespace stream {
       try {
         if (bytes >= 4 && std::memcmp(buf.data(), "EAPR", 4) == 0) {
           BOOST_LOG(verbose) << "Received endpoint auth packet: " << type_str
-                          << ", bytes=" << bytes
-                          << ", from=" << peer.address().to_string() << ':' << peer.port();
+                             << ", bytes=" << bytes
+                             << ", from=" << peer.address().to_string() << ':' << peer.port();
           if (bytes != LI_ER_PACKET_SIZE) {
             BOOST_LOG(debug) << "Endpoint auth packet ignored: invalid length, expected="
-                               << LI_ER_PACKET_SIZE << ", actual=" << bytes;
+                             << LI_ER_PACKET_SIZE << ", actual=" << bytes;
             return;
           }
           auto key = std::string { buf.data() + 8, LI_ER_SESSION_SIZE };
@@ -3743,6 +3744,18 @@ namespace stream {
         BOOST_LOG(debug) << "Dropping a video packet of a session that has ended"sv;
         continue;
       }
+#ifdef _WIN32
+      if (session->video.direct_usb && !session->video.direct_usb->active()) {
+        session::stop(*session, session::stop_reason_e::video_ended);
+        continue;
+      }
+      if (session->video.direct_usb && session->video.direct_usb_waiting_idr.load(std::memory_order_acquire) && !packet->is_idr()) {
+        continue;
+      }
+      if (session->video.direct_usb && packet->is_idr()) {
+        session->video.direct_usb_waiting_idr.store(false, std::memory_order_release);
+      }
+#endif
       session->last_video_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
       {
         // the queue is shared by all video sessions: a clear is counted for the session whose packet is handled next (exact with one stream, which is the usual case)
@@ -3784,7 +3797,7 @@ namespace stream {
       const auto peer_port = session->video.peer.port();
       const auto source_address = session->localAddress;
 
-      std::string_view payload { (char *) packet->data(), packet->data_size() };
+      std::string_view payload { reinterpret_cast<const char *>(packet->data()), packet->data_size() };
       std::vector<uint8_t> payload_with_replacements;
 
       // Apply replacements on the packet payload before performing any other operations.
@@ -3978,11 +3991,13 @@ namespace stream {
         const auto timestamp = video_rtp_timestamp(presentation_time, video_epoch);
 
         std::size_t frame_sent_packets = 0;  // packets of this frame that reached the socket: a frame that could not be sent is not a sent frame
+        bool direct_usb_frame_failed = false;
         auto blockIndex = 0;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
+          if (direct_usb_frame_failed) return;
           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
 
-          for (int x = 0; x < packets; ++x) {
+          for (int x = 0; x < packets && !direct_usb_frame_failed; ++x) {
             auto *inspect = (video_packet_raw_t *) &current_payload[x * blocksize];
 
             inspect->packet.frameIndex = packet->frame_index();
@@ -4023,7 +4038,7 @@ namespace stream {
           size_t next_shard_to_send = 0;
 
           // set FEC info now that we know for sure what our percentage will be for this frame
-          for (auto x = 0; x < shards.size(); ++x) {
+          for (auto x = 0; x < shards.size() && !direct_usb_frame_failed; ++x) {
             auto *inspect = (video_packet_raw_t *) shards.data(x);
 
             inspect->packet.fecInfo =
@@ -4077,7 +4092,40 @@ namespace stream {
               batch_info.block_count = current_batch_size;
 
               frame_send_batch_latency_logger.first_point_now();
-              const auto [sent_packets, dropped_packets] = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send);
+              std::size_t sent_packets = 0;
+              std::size_t dropped_packets = 0;
+#ifdef _WIN32
+              if (session->video.direct_usb) {
+                std::vector<char> batch;
+                batch.reserve(current_batch_size * (shards.blocksize + shards.prefixsize + 2));
+                bool batch_valid = true;
+                for (size_t y = next_shard_to_send; y <= static_cast<size_t>(x); ++y) {
+                  const auto prefix = shards.prefixsize ? std::string_view(shards.prefix(y), shards.prefixsize) : std::string_view {};
+                  if (!usb_stream_tunnel::append_video_datagram(batch, prefix, { shards.data(y), shards.blocksize })) {
+                    batch_valid = false;
+                    break;
+                  }
+                }
+                if (batch_valid && session->video.direct_usb->enqueue(std::move(batch))) {
+                  sent_packets = current_batch_size;
+                }
+                else {
+                  if (!session->video.direct_usb_waiting_idr.exchange(true, std::memory_order_acq_rel)) {
+                    session->video.idr_events->raise(true);
+                  }
+                  direct_usb_frame_failed = true;
+                  if (!session->video.direct_usb->active()) {
+                    session::stop(*session, session::stop_reason_e::video_ended);
+                  }
+                }
+              }
+              else
+#endif
+              {
+                const auto result = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send);
+                sent_packets = result.sent;
+                dropped_packets = result.dropped_for_backpressure;
+              }
               if (dropped_packets) telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::send_would_block_packets, dropped_packets);
               frame_sent_packets += sent_packets;
               if (sent_packets != 0) {
@@ -4562,16 +4610,27 @@ namespace stream {
     while_starting_do_nothing(session->lifecycle);
 
     auto ref = broadcast_shared.ref();
-    auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
-    if (error < 0) {
+#ifdef _WIN32
+    if (!session->video.direct_usb) {
+#endif
+      auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
+      if (error < 0) return;
+#ifdef _WIN32
+    }
+    else if (!session->video.direct_usb->wait_for_reader(config::stream.ping_timeout)) {
+      BOOST_LOG(warning) << "Direct USB video reader did not start";
       return;
     }
+#endif
 
     auto refresh_cleanup = util::fail_guard([&]() {
       if (auto refresh = session->video.endpoint_refresh.load(std::memory_order_acquire)) {
         log_endpoint_refresh_summary(*session, "video", refresh->stats());
       }
       session->video.endpoint_refresh.store(endpoint_refresh_ptr {}, std::memory_order_release);
+#ifdef _WIN32
+    if (!session->video.direct_usb)
+#endif
       ref->message_queue_queue->raise(socket_e::video, av_session_id_t { session->video.ping_payload }, nullptr, nullptr);
     });
 
@@ -4581,9 +4640,13 @@ namespace stream {
       session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
-    // Debug: Log the display_name before calling video::capture
     BOOST_LOG(debug) << "stream.cpp: session->config.monitor.display_name = [" << (session->config.monitor.display_name.empty() ? "<empty>" : session->config.monitor.display_name) << "]";
     auto video_config = session->config.monitor;
+#ifdef _WIN32
+    // ms-wts-query-session-20261121, Remarks: retain the console/RDP distinction.
+    if ((is_running_as_system_user || !display_device::w_utils::is_current_session_rdp()) &&
+        (session->use_vdd || video_config.display_name == VDD_NAME || display_device::get_display_friendly_name(video_config.display_name) == ZAKO_NAME)) video_config.display_name = VDD_NAME;
+#endif
     video_config.perf_session_id = session->launch_session_id;
     video::capture(session->mail, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
       session->config.packetsize);
@@ -4760,6 +4823,9 @@ namespace stream {
                       << " [client_uuid="sv << session.client_cert_uuid
                       << ", reason="sv << stop_reason_name(reason) << ']';
 
+#ifdef _WIN32
+      if (session.video.direct_usb) session.video.direct_usb->close();
+#endif
       session.shutdown_event->raise(true);
     }
 
@@ -4796,12 +4862,12 @@ namespace stream {
     namespace join_hang {
       // One function per step, on purpose: the top frames of the crash report name the function, so the step that hung is read from the group of the reports without a
       // dump. noinline and a message of their own keep the linker from folding them into one.
-#define SS_JOIN_TRAP(fn, text, budget)                                                                    \
-  [[gnu::noinline]] void                                                                                  \
-  fn() {                                                                                                  \
-    BOOST_LOG(fatal) << "Hang detected! Session failed to terminate in " budget " seconds, " text ""sv;  \
-    logging::log_flush();                                                                                 \
-    lifetime::debug_trap();                                                                               \
+#define SS_JOIN_TRAP(fn, text, budget)                                                                  \
+  [[gnu::noinline]] void                                                                                \
+  fn() {                                                                                                \
+    BOOST_LOG(fatal) << "Hang detected! Session failed to terminate in " budget " seconds, " text ""sv; \
+    logging::log_flush();                                                                               \
+    lifetime::debug_trap();                                                                             \
   }
       SS_JOIN_TRAP(hung_in_video_thread, "the video thread did not return", "10")
       SS_JOIN_TRAP(hung_in_audio_thread, "the audio thread did not return", "10")
@@ -4816,14 +4882,30 @@ namespace stream {
       void
       trap(streaming::join_stage_e at) {
         switch (at) {
-          case streaming::join_stage_e::video_thread: hung_in_video_thread(); break;
-          case streaming::join_stage_e::audio_thread: hung_in_audio_thread(); break;
-          case streaming::join_stage_e::live_session: hung_in_live_session(); break;
-          case streaming::join_stage_e::control_end: hung_in_control_end(); break;
-          case streaming::join_stage_e::input_reset: hung_in_input_reset(); break;
-          case streaming::join_stage_e::display_restore: hung_in_display_restore(); break;
-          case streaming::join_stage_e::platform_stop: hung_in_platform_stop(); break;
-          case streaming::join_stage_e::bookkeeping: hung_in_bookkeeping(); break;
+          case streaming::join_stage_e::video_thread:
+            hung_in_video_thread();
+            break;
+          case streaming::join_stage_e::audio_thread:
+            hung_in_audio_thread();
+            break;
+          case streaming::join_stage_e::live_session:
+            hung_in_live_session();
+            break;
+          case streaming::join_stage_e::control_end:
+            hung_in_control_end();
+            break;
+          case streaming::join_stage_e::input_reset:
+            hung_in_input_reset();
+            break;
+          case streaming::join_stage_e::display_restore:
+            hung_in_display_restore();
+            break;
+          case streaming::join_stage_e::platform_stop:
+            hung_in_platform_stop();
+            break;
+          case streaming::join_stage_e::bookkeeping:
+            hung_in_bookkeeping();
+            break;
         }
       }
     }  // namespace join_hang
@@ -4850,10 +4932,12 @@ namespace stream {
         const auto generation = progress->enter(next);
         task_pool.cancel(force_kill);
         force_kill = task_pool.pushDelayed([progress, generation]() {
-          if (const auto at = progress->hung_stage(generation)) {
-            join_hang::trap(*at);
-          }
-        }, streaming::join_stage_budget(next)).task_id;
+                                if (const auto at = progress->hung_stage(generation)) {
+                                  join_hang::trap(*at);
+                                }
+                              },
+                                streaming::join_stage_budget(next))
+                       .task_id;
       };
       enter(streaming::join_stage_e::video_thread);
 
@@ -4941,7 +5025,8 @@ namespace stream {
       {
         // what the clipboard did in this session, as fixed words (counts and the offer decision only; never content)
         const auto clipboard = clipboard_bridge::bridge_t::instance().take_note(session.launch_session_id);
-        const char *flow = clipboard.inbound_dropped > 0 ? "dropped" : (clipboard.inbound_forwarded > 0 || clipboard.outbound_sent > 0) ? "ok" : "none";
+        const char *flow = clipboard.inbound_dropped > 0 ? "dropped" : (clipboard.inbound_forwarded > 0 || clipboard.outbound_sent > 0) ? "ok" :
+                                                                                                                                          "none";
         telemetry::stream_ended(session.launch_session_id, stop_reason_name(session.lifecycle.snapshot().stop_reason),
           clipboard.offer == clipboard_bridge::offer_e::unknown ? std::string_view {} : std::string_view { clipboard_bridge::offer_name(clipboard.offer) }, flow);
       }
@@ -5218,7 +5303,6 @@ namespace stream {
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;
       session->created_at_ms = steady_now_ms();
 
-      // 设置客户端名称
       session->client_name = launch_session.client_name;
       session->client_gamepad = launch_session.client_gamepad;
       session->client_cert_uuid = launch_session.client_cert_uuid;
@@ -5228,7 +5312,6 @@ namespace stream {
       session->app_id = launch_session.appid;
       session->app_name = proc::proc.get_app_name(launch_session.appid);
 
-      // 保存 launch_session 的关键字段，用于后续动态参数更新
       session->enable_sops = launch_session.enable_sops;
       session->enable_hdr = launch_session.enable_hdr;
       session->synthetic_hdr = launch_session.synthetic_hdr;
@@ -5261,6 +5344,9 @@ namespace stream {
       session->video.dynamic_param_change_events = mail->event<video::dynamic_param_t>(mail::dynamic_param_change);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
+#ifdef _WIN32
+      session->video.direct_usb = launch_session.direct_usb_video;
+#endif
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
         BOOST_LOG(info) << "Video encryption enabled"sv;
         session->video.cipher = crypto::cipher::gcm_t {

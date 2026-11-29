@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -631,6 +632,23 @@ namespace platf {
     virtual int
     convert(platf::img_t &img) = 0;
 
+    // Poll completed analysis on the encode thread without waiting for the GPU.
+    // Returns whether a valid sample is available, including the cached sample.
+    virtual bool
+    collect_hdr_luminance_stats() {
+      return hdr_luminance_stats.valid;
+    }
+
+    // Runtime image-enhancement changes are delivered to the owning encode
+    // thread. The default implementation keeps non-D3D devices unchanged.
+    virtual std::shared_ptr<safe::signal_t>
+    nr_change_event() {
+      return {};
+    }
+
+    virtual void
+    apply_nr_change() {}
+
     // Packet-level confirmation, independent of the PQ/HLG transfer function.
     virtual void
     report_dolby_vision_output(bool injected, bool enabled) {}
@@ -651,7 +669,7 @@ namespace platf {
 
     /**
      * @brief Per-frame HDR luminance statistics from GPU analysis.
-     * Updated during convert() with 1-frame delay (async GPU readback).
+     * Updated by convert() or collect_hdr_luminance_stats() via async GPU readback.
      * Used by video.cpp to generate per-frame HDR dynamic metadata.
      */
     hdr_frame_luminance_stats_t hdr_luminance_stats;
@@ -769,7 +787,9 @@ namespace platf {
 
     display_t() noexcept:
         offset_x { 0 },
-        offset_y { 0 } {
+        offset_y { 0 },
+        global_offset_x { 0 },
+        global_offset_y { 0 } {
     }
 
     /**
@@ -861,6 +881,10 @@ namespace platf {
 
     // Offsets for when streaming a specific monitor. By default, they are 0.
     int offset_x, offset_y;
+    // The selected display's origin in Windows/global screen coordinates. This
+    // is separate from offset_x/offset_y, which may be virtual-desktop-relative
+    // for absolute pointer injection.
+    int global_offset_x, global_offset_y;
     int env_width, env_height;
 
     int width, height;

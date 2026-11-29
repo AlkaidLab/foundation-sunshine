@@ -86,6 +86,9 @@
 #include "uuid.h"
 #include "video.h"
 #include "webhook/webhook.h"
+#ifdef _WIN32
+  #include "usb_stream_tunnel.h"
+#endif
 
 using json = nlohmann::json;
 
@@ -168,6 +171,28 @@ namespace nvhttp {
   }
 
 #ifdef _WIN32
+  bool
+  bind_direct_usb_video(const req_https_t &request, rtsp_stream::launch_session_t &session, pt::ptree &tree) {
+    if (!config::nvhttp.usb_wired_streaming_enabled) return true;
+    const auto [first, last] = request->header.equal_range(std::string(usb_stream_tunnel::video_launch_header));
+    if (first == last) return true;
+
+    if (session.client_cert_uuid.empty() || !is_client_enabled(session.client_cert_uuid)) {
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Direct USB video requires an enabled paired client");
+      return false;
+    }
+    if (std::next(first) == last) session.direct_usb_video = usb_stream_tunnel::claim_video(first->second);
+    if (!session.direct_usb_video) {
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "Direct USB video token is invalid or expired");
+      return false;
+    }
+    return true;
+  }
+#endif
+
+#ifdef _WIN32
   int
   prepare_touch_keyboard(rtsp_stream::launch_session_t &session) {
     int intent = session.touch_keyboard;
@@ -219,8 +244,6 @@ namespace nvhttp {
     }
     if (const auto defaults = image_enhancement::load_nr_defaults()) {
       const auto &f = defaults->filter;
-      // Defaults carry remembered parameters only; the on/off default for
-      // 自动 apps is the stable global component selection below.
       launch_session->dlssnr_params.intensity = f.nr_intensity;
       launch_session->dlssnr_params.style = f.nr_style;
       launch_session->dlssnr_params.skin_structure_strength = f.nr_skin_structure_strength;
@@ -229,26 +252,12 @@ namespace nvhttp {
       launch_session->dlssnr_params.motion_quality = f.nr_motion_quality;
       launch_session->dlssnr_scale_percent = f.nr_scale_percent;
     }
-    // Explicit per-app on/off settings take precedence; 自动 apps follow the
-    // global component selection. The overlay processing scale is global.
-    const auto app_dlssnr = proc::proc.get_app_dlssnr_config(launch_session->appid);
-    if (app_dlssnr) {
-      launch_session->dlssnr_params = *app_dlssnr;
-    }
+    const auto app_nr = proc::proc.get_app_dlssnr_config(launch_session->appid);
+    if (app_nr) launch_session->dlssnr_params = *app_nr;
+    // App Off opts out. Both Auto and On require the global switch, including on resume.
+    launch_session->dlssnr_params.enabled = !app_nr || app_nr->enabled;
     if (launch_session->dlssnr_params.enabled) {
-      // Reserve both enabled backends until RTSP knows the final wire format.
-      // It selects RTX HDR only for PQ and releases the unused backend;
-      // HLG/SDR must retain NR even when launch initially requested RTX HDR.
       launch_session->dlssnr_backend = image_enhancement::manager().acquire_selected(image_enhancement::backend_capability_e::nr);
-      if (!launch_session->dlssnr_backend) {
-        BOOST_LOG(warning) << "App ["sv << launch_session->appid << "] enables DLSS NR, but its component is not selected"sv;
-      }
-    }
-    else if (!app_dlssnr) {
-      // 自动: the global switch is the persistent default. Without a selected
-      // backend the stream simply starts with NR off.
-      launch_session->dlssnr_backend = image_enhancement::manager().acquire_selected(image_enhancement::backend_capability_e::nr);
-      launch_session->dlssnr_params.enabled = static_cast<bool>(launch_session->dlssnr_backend);
     }
     launch_session->use_vdd = util::from_view(get_arg(args, "useVdd", "0"));
     launch_session->custom_screen_mode = util::from_view(get_arg(args, "customScreenMode", "-1"));
@@ -722,6 +731,12 @@ namespace nvhttp {
     }
     launch_session->touch_family = request_is_touch_family(args, request->header);
 #ifdef _WIN32
+    if (!bind_direct_usb_video(request, *launch_session, tree)) {
+      tree.put("root.gamesession", 0);
+      return;
+    }
+#endif
+#ifdef _WIN32
     const auto touch_keyboard_intent = prepare_touch_keyboard(*launch_session);
 #endif
     hdr::resolve_session_target(*launch_session);
@@ -949,6 +964,12 @@ namespace nvhttp {
     }
     launch_session->touch_family = request_is_touch_family(args, request->header);
 #ifdef _WIN32
+    if (!bind_direct_usb_video(request, *launch_session, tree)) {
+      tree.put("root.resume", 0);
+      return;
+    }
+#endif
+#ifdef _WIN32
     const auto touch_keyboard_intent = prepare_touch_keyboard(*launch_session);
 #endif
     hdr::resolve_session_target(*launch_session);
@@ -1164,6 +1185,26 @@ namespace nvhttp {
     file_mapping_config.mappings_json = config::nvhttp.file_mappings;
     file_mapping_config.authorize_client = is_client_paired;
     file_mapping_service.start(std::move(file_mapping_config));
+
+#ifdef _WIN32
+    std::jthread usb_stream_tunnel_worker;
+    if (config::nvhttp.usb_wired_streaming_enabled) {
+      auto tunnel_address = bind_address;
+      if (tunnel_address.empty() || tunnel_address == "0.0.0.0") tunnel_address = "127.0.0.1";
+      if (tunnel_address == "::") tunnel_address = "::1";
+      usb_stream_tunnel_worker = std::jthread {
+        usb_stream_tunnel::run,
+        http::unique_id,
+        config::nvhttp.sunshine_name,
+        tunnel_address,
+        usb_stream_tunnel::ports_t { port_http, port_https, net::map_port(rtsp_stream::RTSP_SETUP_PORT),
+          net::map_port(stream::VIDEO_STREAM_PORT), net::map_port(stream::CONTROL_PORT),
+          net::map_port(stream::AUDIO_STREAM_PORT), net::map_port(stream::MIC_STREAM_PORT) },
+        [] { return uuid_util::uuid_t::generate().string(); }
+      };
+      BOOST_LOG(info) << "VoidLink USB streaming enabled"sv;
+    }
+#endif
 
     // USB forwarding requires explicit host opt-in. Credentials are generated
     // per service lifetime and delivered only over the paired HTTPS connection.

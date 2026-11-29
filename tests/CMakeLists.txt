@@ -183,29 +183,26 @@ if (WIN32)
 endif ()
 add_test(NAME audio_default_wait_unit_tests COMMAND audio_default_wait_unit_tests)
 
-# The VB-CABLE install and enable steps against a fake system: nothing is downloaded, installed or enabled.
-add_executable(audio_vb_cable_unit_tests
-        ${CMAKE_SOURCE_DIR}/src/audio_vb_cable.cpp
-        ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_vb_cable.cpp)
-target_include_directories(audio_vb_cable_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
-target_link_libraries(audio_vb_cable_unit_tests PRIVATE gtest_main nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
-set_target_properties(audio_vb_cable_unit_tests PROPERTIES CXX_STANDARD 23)
+# Default sink switching at stream start, runtime host_audio toggle, and stream end: no audio API.
+add_executable(audio_sink_switch_unit_tests
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_sink_switch.cpp)
+target_include_directories(audio_sink_switch_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(audio_sink_switch_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+set_target_properties(audio_sink_switch_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
-    set_target_properties(audio_vb_cable_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
+    set_target_properties(audio_sink_switch_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
-add_test(NAME audio_vb_cable_unit_tests COMMAND audio_vb_cable_unit_tests)
+add_test(NAME audio_sink_switch_unit_tests COMMAND audio_sink_switch_unit_tests)
 
 if (WIN32)
     # Prints what GET /api/audio/devices answers on this machine; reads endpoints only. Not a unit test.
     add_executable(audio_devices_dump
             ${CMAKE_SOURCE_DIR}/tests/tools/audio_devices_dump.cpp
             ${CMAKE_SOURCE_DIR}/src/audio_devices.cpp
-            ${CMAKE_SOURCE_DIR}/src/audio_vb_cable.cpp
             ${CMAKE_SOURCE_DIR}/src/platform/windows/audio_devices.cpp
-            ${CMAKE_SOURCE_DIR}/src/platform/windows/audio_vb_cable_win.cpp
             ${CMAKE_SOURCE_DIR}/src/platform/windows/text_encoding.cpp)
     target_include_directories(audio_devices_dump PRIVATE "${CMAKE_SOURCE_DIR}")
-    target_link_libraries(audio_devices_dump PRIVATE nlohmann_json::nlohmann_json sunshine_project_options ole32 uuid oleaut32 setupapi cfgmgr32 wintrust crypt32)
+    target_link_libraries(audio_devices_dump PRIVATE nlohmann_json::nlohmann_json sunshine_project_options ole32 uuid oleaut32 setupapi cfgmgr32)
     set_target_properties(audio_devices_dump PROPERTIES CXX_STANDARD 23 LINK_SEARCH_START_STATIC 1)
 endif ()
 
@@ -309,11 +306,40 @@ add_test(NAME background_probe_unit_tests COMMAND background_probe_unit_tests)
 
 add_executable(poster_unit_tests
         ${CMAKE_SOURCE_DIR}/src/nvhttp/poster.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/poster_platform_stubs.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_poster.cpp)
-target_include_directories(poster_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
-target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto sunshine_project_options sunshine_coverage)
+target_include_directories(poster_unit_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}"
+        "${CMAKE_BINARY_DIR}")  # generated version.h
+# poster.cpp uses host headers and Boost header-only components. The stub supplies the loggers, appdata directory and
+# UTF-8 path conversion used by this standalone target.
+target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto Boost::format Boost::log Boost::thread
+        Boost::property_tree
+        sunshine::host_headers sunshine_project_options sunshine_coverage)
+target_compile_definitions(poster_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
 set_target_properties(poster_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME poster_unit_tests COMMAND poster_unit_tests)
+
+add_executable(generated_cover_unit_tests
+        ${CMAKE_SOURCE_DIR}/src/generated_cover.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_generated_cover.cpp)
+target_include_directories(generated_cover_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(generated_cover_unit_tests PRIVATE gtest_main OpenSSL::Crypto sunshine_project_options sunshine_coverage)
+if (WIN32)
+    target_link_libraries(generated_cover_unit_tests PRIVATE windowscodecs ole32 shell32 d2d1 dwrite)
+endif ()
+set_target_properties(generated_cover_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME generated_cover_unit_tests COMMAND generated_cover_unit_tests)
+
+add_executable(generated_cover_render_tool
+        ${CMAKE_SOURCE_DIR}/src/generated_cover.cpp
+        ${CMAKE_SOURCE_DIR}/tests/tools/generate_cover_renders.cpp)
+target_include_directories(generated_cover_render_tool PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(generated_cover_render_tool PRIVATE OpenSSL::Crypto sunshine_project_options)
+if (WIN32)
+    target_link_libraries(generated_cover_render_tool PRIVATE windowscodecs ole32 shell32 d2d1 dwrite)
+endif ()
+set_target_properties(generated_cover_render_tool PROPERTIES CXX_STANDARD 23)
 
 add_executable(measured_bitrate_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_measured_bitrate.cpp)
 target_include_directories(measured_bitrate_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
@@ -329,7 +355,7 @@ target_link_libraries(host_bitrate_cap_unit_tests PRIVATE gtest_main sunshine_pr
 set_target_properties(host_bitrate_cap_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME host_bitrate_cap_unit_tests COMMAND host_bitrate_cap_unit_tests)
 
-add_executable(dynamic_param_protocol_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_dynamic_param_protocol.cpp)
+add_executable(dynamic_param_protocol_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_dynamic_param_protocol.cpp ${CMAKE_SOURCE_DIR}/tests/unit/test_display_recovery.cpp)
 target_include_directories(dynamic_param_protocol_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(dynamic_param_protocol_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
 set_target_properties(dynamic_param_protocol_unit_tests PROPERTIES CXX_STANDARD 23)
@@ -428,6 +454,15 @@ target_link_libraries(display_bounded_call_unit_tests PRIVATE gtest_main sunshin
 set_target_properties(display_bounded_call_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME display_bounded_call_unit_tests COMMAND display_bounded_call_unit_tests)
 
+add_executable(display_settings_restore_unit_tests
+        unit/test_display_settings_restore.cpp
+        ${CMAKE_SOURCE_DIR}/src/display_device/to_string.cpp
+        ${CMAKE_SOURCE_DIR}/src/platform/windows/display_device/settings_restore.cpp)
+target_link_libraries(display_settings_restore_unit_tests PRIVATE gtest_main Boost::boost Boost::log Boost::format
+        nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
+set_target_properties(display_settings_restore_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME display_settings_restore_unit_tests COMMAND display_settings_restore_unit_tests)
+
 add_executable(vdd_mode_list_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_vdd_mode_list.cpp)
 target_include_directories(vdd_mode_list_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(vdd_mode_list_unit_tests PRIVATE gtest_main nlohmann_json::nlohmann_json
@@ -435,6 +470,12 @@ target_link_libraries(vdd_mode_list_unit_tests PRIVATE gtest_main nlohmann_json:
         sunshine_project_options sunshine_coverage)
 set_target_properties(vdd_mode_list_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME vdd_mode_list_unit_tests COMMAND vdd_mode_list_unit_tests)
+
+add_executable(vdd_unreachable_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_vdd_unreachable.cpp)
+target_include_directories(vdd_unreachable_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(vdd_unreachable_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+set_target_properties(vdd_unreachable_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME vdd_unreachable_unit_tests COMMAND vdd_unreachable_unit_tests)
 
 add_executable(current_capture_target_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_current_capture_target.cpp)
 target_include_directories(current_capture_target_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
@@ -454,6 +495,12 @@ if (WIN32)
     set_target_properties(ds5_tuning_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
 add_test(NAME ds5_tuning_unit_tests COMMAND ds5_tuning_unit_tests)
+
+add_executable(ds5_attach_policy_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_ds5_attach_policy.cpp)
+target_include_directories(ds5_attach_policy_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(ds5_attach_policy_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+set_target_properties(ds5_attach_policy_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME ds5_attach_policy_unit_tests COMMAND ds5_attach_policy_unit_tests)
 
 include("${CMAKE_CURRENT_LIST_DIR}/ds5_matrix.cmake")
 
@@ -532,6 +579,12 @@ if (WIN32)
     add_test(NAME paced_reply_queue_unit_tests COMMAND paced_reply_queue_unit_tests)
 endif ()
 
+add_executable(unicode_input_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/platform/windows/test_unicode_input.cpp)
+target_include_directories(unicode_input_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(unicode_input_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+set_target_properties(unicode_input_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME unicode_input_unit_tests COMMAND unicode_input_unit_tests)
+
 add_executable(ds5_haptics_wire_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_ds5_haptics_wire.cpp)
 target_include_directories(ds5_haptics_wire_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(ds5_haptics_wire_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
@@ -601,7 +654,7 @@ add_executable(http_safety_unit_tests
         ${CMAKE_SOURCE_DIR}/src/ai/proxy.cpp)
 target_include_directories(http_safety_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(http_safety_unit_tests PRIVATE ${SUNSHINE_EXTERNAL_LIBRARIES} gtest_main
-        sunshine_project_options sunshine_coverage sunshine_crypto sunshine_ai_provider sunshine_ai_stream)
+        sunshine_project_options sunshine_coverage sunshine_crypto brotli_dec sunshine_ai_provider sunshine_ai_stream)
 target_compile_definitions(http_safety_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
 set_target_properties(http_safety_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
@@ -816,6 +869,8 @@ add_test(NAME session_store_unit_tests COMMAND session_store_unit_tests)
 # of globals those handlers read.
 add_executable(session_auth_routes_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/unit/test_session_auth_routes.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_asset_https_routes.cpp
+        ${CMAKE_SOURCE_DIR}/src/confighttp/assets.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/auth.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/local_auth_token.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/common.cpp
@@ -827,15 +882,20 @@ add_executable(session_auth_routes_unit_tests
         ${CMAKE_SOURCE_DIR}/src/http/tls_trust.cpp)
 target_include_directories(session_auth_routes_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(session_auth_routes_unit_tests PRIVATE ${SUNSHINE_EXTERNAL_LIBRARIES} gtest_main
-        sunshine_project_options sunshine_coverage sunshine_crypto ${PLATFORM_LIBRARIES})
-target_compile_definitions(session_auth_routes_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
+        sunshine_project_options sunshine_coverage sunshine_crypto brotli_dec ${PLATFORM_LIBRARIES})
+# Both suites use the same test binary; asset files must stay under the test build tree.
+set(_asset_route_test_definitions ${SUNSHINE_DEFINITIONS})
+list(FILTER _asset_route_test_definitions EXCLUDE REGEX "^SUNSHINE_ASSETS_DIR=")
+target_compile_definitions(session_auth_routes_unit_tests PRIVATE ${_asset_route_test_definitions}
+        SUNSHINE_ASSETS_DIR="${CMAKE_CURRENT_BINARY_DIR}/asset-route-fixture")
 target_compile_options(session_auth_routes_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(session_auth_routes_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
     set_target_properties(session_auth_routes_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
-add_test(NAME session_auth_routes_unit_tests COMMAND session_auth_routes_unit_tests)
-set_tests_properties(session_auth_routes_unit_tests PROPERTIES TIMEOUT 60)
+add_test(NAME session_auth_routes_unit_tests COMMAND session_auth_routes_unit_tests --gtest_filter=-AssetHttpsRoutes.*)
+add_test(NAME asset_https_routes_unit_tests COMMAND session_auth_routes_unit_tests --gtest_filter=AssetHttpsRoutes.*)
+set_tests_properties(session_auth_routes_unit_tests asset_https_routes_unit_tests PROPERTIES TIMEOUT 60)
 
 add_executable(sunshinesvc_state_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/unit/test_sunshinesvc_state.cpp)
@@ -1583,9 +1643,10 @@ list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/sparxie/")
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_calibration.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_devices.cpp)
+list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_display_settings_restore.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_sink_plan.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_default_wait.cpp)
-list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_vb_cable.cpp)
+list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_sink_switch.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_telemetry.cpp ${CMAKE_SOURCE_DIR}/tests/unit/test_error_code.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_host_bitrate_cap.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_cover_failure_backoff.cpp)
@@ -1626,16 +1687,19 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/usbip/external_readonly_
         ${CMAKE_SOURCE_DIR}/tests/unit/test_usbip_stale_port_sweep.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_rtsp.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_session_auth_routes.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_asset_https_routes.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_session_store.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_sunshinesvc_state.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_tray_state.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_uac1_microphone.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_video_probe.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_virtual_touchscreen_device.cpp
-        # test_amf_rate_control pulls boost headers transitively via src/video.h;
-        # it runs in its own Windows-only target, not the aggregate.
+        # This test has a separate Windows-only target.
         ${CMAKE_SOURCE_DIR}/tests/unit/test_amf_rate_control.cpp
-        ${CMAKE_SOURCE_DIR}/tests/unit/pairing_pending_platform_stubs.cpp)
+        ${CMAKE_SOURCE_DIR}/tests/unit/pairing_pending_platform_stubs.cpp
+        # These poster tests use private host stubs and must stay in poster_unit_tests.
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_poster.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/poster_platform_stubs.cpp)
 
 set(ABR_TEST_STUB_SOURCE ${CMAKE_SOURCE_DIR}/tests/unit/abr_test_stubs.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${ABR_TEST_STUB_SOURCE})
@@ -1718,7 +1782,8 @@ if (WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE alkaidlab_ds5_core alkaidlab_usbip_core)
 endif ()
 # The network overview in the host sources uses the STUN codec on every platform.
-target_link_libraries(${PROJECT_NAME} PRIVATE alkaidlab_stun_codec sunshine_log_templates)
+# Asset routes decode the shipped Brotli copy for clients without Accept-Encoding: br.
+target_link_libraries(${PROJECT_NAME} PRIVATE alkaidlab_stun_codec brotli_dec sunshine_log_templates)
 # The adapter definitions are set per source file in cmake/targets/common.cmake.
 if (TARGET sunshine_rtx_video_adapter)
     add_dependencies(${PROJECT_NAME} sunshine_rtx_video_adapter)
@@ -1741,8 +1806,9 @@ target_link_libraries(${PROJECT_NAME}
         ${PLATFORM_LIBRARIES}
         sunshine_project_options sunshine_coverage sunshine_crypto sunshine_ai_provider sunshine_ai_stream)
 if (WIN32)
-    # src/sparxie/platform.cpp downloads through WinHTTP, as the sunshine target links it.
-    target_link_libraries(${PROJECT_NAME} PRIVATE winhttp)
+    # src/sparxie/platform.cpp downloads through WinHTTP, as the sunshine target links it;
+    # src/generated_cover.cpp draws with Direct2D and DirectWrite and reads icons through the shell.
+    target_link_libraries(${PROJECT_NAME} PRIVATE winhttp windowscodecs ole32 shell32 d2d1 dwrite)
 endif ()
 target_compile_definitions(${PROJECT_NAME} PUBLIC
         SUNSHINE_SOURCE_DIR="${CMAKE_SOURCE_DIR}"

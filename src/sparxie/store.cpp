@@ -1,6 +1,7 @@
 #include "src/sparxie/store.h"
 #include "src/sparxie/sha256.h"
 #include <algorithm>
+#include <cstring>
 #include <chrono>
 #include <ctime>
 #include <fstream>
@@ -61,8 +62,9 @@ namespace sparxie {
       if (game == "genshin") return name == "yuanshen.exe" || name == "genshinimpact.exe";
       if (game == "starRail") return name == "starrail.exe";
       if (game == "zenlessZoneZero") return name == "zenlesszonezero.exe" || name == "zenlesszonezerobeta.exe";
-      if (game == "endfield") return name == "endfield.exe";
-      return false;
+      if (game == "endfield" || game == kEndfieldPluginId) return name == "endfield.exe";
+      // another plugin's executables are the plugin's own list (plugin.json exeNames); the host cannot judge them
+      return is_plugin_game_id(game);
     }
     bool
     in_range(int value, int lo, int hi) { return value >= lo && value <= hi; }
@@ -112,6 +114,34 @@ namespace sparxie {
       }
       return { kEndfieldDefaultWidth, kEndfieldDefaultHeight };
     }
+    // The options of an Endfield application as the profile "settings" of the second generation, limited to the keys the installed plugin declares.
+    // `existing` is the profile as it is now (its width and height stay while the size follows the stream).
+    json
+    endfield_plugin_settings(const json &options, int display_fps, const EndfieldPlugin &plugin, const json *existing) {
+      const std::pair<int, int> fixed = endfield_size(options.value("resolution", std::string("auto")));
+      const bool fixed_size = fixed.first > 0;
+      std::pair<int, int> kept = { kEndfieldDefaultWidth, kEndfieldDefaultHeight };
+      if (existing && existing->is_object() && existing->contains("settings") && (*existing)["settings"].is_object()) {
+        const json &old = (*existing)["settings"];
+        if (old.contains("width") && old.contains("height") && old["width"].is_number_integer() && old["height"].is_number_integer() &&
+            endfield_size_ok(old["width"].get<int>(), old["height"].get<int>()))
+          kept = { old["width"].get<int>(), old["height"].get<int>() };
+      }
+      const std::pair<int, int> size = fixed_size ? fixed : kept;
+      const bool unlock = options.contains("fpsUnlock") && options["fpsUnlock"].is_boolean() ? options["fpsUnlock"].get<bool>() : false;
+      const json all = {
+        { "autoResolution", !fixed_size },
+        { "width", size.first },
+        { "height", size.second },
+        { "refreshRate", std::clamp(display_fps > 0 ? display_fps : 60, kEndfieldRefreshMin, kEndfieldRefreshMax) },
+        { "fpsUnlock", unlock },
+        { "targetFps", std::clamp(resolve_target_fps(options, display_fps), kFpsMin, kFpsMax) },
+      };
+      json settings = json::object();
+      for (auto it = all.begin(); it != all.end(); ++it)
+        if (!plugin.keys_known || std::find(plugin.keys.begin(), plugin.keys.end(), it.key()) != plugin.keys.end()) settings[it.key()] = it.value();
+      return settings;
+    }
     json
     hoyo_object(const json &options, int display_fps, const std::string &game, const json *existing = nullptr) {
       auto flag = [&](const char *key, bool fallback) {
@@ -126,7 +156,9 @@ namespace sparxie {
       // Star Rail accepts 30/60/120 in its own GraphicsSettings model. Keep
       // HoyoTouchCore for rates above that cap; the native path is more stable
       // and also makes the game's saved setting agree with the stream.
-      const bool native_starrail_fps = game == "starrail" && (target_fps == 30 || target_fps == 60 || target_fps == 120);
+      // Not without the touch interface (kbm): the unlock is then all Sparxie installs, and it refuses a profile with both off.
+      const bool native_starrail_fps = game == "starrail" && options.value("input", std::string("touch")) != "kbm" &&
+                                       (target_fps == 30 || target_fps == 60 || target_fps == 120);
       const std::string priority = known_priority(options.value("priority", std::string("normal")));
       const std::string input = options.value("input", std::string("touch"));
       const std::string resolution = options.value("resolution", std::string("auto"));
@@ -134,8 +166,6 @@ namespace sparxie {
       const bool fixed_size = fixed.first > 0;
       const std::pair<int, int> size = fixed_size ? fixed : kept_endfield_size(existing);
       return json {
-        // keyboard, mouse and gamepad (kbm) is a Sparxie session without the touch interface: HoyoSettings.touch_ui_enabled
-        { "touchUiEnabled", options.value("input", std::string("touch")) != "kbm" },
         { "fpsUnlockEnabled", flag("fpsUnlock", false) && !native_starrail_fps },
         { "targetFps", num("fps", target_fps, kFpsMin, kFpsMax) },
         { "backgroundFpsLimitEnabled", flag("bgLimit", true) },
@@ -154,29 +184,53 @@ namespace sparxie {
         { "endfieldRefreshRate", std::clamp(display_fps > 0 ? display_fps : 60, kEndfieldRefreshMin, kEndfieldRefreshMax) },
       };
     }
+    // The profile for a draft in the spelling the installed build reads. An Endfield draft of a build that cannot hold one never gets here (endfield_write_check).
+    // `existing` is the profile as it is now; the values the host does not manage stay as they are.
     json
-    make_profile(const ProfileDraft &draft, const json *existing_hoyo = nullptr) {
+    make_profile(const ProfileDraft &draft, const SparxieBuild &build, const json *existing = nullptr) {
+      const bool plugin_endfield = draft.game == "endfield" && endfield_support(build) == EndfieldSupport::plugin;
       json profile = {
         { "id", draft.id },
         { "displayName", draft.display_name },
-        { "game", to_sparxie_game(draft.game) },
+        { "game", plugin_endfield ? std::string(kEndfieldPluginId) : to_sparxie_game(draft.game) },
         { "executablePath", draft.executable },
       };
-      if (draft.game != "zzz") profile["hoyo"] = hoyo_object(draft.options, draft.display_fps, draft.game, existing_hoyo);
+      if (plugin_endfield) {
+        // a plugin game has no hoyo block: its options are the plugin's settings, and kbm uses the universal top-level disableTouchUi field (ProfileSnapshot.disable_touch_ui = 8).
+        if (draft.options.value("input", std::string("touch")) == "kbm")
+          profile["disableTouchUi"] = true;
+        profile["settings"] = endfield_plugin_settings(draft.options, draft.display_fps, build.endfield, existing);
+        return profile;
+      }
+      const json *existing_hoyo = existing && existing->is_object() && existing->contains("hoyo") && (*existing)["hoyo"].is_object() ? &(*existing)["hoyo"] : nullptr;
+      // keyboard, mouse and gamepad (kbm) disables the touch interface: top-level disableTouchUi (ProfileSnapshot.disable_touch_ui = 8), omitted when false.
+      if (draft.game != "endfield" && draft.options.value("input", std::string("touch")) == "kbm")
+        profile["disableTouchUi"] = true;
+      if (draft.game != "zzz")
+        profile["hoyo"] = hoyo_object(draft.options, draft.display_fps, draft.game, existing_hoyo);
       return profile;
     }
     void
-    merge_profile(json &profile, const ProfileDraft &draft) {
-      const json fresh = make_profile(draft, profile.contains("hoyo") && profile["hoyo"].is_object() ? &profile["hoyo"] : nullptr);
+    merge_profile(json &profile, const ProfileDraft &draft, const SparxieBuild &build) {
+      const json fresh = make_profile(draft, build, &profile);
       for (auto it = fresh.begin(); it != fresh.end(); ++it) {
-        if (it.key() == "hoyo" && profile.contains("hoyo") && profile["hoyo"].is_object() && it.value().is_object()) {
-          for (auto field = it.value().begin(); field != it.value().end(); ++field) profile["hoyo"][field.key()] = field.value();
+        // the host's keys of the block go in one by one; what else the block holds (Sparxie's own settings of the plugin, say) stays
+        if ((it.key() == "hoyo" || it.key() == "settings") && profile.contains(it.key()) && profile[it.key()].is_object() && it.value().is_object()) {
+          for (auto field = it.value().begin(); field != it.value().end(); ++field) profile[it.key()][field.key()] = field.value();
         }
         else {
           profile[it.key()] = it.value();
         }
       }
+      if (!fresh.contains("disableTouchUi") && profile.contains("disableTouchUi")) profile.erase("disableTouchUi");
+      if (profile.contains("touchUiEnabled")) profile.erase("touchUiEnabled");
+      if (profile.contains("hoyo") && profile["hoyo"].is_object() && profile["hoyo"].contains("touchUiEnabled")) profile["hoyo"].erase("touchUiEnabled");
       if (draft.game == "zzz" && profile.contains("hoyo")) profile.erase("hoyo");
+      if (profile.value("game", std::string()) == kEndfieldPluginId) {
+        if (profile.contains("hoyo")) profile.erase("hoyo");
+        if (profile.contains("settings") && profile["settings"].is_object() && profile["settings"].contains("inputMode"))
+          profile["settings"].erase("inputMode");
+      }
     }
     void
     prune_backups(const fs::path &dir) {
@@ -203,7 +257,7 @@ namespace sparxie {
       return "config.backup-" + stamp + "-x.json";
     }
     WriteResult
-    commit_doc(const fs::path &dir, const json &document, const std::string &profile_id, bool created, StoreHooks hooks) {
+    commit_doc(const fs::path &dir, const json &document, const std::string &profile_id, bool created, StoreHooks hooks, const SparxieBuild &build) {
       WriteResult result;
       result.profile = profile_id;
       const fs::path path = dir / "config.json";
@@ -247,7 +301,7 @@ namespace sparxie {
         return result;
       }
       if (hooks.after_replace) hooks.after_replace(path);
-      ConfigView check = read_store(dir);
+      ConfigView check = read_store(dir, build);
       bool present = profile_id.empty();  // a change that removes profiles names none
       if (check.status.ok && check.document.contains("profiles")) {
         for (const auto &profile : check.document["profiles"])
@@ -269,10 +323,31 @@ namespace sparxie {
     // What an earlier host (and an earlier Sparxie) left in the file that Sparxie's validator would reject, put back to a value it accepts. Nothing else is touched.
     // The 2026-11-12 case: the host wrote endfieldWidth/Height 0 for "follow the stream", Sparxie then moved the whole config aside. Returns true when something changed.
     bool
-    repair_document(json &document) {
+    repair_document(json &document, const SparxieBuild &build) {
       bool changed = false;
       if (!document.is_object() || !document.contains("profiles") || !document["profiles"].is_array()) return false;
       for (auto &profile : document["profiles"]) {
+        // A profile of Endfield in the first generation's spelling, in a build that reads the plugin's id: that build would put the whole file aside. The same
+        // application (game, options, size) goes on under the plugin, whose settings take what the profile held.
+        if (profile.is_object() && profile.value("game", std::string()) == "endfield" && endfield_support(build) == EndfieldSupport::plugin) {
+          const json hoyo = profile.contains("hoyo") && profile["hoyo"].is_object() ? profile["hoyo"] : json::object();
+          const json options = options_from_hoyo(hoyo);
+          const json size_of = { { "settings", { { "width", hoyo.value("endfieldWidth", 0) }, { "height", hoyo.value("endfieldHeight", 0) } } } };
+          profile["game"] = kEndfieldPluginId;
+          // what the profile already holds as plugin settings (a key of the plugin's own, such as the interface scale) stays; the host's keys are set over it
+          json settings = profile.contains("settings") && profile["settings"].is_object() ? profile["settings"] : json::object();
+          settings.erase("inputMode");
+          const json managed = endfield_plugin_settings(options, hoyo.value("endfieldRefreshRate", 0), build.endfield, &size_of);
+          for (auto field = managed.begin(); field != managed.end(); ++field) settings[field.key()] = field.value();
+          profile["settings"] = settings;
+          if (options.value("input", std::string("touch")) == "kbm")
+            profile["disableTouchUi"] = true;
+          else
+            profile.erase("disableTouchUi");
+          profile.erase("hoyo");
+          changed = true;
+          continue;
+        }
         if (!profile.is_object() || !profile.contains("hoyo") || !profile["hoyo"].is_object()) continue;
         json &hoyo = profile["hoyo"];
         const bool endfield = profile.value("game", std::string()) == "endfield";
@@ -298,7 +373,7 @@ namespace sparxie {
       return changed;
     }
     WriteResult
-    edit_store(const fs::path &dir, StoreHooks hooks, const std::function<Status(json &, std::string &)> &edit) {
+    edit_store(const fs::path &dir, StoreHooks hooks, const std::function<Status(json &, std::string &, const SparxieBuild &)> &edit) {
       if (hooks.running) {
         WriteResult refused;
         refused.state = "refused_running";
@@ -307,6 +382,7 @@ namespace sparxie {
       }
       const fs::path path = dir / "config.json";
       std::error_code ec;
+      const SparxieBuild build = hooks.build ? *hooks.build : detect_build(dir);
       for (int pass = 0; pass < 2; ++pass) {
         const bool existed = fs::exists(path, ec);
         const std::string bytes = existed ? read_bytes(path) : std::string();
@@ -325,8 +401,8 @@ namespace sparxie {
             bad.status = Status::fail(409, "config_unreadable", "Sparxie config.json could not be parsed");
             return bad;
           }
-          repair_document(document);
-          Status valid = validate_document(document);
+          repair_document(document, build);
+          Status valid = validate_document(document, &build);
           if (!valid.ok) {
             WriteResult bad;
             bad.state = valid.error_code == "schema_unsupported" ? "refused_schema" : "refused_unreadable";
@@ -335,14 +411,14 @@ namespace sparxie {
           }
         }
         std::string profile_id;
-        Status edited = edit(document, profile_id);
+        Status edited = edit(document, profile_id, build);
         if (!edited.ok) {
           WriteResult bad;
-          bad.state = edited.error_code == "not_found" ? "not_found" : "refused_unreadable";
+          bad.state = edited.error_code == "not_found" ? "not_found" : edited.error_code.rfind("endfield_", 0) == 0 ? "refused_endfield" : "refused_unreadable";
           bad.status = edited;
           return bad;
         }
-        Status again = validate_document(document);
+        Status again = validate_document(document, &build);
         if (!again.ok) {
           WriteResult bad;
           bad.state = "refused_unreadable";
@@ -358,7 +434,7 @@ namespace sparxie {
           }
           continue;
         }
-        return commit_doc(dir, document, profile_id, !existed, hooks);
+        return commit_doc(dir, document, profile_id, !existed, hooks, build);
       }
       WriteResult race;
       race.state = "config_conflict";
@@ -462,7 +538,7 @@ namespace sparxie {
   options_from_hoyo(const json &hoyo) {
     if (!hoyo.is_object()) return json::object();
     json options = json {
-      { "input", hoyo.value("touchUiEnabled", true) ? "touch" : "kbm" },
+      { "input", "touch" },
       { "fpsUnlock", hoyo.value("fpsUnlockEnabled", false) },
       { "fps", hoyo.value("targetFps", 120) },
       { "bgLimit", hoyo.value("backgroundFpsLimitEnabled", true) },
@@ -483,6 +559,34 @@ namespace sparxie {
       options["resolution"] = std::to_string(hoyo.value("endfieldWidth", 0)) + "\xC3\x97" + std::to_string(hoyo.value("endfieldHeight", 0));
     return options;
   }
+  json
+  options_from_settings(const json &settings) {
+    // the options of a new application, then what the plugin's settings say (the schema defaults: unlock on, 120)
+    json options = default_options();
+    if (!settings.is_object()) return options;
+    if (settings.contains("inputMode") && settings["inputMode"].is_string()) options["input"] = settings["inputMode"].get<std::string>() == "pc" ? "kbm" : "touch";
+    if (settings.contains("fpsUnlock") && settings["fpsUnlock"].is_boolean()) options["fpsUnlock"] = settings["fpsUnlock"].get<bool>();
+    if (settings.contains("targetFps") && settings["targetFps"].is_number_integer()) options["fps"] = std::clamp(settings["targetFps"].get<int>(), kFpsMin, kFpsMax);
+    if (settings.contains("autoResolution") && settings["autoResolution"].is_boolean() && !settings["autoResolution"].get<bool>() && settings.value("width", 0) > 0 && settings.value("height", 0) > 0)
+      options["resolution"] = std::to_string(settings.value("width", 0)) + "\xC3\x97" + std::to_string(settings.value("height", 0));
+    return options;
+  }
+  json
+  options_from_profile(const json &profile) {
+    if (!profile.is_object()) return default_options();
+    if (is_plugin_game_id(profile.value("game", std::string()))) {
+      json options = options_from_settings(profile.contains("settings") ? profile["settings"] : json::object());
+      if (profile.contains("disableTouchUi") && profile["disableTouchUi"].is_boolean())
+        options["input"] = profile["disableTouchUi"].get<bool>() ? "kbm" : "touch";
+      return options;
+    }
+    json options = profile.contains("hoyo") ? options_from_hoyo(profile["hoyo"]) : default_options();
+    if (profile.value("game", std::string()) != "endfield") {
+      const bool disable_touch = profile.contains("disableTouchUi") && profile["disableTouchUi"].is_boolean() && profile["disableTouchUi"].get<bool>();
+      options["input"] = disable_touch ? "kbm" : "touch";
+    }
+    return options;
+  }
   std::string
   next_profile_id(const json &document, const std::string &prefix) {
     std::set<std::string> ids;
@@ -497,7 +601,8 @@ namespace sparxie {
     return prefix + "x";
   }
   Status
-  validate_document(const json &document) {
+  validate_document(const json &document, const SparxieBuild *build_in) {
+    const SparxieBuild build = build_in ? *build_in : SparxieBuild {};
     if (!document.is_object()) return Status::fail(409, "config_unreadable", "Sparxie config is not a JSON object");
     if (!document.contains("schemaVersion") || !document["schemaVersion"].is_number_integer())
       return Status::fail(409, "config_unreadable", "Sparxie config has no schemaVersion");
@@ -512,17 +617,23 @@ namespace sparxie {
       if (id.empty() || !ids.insert(id).second) return Status::fail(409, "config_unreadable", "Sparxie profile ids must be unique and non-empty");
       if (profile.value("displayName", std::string()).empty()) return Status::fail(409, "config_unreadable", "A Sparxie profile name is empty");
       const std::string game = profile.value("game", std::string());
-      if (game != "genshin" && game != "starRail" && game != "zenlessZoneZero" && game != "endfield")
-        return Status::fail(409, "config_unreadable", "A Sparxie profile game is not recognised");
+      if (game == "endfield" && build.generation == Generation::plugin)
+        return Status::fail(409, "config_unreadable", "This Sparxie reads Endfield as a plugin (" + std::string(kEndfieldPluginId) + "); a profile still says endfield");
+      if (!build_reads_game(build, game)) return Status::fail(409, "config_unreadable", "A Sparxie profile game is not recognised");
+      // a plugin game's settings are the plugin's own: Sparxie reads them as one JSON object and cannot read the file when it is anything else
+      if (is_plugin_game_id(game) && profile.contains("settings") && !profile["settings"].is_null() && !profile["settings"].is_object())
+        return Status::fail(409, "config_unreadable", "A Sparxie plugin profile's settings is not an object");
       const std::string exe = profile.value("executablePath", std::string());
       if (!exe.empty() && !allowed_exe(game, exe)) return Status::fail(409, "config_unreadable", "A Sparxie profile executable is not on the whitelist");
       const bool zzz = game == "zenlessZoneZero";
       if (zzz && profile.contains("hoyo") && !profile["hoyo"].is_null())
         return Status::fail(409, "config_unreadable", "Zenless Zone Zero profiles cannot contain hoyo settings");
-      if (!zzz && profile.contains("hoyo") && profile["hoyo"].is_object()) {
+      if (profile.contains("disableTouchUi") && !profile["disableTouchUi"].is_null() && !profile["disableTouchUi"].is_boolean())
+        return Status::fail(409, "config_unreadable", "disableTouchUi is not true or false");
+      if (!zzz && !is_plugin_game_id(game) && profile.contains("hoyo") && profile["hoyo"].is_object()) {
         const json &hoyo = profile["hoyo"];
         // the same rules as Sparxie's AppConfigValidator (and the types its JSON reader needs: a wrong type makes the whole file unreadable for it)
-        const char *flags[] = { "touchUiEnabled", "fpsUnlockEnabled", "backgroundFpsLimitEnabled", "genshinFollowInGamePreset", "genshinTouchUiScaleOverrideEnabled", "endfieldAutoResolution" };
+        const char *flags[] = { "fpsUnlockEnabled", "backgroundFpsLimitEnabled", "genshinFollowInGamePreset", "genshinTouchUiScaleOverrideEnabled", "endfieldAutoResolution" };
         for (const char *field : flags) {
           if (hoyo.contains(field) && !hoyo[field].is_boolean()) return Status::fail(409, "config_unreadable", std::string(field) + " is not true or false");
         }
@@ -559,6 +670,10 @@ namespace sparxie {
   }
   ConfigView
   read_store(const fs::path &dir) {
+    return read_store(dir, detect_build(dir));
+  }
+  ConfigView
+  read_store(const fs::path &dir, const SparxieBuild &build) {
     ConfigView view;
     const fs::path path = dir / "config.json";
     std::error_code ec;
@@ -575,7 +690,7 @@ namespace sparxie {
       view.status = Status::fail(409, "config_unreadable", "Sparxie config.json could not be parsed");
       return view;
     }
-    view.status = validate_document(view.document);
+    view.status = validate_document(view.document, &build);
     if (!view.status.ok) {
       view.state = "unreadable";
       return view;
@@ -584,26 +699,39 @@ namespace sparxie {
     view.state = view.profile_count == 0 ? "empty" : "data";
     return view;
   }
+  namespace {
+    Status
+    change_launch_arguments(json &profile, LaunchChange &change);
+  }  // namespace
   WriteResult
   add_profile(const fs::path &dir, ProfileDraft draft, StoreHooks hooks) {
-    return edit_store(dir, hooks, [&](json &document, std::string &profile_id) {
+    return edit_store(dir, hooks, [&](json &document, std::string &profile_id, const SparxieBuild &build) {
+      if (draft.game == "endfield")
+        if (const Status held = endfield_write_check(build); !held.ok) return held;
       if (draft.id.empty()) draft.id = next_profile_id(document, draft.game + "-");
       profile_id = draft.id;
       if (!document["selectedProfileId"].is_string() || document["selectedProfileId"].get<std::string>().empty())
         document["selectedProfileId"] = draft.id;
-      document["profiles"].push_back(make_profile(draft));
+      json made = make_profile(draft, build);
+      if (draft.launch)
+        if (const Status changed = change_launch_arguments(made, *draft.launch); !changed.ok) return changed;
+      document["profiles"].push_back(std::move(made));
       return Status::success();
     });
   }
   WriteResult
   update_profile(const fs::path &dir, const std::string &id, ProfileDraft draft, StoreHooks hooks) {
     draft.id = id;
-    return edit_store(dir, hooks, [&](json &document, std::string &profile_id) {
+    return edit_store(dir, hooks, [&](json &document, std::string &profile_id, const SparxieBuild &build) {
       profile_id = id;
+      if (draft.game == "endfield")
+        if (const Status held = endfield_write_check(build); !held.ok) return held;
       bool found = false;
       for (auto &profile : document["profiles"]) {
         if (profile.value("id", std::string()) == id) {
-          merge_profile(profile, draft);
+          merge_profile(profile, draft, build);
+          if (draft.launch)
+            if (const Status changed = change_launch_arguments(profile, *draft.launch); !changed.ok) return changed;
           found = true;
         }
       }
@@ -611,10 +739,207 @@ namespace sparxie {
       return Status::success();
     });
   }
+  namespace {
+    constexpr const char *kBlanks = " \t\r\n";
+    bool
+    is_graphics_argument(const std::string &argument) {
+      return argument == "-force-d3d11" || argument == "-force-d3d12" || argument == "-use-d3d12";
+    }
+    // a command line word without the pair of quotes around it
+    std::string
+    unquoted_argument(const std::string &word) {
+      return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
+    }
+    // The words of a command line as [begin, end): blanks separate them, except between a pair of quotes (a quote after an odd number of backslashes is a plain
+    // character, and so is one that nothing closes, so that what the host appends after it can still be found again).
+    std::vector<std::pair<std::size_t, std::size_t>>
+    words_of(const std::string &text) {
+      auto is_quote = [&text](std::size_t i) {
+        if (text[i] != '"') return false;
+        std::size_t slashes = 0;
+        while (slashes < i && text[i - slashes - 1] == '\\') ++slashes;
+        return slashes % 2 == 0;
+      };
+      auto is_blank = [](char c) { return c != '\0' && std::strchr(kBlanks, c) != nullptr; };
+      std::vector<std::pair<std::size_t, std::size_t>> out;
+      std::size_t at = 0;
+      while ((at = text.find_first_not_of(kBlanks, at)) != std::string::npos) {
+        std::size_t end = at;
+        while (end < text.size() && !is_blank(text[end])) {
+          if (is_quote(end)) {
+            std::size_t close = end + 1;
+            while (close < text.size() && !is_quote(close)) ++close;
+            if (close < text.size()) end = close;
+          }
+          ++end;
+        }
+        out.push_back({ at, end });
+        at = end;
+      }
+      return out;
+    }
+    // `text` without the first place where the words of `run` stand one after another; false when they do not
+    bool
+    take_run(std::string &text, const std::string &run) {
+      const auto have = words_of(text);
+      const auto want = words_of(run);
+      if (want.empty() || want.size() > have.size()) return false;
+      for (std::size_t first = 0; first + want.size() <= have.size(); ++first) {
+        bool same = true;
+        for (std::size_t i = 0; same && i < want.size(); ++i)
+          same = text.compare(have[first + i].first, have[first + i].second - have[first + i].first, run, want[i].first, want[i].second - want[i].first) == 0;
+        if (!same) continue;
+        const std::size_t last = first + want.size() - 1;
+        // with the blanks before the run; the first words of the text give up the blanks after it instead
+        if (first > 0)
+          text.erase(have[first - 1].second, have[last].second - have[first - 1].second);
+        else
+          text.erase(0, last + 1 < have.size() ? have[last + 1].first : text.size());
+        return true;
+      }
+      return false;
+    }
+  }  // namespace
+  std::string
+  with_graphics_argument(const std::string &arguments, const std::string &wanted, const std::vector<std::string> &ours, bool *added) {
+    std::string out;
+    bool present = false;
+    std::size_t at = 0;
+    for (const auto &[start, end] : words_of(arguments)) {
+      const std::string token = arguments.substr(start, end - start);
+      const std::string value = unquoted_argument(token);
+      const bool is_wanted = !wanted.empty() && value == wanted;
+      const bool goes = !is_wanted && (std::find(ours.begin(), ours.end(), token) != ours.end() || (!wanted.empty() && is_graphics_argument(value)));
+      if (!goes) {
+        // a word with the blanks before it, so that what stays keeps its spacing
+        out += out.empty() ? token : arguments.substr(at, end - at);
+        present = present || is_wanted;
+      }
+      at = end;
+    }
+    const bool append = !wanted.empty() && !present;
+    if (append) out += out.empty() ? wanted : " " + wanted;
+    if (added) *added = append;
+    return out;
+  }
+  std::size_t
+  launch_arguments_length(const std::string &utf8) {
+    std::size_t units = 0;
+    for (const char c : utf8) {
+      const auto byte = static_cast<unsigned char>(c);
+      if ((byte & 0xC0) == 0x80) continue;
+      units += byte >= 0xF0 ? 2 : 1;
+    }
+    return units;
+  }
+  std::string
+  launch_arguments_of(const json &profile) {
+    if (!profile.is_object() || !profile.contains("launch") || !profile["launch"].is_object()) return {};
+    const json &launch = profile["launch"];
+    return launch.contains("extraArguments") && launch["extraArguments"].is_string() ? launch["extraArguments"].get<std::string>() : std::string();
+  }
+  std::string
+  with_launch_arguments(const std::string &arguments, const std::string &api, const std::vector<std::string> &our_api, const std::string &run, const std::vector<std::string> &our_runs, LaunchOwnership *owned) {
+    auto among = [](const std::vector<std::string> &list, const std::string &value) { return std::find(list.begin(), list.end(), value) != list.end(); };
+    // Only what the host put there is taken out, a longer run before a shorter one: "-a" of an earlier save must not leave the "-b" of "-a -b" behind.
+    std::vector<std::string> runs = our_runs;
+    std::stable_sort(runs.begin(), runs.end(), [](const std::string &a, const std::string &b) { return words_of(a).size() > words_of(b).size(); });
+    std::string rest = arguments;
+    std::vector<std::string> taken;
+    for (const auto &old : runs)
+      if (take_run(rest, old)) taken.push_back(old);
+    bool added_api = false;
+    // already as chosen (the host's own run, or one the person typed, and no other run of the host's): nothing is moved around
+    std::string untouched = rest;
+    const bool host_run = !run.empty() && taken.size() == 1 && taken.front() == run;
+    const bool typed_run = !run.empty() && taken.empty() && take_run(untouched, run);
+    if (host_run || typed_run || (run.empty() && taken.empty())) {
+      const std::string &others = typed_run ? untouched : rest;
+      if (with_graphics_argument(others, api, our_api, &added_api) == others) {
+        if (owned) *owned = { !api.empty() && among(our_api, api), host_run };
+        return arguments;
+      }
+    }
+    std::string out = with_graphics_argument(rest, api, our_api, &added_api);
+    // a run that is still there is one the person typed: it is not written a second time, and it is not the host's
+    std::string probe = out;
+    const bool append = !run.empty() && !take_run(probe, run);
+    if (append) out += out.empty() ? run : " " + run;
+    // an API argument that stayed in place is the host's when the host had put it there
+    if (owned) *owned = { !api.empty() && (added_api || among(our_api, api)), append };
+    return out;
+  }
+  namespace {
+    // `arguments` as the profile's launch.extraArguments, and nothing else of the profile
+    void
+    put_launch_arguments(json &profile, const std::string &arguments) {
+      if (!profile.contains("launch") || !profile["launch"].is_object()) profile["launch"] = json::object();
+      if (arguments.empty())
+        profile["launch"].erase("extraArguments");
+      else
+        profile["launch"]["extraArguments"] = arguments;
+      if (profile["launch"].empty()) profile.erase("launch");
+    }
+    Status
+    change_launch_arguments(json &profile, LaunchChange &change) {
+      change.owned = {};
+      change.before.reset();
+      if (change.empty()) return Status::success();
+      const std::string now = launch_arguments_of(profile);
+      const std::string next = with_launch_arguments(now, change.api, change.our_api, change.run, change.our_runs, &change.owned);
+      if (next == now) return Status::success();
+      if (launch_arguments_length(next) > kMaxLaunchArguments) return Status::fail(400, "arguments_too_long", "Sparxie's extra launch arguments would be longer than 512 characters");
+      change.before = now;
+      put_launch_arguments(profile, next);
+      return Status::success();
+    }
+  }  // namespace
+  WriteResult
+  set_launch_arguments(const fs::path &dir, const std::string &id, const std::string &api, const std::vector<std::string> &our_api, const std::string &run, const std::vector<std::string> &our_runs, StoreHooks hooks, LaunchOwnership *owned, std::string *before) {
+    const ConfigView view = read_store(dir);
+    if (view.status.ok && view.document.contains("profiles") && view.document["profiles"].is_array()) {
+      for (const auto &profile : view.document["profiles"]) {
+        if (!profile.is_object() || profile.value("id", std::string()) != id) continue;
+        const std::string now = launch_arguments_of(profile);
+        // `owned` is filled here too: what a refused write (Sparxie is open) would own once it is made
+        if (with_launch_arguments(now, api, our_api, run, our_runs, owned) == now) {
+          WriteResult same;
+          same.state = "unchanged";
+          same.profile = id;
+          return same;
+        }
+      }
+    }
+    return edit_store(dir, hooks, [&](json &document, std::string &profile_id, const SparxieBuild &) {
+      profile_id = id;
+      for (auto &profile : document["profiles"]) {
+        if (profile.value("id", std::string()) != id) continue;
+        const std::string now = launch_arguments_of(profile);
+        const std::string next = with_launch_arguments(now, api, our_api, run, our_runs, owned);
+        if (launch_arguments_length(next) > kMaxLaunchArguments) return Status::fail(400, "arguments_too_long", "Sparxie's extra launch arguments would be longer than 512 characters");
+        if (before) *before = now;
+        put_launch_arguments(profile, next);
+        return Status::success();
+      }
+      return Status::fail(404, "not_found", "That Sparxie profile does not exist");
+    });
+  }
+  WriteResult
+  restore_launch_arguments(const fs::path &dir, const std::string &id, const std::string &arguments, StoreHooks hooks) {
+    return edit_store(dir, hooks, [&](json &document, std::string &profile_id, const SparxieBuild &) {
+      profile_id = id;
+      for (auto &profile : document["profiles"]) {
+        if (profile.value("id", std::string()) != id) continue;
+        put_launch_arguments(profile, arguments);
+        return Status::success();
+      }
+      return Status::fail(404, "not_found", "That Sparxie profile does not exist");
+    });
+  }
   WriteResult
   remove_profiles(const fs::path &dir, const std::vector<std::string> &ids, StoreHooks hooks) {
     int removed = 0;
-    WriteResult result = edit_store(dir, hooks, [&](json &document, std::string &profile_id) {
+    WriteResult result = edit_store(dir, hooks, [&](json &document, std::string &profile_id, const SparxieBuild &) {
       json kept = json::array();
       for (const auto &profile : document["profiles"]) {
         if (std::find(ids.begin(), ids.end(), profile.value("id", std::string())) != ids.end())

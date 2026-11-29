@@ -141,7 +141,7 @@ view_json() {
   bool all = true;
   j += ",\"components\":{";
   for (int i = 0; i < kTileCount; ++i) {
-    all = all && v.tiles[i];
+    if (component_min_build(i) <= windows_build()) all = all && v.tiles[i];
     j += std::string(i ? "," : "") + "\"" + kComponentIds[i] + "\":" + b(v.tiles[i]);
   }
   j += std::string("},\"allSelected\":") + b(all);
@@ -575,6 +575,10 @@ int
 web_main() {
   if (!webview2_runtime_present()) {
     web_log("no WebView2 Runtime: native window");
+    return kWebFallback;
+  }
+  if (vnc_server_running()) {
+    web_log("a VNC server is running: native window (the transparent web window is not seen by every VNC capture)");
     return kWebFallback;
   }
   g_run.self = module_path();
