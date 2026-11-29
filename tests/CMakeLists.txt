@@ -312,9 +312,10 @@ target_include_directories(poster_unit_tests PRIVATE
         "${CMAKE_SOURCE_DIR}"
         "${CMAKE_BINARY_DIR}")  # generated version.h
 # poster.cpp uses host headers and Boost header-only components. The stub supplies the loggers, appdata directory and
-# UTF-8 path conversion used by this standalone target.
+# UTF-8 path conversion used by this standalone target. src/platform/common.h pulls boost/process/v1.hpp through the
+# host headers, so that component has to be on the include path on platforms that do not ship it system-wide.
 target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto Boost::format Boost::log Boost::thread
-        Boost::property_tree
+        Boost::property_tree Boost::process Boost::system
         sunshine::host_headers sunshine_project_options sunshine_coverage)
 target_compile_definitions(poster_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
 set_target_properties(poster_unit_tests PROPERTIES CXX_STANDARD 23)
