@@ -1,0 +1,60 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
+const page = readFileSync(join(WEB, 'configs/tabs/display/DisplayOutput.vue'), 'utf8')
+
+test('息屏串流就绪状态由统一的 computed 判定：虚拟显示器 + 仅使用此显示器 + 整屏捕获', () => {
+  assert.match(page, /const screenoffReady = computed\(\(\) => chosen\.value === 'virtual' && prepModel\.value === 'ensure_only_display' && \(props\.config\.capture_target \|\| 'display'\) === 'display'\)/)
+})
+
+test('一键配置不做二次确认，点击直接写入配置', () => {
+  assert.doesNotMatch(page, /<MDialog[\s\S]*?息屏串流/)
+  assert.match(page, /<MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">/)
+  assert.match(page, /const applyScreenoff = \(\) => \{\s*\n\s*chosen\.value = 'virtual'\s*\n\s*prepModel\.value = 'ensure_only_display'\s*\n\s*if \(\(props\.config\.capture_target \|\| 'display'\) !== 'display'\) captureTarget\.value = 'display'/)
+})
+
+test('卡片文案与状态随 screenoffReady 切换，已就绪时不再显示配置按钮', () => {
+  assert.match(page, /:text="screenoffReady \? t\('config\.screenoff_status_ready'\) : t\('config\.screenoff_status_todo'\)"/)
+  assert.match(page, /<MInfo :text="t\('config\.screenoff_tip'\)" \/>/)
+  assert.match(page, /<MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">/)
+})
+
+test('切换后弹出轻提示告知保存后生效', () => {
+  assert.match(page, /<MSnackbar v-model="screenoffSnack" :message="t\('config\.screenoff_applied'\)" \/>/)
+  assert.match(page, /screenoffSnack\.value = true/)
+})
+
+test('不使用浏览器原生 alert/confirm', () => {
+  assert.doesNotMatch(page, /\b(?:window\.)?(?:alert|confirm)\(/)
+})
+
+test('息屏串流的说明解释黑屏行为并指向自动结束串流', () => {
+  const en = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/en.json'), 'utf8'))
+  const zh = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/zh.json'), 'utf8'))
+  assert.match(zh.config.screenoff_tip, /黑屏/)
+  assert.match(zh.config.screenoff_tip, /退出串流后恢复/)
+  assert.match(zh.config.screenoff_tip, /自动结束串流/)
+  assert.match(en.config.screenoff_tip, /goes black/)
+  assert.match(en.config.screenoff_tip, /Auto-end the stream/)
+})
+
+test('息屏串流的中英文文案齐全，旧组合提示与确认框键已移除', () => {
+  const en = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/en.json'), 'utf8'))
+  const zh = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/zh.json'), 'utf8'))
+  const keys = ['screenoff_action', 'screenoff_applied', 'screenoff_card_title', 'screenoff_status_ready', 'screenoff_status_todo', 'screenoff_tip']
+  for (const key of keys) assert.ok(en.config[key] && zh.config[key], 'missing config.' + key)
+  for (const key of ['screenoff_combo_hint', 'screenoff_dialog_body', 'screenoff_dialog_cancel', 'screenoff_dialog_confirm', 'screenoff_dialog_prep', 'screenoff_dialog_risk', 'screenoff_dialog_title', 'screenoff_ready_text', 'screenoff_todo_text']) {
+    assert.equal(en.config[key], undefined)
+    assert.equal(zh.config[key], undefined)
+  }
+})
+
+test('模板里的 displayTreeTexts 与计算属性不带多余 .value（模板自动解包，带上会在渲染时抛错）', () => {
+  const template = page.slice(page.indexOf('<template>'))
+  assert.doesNotMatch(template, /x\.value\./)
+  assert.doesNotMatch(template, /prepModel\.value \}\}/)
+})
