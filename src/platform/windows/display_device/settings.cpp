@@ -832,6 +832,13 @@ namespace display_device {
 
     BOOST_LOG(debug) << "Capturing audio sink before changing display";
     audio_data = std::make_unique<audio_data_t>();
+
+    // The display change may disable the endpoint of the default playback device, and Windows moves
+    // the default away before the audio sink switch could record it: hand the roles captured now,
+    // while every device is still present, to the audio control as the originals.
+    if (audio_data->audio_ctx_ref && audio_data->audio_ctx_ref->control) {
+      audio_data->audio_ctx_ref->control->capture_original_defaults();
+    }
   }
 
   void

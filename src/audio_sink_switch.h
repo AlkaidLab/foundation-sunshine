@@ -15,6 +15,9 @@ namespace audio_sink_switch {
    * @tparam Control Anything with `set_sink(const std::string &)`,
    *         `restore_sink_if_assigned(const std::string &)`, and
    *         `has_assigned_sink()`: `platf::audio_control_t` or a test fake.
+   *         `restore_sink_if_assigned()` returns false only when the caller must assign the sink
+   *         itself; a restore that waits for the original device to return is reported as true with
+   *         `has_assigned_sink()` still set.
    * @param control Audio control backend.
    * @param host_sink Original default host playback sink (`ctx.sink.host`).
    * @param target_sink Desired default sink (`host_sink` when playing on host,
@@ -67,7 +70,10 @@ namespace audio_sink_switch {
       }
     }
 
-    if (!set_called && keep_sink_default && !target_sink.empty()) {
+    // keep_sink_default keeps the sink selected against user changes. An assignment still waiting for
+    // its device is taken over as well: set_sink() carries its original over to the new assignment and
+    // ends the retry, which must not move the default away from what the stream captures.
+    if (!set_called && !target_sink.empty() && (keep_sink_default || control.has_assigned_sink())) {
       (void) control.set_sink(target_sink);
     }
     return true;
@@ -75,17 +81,20 @@ namespace audio_sink_switch {
 
   /**
    * @brief Restore the original host sink when the audio context stops.
+   * @return True when the restore was attempted and the platform is still waiting for the original
+   *         device (its display is off, it is unplugged). The control then has to outlive the stream
+   *         so it can finish the restore when the device returns.
    */
   template <class Control>
-  void
+  bool
   restore_on_stop(Control &control,
     const std::string &host_sink,
     const std::string &configured_sink,
-    bool keep_sink_default,
     bool &restore_sink) {
-    const bool restore_assigned_sink = keep_sink_default && control.has_assigned_sink();
-    if (!restore_sink && !restore_assigned_sink) {
-      return;
+    // Sunshine holds an assignment, whether the default was moved away from the host sink or kept on
+    // it: the original comes back now, or the assignment waits for its device.
+    if (!restore_sink && !control.has_assigned_sink()) {
+      return false;
     }
 
     const std::string &sink = host_sink.empty() ? configured_sink : host_sink;
@@ -97,5 +106,6 @@ namespace audio_sink_switch {
       }
     }
     restore_sink = false;
+    return control.has_assigned_sink();
   }
 }  // namespace audio_sink_switch
