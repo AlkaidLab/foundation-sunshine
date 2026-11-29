@@ -245,10 +245,12 @@ This host sends the lists. `settings`: every title has `resolution`,
 and Star Rail add `vsync`, `preset` and `renderScale`; Genshin adds
 `hdr`. Star Rail's and Zenless Zone Zero's preset lists include `custom`
 (the game's own mode in which the quality sub-items take effect). Star Rail has
-no HDR item and no HDR field in `unavailable`.
-Zenless Zone Zero lists the file-backed items (`fps`, `vsync`,
-`preset`, `renderScale`, `hdr`); they read as `unavailable`, and are never
-written, only when the game's own file does not decode with the shipped key.
+Neither Star Rail nor Zenless Zone Zero exposes an HDR item or lists HDR in
+`unavailable`. Zenless's HDR-named file metadata is preserved without being
+interpreted as a setting.
+Zenless Zone Zero lists the file-backed items (`fps`, `vsync`, `preset`,
+`renderScale`); they read as `unavailable`, and are never written, only when
+the game's own file does not decode with the shipped key.
 No title lists an
 exclusive or borderless window mode: none of the three games stores one
 readably (Genshin's registry value is fullscreen-or-window; Star Rail and
@@ -832,7 +834,7 @@ Quality and frame rate are fields of
 
 Zenless Zone Zero resolution and fullscreen use the same width and height DWORD
 names, the default width and height DWORD names, and fullscreen mode 1 or 3.
-Frame rate, vertical sync, render scale and HDR live in
+Frame rate, vertical sync, render scale and the quality preset live in
 `{game}\ZenlessZoneZero_Data\Persistent\LocalStorage\GENERAL_DATA.bin`.
 That file is an obfuscated JSON document. The host implements its container
 and transform, and ships the key that decodes it as
@@ -845,17 +847,19 @@ key.
 
 Inside the document the frame rate is `SystemSettingDataMap` entry `110`
 (`0` 30, `1` 60, `2` unlimited), vertical sync entry `8` (0 or 1), render
-scale entry `9` (`0` 0.8, `1` 1.0, `2` 1.2), the quality preset entry `3`
-(`0` high, `1` medium, `2` low, `3` custom) and HDR the top-level
-`HDRSettingRecordState` (0 or 1). An entry the person never changed in-game
-is absent and reads as the game's own default (60, vsync on, 1.0, medium).
+scale entry `9` (`0` 0.8, `1` 1.0, `2` 1.2), and the quality preset entry
+`3` (`0` high, `1` medium, `2` low, `3` custom). The top-level
+`HDRSettingRecordState`, `HDRMaxLuminosityLevel` and `HDRUIPaperWhiteLevel`
+are preserved as opaque game metadata; the host does not interpret or modify
+them. An entry the person never changed in-game is absent and reads as the
+game's own default (60, vsync on, 1.0, medium).
 
-A write edits only those numbers and keeps every other byte of the document
+A write edits only those four settings and keeps every other byte of the document
 (key order, padding and formats). The new bytes go to a temporary file that
 is read back and verified before it replaces the game's file, the previous
 bytes are kept by the `game-settings-backup` flow, and the game must not be
 running. A file the key does not decode (a newer game version) is never
-written: the five items report read-only through `unavailable`.
+written: the four supported items report read-only through `unavailable`.
 
 ## Art
 
