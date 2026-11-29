@@ -293,6 +293,21 @@ namespace file_transfer_pull {
       g_pending.emplace(ticket, pending_t { response, sid, *client, length, clock_t::now() + timeout });
     }
     ensure_reaper();
+    // A stop may have finished between the first lookup and registration. Check
+    // again without g_mu: the stop callback runs under the stream session lock.
+    if (hooks.session_client(sid) != client) {
+      response_ptr cancelled;
+      {
+        std::lock_guard lk(g_mu);
+        if (const auto it = g_pending.find(ticket); it != g_pending.end()) {
+          cancelled = std::move(it->second.response);
+          g_pending.erase(it);
+        }
+      }
+      // The stop callback or reaper may already own the response.
+      if (cancelled) reply_error(*cancelled, web::StatusCode::gone, "no_session");
+      return;
+    }
     hooks.send(sid, make_pull_frame(ticket, id, index, offset, length));
   }
 
