@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <functional>
@@ -54,6 +55,7 @@ namespace file_mapping_ws {
     std::size_t max_active_sessions = kDefaultMaxActiveSessions;
     std::size_t max_write_queue_frames = kDefaultMaxWriteQueueFrames;
     std::size_t max_session_jobs = kDefaultMaxSessionJobs;
+    std::chrono::milliseconds authentication_timeout { 10000 };
   };
 
   struct validation_result_t {

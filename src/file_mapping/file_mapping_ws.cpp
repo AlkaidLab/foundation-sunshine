@@ -328,6 +328,9 @@ namespace file_mapping_ws {
     if (config.max_write_queue_frames == 0) {
       return fail("max write queue frame count must be non-zero");
     }
+    if (config.authentication_timeout <= std::chrono::milliseconds::zero()) {
+      return fail("authentication timeout must be positive");
+    }
 
     return { true, {} };
   }

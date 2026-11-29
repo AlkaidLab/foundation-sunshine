@@ -2,9 +2,13 @@
  * @file tests/unit/test_file_mapping_ws_network.cpp
  * @brief End-to-end loopback smoke test for file mapping WSS transport.
  */
+#include <src/file_mapping/file_mapping_store.h>
 #include <src/file_mapping/file_mapping_token.h>
 #include <src/file_mapping/file_mapping_ws_server.h>
+#include <src/file_mapping/service.h>
 
+#include <array>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -212,4 +216,77 @@ TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
   }
 
   EXPECT_TRUE(client_result);
+}
+
+TEST(FileMappingWsNetwork, IncompleteAuthenticationReleasesTheConnection) {
+  using namespace std::chrono_literals;
+  temp_ws_smoke_t temp;
+  asio::io_context server_io;
+  file_mapping_ws::transport_config_t config;
+  config.bind_address = "127.0.0.1";
+  config.certificate_file = temp.cert.string();
+  config.private_key_file = temp.key.string();
+  config.require_client_certificate = false;
+  config.authentication_timeout = 100ms;
+  auto server = std::make_shared<file_mapping_ws::server_t>(server_io, config);
+  const auto start_result = server->start();
+  ASSERT_TRUE(start_result.ok) << start_result.error;
+
+  asio::io_context client_io;
+  tcp::socket socket(client_io);
+  socket.connect({ asio::ip::address_v4::loopback(), server->bound_port() });
+
+  bool disconnected = false;
+  std::array<char, 1> data;
+  socket.async_read_some(asio::buffer(data), [&](beast::error_code ec, std::size_t) {
+    disconnected = ec == asio::error::eof || ec == asio::error::connection_reset;
+  });
+  std::thread server_thread([&server_io] { server_io.run(); });
+  client_io.run_for(2s);
+  server_io.stop();
+  server_thread.join();
+  server->stop();
+
+  EXPECT_TRUE(disconnected);
+}
+
+TEST(FileMappingWsNetwork, ListenerFollowsTheFirstAndLastMapping) {
+  temp_ws_smoke_t temp;
+  auto &store = file_mapping_store::global();
+  const auto original_mappings = store.snapshot();
+  struct restore_t {
+    file_mapping_store::store_t &store;
+    const std::vector<file_mapping::mapping_t> &mappings;
+    ~restore_t() { store.replace(mappings); }
+  } restore { store, original_mappings };
+
+  file_mapping::service_t service;
+  service.start({
+    .bind_address = "127.0.0.1",
+    .certificate_file = temp.cert.string(),
+    .private_key_file = temp.key.string(),
+    .mappings_json = "[]",
+    .authorize_client = [](std::string_view uuid) { return uuid == "client-uuid"; },
+  });
+  const auto capability = [&service] {
+    return nlohmann::json::parse(service.make_capability_response("client-uuid", "127.0.0.1").body);
+  };
+  EXPECT_EQ(capability().at("port"), 0);
+  EXPECT_EQ(capability().at("enabled"), false);
+
+  ASSERT_TRUE(store.add_quick_share(temp.root.string()).ok);
+  service.refresh_listener();
+  const auto first = capability();
+  ASSERT_EQ(first.at("listening"), true);
+  EXPECT_GT(first.at("port").get<unsigned>(), 0u);
+  EXPECT_FALSE(first.at("session_token").get<std::string>().empty());
+
+  store.replace({});
+  service.refresh_listener();
+  EXPECT_EQ(capability().at("port"), 0);
+  EXPECT_EQ(capability().at("session_token"), "");
+
+  ASSERT_TRUE(store.add_quick_share(temp.root.string()).ok);
+  service.refresh_listener();
+  EXPECT_EQ(capability().at("listening"), true);
 }

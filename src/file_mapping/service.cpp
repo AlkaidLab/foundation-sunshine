@@ -4,6 +4,7 @@
  */
 #include "service.h"
 
+#include <thread>
 #include <utility>
 
 #include "src/logging.h"
@@ -15,13 +16,31 @@
 using namespace std::literals;
 
 namespace file_mapping {
+  struct service_t::listener_t {
+    boost::asio::io_context io;
+    std::shared_ptr<file_mapping_ws::server_t> server;
+    std::shared_ptr<file_mapping_token::token_store_t> tokens;
+    std::thread thread;
+    std::uint16_t port = 0;
+
+    ~listener_t() {
+      io.stop();
+      if (thread.joinable()) thread.join();
+      if (server) server->stop();
+    }
+  };
+
+  service_t::service_t() = default;
+
   service_t::~service_t() {
     stop();
   }
 
   void
   service_t::start(config_t config) {
-    stop();
+    std::lock_guard lock { mutex_ };
+    listener_.reset();
+    start_error_.clear();
 
     config_ = std::move(config);
     if (config_.bind_address.empty()) {
@@ -33,6 +52,25 @@ namespace file_mapping {
       BOOST_LOG(warning) << config_warning;
     }
     file_mapping_store::global().replace(std::move(config_result.mappings));
+    configured_ = true;
+    refresh_listener_locked();
+  }
+
+  void
+  service_t::refresh_listener() {
+    std::lock_guard lock { mutex_ };
+    if (configured_) refresh_listener_locked();
+  }
+
+  void
+  service_t::refresh_listener_locked() {
+    if (file_mapping_store::global().snapshot().empty()) {
+      listener_.reset();
+      start_error_.clear();
+      return;
+    }
+    if (listener_ && listener_->server->state() == file_mapping_ws::transport_state_e::listening) return;
+    listener_.reset();
 
     auto operations_context = file_mapping::operations::execution_context_t {};
     operations_context.mapping_provider = []() {
@@ -50,8 +88,9 @@ namespace file_mapping {
     // a short-lived token bound to the certificate-derived client UUID.
     transport_config.require_client_certificate = false;
 
-    auto candidate = std::make_shared<file_mapping_ws::server_t>(
-      io_,
+    auto candidate = std::make_unique<listener_t>();
+    candidate->server = std::make_shared<file_mapping_ws::server_t>(
+      candidate->io,
       std::move(transport_config),
       [token_store](std::string_view token) {
         return token_store->consume(std::string { token });
@@ -59,50 +98,33 @@ namespace file_mapping {
       config_.authorize_client,
       operations_context);
 
-    stopping_ = false;
-    if (auto result = candidate->start(); result.ok) {
-      {
-        std::scoped_lock lock { mutex_ };
-        tokens_ = std::move(token_store);
-        server_ = std::move(candidate);
-        start_error_.clear();
-      }
-      thread_ = std::thread([this]() {
-        try {
-          io_.run();
-        }
-        catch (const std::exception &err) {
-          if (!stopping_) {
-            BOOST_LOG(error) << "File mapping WebSocket server failed: "sv << err.what();
-          }
-        }
-      });
-      BOOST_LOG(info) << "File mapping WebSocket server listening on port ["sv << server_->bound_port() << "]"sv;
-    }
-    else {
-      std::scoped_lock lock { mutex_ };
+    if (auto result = candidate->server->start(); !result.ok) {
       start_error_ = result.error;
       BOOST_LOG(warning) << "File mapping WebSocket server disabled: "sv << result.error;
+      return;
     }
+    candidate->port = candidate->server->bound_port();
+    candidate->tokens = std::move(token_store);
+    candidate->thread = std::thread([active = candidate.get()] {
+      try {
+        active->io.run();
+      }
+      catch (const std::exception &err) {
+        BOOST_LOG(error) << "File mapping WebSocket server failed: "sv << err.what();
+        active->server->stop();
+      }
+    });
+    BOOST_LOG(info) << "File mapping WebSocket server listening on port ["sv << candidate->port << "]"sv;
+    listener_ = std::move(candidate);
+    start_error_.clear();
   }
 
   void
   service_t::stop() {
-    stopping_ = true;
-    {
-      std::scoped_lock lock { mutex_ };
-      if (server_) {
-        server_->stop();
-      }
-      server_.reset();
-      tokens_.reset();
-    }
-
-    io_.stop();
-    if (thread_.joinable()) {
-      thread_.join();
-    }
-    io_.restart();
+    std::lock_guard lock { mutex_ };
+    configured_ = false;
+    listener_.reset();
+    start_error_.clear();
   }
 
   file_mapping_http::http_response_t
@@ -112,25 +134,21 @@ namespace file_mapping {
 
   file_mapping_http::capability_state_t
   service_t::make_capability_state(std::string client_uuid) {
+    std::lock_guard lock { mutex_ };
     file_mapping_http::capability_state_t state;
-    state.enabled = true;
+    state.enabled = configured_ && !file_mapping_store::global().snapshot().empty();
     state.session_endpoint = "/api/v1/file-mapping/session";
     state.client_uuid = std::move(client_uuid);
     state.diagnostics["bind_address"] = config_.bind_address.empty() ? "0.0.0.0" : config_.bind_address;
     state.diagnostics["configured_port"] = std::to_string(config_.port);
 
-    std::shared_ptr<file_mapping_token::token_store_t> tokens;
-    {
-      std::scoped_lock lock { mutex_ };
-      state.error = start_error_;
-      if (!start_error_.empty()) {
-        state.diagnostics["start_error"] = start_error_;
-      }
-      if (server_) {
-        state.listening = server_->state() == file_mapping_ws::transport_state_e::listening;
-        state.port = server_->bound_port();
-      }
-      tokens = tokens_;
+    state.error = start_error_;
+    if (!start_error_.empty()) {
+      state.diagnostics["start_error"] = start_error_;
+    }
+    if (state.enabled && listener_ && listener_->server->state() == file_mapping_ws::transport_state_e::listening) {
+      state.listening = true;
+      state.port = listener_->port;
     }
 
     state.diagnostics["listening"] = state.listening ? "true" : "false";
@@ -146,9 +164,9 @@ namespace file_mapping {
       state.diagnostics["token"] = "not_issued";
       state.diagnostics["client_authorized"] = "false";
     }
-    else if (state.listening && state.port != 0 && tokens) {
+    else if (state.listening && state.port != 0) {
       state.diagnostics["client_authorized"] = config_.authorize_client ? "true" : "not_configured";
-      state.session_token = tokens->issue(state.client_uuid);
+      state.session_token = listener_->tokens->issue(state.client_uuid);
       state.diagnostics["token"] = state.session_token.empty() ? "rate_limited" : "issued";
       if (state.session_token.empty() && state.error.empty()) {
         state.error = "file mapping session token rate limited";
@@ -159,5 +177,11 @@ namespace file_mapping {
     }
 
     return state;
+  }
+
+  service_t &
+  host_service() {
+    static service_t service;
+    return service;
   }
 }  // namespace file_mapping
