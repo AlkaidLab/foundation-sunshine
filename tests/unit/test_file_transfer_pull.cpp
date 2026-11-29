@@ -241,6 +241,55 @@ TEST_F(FileTransferPull, AnEndedSessionAnswersItsWaitingChunksAtOnce) {
   EXPECT_TRUE(chunk(ticket, "abcd").starts_with("HTTP/1.1 404"));
 }
 
+TEST_F(FileTransferPull, ASessionStoppingBeforeRegistrationDoesNotLeaveATicket) {
+  file_transfer_pull::set_hooks({
+    [this, stopped = false](std::uint64_t sid) mutable -> std::optional<std::string> {
+      if (stopped) return std::nullopt;
+      const auto client = session_client;
+      // The lookup took its RUNNING snapshot, then the stop callback finished
+      // before handle_pull could register the pending request.
+      stopped = true;
+      file_transfer_pull::session_stopped(sid);
+      return client;
+    },
+    [](std::uint64_t, std::vector<std::uint8_t>) { ADD_FAILURE() << "Sent a chunk request after the session ended"; },
+    {},
+    false,  // only lifecycle cancellation can answer this request
+  });
+  auto agent = pull("offset=0&length=4");
+  const auto ready = agent.wait_for(std::chrono::seconds(5));
+  if (ready != std::future_status::ready) file_transfer_pull::clear();
+  ASSERT_EQ(ready, std::future_status::ready);
+  const auto answer = agent.get();
+  EXPECT_TRUE(answer.starts_with("HTTP/1.1 410")) << answer.substr(0, 200);
+  EXPECT_EQ(body_of(answer), R"({"error":"no_session"})");
+  EXPECT_EQ(file_transfer_pull::pending_count(), 0u);
+}
+
+TEST_F(FileTransferPull, ASessionStoppingDuringRecheckOnlyAnswersOnce) {
+  file_transfer_pull::set_hooks({
+    [this, lookups = 0](std::uint64_t sid) mutable -> std::optional<std::string> {
+      if (++lookups == 1) return session_client;
+      // The request is registered now. The stop callback takes its response
+      // before the recheck can try to cancel it.
+      EXPECT_EQ(file_transfer_pull::pending_count(), 1u);
+      file_transfer_pull::session_stopped(sid);
+      return std::nullopt;
+    },
+    [](std::uint64_t, std::vector<std::uint8_t>) { ADD_FAILURE() << "Sent a chunk request after the session ended"; },
+    {},
+    false,
+  });
+  auto agent = pull("offset=0&length=4");
+  const auto ready = agent.wait_for(std::chrono::seconds(5));
+  if (ready != std::future_status::ready) file_transfer_pull::clear();
+  ASSERT_EQ(ready, std::future_status::ready);
+  const auto answer = agent.get();
+  EXPECT_TRUE(answer.starts_with("HTTP/1.1 410")) << answer.substr(0, 200);
+  EXPECT_EQ(body_of(answer), R"({"error":"no_session"})");
+  EXPECT_EQ(file_transfer_pull::pending_count(), 0u);
+}
+
 TEST(FileTransferPullDeadline, GrowsWithTheChunk) {
   using namespace std::chrono_literals;
   using file_transfer_pull::chunk_deadline;
