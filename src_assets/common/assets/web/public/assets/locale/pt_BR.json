@@ -2164,6 +2164,6 @@
     "success": "Sucesso!",
     "username": "Nome de usuário",
     "welcome_success": "Conta criada. Abrindo o Foundation Sunshine…",
-    "password_length": "A senha deve ter entre 12 e 128 caracteres"
+    "password_length": "A senha deve ter entre 12 e 128 bytes (codificação UTF-8)"
   }
 }

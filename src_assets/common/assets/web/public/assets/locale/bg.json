@@ -2164,6 +2164,6 @@
     "success": "Успешно!",
     "username": "Потребителско име",
     "welcome_success": "Акаунтът е създаден. Отваряме Foundation Sunshine…",
-    "password_length": "Паролата трябва да е от 12 до 128 символа"
+    "password_length": "Паролата трябва да е от 12 до 128 байта (UTF-8 кодиране)"
   }
 }

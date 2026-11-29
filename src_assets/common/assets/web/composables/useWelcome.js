@@ -7,8 +7,9 @@ import { apiPostJson } from '../utils/apiFetch.js'
  */
 export async function postCredentials({ username, password }) {
   const body = { username: String(username || '').trim(), password: password || '' }
-  // 与主机的 setup 接口同一规则：密码 12–128 位；过短会在提交前就被拦下
-  if (body.password.length < 12 || body.password.length > 128) return { ok: false, error: 'welcome.password_length' }
+  // 与主机的 setup 接口同一规则：密码按 UTF-8 字节数计 12–128，过短或过长都在提交前被拦下
+  const passwordBytes = new TextEncoder().encode(body.password).length
+  if (passwordBytes < 12 || passwordBytes > 128) return { ok: false, error: 'welcome.password_length' }
   try {
     await apiPostJson('/api/auth/setup', body)
     return { ok: true }

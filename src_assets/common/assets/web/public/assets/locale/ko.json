@@ -2164,6 +2164,6 @@
     "success": "성공!",
     "username": "사용자명",
     "welcome_success": "계정이 생성되었습니다. Foundation Sunshine 을 열고 있습니다…",
-    "password_length": "비밀번호는 12~128자여야 합니다"
+    "password_length": "비밀번호는 12~128바이트(UTF-8 인코딩)여야 합니다"
   }
 }

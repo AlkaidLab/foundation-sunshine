@@ -2172,6 +2172,6 @@
     "success": "成功！",
     "username": "用户名",
     "welcome_success": "账号创建成功，正在进入 Foundation Sunshine…",
-    "password_length": "密码长度需要 12–128 个字符"
+    "password_length": "密码长度需 12–128 字节（按 UTF-8 编码计算）"
   }
 }
