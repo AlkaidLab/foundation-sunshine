@@ -1206,6 +1206,12 @@ namespace platf::audio {
     restore_assigned_sink() {
       std::lock_guard lock { assigned_sink_mutex };
 
+      // An assignment that still waits for its device belongs to the restore flow, not to the running
+      // stream: re-selecting it here would undo the roles the restore already moved back.
+      if (restore_pending.load()) {
+        return;
+      }
+
       const auto &sink = assigned_sink;
       if (!config::audio.keep_sink_default || sink.empty()) {
         return;
@@ -1562,6 +1568,7 @@ namespace platf::audio {
       assigned_sink = sink;
       assigned_sink_device_id = *device_id;
       original_default_device_roles = std::move(restore_device_roles);
+      pre_switch_original_roles.clear();
       // The new assignment owns the default: no restore attempt may move it during the stream.
       restore_pending = false;
       return 0;
@@ -1569,7 +1576,7 @@ namespace platf::audio {
 
     /**
      * @brief Prefer the roles captured before the display switch over the ones captured now.
-     *        Consumes the snapshot.
+     *        The snapshot stays until an assignment succeeds with it, so a failed one can be retried.
      * @pre `assigned_sink_mutex` is held.
      */
     void
@@ -1583,8 +1590,6 @@ namespace platf::audio {
           }
         }
       }
-
-      pre_switch_original_roles.clear();
     }
 
   public:
