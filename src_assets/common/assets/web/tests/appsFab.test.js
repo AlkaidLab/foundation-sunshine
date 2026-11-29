@@ -11,7 +11,9 @@ test('the 应用 page puts its buttons in the dock at the content pane (MSceneFa
   assert.ok(!/class="apps-fabs"/.test(apps) && !/noListPane/.test(apps))
   // where the host can scan, one FAB menu (添加 ▸ 手动添加, 扫描游戏库) in place of two stacked FABs
   // (the items and the choice are in the script: the Sparxie component adds two entries to the same menu while it is installed)
-  assert.match(apps, /<MFabMenu v-if="canScan\(\) \|\| spxAvailable" icon="add"[\s\S]*?:items="fabItems" @select="onFab"/)
+  assert.match(apps, /<MFabMenu v-if="canScan\(\) \|\| spxAvailable"[^>]*icon="add"[\s\S]*?:items="fabItems" @select="onFab"/)
+  // the FAB and the menu form both carry an outline, the wallpaper can be close in tone to their fill
+  assert.ok(/class="apps-fab"/.test(apps) && /apps-fab-menu/.test(apps))
   assert.match(apps, /id: 'scan'[\s\S]*?item\.id === 'scan'\) openScanOptions\(\)[\s\S]*?else newApp\(\)/)
   assert.ok(!/apps-fab--scan/.test(apps))
   assert.ok(!/list-fab|ShellFab/.test(shell))
