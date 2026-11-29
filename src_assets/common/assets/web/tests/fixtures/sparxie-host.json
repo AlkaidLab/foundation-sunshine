@@ -112,7 +112,7 @@
           "display": "windowed",
           "fps": 60,
           "preset": "medium",
-          "renderScale": 1,
+          "renderScale": 1.0,
           "resolution": "1920×1080",
           "vsync": true
         },
@@ -212,7 +212,7 @@
           "hdr": false,
           "masterVolume": 80,
           "preset": "high",
-          "renderScale": 1,
+          "renderScale": 1.0,
           "resolution": "1920×1080",
           "vsync": false
         },
@@ -347,7 +347,7 @@
           "kind": "slider",
           "marks": [
             0.6,
-            1,
+            1.0,
             1.5
           ],
           "max": 1.5,
@@ -5201,7 +5201,7 @@
         "postGrade": "low",
         "preset": "high",
         "reflection": "low",
-        "renderScale": 1,
+        "renderScale": 1.0,
         "resizable": false,
         "resolution": "1920×1080",
         "resolutionQuality": "1.2",
@@ -5248,7 +5248,7 @@
         "musicVolume": 10,
         "preset": "high",
         "reflection": "verylow",
-        "renderScale": 1,
+        "renderScale": 1.0,
         "resizable": false,
         "resolution": "1920×1080",
         "resolutionQuality": "off",
@@ -5356,7 +5356,7 @@
         "rayQuality": "medium",
         "rayTracing": false,
         "reflection": "medium",
-        "renderScale": 1,
+        "renderScale": 1.0,
         "resizable": false,
         "resolution": "1920×1080",
         "resolutionIndex": -1,
@@ -5424,7 +5424,7 @@
         "graphicsApi": "11.1ns",
         "hdr": false,
         "preset": "high",
-        "renderScale": 1,
+        "renderScale": 1.0,
         "resizable": false,
         "resolution": "1920×1080",
         "vsync": false
@@ -5558,7 +5558,7 @@
             "kind": "slider",
             "marks": [
               0.6,
-              1,
+              1.0,
               1.5
             ],
             "max": 1.5,
@@ -7596,7 +7596,7 @@
             "kind": "slider",
             "marks": [
               0.8,
-              1,
+              1.0,
               1.2
             ],
             "max": 1.2,
