@@ -10,10 +10,10 @@
         <b>{{ $t('_common.error') }}</b> {{ $t('index.startup_errors').replace(/<[^>]+>/g, '') }}
       </MBanner>
       <!-- the skipped first-run account: the panel can open this page without one, so this banner leads to the setup page until an account exists -->
-      <MBanner v-if="setupNotice" tone="info" icon="person_add">
+      <MBanner v-if="setupNotice" tone="info" icon="person_add" class="setup-banner">
         {{ $t('home.setup_account.message') }}
         <template #actions>
-          <MButton variant="text" icon="arrow_forward" @click="goCreateAccount">{{ $t('home.setup_account.action') }}</MButton>
+          <MButton variant="danger" icon="arrow_forward" @click="goCreateAccount">{{ $t('home.setup_account.action') }}</MButton>
         </template>
       </MBanner>
       <!-- the host's startup problems as a compact card: one short line each, the original message behind a toggle, the log and (where known) the fix at the trailing end -->
@@ -537,3 +537,9 @@ onBeforeUnmount(() => {
   shellLive.stop()
 })
 </script>
+
+<style scoped>
+/* 组件默认把 actions 放到文字下的第二行；这里改成同一行右侧，按钮用红色突出 */
+.m-banner.setup-banner { grid-template-columns: auto 1fr auto; padding-block: 12px; }
+.m-banner.setup-banner :deep(.m-banner__actions) { grid-column: 3; grid-row: 1; align-self: center; }
+</style>
