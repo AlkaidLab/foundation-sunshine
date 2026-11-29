@@ -10,8 +10,7 @@ namespace sparxie {
   load_zzz_magics(const fs::path &host_data, const std::vector<fs::path> &asset_roots);
 
   // Reads the four supported file-backed settings (fps, vsync, renderScale
-  // and preset) of one install.
-  // one install. Returns false when no key decodes the file; the values keep
+  // and preset) of one install. Returns false when no key decodes the file; the values keep
   // what the caller put in, so the caller reports the fields unavailable.
   bool
   zzz_read_general_data(const fs::path &file, const std::vector<std::vector<std::uint8_t>> &magics, GameValues &values);
