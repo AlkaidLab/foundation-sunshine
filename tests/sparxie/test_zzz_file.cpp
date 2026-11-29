@@ -38,6 +38,8 @@ namespace {
     "KeyboardBindingMap" : {
     },
     "HDRSettingRecordState"   : 0,
+    "HDRMaxLuminosityLevel"    : -1,
+    "HDRUIPaperWhiteLevel"     : -1,
     "LastVHSStoreOpenTime"    : "11/09/2026 07:02:28",
     "DisableBattleUIOptimization"       : false
 }
@@ -83,7 +85,7 @@ namespace {
   }
 }  // namespace
 
-TEST(ZzzFile, ReadsTheFiveValuesAndTheGameDefaults) {
+TEST(ZzzFile, ReadsTheFourValuesAndTheGameDefaults) {
   const fs::path root = fs::temp_directory_path() / "sparxie-zzz-read";
   fs::remove_all(root);
   const fs::path file = fixture_file(root);
@@ -94,7 +96,6 @@ TEST(ZzzFile, ReadsTheFiveValuesAndTheGameDefaults) {
   EXPECT_TRUE(values.vsync) << "an entry the person never changed in-game keeps the game default";
   EXPECT_DOUBLE_EQ(values.render_scale, 1.0);
   EXPECT_EQ(values.preset, "custom");
-  EXPECT_FALSE(values.hdr);
 }
 
 TEST(ZzzFile, NoEditWriteIsByteExact) {
@@ -119,7 +120,7 @@ TEST(ZzzFile, WriteChangesOnlyTheStoredNumbers) {
   values.vsync = false;
   values.render_scale = 1.2;
   values.preset = "medium";
-  values.hdr = true;
+  values.hdr = true;  // A legacy request must not change the opaque HDR metadata.
   std::string error;
   ASSERT_TRUE(sparxie::zzz_write_general_data(file, { kShippedMagic }, values, { "fps", "vsync", "renderScale", "preset", "hdr" }, error)) << error;
   const sparxie::json after = parse_file(file, kShippedMagic);
@@ -127,7 +128,9 @@ TEST(ZzzFile, WriteChangesOnlyTheStoredNumbers) {
   EXPECT_EQ(after["SystemSettingDataMap"]["8"]["Data"], 0) << "vsync was absent and is added";
   EXPECT_EQ(after["SystemSettingDataMap"]["9"]["Data"], 2) << "render scale was absent and is added";
   EXPECT_EQ(after["SystemSettingDataMap"]["3"]["Data"], 1);
-  EXPECT_EQ(after["HDRSettingRecordState"], 1);
+  EXPECT_EQ(after["HDRSettingRecordState"], before["HDRSettingRecordState"]);
+  EXPECT_EQ(after["HDRMaxLuminosityLevel"], before["HDRMaxLuminosityLevel"]);
+  EXPECT_EQ(after["HDRUIPaperWhiteLevel"], before["HDRUIPaperWhiteLevel"]);
   EXPECT_EQ(after["SystemSettingDataMap"]["14"], before["SystemSettingDataMap"]["14"]) << "an untouched entry keeps its value";
   EXPECT_EQ(after["curAccountName"], "fixture-name");
   const std::string text = sparxie::sleepy_read(read_bytes(file), kShippedMagic);
@@ -162,9 +165,6 @@ TEST(ZzzFile, TheValueDomainsOfEveryTier) {
   values.vsync = false;
   ASSERT_TRUE(sparxie::zzz_write_general_data(file, { kShippedMagic }, values, { "vsync" }, error)) << error;
   EXPECT_EQ(stored("8"), 0);
-  values.hdr = true;
-  ASSERT_TRUE(sparxie::zzz_write_general_data(file, { kShippedMagic }, values, { "hdr" }, error)) << error;
-  EXPECT_EQ(parse_file(file, kShippedMagic)["HDRSettingRecordState"].get<int>(), 1);
 }
 
 TEST(ZzzFile, AFileTheKeyDoesNotDecodeIsNeverTouched) {
@@ -234,20 +234,21 @@ TEST(Settings, ZzzWritesAndReadsThroughTheHostFlow) {
   const std::set<std::string> fields { "fps", "vsync", "renderScale", "preset", "hdr" };
   auto wrote = sparxie::write_game_settings(install, reg, values, magics, [] { return false; }, backup, "restore", fields);
   ASSERT_TRUE(wrote.status.ok) << wrote.status.error;
-  EXPECT_EQ(wrote.applied, (std::vector<std::string> { "fps", "vsync", "renderScale", "preset", "hdr" }));
+  EXPECT_EQ(wrote.applied, (std::vector<std::string> { "fps", "vsync", "renderScale", "preset" }));
   const sparxie::json stored = parse_file(file, kShippedMagic);
   EXPECT_EQ(stored["SystemSettingDataMap"]["110"]["Data"], 0);
   EXPECT_EQ(stored["SystemSettingDataMap"]["8"]["Data"], 0);
   EXPECT_EQ(stored["SystemSettingDataMap"]["9"]["Data"], 0);
   EXPECT_EQ(stored["SystemSettingDataMap"]["3"]["Data"], 2);
-  EXPECT_EQ(stored["HDRSettingRecordState"], 1);
+  EXPECT_EQ(stored["HDRSettingRecordState"], 0);
+  EXPECT_EQ(stored["HDRMaxLuminosityLevel"], -1);
+  EXPECT_EQ(stored["HDRUIPaperWhiteLevel"], -1);
   EXPECT_TRUE(fs::exists(backup / "zzz-global.general-data.before")) << "the previous bytes are backed up";
   auto read = sparxie::read_game_settings(install, reg, magics, [] { return false; });
   EXPECT_EQ(read.values.fps, 30);
   EXPECT_FALSE(read.values.vsync);
   EXPECT_DOUBLE_EQ(read.values.render_scale, 0.8);
   EXPECT_EQ(read.values.preset, "low");
-  EXPECT_TRUE(read.values.hdr);
   EXPECT_TRUE(read.unavailable.empty());
   sparxie::reconcile_pending_settings(install, reg, backup, magics);
   EXPECT_EQ(read_bytes(file), original) << "a restore policy puts the previous bytes back while the values are unchanged";
@@ -268,8 +269,9 @@ TEST(Settings, AnUndecodableFileReportsTheItemsUnavailable) {
   const std::vector<std::vector<std::uint8_t>> magics { kShippedMagic };
   auto read = sparxie::read_game_settings(install, reg, magics, [] { return false; });
   EXPECT_TRUE(read.status.ok);
-  for (const char *field : { "fps", "vsync", "renderScale", "preset", "hdr" })
+  for (const char *field : { "fps", "vsync", "renderScale", "preset" })
     EXPECT_NE(std::find(read.unavailable.begin(), read.unavailable.end(), std::string(field)), read.unavailable.end()) << field;
+  EXPECT_EQ(std::find(read.unavailable.begin(), read.unavailable.end(), std::string("hdr")), read.unavailable.end());
   sparxie::GameValues values;
   values.fps = 60;
   auto wrote = sparxie::write_game_settings(install, reg, values, magics, [] { return false; }, {}, "restore", { "fps" });
