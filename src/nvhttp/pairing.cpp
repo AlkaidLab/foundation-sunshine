@@ -156,6 +156,14 @@ namespace nvhttp {
       }
     }
 
+    void
+    clear_client_state_locked() {
+      for (const auto &[_, flag] : session_revocations) flag->store(true);
+      session_revocations.clear();
+      cert_chain.clear();
+      client_root = client_t {};
+    }
+
     using args_t = web::CaseInsensitiveMultimap;
 
     std::string
@@ -478,36 +486,35 @@ namespace nvhttp {
       std::lock_guard mutation_lock { client_mutation_mutex };
       const auto state_path = state_file_path();
       pt::ptree tree;
+      bool repair_state_file = false;
       try {
         if (!fs::exists(state_path)) {
           BOOST_LOG(debug) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
-          http::unique_id = uuid_util::uuid_t::generate().string();
-          return;
         }
-        std::ifstream state_file { state_path };
-        if (!state_file.is_open()) {
-          throw std::runtime_error("unable to open state file for reading");
+        else {
+          std::ifstream state_file { state_path };
+          if (!state_file.is_open()) {
+            throw std::runtime_error("unable to open state file for reading");
+          }
+          pt::read_json(state_file, tree);
         }
-        pt::read_json(state_file, tree);
       }
-      catch (std::exception &e) {
+      catch (const std::exception &e) {
         BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        http::unique_id = uuid_util::uuid_t::generate().string();
-        {
-          std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-          cert_chain.clear();
-          client_root = client_t {};
-        }
-        save_state(false);
-        return;
+        tree.clear();
+        repair_state_file = true;
       }
 
       auto unique_id_p = tree.get_optional<std::string>("root.uniqueid");
       if (!unique_id_p) {
         http::unique_id = uuid_util::uuid_t::generate().string();
+        {
+          std::unique_lock lock { client_state_mutex };
+          clear_client_state_locked();
+        }
+        if (repair_state_file) save_state(false);
         return;
       }
-      http::unique_id = std::move(*unique_id_p);
 
       auto root = tree.get_child("root");
       client_t client;
@@ -545,12 +552,24 @@ namespace nvhttp {
         }
       }
 
+      crypto::cert_chain_t loaded_chain;
+      for (const auto &named_cert : client.named_devices) {
+        if (named_cert.enabled) loaded_chain.add(crypto::x509(named_cert.cert));
+      }
+
       {
-        std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-        cert_chain.clear();
-        for (auto &named_cert : client.named_devices) {
-          if (named_cert.enabled) cert_chain.add(crypto::x509(named_cert.cert));
+        std::unique_lock lock { client_state_mutex };
+        for (const auto &previous : client_root.named_devices) {
+          if (!previous.enabled || !session_revocations.contains(previous.uuid)) continue;
+          const bool still_authorized = std::any_of(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
+            return loaded.enabled && loaded.uuid == previous.uuid &&
+                   (loaded.cert == previous.cert ||
+                     crypto::x509_matches_pem(crypto::x509(previous.cert).get(), loaded.cert));
+          });
+          if (!still_authorized) revoke_sessions_locked(previous.uuid);
         }
+        http::unique_id = std::move(*unique_id_p);
+        cert_chain = std::move(loaded_chain);
         client_root = std::move(client);
       }
     }
@@ -964,10 +983,7 @@ namespace nvhttp {
     std::lock_guard mutation_lock { client_mutation_mutex };
     {
       std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-      for (auto &[_, flag] : session_revocations) flag->store(true);
-      session_revocations.clear();
-      client_root = client_t {};
-      cert_chain.clear();
+      clear_client_state_locked();
     }
     save_state();
   }

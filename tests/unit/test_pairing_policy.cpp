@@ -92,6 +92,92 @@ TEST_F(PairingPolicy, FailedPersistenceDoesNotReportSuccessOrChangeTrust) {
   EXPECT_FALSE(nvhttp::set_client_enabled("unknown", false));
 }
 
+TEST_F(PairingPolicy, UnpairKeepsTheOtherClientsSessionFlag) {
+  const auto first_session = nvhttp::pairing::session_revocation_flag("first");
+  const auto second_session = nvhttp::pairing::session_revocation_flag("second");
+  ASSERT_TRUE(first_session);
+  ASSERT_TRUE(second_session);
+
+  ASSERT_EQ(nvhttp::unpair_client("first"), 1);
+  EXPECT_TRUE(first_session->load());
+  EXPECT_FALSE(second_session->load());
+  EXPECT_EQ(nvhttp::pairing::session_revocation_flag("second"), second_session);
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 1U);
+}
+
+TEST_F(PairingPolicy, CorruptStateDuringUnpairRevokesEveryClearedSession) {
+  const auto first_session = nvhttp::pairing::session_revocation_flag("first");
+  const auto second_session = nvhttp::pairing::session_revocation_flag("second");
+  ASSERT_TRUE(first_session);
+  ASSERT_TRUE(second_session);
+
+  std::ofstream(config::nvhttp.file_state) << "{";
+  ASSERT_EQ(nvhttp::unpair_client("first"), 1);
+  EXPECT_TRUE(first_session->load());
+  EXPECT_TRUE(second_session->load());
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+  EXPECT_FALSE(nvhttp::pairing::session_revocation_flag("second"));
+}
+
+TEST_F(PairingPolicy, MissingStateRevokesSessionsWithoutRecreatingTheFile) {
+  const auto session = nvhttp::pairing::session_revocation_flag("first");
+  ASSERT_TRUE(session);
+
+  ASSERT_TRUE(std::filesystem::remove(config::nvhttp.file_state));
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(session->load());
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+  EXPECT_FALSE(std::filesystem::exists(config::nvhttp.file_state));
+}
+
+TEST_F(PairingPolicy, ReloadRevokesRemovedAndDisabledClients) {
+  const auto first_session = nvhttp::pairing::session_revocation_flag("first");
+  const auto second_session = nvhttp::pairing::session_revocation_flag("second");
+  ASSERT_TRUE(first_session);
+  ASSERT_TRUE(second_session);
+
+  const auto original = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state));
+  auto edited = original;
+  auto &devices = edited.at("root").at("named_devices");
+  devices.erase(devices.begin());
+  devices.at(0)["enabled"] = false;
+  std::ofstream(config::nvhttp.file_state) << edited;
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(first_session->load());
+  EXPECT_TRUE(second_session->load());
+  EXPECT_FALSE(nvhttp::pairing::session_revocation_flag("first"));
+  EXPECT_FALSE(nvhttp::pairing::session_revocation_flag("second"));
+
+  std::ofstream(config::nvhttp.file_state) << original;
+  nvhttp::pairing::load_state();
+  const auto new_session = nvhttp::pairing::session_revocation_flag("second");
+  ASSERT_TRUE(new_session);
+  EXPECT_NE(new_session, second_session);
+  EXPECT_FALSE(new_session->load());
+  EXPECT_TRUE(second_session->load());
+}
+
+TEST_F(PairingPolicy, ReloadRevokesReplacedCertificatesAndKeepsEquivalentOnes) {
+  const auto first_session = nvhttp::pairing::session_revocation_flag("first");
+  const auto second_session = nvhttp::pairing::session_revocation_flag("second");
+  ASSERT_TRUE(first_session);
+  ASSERT_TRUE(second_session);
+
+  auto state = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state));
+  auto &devices = state.at("root").at("named_devices");
+  devices.at(0)["cert"] = crypto::gen_creds("policy-replacement", 2048).x509;
+  devices.at(1)["cert"] = second.x509 + "\n";
+  std::ofstream(config::nvhttp.file_state) << state;
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(first_session->load());
+  EXPECT_FALSE(second_session->load());
+  const auto replacement_session = nvhttp::pairing::session_revocation_flag("first");
+  ASSERT_TRUE(replacement_session);
+  EXPECT_NE(replacement_session, first_session);
+  EXPECT_FALSE(replacement_session->load());
+  EXPECT_EQ(nvhttp::pairing::session_revocation_flag("second"), second_session);
+}
+
 TEST_F(PairingPolicy, DisablingRevokesAnAlreadyEstablishedTlsConnection) {
   using namespace std::chrono_literals;
   namespace asio = boost::asio;
