@@ -97,9 +97,11 @@ function Get-Port($Options, [string]$Key, [int]$Default, [int]$Minimum, [int]$Ma
     $value = $value.Substring(1, $value.Length - 2)
   }
   $port = 0
-  if ($value -cmatch '\A0x([0-9a-fA-F]{1,8})"?[ \t]*\z') {
-    # Core reads complete hex byte pairs and skips trailing separators.
-    $hex = $Matches[1]
+  if ($value.StartsWith('0x', [StringComparison]::Ordinal)) {
+    # Core skips non-alphanumeric separators and reads complete byte pairs from the right.
+    $hex = $value.Substring(2) -creplace '[^0-9A-Za-z]', ''
+    # An int can hold four pairs and Core ignores a leading unpaired digit.
+    if ($hex -cnotmatch '\A[0-9a-fA-F]{2,9}\z') { return $Default }
     $hex = $hex.Substring($hex.Length % 2)
     if (-not [int]::TryParse($hex, [Globalization.NumberStyles]::HexNumber,
         [Globalization.CultureInfo]::InvariantCulture, [ref]$port)) { return $Default }
@@ -163,7 +165,9 @@ function Get-RuleSpec([string]$Role, [string]$Protocol, [int[]]$Ports, [string]$
 
 function Get-RulePlan($Options) {
   # Keep offsets and limits aligned with config.cpp, nvhttp.h, confighttp.h, rtsp.h and stream.h.
-  $base = Get-Port $Options 'port' 47989 1029 65514
+  $httpsOffset = -5
+  $rtspOffset = 21
+  $base = Get-Port $Options 'port' 47989 (1024 + $httpsOffset) (65535 - $rtspOffset)
   # These enum settings use Core's string_restricted_f, which trims space and tab.
   $addressFamily = ([string]$Options['address_family']).Trim($configSpacing)
   $webOrigin = ([string]$Options['origin_web_ui_allowed']).Trim($configSpacing)
@@ -185,7 +189,8 @@ function Get-RulePlan($Options) {
   # UPnP opts the core streaming ports into Internet access. Other services
   # keep their own source scopes. Explicit manual forwarding uses custom rules.
   $wanStreaming = Test-ConfiguredOn $Options['upnp']
-  Get-RuleSpec 'streaming' TCP @(($base - 5), $base, ($base + 21)) $local $wanStreaming
+  $streamingTcp = @(($base + $httpsOffset), $base, ($base + $rtspOffset))
+  Get-RuleSpec 'streaming' TCP $streamingTcp $local $wanStreaming
   $udp = @(($base + 9), ($base + 10), ($base + 11))
   if (-not $Options.ContainsKey('stream_mic') -or (Test-ConfiguredOn $Options['stream_mic'])) {
     $udp += $base + 12
@@ -201,7 +206,7 @@ function Get-RulePlan($Options) {
   if (Test-ConfiguredOn $Options['usb_forwarding_enabled']) {
     $usbPort = Get-Port $Options 'usb_forwarding_port' 0 1024 65535
     if ($usbPort -eq 0) { $usbPort = $base + 7 }
-    if ($usbPort -notin @(($base - 5), $base, ($base + 1), ($base + 21))) {
+    if ($usbPort -notin ($streamingTcp + ($base + 1))) {
       Get-RuleSpec 'USB forwarding' TCP @($usbPort) $local $false
     }
   }

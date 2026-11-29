@@ -32,7 +32,7 @@ try {
   @'
 upnp = true # The trailing space before the comment keeps this boolean off.
 file_mappings = [{"id":"share","path":"C:/share#1[1"}]
-port = 57989
+port = 0xe2:85
 file_mapping_port = 58020
 '@ | Set-Content -LiteralPath $config -Encoding ASCII
   & $ruleScript -Program $program -Action apply -ConfigPath $config
@@ -54,11 +54,20 @@ file_mapping_port = 58020
     throw 'The installed ports do not match the saved configuration.'
   }
 
+  'port = 1019', 'origin_web_ui_allowed = pc', 'stream_mic = off' |
+    Set-Content -LiteralPath $config -Encoding ASCII
+  & $ruleScript -Program $program -Action apply -ConfigPath $config
+  if ($LASTEXITCODE -ne 0) { throw 'Could not apply rules for the minimum base port.' }
+  $ports = Get-FixtureRule | Get-NetFirewallPortFilter | ForEach-Object { $_.LocalPort } | Sort-Object
+  if (($ports -join ',') -ne '1014,1019,1028,1029,1030,1040') {
+    throw 'The installed ports do not match the minimum base port.'
+  }
+
   & $ruleScript -Program $program -Action remove
   if ($LASTEXITCODE -ne 0 -or @(Get-FixtureRule).Count -ne 0) {
     throw 'Uninstall left installer rules for the test program.'
   }
-  Write-Host 'NetSecurity verified legacy migration, actual scopes and ports, and uninstall.'
+  Write-Host 'NetSecurity verified legacy migration, hexadecimal and minimum base ports, scopes, and uninstall.'
 } finally {
   Get-FixtureRule | Remove-NetFirewallRule -ErrorAction Continue
   Remove-Item -LiteralPath $fixture -Recurse -Force

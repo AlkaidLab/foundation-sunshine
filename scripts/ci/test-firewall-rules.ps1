@@ -158,6 +158,30 @@ enable_dsu_server = true
   Assert-True (($local.LocalPort | Sort-Object) -join ',' -eq '26760,57996,58020') 'Optional service scope is wrong.'
   Assert-True (@($active | Where-Object { $_.DisplayName -notlike '*DSU*' -and $_.LocalAddress -ne '10.1.0.2' }).Count -eq 0) 'Configured bind address was not honored.'
 
+  $portCases = @(
+    @{ Value = '0xe2:85'; Base = 57989 }
+    @{ Value = '0xe285'; Base = 57989 }
+    @{ Value = '"0x1-e2 85" # comment'; Base = 57989 }
+    @{ Value = '0x1:00:00:e2:85'; Base = 57989 }
+    @{ Value = '0x01:00:00'; Base = 47989 }
+    @{ Value = '0xe2:g85'; Base = 47989 }
+    @{ Value = '1018'; Base = 47989 }
+    @{ Value = '1019'; Base = 1019 }
+    @{ Value = '1024'; Base = 1024 }
+    @{ Value = '65514'; Base = 65514 }
+    @{ Value = '65515'; Base = 47989 }
+  )
+  foreach ($case in $portCases) {
+    "port = $($case.Value)", 'origin_web_ui_allowed = pc', 'stream_mic = off' |
+      Set-Content -LiteralPath $config -Encoding ASCII
+    & $ruleScript -Program $program -Action apply -ConfigPath $config
+    Assert-True ($LASTEXITCODE -eq 0) "Policy failed for port '$($case.Value)'."
+    $base = $case.Base
+    $expectedPorts = @(($base - 5), $base, ($base + 9), ($base + 10), ($base + 11), ($base + 21))
+    $active = @(Get-OwnedRule)
+    Assert-True ($active.Count -eq 2 -and ($active.LocalPort | Sort-Object) -join ',' -eq ($expectedPorts -join ',')) "Streaming firewall ports differ from the expected base for '$($case.Value)'."
+  }
+
   $upnpCases = @(
     @{ Value = 'true'; Wan = $true }
     @{ Value = 'TrUe# comment'; Wan = $true }
