@@ -36,10 +36,11 @@ namespace {
     return out;
   }
 
-  // the entries a person changed in game: the file lists only what was changed, the others read as the game's own defaults
+  // The four supported settings and opaque HDR metadata; the latter must
+  // survive edits but is not exposed as a setting.
   std::string
-  zzz_document(int fps, int vsync, int scale, int preset, int hdr) {
-    json doc = { { "SystemSettingDataMap", { { "110", { { "Data", fps } } }, { "8", { { "Data", vsync } } }, { "9", { { "Data", scale } } }, { "3", { { "Data", preset } } } } }, { "HDRSettingRecordState", hdr } };
+  zzz_document(int fps, int vsync, int scale, int preset) {
+    json doc = { { "SystemSettingDataMap", { { "110", { { "Data", fps } } }, { "8", { { "Data", vsync } } }, { "9", { { "Data", scale } } }, { "3", { { "Data", preset } } } } }, { "HDRSettingRecordState", 1 }, { "HDRMaxLuminosityLevel", -1 }, { "HDRUIPaperWhiteLevel", -1 } };
     return doc.dump(4);
   }
 
@@ -130,7 +131,7 @@ main(int argc, char **argv) {
     reg.set_dword(root_key, "Screenmanager Resolution Height_h2627697771", 1080);
     reg.set_dword(root_key, "Screenmanager Fullscreen mode_h3630240806", 1);
   }
-  // ZZZ: resolution in the registry, the five items in GENERAL_DATA.bin
+  // ZZZ: resolution in the registry, four supported items and opaque HDR metadata in GENERAL_DATA.bin
   {
     const std::string root_key = key({ "Software", "miHoYo", "绝区零" });
     reg.set_dword(root_key, "Screenmanager Resolution Width_h182942802", 1920);
@@ -148,7 +149,7 @@ main(int argc, char **argv) {
     reg.set_dword(root_key, "Screenmanager Fullscreen mode_h3630240806", 1);
   }
   const fs::path zzz_file = zzz / "ZenlessZoneZero_Data" / "Persistent" / "LocalStorage" / "GENERAL_DATA.bin";
-  put_bytes(zzz_file, [&] { const std::string d = zzz_document(1, 0, 2, 2, 1); return sparxie::sleepy_write(d, magics[0]); }());
+  put_bytes(zzz_file, [&] { const std::string d = zzz_document(1, 0, 2, 2); return sparxie::sleepy_write(d, magics[0]); }());
 
   json fixtures = json::object();
   fixtures["status"] = sparxie::component_status(env).body;
@@ -164,7 +165,7 @@ main(int argc, char **argv) {
   put_bytes(zzz_file, [&] { const std::string d = json({ { "SystemSettingDataMap", json::object() } }).dump(4); return sparxie::sleepy_write(d, magics[0]); }());
   settings["zzzDefaults"] = sparxie::game_settings_for(env, "zzz-cn", (zzz / "ZenlessZoneZero.exe").string(), "cn").body;
   // a file of a newer game version that the shipped key does not decode
-  put_bytes(zzz_file, [&] { const std::string d = zzz_document(1, 0, 2, 2, 1); return sparxie::sleepy_write(d, std::vector<std::uint8_t> { 0x01, 0xC0, 0x22, 0x05, 0x7F }); }());
+  put_bytes(zzz_file, [&] { const std::string d = zzz_document(1, 0, 2, 2); return sparxie::sleepy_write(d, std::vector<std::uint8_t> { 0x01, 0xC0, 0x22, 0x05, 0x7F }); }());
   settings["zzzUnreadable"] = sparxie::game_settings_for(env, "zzz-cn", (zzz / "ZenlessZoneZero.exe").string(), "cn").body;
   fixtures["gameSettings"] = settings;
 
@@ -183,7 +184,7 @@ main(int argc, char **argv) {
   };
   create({ { "path", (genshin / "YuanShen.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "原神 · 国服" }, { "settings", { { "resolution", "2560×1440" }, { "display", "fullscreen" }, { "vsync", true }, { "renderScale", 1.2 }, { "preset", "medium" }, { "hdr", false } } }, { "options", { { "fpsUnlock", true }, { "fps", 120 }, { "input", "touch" } } } });
   create({ { "path", (starrail / "StarRail.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "崩坏：星穹铁道 · 国服" }, { "options", { { "fpsUnlock", false }, { "input", "kbm" } } } });
-  create({ { "path", (zzz / "ZenlessZoneZero.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "绝区零 · 国服" }, { "settings", { { "resolution", "1920×1080" }, { "display", "windowed" }, { "fps", 60 }, { "vsync", true }, { "renderScale", 1.0 }, { "preset", "medium" }, { "hdr", false } } }, { "options", { { "input", "touch" } } } });
+  create({ { "path", (zzz / "ZenlessZoneZero.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "绝区零 · 国服" }, { "settings", { { "resolution", "1920×1080" }, { "display", "windowed" }, { "fps", 60 }, { "vsync", true }, { "renderScale", 1.0 }, { "preset", "medium" } } }, { "options", { { "input", "touch" } } } });
   create({ { "path", (zzz / "ZenlessZoneZero.exe").string() }, { "region", "cn" }, { "mode", "pc" }, { "name", "绝区零 · 直接启动" } });
   // Honkai Impact 3rd: no Sparxie touch launch; the host's items of its settings page, with the priority switch on
   create({ { "path", (hi3 / "BH3.exe").string() }, { "region", "cn" }, { "mode", "pc" }, { "name", "崩坏3 · 国服" }, { "settings", { { "resolution", "1920×1080" }, { "display", "fullscreen" }, { "fps", 60 }, { "masterVolume", 80 }, { "gameBoost", true } } } });
