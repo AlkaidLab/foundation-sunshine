@@ -10,10 +10,11 @@ const fx = JSON.parse(readFileSync(new URL('./fixtures/sparxie-host.json', impor
 const catalog = normalizeCatalog(fx.games.catalog)
 const keys = (fields) => fields.map((f) => f.key)
 
-test('the catalog the host sends describes nine titles: Zenless Zone Zero has the five file items first and only the input on the Sparxie side', () => {
+test('the catalog the host sends describes nine titles: Zenless Zone Zero has the four supported file items first and only the input on the Sparxie side', () => {
   assert.deepEqual(Object.keys(catalog), ['genshin', 'starrail', 'zzz', 'hi3', 'wuwa', 'pgr', 'arknights', 'endfield', 'nte'])
   const zzz = keys(gameFieldsOf(catalog.zzz, 'zzz'))
-  assert.deepEqual(zzz.slice(0, 7), ['resolution', 'display', 'fps', 'vsync', 'preset', 'renderScale', 'hdr'])
+  assert.deepEqual(zzz.slice(0, 6), ['resolution', 'display', 'fps', 'vsync', 'preset', 'renderScale'])
+  assert.ok(!zzz.includes('hdr'), 'Zenless does not expose an HDR setting')
   for (const k of ['resolutionIndex', 'colorFilter', 'rayTracing', 'superRes', 'frameGen', 'masterVolume', 'textLanguage', 'gameBoost', 'customArgs']) assert.ok(zzz.includes(k), `Zenless Zone Zero describes ${k}`)
   assert.deepEqual(keys(sparxieFieldsOf(catalog.zzz, 'zzz')), ['input'])
   const rail = keys(gameFieldsOf(catalog.starrail, 'starrail'))
@@ -39,7 +40,7 @@ test('Zenless Zone Zero values: frame rate 30 / 60 / unlimited, quality high / m
   assert.equal(by.renderScale.kind, 'choice', 'three positions are a choice, not a track')
   assert.deepEqual(by.renderScale.options.map((o) => o.value), [0.8, 1, 1.2])
   assert.deepEqual(by.renderScale.options.map((o) => o.label), ['0.8', '1.0', '1.2'])
-  assert.equal(by.vsync.kind, 'toggle'); assert.equal(by.hdr.kind, 'toggle')
+  assert.equal(by.vsync.kind, 'toggle'); assert.ok(!('hdr' in by), 'HDR metadata is not a setting')
   assert.equal(COPY.zh.fpsOpt(0), '不限')
   assert.deepEqual([COPY.zh.frameRate, COPY.zh.vsync, COPY.zh.renderScale, COPY.zh.preset, COPY.zh.hdr], ['游戏内帧率上限', '垂直同步', '渲染精度', '画质', 'HDR'])
   assert.deepEqual(['high', 'medium', 'low'].map((k) => COPY.zh.presetOpts[k]), ['高', '中', '低'])
@@ -63,15 +64,16 @@ test('the game reports Zenless Zone Zero items it never saved as 60, V-sync on, 
   assert.equal(fx.gameSettings.zzzDefaults.values.vsync, true); assert.equal(fx.gameSettings.zzzDefaults.values.preset, 'medium')
 })
 
-test('the host\'s game-settings answer carries `unavailable`; the five items of an undecodable ZZZ file are split off, resolution and display stay', async () => {
+test('the host\'s game-settings answer carries `unavailable`; the four supported items of an undecodable ZZZ file are split off, resolution and display stay', async () => {
   const client = createClient({ get: async () => fx.gameSettings.zzzUnreadable })
   const read = await client.gameSettings('zzz-cn')
-  for (const k of ['fps', 'hdr', 'preset', 'renderScale', 'vsync', 'colorFilter', 'rayTracing']) assert.ok(read.unavailable.includes(k), `${k} cannot be read from a file the key does not decode`)
+  for (const k of ['fps', 'preset', 'renderScale', 'vsync', 'colorFilter', 'rayTracing']) assert.ok(read.unavailable.includes(k), `${k} cannot be read from a file the key does not decode`)
+  assert.ok(!read.unavailable.includes('hdr'), 'opaque HDR metadata is not reported as an unavailable setting')
   assert.ok(!read.unavailable.includes('resolution') && !read.unavailable.includes('display'))
   const { shown, hidden } = splitUnavailable(gameFieldsOf(catalog.zzz, 'zzz'), read.unavailable)
   assert.deepEqual(keys(shown).slice(0, 2), ['resolution', 'display'])
-  assert.deepEqual(keys(hidden).slice(0, 5), ['fps', 'vsync', 'preset', 'renderScale', 'hdr'])
-  for (const k of ['fps', 'vsync', 'preset', 'renderScale', 'hdr']) assert.ok(!keys(shown).includes(k))
+  assert.deepEqual(keys(hidden).slice(0, 4), ['fps', 'vsync', 'preset', 'renderScale'])
+  for (const k of ['fps', 'vsync', 'preset', 'renderScale']) assert.ok(!keys(shown).includes(k))
   const readable = await createClient({ get: async () => fx.gameSettings.zzz }).gameSettings('zzz-cn')
   assert.deepEqual(readable.unavailable, [])
   assert.equal(splitUnavailable(gameFieldsOf(catalog.zzz, 'zzz'), []).hidden.length, 0)
