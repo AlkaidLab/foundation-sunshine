@@ -25,32 +25,66 @@ function Get-FilterIndex([string]$Command, [hashtable]$Ids) {
   return $index
 }
 
-function Get-ConfigOptions([string]$Path) {
+function Get-ConfigOption([string]$Path) {
   $options = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return ,$options }
+  if (-not (Test-Path -LiteralPath $Path)) { return ,$options }
 
+  $spacing = [char[]]@(' ', "`t")
   $depth = 0
-  $key = ''
-  $value = ''
+  $quoted = $false
+  $escaped = $false
   foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
-    $line = ($line -split '#', 2)[0].Trim()
     if ($depth -eq 0) {
-      if ($line -cnotmatch '^([^=]+?)\s*=\s*(.+)$') { continue }
-      $key = $Matches[1].Trim()
-      $value = $Matches[2]
-      if ($value.StartsWith('[')) {
-        $depth = [regex]::Matches($value, '\[').Count - [regex]::Matches($value, '\]').Count
-      }
+      $equals = $line.IndexOf('=')
+      if ($equals -lt 1) { continue }
+      $key = $line.Substring(0, $equals).Trim($spacing)
+      if ($key.Length -eq 0 -or $key.Contains('#')) { continue }
+      $part = $line.Substring($equals + 1).TrimStart($spacing)
+      $isList = $part.StartsWith('[')
+      $value = [Text.StringBuilder]::new()
+      $quoted = $false
+      $escaped = $false
     } else {
-      $value += [Environment]::NewLine + $line
-      $depth += [regex]::Matches($line, '\[').Count - [regex]::Matches($line, '\]').Count
+      $part = $line
     }
-    # Core keeps the first value for duplicated keys.
-    if ($depth -le 0) {
-      $depth = 0
-      if (-not $options.ContainsKey($key)) { $options.Add($key, $value) }
+
+    # Match Core's comment and list boundaries so quoted paths cannot hide later settings.
+    $end = $part.Length
+    for ($i = 0; $i -lt $part.Length; $i++) {
+      $ch = $part[$i]
+      if ($quoted) {
+        if ($escaped) { $escaped = $false }
+        elseif ($ch -eq '\') { $escaped = $true }
+        elseif ($ch -eq '"') { $quoted = $false }
+      } elseif ($ch -eq '"') {
+        $quoted = $true
+      } elseif ($ch -eq '#') {
+        $end = $i
+        break
+      } elseif ($isList -and $ch -eq '[') {
+        $depth++
+      } elseif ($isList -and $ch -eq ']') {
+        $depth--
+        if ($depth -eq 0) {
+          $end = $i + 1
+          break
+        }
+      }
+    }
+    [void]$value.Append($part, 0, $end)
+    if ($depth -gt 0) {
+      [void]$value.AppendLine()
+      $escaped = $false # The line ending consumes any pending escape.
+      continue
+    }
+
+    # Core keeps the first non-empty assignment for a key.
+    $parsed = $value.ToString().Trim($spacing)
+    if ($parsed.Length -gt 0 -and -not $options.ContainsKey($key)) {
+      $options.Add($key, $parsed)
     }
   }
+  if ($depth -gt 0) { throw 'The Sunshine configuration contains an unterminated list.' }
   return ,$options
 }
 
@@ -88,7 +122,7 @@ function Test-ConfiguredMappings([string]$Value) {
   return $false
 }
 
-function New-RuleSpec([string]$Role, [string]$Protocol, [int[]]$Ports, [string]$Local, [bool]$Wan) {
+function Get-RuleSpec([string]$Role, [string]$Protocol, [int[]]$Ports, [string]$Local, [bool]$Wan) {
   $profiles = @('Domain', 'Private')
   $remote = 'LocalSubnet'
   if ($Wan) {
@@ -126,29 +160,29 @@ function Get-RulePlan($Options) {
   # UPnP opts the core streaming ports into Internet access. Other services
   # keep their own source scopes. Explicit manual forwarding uses custom rules.
   $wanStreaming = Test-ConfiguredOn $Options['upnp']
-  New-RuleSpec 'streaming' TCP @(($base - 5), $base, ($base + 21)) $local $wanStreaming
+  Get-RuleSpec 'streaming' TCP @(($base - 5), $base, ($base + 21)) $local $wanStreaming
   $udp = @(($base + 9), ($base + 10), ($base + 11))
   if (-not $Options.ContainsKey('stream_mic') -or (Test-ConfiguredOn $Options['stream_mic'])) {
     $udp += $base + 12
   }
-  New-RuleSpec 'streaming' UDP $udp $local $wanStreaming
+  Get-RuleSpec 'streaming' UDP $udp $local $wanStreaming
 
   if ($Options['origin_web_ui_allowed'] -cne 'pc') {
-    New-RuleSpec 'Web UI' TCP @($base + 1) $local ($Options['origin_web_ui_allowed'] -ceq 'wan')
+    Get-RuleSpec 'Web UI' TCP @($base + 1) $local ($Options['origin_web_ui_allowed'] -ceq 'wan')
   }
   if (Test-ConfiguredMappings $Options['file_mappings']) {
-    New-RuleSpec 'file mapping' TCP @(Get-Port $Options 'file_mapping_port' 48020 1024 65535) $local $false
+    Get-RuleSpec 'file mapping' TCP @(Get-Port $Options 'file_mapping_port' 48020 1024 65535) $local $false
   }
   if (Test-ConfiguredOn $Options['usb_forwarding_enabled']) {
     $usbPort = Get-Port $Options 'usb_forwarding_port' 0 1024 65535
     if ($usbPort -eq 0) { $usbPort = $base + 7 }
     if ($usbPort -notin @(($base - 5), $base, ($base + 1), ($base + 21))) {
-      New-RuleSpec 'USB forwarding' TCP @($usbPort) $local $false
+      Get-RuleSpec 'USB forwarding' TCP @($usbPort) $local $false
     }
   }
   if (Test-ConfiguredOn $Options['enable_dsu_server']) {
     # DSU has its own IPv4 binding and does not use the main bind address.
-    New-RuleSpec 'DSU' UDP @(Get-Port $Options 'dsu_server_port' 26760 1024 65535) '0.0.0.0/0' $false
+    Get-RuleSpec 'DSU' UDP @(Get-Port $Options 'dsu_server_port' 26760 1024 65535) '0.0.0.0/0' $false
   }
 }
 
@@ -182,9 +216,14 @@ function Get-LegacyRuleNames([object[]]$Rules, [hashtable]$Ports) {
     $port = $Ports[$id]
     $address = $addresses[$id]
     $securityFilter = $security[$id]
+    # NetSecurity calls this DynamicTarget. The CIM field is DynamicTransport (0 for Any).
+    $transport = @($port.DynamicTarget) + @($port.DynamicTransport)
+    $transport = @($transport | Where-Object { -not (Test-Empty $_) })
+    if ($transport.Count -eq 0 -or @($transport | Where-Object { [string]$_ -notin @('Any', '0') }).Count -gt 0) {
+      continue
+    }
     if ($port.Protocol -notin @('TCP', 'UDP') -or $port.LocalPort -ne 'Any' -or
-        $port.RemotePort -ne 'Any' -or $port.DynamicTarget -ne 'Any' -or
-        $port.DynamicTransport -ne 'Any' -or $address.LocalAddress -ne 'Any' -or
+        $port.RemotePort -ne 'Any' -or $address.LocalAddress -ne 'Any' -or
         $address.RemoteAddress -ne 'Any' -or $interfaces[$id].InterfaceAlias -ne 'Any' -or
         $interfaceTypes[$id].InterfaceType -ne 'Any' -or $services[$id].Service -ne 'Any' -or
         $securityFilter.Authentication -ne 'NotRequired' -or $securityFilter.Encryption -ne 'NotRequired' -or
@@ -249,9 +288,10 @@ try {
       $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and
         $_.Name -notin $owned -and $_.Name -notin $legacy
     } | ForEach-Object { $ports[[string]$_.Name] } | Where-Object { $null -ne $_ })
+    $plan = @(Get-RulePlan (Get-ConfigOption $ConfigPath))
     $created = @()
     try {
-      foreach ($spec in @(Get-RulePlan (Get-ConfigOptions $ConfigPath))) {
+      foreach ($spec in $plan) {
         # Leave ports already covered by an administrator's program rule to that rule.
         $spec.LocalPort = @($spec.LocalPort | Where-Object { -not (Test-AdminPort $spec.Protocol $_ $adminPorts) })
         if ($spec.LocalPort.Count -eq 0) { continue }

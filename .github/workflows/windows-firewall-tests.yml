@@ -1,0 +1,26 @@
+name: Windows firewall rule tests
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'src_assets/windows/misc/firewall/**'
+      - 'scripts/ci/test-firewall-rules*.ps1'
+      - '.github/workflows/windows-firewall-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  firewall-rules:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Test the installer firewall scripts with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          & .\scripts\ci\test-firewall-rules.ps1
+          & .\scripts\ci\test-firewall-rules-netsecurity.ps1
