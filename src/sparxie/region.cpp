@@ -240,7 +240,7 @@ namespace sparxie {
     static const std::vector<TitleRow> table = {
       { "genshin", "原神", "Genshin Impact", { "gi", "ys", "yuanshen", "原神" }, true, { "resolution", "display", "fps", "vsync", "renderScale", "preset", "hdr" } },
       { "starrail", "崩坏：星穹铁道", "Honkai: Star Rail", { "hsr", "sr", "星铁", "崩铁", "星穹铁道", "honkai" }, true, { "resolution", "display", "fps", "vsync", "renderScale", "preset" } },
-      { "zzz", "绝区零", "Zenless Zone Zero", { "zzz", "ze", "绝区零", "zenless" }, true, { "resolution", "display", "fps", "vsync", "renderScale", "preset", "hdr" } },
+      { "zzz", "绝区零", "Zenless Zone Zero", { "zzz", "ze", "绝区零", "zenless" }, true, { "resolution", "display", "fps", "vsync", "renderScale", "preset" } },
       { "hi3", "崩坏3", "Honkai Impact 3rd", { "bh3", "hi3", "崩坏3rd", "崩崩" }, false, { "resolution", "display", "fps" } },
       { "wuwa", "鸣潮", "Wuthering Waves", { "wuwa", "mc", "mingchao", "鸣潮" }, false, { "resolution", "display", "fps", "vsync", "renderScale", "preset" } },
       { "pgr", "战双帕弥什", "Punishing: Gray Raven", { "pgr", "zhanshuang", "战双", "灰鸦" }, false, {} },
@@ -344,7 +344,6 @@ namespace sparxie {
         out.push_back(field("vsync", "toggle", "display"));
         out.push_back(preset_field({ "high", "medium", "low", "custom" }));
         out.push_back(scale_field(0.8, 1.2, 0.2, json::array({ 0.8, 1.0, 1.2 })));
-        out.push_back(field("hdr", "toggle", "quality"));
       }
       else if (game == "hi3" || game == "endfield") {
         out.push_back(fps_field({ 30, 60 }));
