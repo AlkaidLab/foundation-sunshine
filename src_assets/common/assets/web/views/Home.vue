@@ -100,8 +100,8 @@ const hostConfig = ref(hostData.peek('config'))
 const hostStatus = ref(hostConfig.value ? 'ready' : 'loading')
 // the host has no account yet (a remote browser cannot even open this page; the panel can): offer the setup page once
 const setupNotice = ref(false)
-// 登录页的建号模式：主机报 setup_required 时它就是创建账号页
-const goCreateAccount = () => { window.location.href = '/login?setup=1' }
+// 安全与登录页（/password）在未登录时由主机转到登录页的建号模式
+const goCreateAccount = () => { window.location.href = '/password' }
 onMounted(async () => {
   try {
     const session = await apiJson('/api/auth/session')
