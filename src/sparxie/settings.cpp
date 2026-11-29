@@ -374,9 +374,9 @@ namespace sparxie {
       return std::find(supported.begin(), supported.end(), field) != supported.end();
     };
     for (const char *field : { "resolution", "display", "fps", "vsync", "renderScale", "preset", "hdr" }) {
-      // Star Rail stores no HDR value. It is absent from the described items,
-      // not an unreadable field.
-      if (install.game == "starrail" && std::string_view(field) == "hdr") continue;
+      // Star Rail has no HDR setting. Zenless keeps HDR-named metadata,
+      // but it is not a verified setting and is left opaque.
+      if ((install.game == "starrail" || install.game == "zzz") && std::string_view(field) == "hdr") continue;
       if (!manages(field)) mark(result, field);
     }
     if (supported.empty()) return result;
@@ -457,7 +457,7 @@ namespace sparxie {
       // reported as an unreadable value either (the described items omit it).
     }
     else {
-      for (const char *field : { "fps", "vsync", "renderScale", "preset", "hdr" })
+      for (const char *field : { "fps", "vsync", "renderScale", "preset" })
         mark(result, field);
       if (!zzz_magics.empty()) {
         GameValues stored;
@@ -466,9 +466,8 @@ namespace sparxie {
           result.values.vsync = stored.vsync;
           result.values.render_scale = stored.render_scale;
           result.values.preset = stored.preset;
-          result.values.hdr = stored.hdr;
           for (auto it = stored.extra.begin(); it != stored.extra.end(); ++it) result.values.extra[it.key()] = it.value();
-          for (const char *field : { "fps", "vsync", "renderScale", "preset", "hdr" })
+          for (const char *field : { "fps", "vsync", "renderScale", "preset" })
             result.unavailable.erase(std::remove(result.unavailable.begin(), result.unavailable.end(), std::string(field)), result.unavailable.end());
         }
       }
@@ -721,9 +720,9 @@ namespace sparxie {
       return std::find(supported.begin(), supported.end(), field) != supported.end();
     };
     for (const char *field : { "resolution", "display", "fps", "vsync", "renderScale", "preset", "hdr" }) {
-      // Star Rail stores no HDR value. It is absent from the described items,
-      // not an unreadable field.
-      if (install.game == "starrail" && std::string_view(field) == "hdr") continue;
+      // Star Rail has no HDR setting. Zenless keeps HDR-named metadata,
+      // but it is not a verified setting and is left opaque.
+      if ((install.game == "starrail" || install.game == "zzz") && std::string_view(field) == "hdr") continue;
       if (!manages(field)) mark(result, field);
     }
     if (supported.empty()) {
@@ -920,7 +919,7 @@ namespace sparxie {
       const fs::path file = fs::path(install.dir) / "ZenlessZoneZero_Data" / "Persistent" / "LocalStorage" / "GENERAL_DATA.bin";
       const bool file_items = !zzz_magics.empty() && fs::is_regular_file(file);
       if (!file_items) {
-        for (const char *field : { "fps", "vsync", "renderScale", "preset", "hdr" })
+        for (const char *field : { "fps", "vsync", "renderScale", "preset" })
           mark(result, field);
       }
       else {
@@ -929,11 +928,11 @@ namespace sparxie {
         // byte of the document; a file the shipped key cannot decode is
         // never written and reports the fields unavailable instead.
         if (zzz_write_general_data(file, zzz_magics, values, fields, error)) {
-          for (const char *field : { "fps", "vsync", "renderScale", "preset", "hdr" })
+          for (const char *field : { "fps", "vsync", "renderScale", "preset" })
             if (want(field)) result.applied.push_back(field);
         }
         else {
-          for (const char *field : { "fps", "vsync", "renderScale", "preset", "hdr" })
+          for (const char *field : { "fps", "vsync", "renderScale", "preset" })
             mark(result, field);
         }
       }
