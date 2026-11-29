@@ -57,7 +57,10 @@ namespace file_mapping_ws {
   beast_session_t::start() {
     authentication_timer_.expires_after(config_.authentication_timeout);
     authentication_timer_.async_wait([self = shared_from_this()](beast::error_code ec) {
-      if (!ec) self->close_with_error("file mapping authentication timed out");
+      // A completion already queued before cancel() can still report success.
+      if (!ec && self->core_.state() == session_state_e::awaiting_hello) {
+        self->close_with_error("file mapping authentication timed out");
+      }
     });
     ws_.read_message_max(std::max<std::uint64_t>(config_.max_control_frame_bytes, config_.max_binary_frame_bytes));
     ws_.next_layer().async_handshake(ssl::stream_base::server,

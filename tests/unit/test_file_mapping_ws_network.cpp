@@ -9,11 +9,14 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -125,6 +128,48 @@ namespace {
     ws.read(buffer);
     return nlohmann::json::parse(beast::buffers_to_string(buffer.data()));
   }
+
+  class FileMappingWsListener: public testing::Test {
+  protected:
+    void
+    TearDown() override {
+      service.stop();
+      store.replace(std::move(original_mappings));
+    }
+
+    file_mapping::service_t::config_t
+    service_config(std::uint16_t port = 0) const {
+      return {
+        .bind_address = "127.0.0.1",
+        .port = port,
+        .certificate_file = temp.cert.string(),
+        .private_key_file = temp.key.string(),
+        .mappings_json = "[]",
+        .authorize_client = [](std::string_view uuid) { return uuid == "client-uuid"; },
+      };
+    }
+
+    std::shared_ptr<file_mapping_ws::server_t>
+    make_port_blocker(asio::io_context &io, std::uint16_t port = 0) const {
+      file_mapping_ws::transport_config_t config;
+      config.bind_address = "127.0.0.1";
+      config.port = port;
+      config.certificate_file = temp.cert.string();
+      config.private_key_file = temp.key.string();
+      config.require_client_certificate = false;
+      return std::make_shared<file_mapping_ws::server_t>(io, std::move(config));
+    }
+
+    nlohmann::json
+    capability() {
+      return nlohmann::json::parse(service.make_capability_response("client-uuid", "127.0.0.1").body);
+    }
+
+    temp_ws_smoke_t temp;
+    file_mapping_store::store_t &store = file_mapping_store::global();
+    std::vector<file_mapping::mapping_t> original_mappings = store.snapshot();
+    file_mapping::service_t service;
+  };
 }  // namespace
 
 TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
@@ -149,6 +194,7 @@ TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
   config.certificate_file = temp.cert.string();
   config.private_key_file = temp.key.string();
   config.require_client_certificate = false;
+  config.authentication_timeout = std::chrono::seconds { 2 };
 
   auto server = std::make_shared<file_mapping_ws::server_t>(
     server_io,
@@ -188,6 +234,8 @@ TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
         return testing::AssertionFailure() << "unexpected hello reply: " << hello.dump();
       }
 
+      // An authenticated session must remain usable past the authentication deadline.
+      std::this_thread::sleep_for(config.authentication_timeout);
       ws.write(asio::buffer(R"({"type":"list","id":1,"mapping":"host-test","path":""})"));
       auto list = read_json(ws);
       if (list["type"].get<std::string>() != "result" || list["entries"].empty()) {
@@ -250,27 +298,8 @@ TEST(FileMappingWsNetwork, IncompleteAuthenticationReleasesTheConnection) {
   EXPECT_TRUE(disconnected);
 }
 
-TEST(FileMappingWsNetwork, ListenerFollowsTheFirstAndLastMapping) {
-  temp_ws_smoke_t temp;
-  auto &store = file_mapping_store::global();
-  const auto original_mappings = store.snapshot();
-  struct restore_t {
-    file_mapping_store::store_t &store;
-    const std::vector<file_mapping::mapping_t> &mappings;
-    ~restore_t() { store.replace(mappings); }
-  } restore { store, original_mappings };
-
-  file_mapping::service_t service;
-  service.start({
-    .bind_address = "127.0.0.1",
-    .certificate_file = temp.cert.string(),
-    .private_key_file = temp.key.string(),
-    .mappings_json = "[]",
-    .authorize_client = [](std::string_view uuid) { return uuid == "client-uuid"; },
-  });
-  const auto capability = [&service] {
-    return nlohmann::json::parse(service.make_capability_response("client-uuid", "127.0.0.1").body);
-  };
+TEST_F(FileMappingWsListener, FollowsTheFirstAndLastMapping) {
+  service.start(service_config());
   EXPECT_EQ(capability().at("port"), 0);
   EXPECT_EQ(capability().at("enabled"), false);
 
@@ -289,4 +318,71 @@ TEST(FileMappingWsNetwork, ListenerFollowsTheFirstAndLastMapping) {
   ASSERT_TRUE(store.add_quick_share(temp.root.string()).ok);
   service.refresh_listener();
   EXPECT_EQ(capability().at("listening"), true);
+}
+
+TEST_F(FileMappingWsListener, RecoversWhenConfiguredPortIsReleased) {
+  using namespace std::chrono_literals;
+  asio::io_context blocker_io;
+  auto blocker = make_port_blocker(blocker_io);
+  const auto start_result = blocker->start();
+  ASSERT_TRUE(start_result.ok) << start_result.error;
+  const auto port = blocker->bound_port();
+  ASSERT_NE(port, 0);
+
+  service.start(service_config(port));
+  ASSERT_TRUE(store.add_quick_share(temp.root.string()).ok);
+  service.refresh_listener();
+  const auto blocked = capability();
+  EXPECT_EQ(blocked.at("enabled"), true);
+  EXPECT_EQ(blocked.at("listening"), false);
+  EXPECT_EQ(blocked.at("session_token"), "");
+  EXPECT_TRUE(blocked.at("diagnostics").contains("start_error"));
+
+  // Keep the port busy through the first retry.
+  std::this_thread::sleep_for(1200ms);
+  blocker->stop();
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  auto recovered = capability();
+  while (!recovered.at("listening").get<bool>() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(20ms);
+    recovered = capability();
+  }
+  ASSERT_EQ(recovered.at("listening"), true) << recovered.dump();
+  EXPECT_EQ(recovered.at("port"), port);
+  EXPECT_FALSE(recovered.at("session_token").get<std::string>().empty());
+  EXPECT_FALSE(recovered.at("diagnostics").contains("start_error"));
+}
+
+TEST_F(FileMappingWsListener, CancelsPendingBindOnClearingMappingsOrStopping) {
+  using namespace std::chrono_literals;
+  for (const bool clear_mappings : { true, false }) {
+    SCOPED_TRACE(clear_mappings ? "remove last mapping" : "stop service");
+    asio::io_context blocker_io;
+    auto blocker = make_port_blocker(blocker_io);
+    const auto start_result = blocker->start();
+    ASSERT_TRUE(start_result.ok) << start_result.error;
+    const auto port = blocker->bound_port();
+    ASSERT_NE(port, 0);
+
+    service.start(service_config(port));
+    ASSERT_TRUE(store.add_quick_share(temp.root.string()).ok);
+    service.refresh_listener();
+    ASSERT_TRUE(capability().at("diagnostics").contains("start_error"));
+    if (clear_mappings) {
+      store.replace({});
+      service.refresh_listener();
+    }
+    else {
+      service.stop();
+    }
+    EXPECT_EQ(capability().at("enabled"), false);
+
+    blocker->stop();
+    std::this_thread::sleep_for(1200ms);
+    auto probe = make_port_blocker(blocker_io, port);
+    const auto probe_result = probe->start();
+    EXPECT_TRUE(probe_result.ok) << "A cancelled retry claimed the port: " << probe_result.error;
+    probe->stop();
+    EXPECT_EQ(capability().at("listening"), false);
+  }
 }

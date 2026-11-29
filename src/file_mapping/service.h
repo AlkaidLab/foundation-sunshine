@@ -51,7 +51,6 @@ namespace file_mapping {
     std::mutex mutex_;
     std::unique_ptr<listener_t> listener_;
     config_t config_;
-    std::string start_error_;
     bool configured_ = false;
   };
 

@@ -4,8 +4,12 @@
  */
 #include "service.h"
 
+#include <algorithm>
+#include <chrono>
 #include <thread>
 #include <utility>
+
+#include <boost/asio/steady_timer.hpp>
 
 #include "src/logging.h"
 
@@ -17,17 +21,74 @@ using namespace std::literals;
 
 namespace file_mapping {
   struct service_t::listener_t {
+    struct status_t {
+      std::uint16_t port = 0;
+      bool retry_pending = false;
+      std::string error;
+    };
+
     boost::asio::io_context io;
     std::shared_ptr<file_mapping_ws::server_t> server;
     std::shared_ptr<file_mapping_token::token_store_t> tokens;
-    std::thread thread;
-    std::uint16_t port = 0;
 
     ~listener_t() {
+      // The retry shares this io_context, so reset also drains any in-flight bind before returning.
       io.stop();
       if (thread.joinable()) thread.join();
       if (server) server->stop();
     }
+
+    void
+    start() {
+      if (!start_or_retry(1s)) return;
+
+      thread = std::thread([this] {
+        try {
+          io.run();
+        }
+        catch (const std::exception &err) {
+          BOOST_LOG(error) << "File mapping WebSocket server failed: "sv << err.what();
+          std::lock_guard lock { status_mutex };
+          server->stop();
+          status_ = { 0, false, err.what() };
+        }
+      });
+    }
+
+    status_t
+    status() {
+      std::lock_guard lock { status_mutex };
+      return status_;
+    }
+
+  private:
+    bool
+    start_or_retry(std::chrono::seconds delay) {
+      auto result = server->start();
+      std::lock_guard lock { status_mutex };
+      if (result.ok) {
+        status_ = { server->bound_port(), false, {} };
+        BOOST_LOG(info) << "File mapping WebSocket server listening on port ["sv << status_.port << "]"sv;
+        return true;
+      }
+
+      if (status_.error != result.error || status_.retry_pending != result.retryable_bind_error) {
+        BOOST_LOG(warning) << "File mapping WebSocket server unavailable: "sv << result.error;
+      }
+      status_ = { 0, result.retryable_bind_error, std::move(result.error) };
+      if (status_.retry_pending) {
+        bind_retry.expires_after(delay);
+        bind_retry.async_wait([this, delay](boost::system::error_code ec) {
+          if (!ec) start_or_retry(std::min(delay * 2, 30s));
+        });
+      }
+      return status_.retry_pending;
+    }
+
+    boost::asio::steady_timer bind_retry { io };
+    std::mutex status_mutex;
+    status_t status_;
+    std::thread thread;
   };
 
   service_t::service_t() = default;
@@ -40,7 +101,6 @@ namespace file_mapping {
   service_t::start(config_t config) {
     std::lock_guard lock { mutex_ };
     listener_.reset();
-    start_error_.clear();
 
     config_ = std::move(config);
     if (config_.bind_address.empty()) {
@@ -66,10 +126,12 @@ namespace file_mapping {
   service_t::refresh_listener_locked() {
     if (file_mapping_store::global().snapshot().empty()) {
       listener_.reset();
-      start_error_.clear();
       return;
     }
-    if (listener_ && listener_->server->state() == file_mapping_ws::transport_state_e::listening) return;
+    if (listener_) {
+      const auto status = listener_->status();
+      if (status.port != 0 || status.retry_pending) return;
+    }
     listener_.reset();
 
     auto operations_context = file_mapping::operations::execution_context_t {};
@@ -89,6 +151,7 @@ namespace file_mapping {
     transport_config.require_client_certificate = false;
 
     auto candidate = std::make_unique<listener_t>();
+    candidate->tokens = token_store;
     candidate->server = std::make_shared<file_mapping_ws::server_t>(
       candidate->io,
       std::move(transport_config),
@@ -98,25 +161,8 @@ namespace file_mapping {
       config_.authorize_client,
       operations_context);
 
-    if (auto result = candidate->server->start(); !result.ok) {
-      start_error_ = result.error;
-      BOOST_LOG(warning) << "File mapping WebSocket server disabled: "sv << result.error;
-      return;
-    }
-    candidate->port = candidate->server->bound_port();
-    candidate->tokens = std::move(token_store);
-    candidate->thread = std::thread([active = candidate.get()] {
-      try {
-        active->io.run();
-      }
-      catch (const std::exception &err) {
-        BOOST_LOG(error) << "File mapping WebSocket server failed: "sv << err.what();
-        active->server->stop();
-      }
-    });
-    BOOST_LOG(info) << "File mapping WebSocket server listening on port ["sv << candidate->port << "]"sv;
+    candidate->start();
     listener_ = std::move(candidate);
-    start_error_.clear();
   }
 
   void
@@ -124,7 +170,6 @@ namespace file_mapping {
     std::lock_guard lock { mutex_ };
     configured_ = false;
     listener_.reset();
-    start_error_.clear();
   }
 
   file_mapping_http::http_response_t
@@ -142,13 +187,16 @@ namespace file_mapping {
     state.diagnostics["bind_address"] = config_.bind_address.empty() ? "0.0.0.0" : config_.bind_address;
     state.diagnostics["configured_port"] = std::to_string(config_.port);
 
-    state.error = start_error_;
-    if (!start_error_.empty()) {
-      state.diagnostics["start_error"] = start_error_;
-    }
-    if (state.enabled && listener_ && listener_->server->state() == file_mapping_ws::transport_state_e::listening) {
-      state.listening = true;
-      state.port = listener_->port;
+    if (listener_) {
+      auto status = listener_->status();
+      state.error = std::move(status.error);
+      if (!state.error.empty()) {
+        state.diagnostics["start_error"] = state.error;
+      }
+      if (state.enabled && status.port != 0) {
+        state.listening = true;
+        state.port = status.port;
+      }
     }
 
     state.diagnostics["listening"] = state.listening ? "true" : "false";
