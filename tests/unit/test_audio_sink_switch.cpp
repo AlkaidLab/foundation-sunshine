@@ -331,3 +331,28 @@ TEST(AudioSinkSwitch, StreamOnThePendingSinkKeepsTheTrueOriginalWithKeepSinkDefa
   EXPECT_EQ(control.current_default, kHostSink);
   EXPECT_FALSE(control.has_assigned_sink());
 }
+
+TEST(AudioSinkSwitch, FailedTakeOverKeepsThePendingRestore) {
+  fake_control_t control;
+  bool restore_sink = false;
+
+  ASSERT_TRUE(audio_sink_switch::apply_target_sink(control, kHostSink, kVirtualSink, false, restore_sink));
+  control.original_device_available = false;
+  ASSERT_TRUE(audio_sink_switch::restore_on_stop(control, kHostSink, "", restore_sink));
+  ASSERT_TRUE(control.has_assigned_sink());
+
+  // Runtime unmute onto the host sink while its device is away: the take-over set_sink() fails and
+  // the caller ignores the error. The pending assignment has to survive for the restore at stream end.
+  control.fail_set_sink_calls = 1;
+  ASSERT_TRUE(audio_sink_switch::apply_target_sink(control, kHostSink, kHostSink, true, restore_sink));
+  EXPECT_EQ(control.current_default, kVirtualSink);
+  EXPECT_TRUE(control.has_assigned_sink());
+  EXPECT_EQ(control.saved_original, std::optional<std::string>(kHostSink));
+
+  // Stream end with the device still away: still pending, restored once the device is back.
+  EXPECT_TRUE(audio_sink_switch::restore_on_stop(control, kHostSink, "", restore_sink));
+  control.original_device_available = true;
+  EXPECT_TRUE(control.restore_sink_if_assigned(kHostSink));
+  EXPECT_EQ(control.current_default, kHostSink);
+  EXPECT_FALSE(control.has_assigned_sink());
+}

@@ -1416,8 +1416,13 @@ namespace platf::audio {
       bool waiting_for_device {};
       for (int role = 0; role < (int) ERole_enum_count; ++role) {
         auto current_device_id = default_device_id_for_role(role);
+        if (!current_device_id) {
+          // not readable right now, the devices are still changing: look again on the next event
+          waiting_for_device = true;
+          continue;
+        }
         // the user moved this role elsewhere: it is theirs now
-        if (!current_device_id || *current_device_id != *assigned_sink_device_id) {
+        if (*current_device_id != *assigned_sink_device_id) {
           continue;
         }
 
@@ -1504,29 +1509,41 @@ namespace platf::audio {
 
     int
     set_sink_locked(const std::string &sink) {
-      // A restore still waiting for its device hands its history over: the roles that point at the old
-      // assignment keep their true original instead of recording that assignment as the pre-stream default.
+      // The previous assignment goes back when the new one fails: the callers ignore that error, and a
+      // restore still waiting for its device has to stay pending so it completes when the device returns.
+      auto previous_assigned_sink = assigned_sink;
       const auto previous_assigned_device_id = assigned_sink_device_id;
       auto previous_original_roles = std::move(original_default_device_roles);
+      const auto give_previous_assignment_back = [&] {
+        assigned_sink = std::move(previous_assigned_sink);
+        assigned_sink_device_id = previous_assigned_device_id;
+        original_default_device_roles = std::move(previous_original_roles);
+      };
       assigned_sink.clear();
       assigned_sink_device_id.reset();
-      restore_pending = false;
 
       auto device_id = set_format(sink);
       if (!device_id) {
+        give_previous_assignment_back();
         return -1;
       }
 
-      auto original_device_roles = capture_default_device_roles();
-      if (!original_device_roles) {
+      // The roles as they are right now are where a failed assignment rolls back to.
+      auto rollback_device_roles = capture_default_device_roles();
+      if (!rollback_device_roles) {
+        give_previous_assignment_back();
         return -1;
       }
 
-      if (previous_assigned_device_id && previous_original_roles.size() == original_device_roles->size()) {
-        for (std::size_t role = 0; role < original_device_roles->size(); ++role) {
-          auto &device_role = (*original_device_roles)[role];
+      // What the roles go back to at the end of the stream. A restore still waiting for its device
+      // hands its history over: the roles that point at the old assignment keep their true original
+      // instead of recording that assignment as the pre-stream default.
+      auto restore_device_roles = *rollback_device_roles;
+      if (previous_assigned_device_id && previous_original_roles.size() == restore_device_roles.size()) {
+        for (std::size_t role = 0; role < restore_device_roles.size(); ++role) {
+          auto &device_role = restore_device_roles[role];
           if (device_role && *device_role == *previous_assigned_device_id && previous_original_roles[role]) {
-            device_role = std::move(previous_original_roles[role]);
+            device_role = previous_original_roles[role];
           }
         }
       }
@@ -1534,16 +1551,19 @@ namespace platf::audio {
         // Without a pending chain to inherit, the roles captured before the display switch are the
         // true originals: the live capture only sees what Windows moved the default to after the
         // switch removed the device.
-        apply_pre_switch_roles_snapshot(*original_device_roles);
+        apply_pre_switch_roles_snapshot(restore_device_roles);
       }
 
-      if (set_default_device_roles(*device_id, sink, *original_device_roles)) {
+      if (set_default_device_roles(*device_id, sink, *rollback_device_roles)) {
+        give_previous_assignment_back();
         return -1;
       }
 
       assigned_sink = sink;
       assigned_sink_device_id = *device_id;
-      original_default_device_roles = std::move(*original_device_roles);
+      original_default_device_roles = std::move(restore_device_roles);
+      // The new assignment owns the default: no restore attempt may move it during the stream.
+      restore_pending = false;
       return 0;
     }
 
