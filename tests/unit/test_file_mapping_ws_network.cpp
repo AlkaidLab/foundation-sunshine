@@ -189,12 +189,12 @@ TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
 
   asio::io_context server_io;
   file_mapping_ws::transport_config_t config;
+  config.authentication_timeout = std::chrono::seconds { 2 };
   config.bind_address = "127.0.0.1";
   config.port = 0;
   config.certificate_file = temp.cert.string();
   config.private_key_file = temp.key.string();
   config.require_client_certificate = false;
-  config.authentication_timeout = std::chrono::seconds { 2 };
 
   auto server = std::make_shared<file_mapping_ws::server_t>(
     server_io,
