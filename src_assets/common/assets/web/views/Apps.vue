@@ -2,6 +2,7 @@
   <div class="apps-page">
     <MPage v-show="!pageOpen" wide :title="$t('apps.applications_title')">
       <template #actions>
+        <MButton variant="tonal" icon="add" @click="newApp">{{ $t('apps.add_new') }}</MButton>
         <MOverflow :items="menuItems" :label="$t('shell.more')" @select="onMenu" />
       </template>
 
@@ -650,3 +651,16 @@ const handleScanEdit = (app) => {
   closeScanResult()
 }
 </script>
+
+<style scoped>
+  /* the wallpaper can be close in tone to the FAB's container color: an outline keeps the add action visible */
+  .apps-fab {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline) 70%, transparent),
+      0 6px 16px color-mix(in srgb, var(--md-sys-color-shadow) 24%, transparent);
+  }
+
+  .apps-fab :deep(.m-fabmenu__fab) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline) 70%, transparent);
+  }
+</style>
