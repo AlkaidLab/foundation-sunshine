@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $managedGroup = 'Foundation Sunshine installer'
+$configSpacing = [char[]]@(' ', "`t")
 
 function Test-Empty([object]$Value) {
   if ($null -eq $Value) { return $true }
@@ -29,17 +30,19 @@ function Get-ConfigOption([string]$Path) {
   $options = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
   if (-not (Test-Path -LiteralPath $Path)) { return ,$options }
 
-  $spacing = [char[]]@(' ', "`t")
+  # Core reads the file as bytes, including any leading UTF-8 BOM.
+  $file = Get-Item -LiteralPath $Path
+  $content = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($file.FullName))
   $depth = 0
   $quoted = $false
   $escaped = $false
-  foreach ($line in Get-Content -LiteralPath $Path -Encoding UTF8) {
+  foreach ($line in ($content -split '\r\n|\n|\r')) {
     if ($depth -eq 0) {
       $equals = $line.IndexOf('=')
       if ($equals -lt 1) { continue }
-      $key = $line.Substring(0, $equals).Trim($spacing)
+      $key = $line.Substring(0, $equals).Trim($configSpacing)
       if ($key.Length -eq 0 -or $key.Contains('#')) { continue }
-      $part = $line.Substring($equals + 1).TrimStart($spacing)
+      $part = $line.Substring($equals + 1).TrimStart($configSpacing)
       $isList = $part.StartsWith('[')
       $value = [Text.StringBuilder]::new()
       $quoted = $false
@@ -78,10 +81,9 @@ function Get-ConfigOption([string]$Path) {
       continue
     }
 
-    # Core keeps the first non-empty assignment for a key.
-    $parsed = $value.ToString().Trim($spacing)
-    if ($parsed.Length -gt 0 -and -not $options.ContainsKey($key)) {
-      $options.Add($key, $parsed)
+    # Core keeps the first non-empty assignment, including any trailing space in a scalar.
+    if ($value.Length -gt 0 -and -not $options.ContainsKey($key)) {
+      $options.Add($key, $value.ToString())
     }
   }
   if ($depth -gt 0) { throw 'The Sunshine configuration contains an unterminated list.' }
@@ -89,12 +91,26 @@ function Get-ConfigOption([string]$Path) {
 }
 
 function Get-Port($Options, [string]$Key, [int]$Default, [int]$Minimum, [int]$Maximum) {
-  $value = ([string]$Options[$Key]).Trim('"')
+  $value = [string]$Options[$Key]
+  # Core's integer reader removes the first and last characters of a quoted value.
+  if ($value.Length -ge 2 -and $value[0] -eq '"') {
+    $value = $value.Substring(1, $value.Length - 2)
+  }
   $port = 0
-  if ($value -cmatch '^0x([0-9a-fA-F]+)$') {
-    if (-not [int]::TryParse($Matches[1], [Globalization.NumberStyles]::HexNumber,
+  if ($value -cmatch '\A0x([0-9a-fA-F]{1,8})"?[ \t]*\z') {
+    # Core reads complete hex byte pairs and skips trailing separators.
+    $hex = $Matches[1]
+    $hex = $hex.Substring($hex.Length % 2)
+    if (-not [int]::TryParse($hex, [Globalization.NumberStyles]::HexNumber,
         [Globalization.CultureInfo]::InvariantCulture, [ref]$port)) { return $Default }
-  } elseif (-not [int]::TryParse($value, [ref]$port)) {
+  } elseif ($value -cmatch '\A([0-9]+)("?[ \t]*)\z') {
+    if (-not [int]::TryParse($Matches[1], [ref]$port)) { return $Default }
+    # Match Core's raw decimal conversion for trailing spacing and a closing quote.
+    foreach ($ch in $Matches[2].ToCharArray()) {
+      if ($port -lt 0 -or $port -gt $Maximum) { return $Default }
+      $port = $port * 10 + ([int]$ch - [int][char]'0')
+    }
+  } else {
     return $Default
   }
   if ($port -eq $Default -or ($port -ge $Minimum -and $port -le $Maximum)) { return $port }
@@ -102,14 +118,20 @@ function Get-Port($Options, [string]$Key, [int]$Default, [int]$Minimum, [int]$Ma
 }
 
 function Test-ConfiguredOn([string]$Value) {
-  return $Value -in @('true', 'yes', 'enable', 'enabled', 'on', '1')
+  foreach ($token in @('true', 'yes', 'enable', 'enabled', 'on', '1')) {
+    if ([string]::Equals($Value, $token, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
 }
 
 function Test-ConfiguredMappings([string]$Value) {
   if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
   try {
-    if ($Value.StartsWith('base64:')) {
-      $Value = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Value.Substring(7)))
+    if ($Value.StartsWith('base64:', [StringComparison]::Ordinal)) {
+      $encoded = $Value.Substring(7)
+      $decoded = [Convert]::FromBase64String($encoded)
+      if (-not ([Convert]::ToBase64String($decoded)).Equals($encoded, [StringComparison]::Ordinal)) { return $false }
+      $Value = [Text.Encoding]::UTF8.GetString($decoded)
     }
     if (-not $Value.TrimStart().StartsWith('[')) { return $false }
     foreach ($entry in @($Value | ConvertFrom-Json -ErrorAction Stop)) {
@@ -142,6 +164,9 @@ function Get-RuleSpec([string]$Role, [string]$Protocol, [int[]]$Ports, [string]$
 function Get-RulePlan($Options) {
   # Keep offsets and limits aligned with config.cpp, nvhttp.h, confighttp.h, rtsp.h and stream.h.
   $base = Get-Port $Options 'port' 47989 1029 65514
+  # These enum settings use Core's string_restricted_f, which trims space and tab.
+  $addressFamily = ([string]$Options['address_family']).Trim($configSpacing)
+  $webOrigin = ([string]$Options['origin_web_ui_allowed']).Trim($configSpacing)
   $local = 'Any'
   if ($Options['bind_address']) {
     $address = $null
@@ -152,7 +177,7 @@ function Get-RulePlan($Options) {
       $local = $address.IPAddressToString
     }
   }
-  if ($local -eq 'Any' -and $Options['address_family'] -cne 'both' -and
+  if ($local -eq 'Any' -and -not $addressFamily.Equals('both', [StringComparison]::Ordinal) -and
       $Options['bind_address'] -ne '::') {
     $local = '0.0.0.0/0'
   }
@@ -167,8 +192,8 @@ function Get-RulePlan($Options) {
   }
   Get-RuleSpec 'streaming' UDP $udp $local $wanStreaming
 
-  if ($Options['origin_web_ui_allowed'] -cne 'pc') {
-    Get-RuleSpec 'Web UI' TCP @($base + 1) $local ($Options['origin_web_ui_allowed'] -ceq 'wan')
+  if (-not $webOrigin.Equals('pc', [StringComparison]::Ordinal)) {
+    Get-RuleSpec 'Web UI' TCP @($base + 1) $local ($webOrigin.Equals('wan', [StringComparison]::Ordinal))
   }
   if (Test-ConfiguredMappings $Options['file_mappings']) {
     Get-RuleSpec 'file mapping' TCP @(Get-Port $Options 'file_mapping_port' 48020 1024 65535) $local $false

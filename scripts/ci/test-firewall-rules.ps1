@@ -142,13 +142,13 @@ port = 57989
 port = 47989
 bind_address = 10.1.0.2
 upnp = enabled
-origin_web_ui_allowed = wan
+origin_web_ui_allowed = wan # Core trims a restricted string value.
 stream_mic = off
 usb_forwarding_enabled = true
 file_mappings = base64:$mapping
 file_mapping_port = 58020
 enable_dsu_server = true
-"@ | Set-Content -LiteralPath $config -Encoding UTF8
+"@ | Set-Content -LiteralPath $config -Encoding ASCII
   & $ruleScript -Program $program -Action apply -ConfigPath $config
   Assert-True ($LASTEXITCODE -eq 0) 'Configured policy failed.'
   $active = @(Get-OwnedRule)
@@ -157,6 +157,49 @@ enable_dsu_server = true
   Assert-True (($wan.LocalPort | Sort-Object) -join ',' -eq '57984,57989,57990,57998,57999,58000,58010') 'WAN streaming or Web UI scope is wrong.'
   Assert-True (($local.LocalPort | Sort-Object) -join ',' -eq '26760,57996,58020') 'Optional service scope is wrong.'
   Assert-True (@($active | Where-Object { $_.DisplayName -notlike '*DSU*' -and $_.LocalAddress -ne '10.1.0.2' }).Count -eq 0) 'Configured bind address was not honored.'
+
+  $upnpCases = @(
+    @{ Value = 'true'; Wan = $true }
+    @{ Value = 'TrUe# comment'; Wan = $true }
+    @{ Value = 'true # comment'; Wan = $false }
+    @{ Value = "true`t"; Wan = $false }
+    @{ Value = "tr$([char]0x200D)ue"; Wan = $false }
+    @{ Value = 'true'; Wan = $false; Bom = $true }
+  )
+  foreach ($case in $upnpCases) {
+    $lines = [string[]]@(
+      "upnp = $($case.Value)"
+      'port = 57989'
+      'address_family = both # Core trims this value.'
+      'origin_web_ui_allowed = pc # Core trims this value.'
+      'stream_mic = off'
+    )
+    [IO.File]::WriteAllLines($config, $lines, [Text.UTF8Encoding]::new([bool]$case.Bom))
+    & $ruleScript -Program $program -Action apply -ConfigPath $config
+    Assert-True ($LASTEXITCODE -eq 0) 'Policy with a raw boolean value failed.'
+    $active = @(Get-OwnedRule)
+    Assert-True ($active.Count -eq 2 -and ($active.LocalPort | Sort-Object) -join ',' -eq '57984,57989,57998,57999,58000,58010') 'Raw boolean or trimmed Web UI origin enabled unexpected ports.'
+    $remote = if ($case.Wan) { 'Any' } else { 'LocalSubnet' }
+    $profiles = if ($case.Wan) { 'Any' } else { 'Domain,Private' }
+    foreach ($rule in $active) {
+      Assert-True ($rule.RemoteAddress -eq $remote -and ($rule.Profile | Sort-Object) -join ',' -eq $profiles) 'UPnP rule scope differs from the Core boolean value.'
+      Assert-True ($rule.LocalAddress -eq 'Any') 'The address family value must be trimmed before interpreting it.'
+    }
+  }
+
+  [IO.File]::WriteAllLines($config, [string[]]@(
+    'port = 4000 # Core consumes the space as part of the decimal value.'
+    "file_mappings = base64:$mapping # Core rejects whitespace in this encoding."
+    "origin_web_ui_allowed = wa$([char]0x200D)n"
+    'stream_mic = true # Core rejects the trailing space.'
+    'usb_forwarding_enabled = true # Core rejects the trailing space.'
+    'enable_dsu_server = true # Core rejects the trailing space.'
+  ))
+  & $ruleScript -Program $program -Action apply -ConfigPath $config
+  Assert-True ($LASTEXITCODE -eq 0) 'Policy with raw decimal and base64 values failed.'
+  $active = @(Get-OwnedRule)
+  Assert-True (($active.LocalPort | Sort-Object) -join ',' -eq '39979,39984,39985,39993,39994,39995,40005') 'Raw decimal, base64, or optional boolean conversion differs from Core.'
+  Assert-True (@($active | Where-Object { $_.RemoteAddress -ne 'LocalSubnet' }).Count -eq 0) 'An invalid Web UI origin widened the rules.'
 
   $rawMappings = @(
     '[{"id":"share","path":"C:/share#1"}]'
@@ -175,7 +218,7 @@ file_mapping_port = 58020
 port =   # An empty assignment does not set the port.
 port = "0xe285" # First non-empty port wins.
 port = 47989
-"@ | Set-Content -LiteralPath $config -Encoding UTF8
+"@ | Set-Content -LiteralPath $config -Encoding ASCII
     & $ruleScript -Program $program -Action apply -ConfigPath $config
     Assert-True ($LASTEXITCODE -eq 0) 'Policy with raw file mappings failed.'
     $active = @(Get-OwnedRule)
@@ -184,13 +227,13 @@ port = 47989
 
   $previousRules = ($firewallFixture.Rules.Keys | Sort-Object) -join ','
   $before = $firewallFixture.Created
-  'file_mappings = [', 'port = 47989' | Set-Content -LiteralPath $config -Encoding UTF8
+  'file_mappings = [', 'port = 47989' | Set-Content -LiteralPath $config -Encoding ASCII
   & $ruleScript -Program $program -Action apply -ConfigPath $config
   Assert-True ($LASTEXITCODE -eq 1) 'An unterminated list must fail instead of applying default ports.'
   Assert-True ($firewallFixture.Created -eq $before -and
     ($firewallFixture.Rules.Keys | Sort-Object) -join ',' -eq $previousRules) 'A malformed configuration changed firewall rules.'
 
-  'origin_web_ui_allowed = pc' | Set-Content -LiteralPath $config -Encoding UTF8
+  'origin_web_ui_allowed = pc' | Set-Content -LiteralPath $config -Encoding ASCII
   & $ruleScript -Program $program -Action apply -ConfigPath $config
   Assert-True ($LASTEXITCODE -eq 0 -and @(Get-OwnedRule).Count -eq 2) 'Disabling WAN and optional functions left stale rules.'
   Add-TestRule @{ Name = $dynamic; Program = $program; DynamicTarget = 'Any'; DynamicTransport = [uint32]2 }

@@ -30,10 +30,11 @@ try {
   $legacy | Get-NetFirewallPortFilter | Format-List Protocol, DynamicTarget, DynamicTransport
 
   @'
+upnp = true # The trailing space before the comment keeps this boolean off.
 file_mappings = [{"id":"share","path":"C:/share#1[1"}]
 port = 57989
 file_mapping_port = 58020
-'@ | Set-Content -LiteralPath $config -Encoding UTF8
+'@ | Set-Content -LiteralPath $config -Encoding ASCII
   & $ruleScript -Program $program -Action apply -ConfigPath $config
   if ($LASTEXITCODE -ne 0) { throw 'Migration of netsh firewall rules failed.' }
 
