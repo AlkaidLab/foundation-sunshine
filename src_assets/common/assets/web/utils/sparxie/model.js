@@ -77,7 +77,7 @@ export const RESOLUTIONS = Object.freeze(['1280×720', '1600×900', '1920×1080'
 export const OFFERS = Object.freeze({
   genshin: { display: ['fullscreen', 'windowed'], fps: [30, 60], vsync: true, renderScale: true, preset: true, hdr: true },
   starrail: { display: ['fullscreen', 'windowed'], fps: [30, 60, 120], vsync: true, renderScale: true, preset: true, hdr: false },
-  zzz: { display: ['fullscreen', 'windowed'], fps: [30, 60, 0], vsync: true, renderScale: true, preset: true, hdr: true },
+  zzz: { display: ['fullscreen', 'windowed'], fps: [30, 60, 0], vsync: true, renderScale: true, preset: true, hdr: false },
 })
 /** What a title offers on the settings section when this build has no table for it: the items every game of the reference launchers has */
 const GENERIC_OFFERS = Object.freeze({ display: ['fullscreen', 'windowed'], fps: [30, 60], vsync: true, renderScale: true, preset: true, hdr: false })
