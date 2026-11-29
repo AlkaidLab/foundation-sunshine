@@ -375,8 +375,6 @@ namespace sparxie {
       values.vsync = data("8", 1) != 0;
       values.render_scale = scale_from_store(data("9", 1));
       values.preset = preset_from_store(data("3", 1));
-      const Node *hdr = member(root, "HDRSettingRecordState");
-      values.hdr = hdr ? int_of(*hdr, text, 0) != 0 : false;
     }
   }  // namespace
 
@@ -465,7 +463,6 @@ namespace sparxie {
       if (want("preset")) add("3", preset_to_store(values.preset));
       set_member(edits, *decoded.root, decoded.text, "SystemSettingDataMap", "{" + body + "}");
     }
-    if (want("hdr")) set_member(edits, *decoded.root, decoded.text, "HDRSettingRecordState", values.hdr ? "1" : "0");
     const std::vector<ZzzEdit> extra = zzz_extra_edits(values, fields);
     bool extra_map = false;
     for (const ZzzEdit &edit : extra)
