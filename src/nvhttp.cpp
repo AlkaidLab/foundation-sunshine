@@ -1187,6 +1187,7 @@ namespace nvhttp {
     file_mapping_config.private_key_file = config::nvhttp.pkey;
     file_mapping_config.mappings_json = config::nvhttp.file_mappings;
     file_mapping_config.authorize_client = is_client_paired;
+    file_mapping_config.revocation_flag_for_client = pairing::session_revocation_flag;
     file_mapping_service.start(std::move(file_mapping_config));
 
 #ifdef _WIN32
@@ -1228,6 +1229,9 @@ namespace nvhttp {
         tunnel_config.private_key_file = config::nvhttp.pkey;
         tunnel_config.verify_client_cert = [](X509 *cert) {
           return pairing::verify_client_certificate(cert, false) == nullptr;
+        };
+        tunnel_config.revocation_flag_for_cert = [](X509 *cert) {
+          return pairing::session_revocation_flag(pairing::client_uuid_for_cert(cert));
         };
         // Optional USB forwarding must never claim a core TCP listener first.
         const auto tunnel_port = tunnel_config.port;

@@ -144,8 +144,17 @@ namespace nvhttp {
     static std::string last_pair_name;
     static std::mutex map_id_sess_mutex;
     static std::shared_mutex client_state_mutex;
+    static std::unordered_map<std::string, std::shared_ptr<std::atomic_bool>> session_revocations;
     static std::recursive_mutex client_mutation_mutex;
     static pair_rate_limiter_t pair_rate_limit;
+
+    void
+    revoke_sessions_locked(const std::string &uuid) {
+      if (const auto flag = session_revocations.find(uuid); flag != session_revocations.end()) {
+        flag->second->store(true);
+        session_revocations.erase(flag);
+      }
+    }
 
     using args_t = web::CaseInsensitiveMultimap;
 
@@ -576,6 +585,20 @@ namespace nvhttp {
       return cert_chain.verify(cert);
     }
 
+    client_session::revocation_flag_t
+    session_revocation_flag(std::string_view uuid) {
+      if (uuid.empty()) return {};
+      std::unique_lock lock { client_state_mutex };
+      const auto found = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(), [uuid](const auto &client) {
+        return client.uuid == uuid && client.enabled;
+      });
+      if (found == client_root.named_devices.end()) return {};
+
+      auto &flag = session_revocations[found->uuid];
+      if (!flag) flag = std::make_shared<std::atomic_bool>(false);
+      return flag;
+    }
+
     void
     pair_https(resp_https_t response, req_https_t request) {
       pair_impl<SunshineHTTPS>(std::move(response), std::move(request));
@@ -941,6 +964,8 @@ namespace nvhttp {
     std::lock_guard mutation_lock { client_mutation_mutex };
     {
       std::unique_lock<std::shared_mutex> ul(client_state_mutex);
+      for (auto &[_, flag] : session_revocations) flag->store(true);
+      session_revocations.clear();
       client_root = client_t {};
       cert_chain.clear();
     }
@@ -963,6 +988,7 @@ namespace nvhttp {
           ++it;
         }
       }
+      if (removed) revoke_sessions_locked(uuid);
     }
 
     save_state();
@@ -997,6 +1023,7 @@ namespace nvhttp {
     for (const auto &client : client_root.named_devices) {
       if (client.enabled) cert_chain.add(crypto::x509(client.cert));
     }
+    if (!enabled) revoke_sessions_locked(uuid);
     return true;
   }
 

@@ -87,6 +87,10 @@ int main(int argc, char **argv) {
   std::unique_ptr<X509, decltype(&X509_free)> peer(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr), X509_free);
   if (!peer) return 2;
   config.verify_client_cert = [&](X509 *cert) { return X509_cmp(cert, peer.get()) == 0; };
+  const auto revoked = std::make_shared<std::atomic_bool>(false);
+  config.revocation_flag_for_cert = [&](X509 *cert) -> client_session::revocation_flag_t {
+    return X509_cmp(cert, peer.get()) == 0 ? revoked : nullptr;
+  };
   if (mode == "limited") config.max_sessions = 2;
   if (mode == "invalid-address") config.bind_address = "invalid-address";
   if (mode == "missing-verifier") config.verify_client_cert = {};
@@ -94,8 +98,10 @@ int main(int argc, char **argv) {
   remote_usb::reverse_tunnel_service service(std::move(host));
   if (!service.start(std::move(config))) return 1;
   std::cout << "LISTENING " << service.bound_port() << std::endl;
+  const auto revoke_file = std::string(argv[7]) + ".revoke";
   const auto deadline = std::chrono::steady_clock::now() + 120s;
   while (!std::filesystem::exists(argv[7]) && std::chrono::steady_clock::now() < deadline) {
+    if (!revoked->load() && std::filesystem::exists(revoke_file)) revoked->store(true);
     std::this_thread::sleep_for(10ms);
   }
   service.stop();

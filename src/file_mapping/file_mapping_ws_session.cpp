@@ -52,6 +52,27 @@ namespace file_mapping_ws {
     }
   }
 
+  bool
+  beast_session_t::revoked() const {
+    return revoked_ && revoked_->load();
+  }
+
+  void
+  beast_session_t::watch_revocation() {
+    if (!revoked_) return;
+    revocation_timer_.expires_after(std::chrono::seconds(1));
+    revocation_timer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
+      const auto self = weak.lock();
+      if (ec || !self || self->socket_closed_) return;
+      if (self->revoked()) {
+        self->close_with_error("file mapping client authorization revoked");
+      }
+      else {
+        self->watch_revocation();
+      }
+    });
+  }
+
   void
   beast_session_t::start() {
     ws_.read_message_max(std::max<std::uint64_t>(config_.max_control_frame_bytes, config_.max_binary_frame_bytes));
@@ -102,6 +123,14 @@ namespace file_mapping_ws {
       return;
     }
 
+    if (config_.revocation_flag_for_client) {
+      revoked_ = config_.revocation_flag_for_client(target_result.client_uuid);
+      if (!revoked_ || revoked()) {
+        close_with_error("file mapping client authorization revoked");
+        return;
+      }
+      watch_revocation();
+    }
     core_ = session_core_t { "host", target_result.client_uuid, authorize_peer_uuid_, operations_context_ };
     ws_.async_accept(upgrade_request_, [self = shared_from_this()](beast::error_code accept_ec) {
       self->on_ws_accept(accept_ec);
@@ -133,6 +162,10 @@ namespace file_mapping_ws {
 
   void
   beast_session_t::on_read(beast::error_code ec, std::size_t /*bytes_transferred*/) {
+    if (revoked()) {
+      close_with_error("file mapping client authorization revoked");
+      return;
+    }
     if (ec == websocket::error::closed) {
       close_requested_ = true;
       return;
@@ -197,6 +230,10 @@ namespace file_mapping_ws {
 
   void
   beast_session_t::write_next() {
+    if (revoked()) {
+      close_with_error("file mapping client authorization revoked");
+      return;
+    }
     if (write_queue_.empty()) {
       write_active_ = false;
       if (close_requested_) {

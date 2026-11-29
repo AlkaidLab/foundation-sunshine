@@ -15,6 +15,7 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include "src/client_session_revocation.h"
 #include "file_mapping_operations.h"
 
 namespace file_mapping_ws {
@@ -43,11 +44,14 @@ namespace file_mapping_ws {
     binary
   };
 
+  using client_revocation_provider_t = std::function<client_session::revocation_flag_t(std::string_view)>;
+
   struct transport_config_t {
     std::string bind_address = "0.0.0.0";
     std::uint16_t port = kDefaultPort;
     std::string certificate_file;
     std::string private_key_file;
+    client_revocation_provider_t revocation_flag_for_client;
     bool require_client_certificate = true;
     std::uint32_t max_control_frame_bytes = kDefaultMaxControlFrameBytes;
     std::uint32_t max_binary_frame_bytes = kDefaultMaxBinaryFrameBytes;

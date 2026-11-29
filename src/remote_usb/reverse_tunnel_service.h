@@ -25,6 +25,7 @@
 
 #include <openssl/ssl.h>
 
+#include "src/client_session_revocation.h"
 #include "remote_usb_host_controller.h"
 
 namespace remote_usb {
@@ -42,6 +43,7 @@ namespace remote_usb {
      *  Moonlight client; injected by the caller so this module never
      *  depends on the HTTP layer's pairing state. */
     std::function<bool(X509 *)> verify_client_cert;
+    std::function<client_session::revocation_flag_t(X509 *)> revocation_flag_for_cert;
     /** Claims the forwarding slot for one busid (one tunnel per device);
      *  wired by the service itself. Returns false when already claimed. */
     std::function<bool(const std::string &)> acquire_device_slot;

@@ -2,9 +2,11 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include <openssl/x509.h>
 
+#include "src/client_session_revocation.h"
 #include "src/nvhttp.h"
 
 namespace nvhttp::pairing {
@@ -22,6 +24,9 @@ namespace nvhttp::pairing {
 
   std::string
   client_uuid_for_cert(const X509 *cert);
+
+  client_session::revocation_flag_t
+  session_revocation_flag(std::string_view uuid);
 
   const char *
   verify_client_certificate(X509 *cert, bool close_verify_safe);

@@ -89,6 +89,21 @@ namespace remote_usb {
               self->finish();
               return;
             }
+            if (self->config_.revocation_flag_for_cert) {
+              std::unique_ptr<X509, decltype(&X509_free)> cert(
+#if OPENSSL_VERSION_MAJOR >= 3
+                SSL_get1_peer_certificate(self->stream_.native_handle()),
+#else
+                SSL_get_peer_certificate(self->stream_.native_handle()),
+#endif
+                X509_free);
+              if (cert) self->revoked_ = self->config_.revocation_flag_for_cert(cert.get());
+              if (!self->revoked_ || self->revoked()) {
+                self->finish();
+                return;
+              }
+              self->watch_revocation();
+            }
             self->read_handshake();
           });
       }
@@ -109,6 +124,26 @@ namespace remote_usb {
       }
 
     private:
+      bool
+      revoked() const {
+        return revoked_ && revoked_->load();
+      }
+
+      void
+      watch_revocation() {
+        revocation_timer_.expires_after(std::chrono::seconds(1));
+        revocation_timer_.async_wait([weak = weak_from_this()](boost::system::error_code error) {
+          const auto self = weak.lock();
+          if (error || !self || self->done()) return;
+          if (self->revoked()) {
+            self->finish();
+          }
+          else {
+            self->watch_revocation();
+          }
+        });
+      }
+
       /** Kill the session unless forwarding has been established in time. */
       void
       arm_startup_deadline() {
@@ -141,6 +176,10 @@ namespace remote_usb {
 
       void
       handle_handshake_line() {
+        if (revoked()) {
+          finish();
+          return;
+        }
         /* async_read_until only completes after the delimiter, so the
          * newline is always present here; overflow is rejected by the
          * bounded dynamic_buffer's read error path instead. */
@@ -324,6 +363,10 @@ namespace remote_usb {
 
       void
       flush_handshake_tail() {
+        if (revoked()) {
+          finish();
+          return;
+        }
         if (handshake_.empty()) {
           pump_remote_to_local();
           return;
@@ -347,7 +390,7 @@ namespace remote_usb {
         stream_.async_read_some(asio::buffer(remote_buffer_),
           [self](boost::system::error_code error, std::size_t bytes) {
             if (self->finished_.load()) return;
-            if (error) {
+            if (error || self->revoked()) {
               self->finish();
               return;
             }
@@ -370,7 +413,7 @@ namespace remote_usb {
         local_->async_read_some(asio::buffer(local_buffer_),
           [self](boost::system::error_code error, std::size_t bytes) {
             if (self->finished_.load()) return;
-            if (error) {
+            if (error || self->revoked()) {
               self->finish();
               return;
             }
@@ -418,6 +461,7 @@ namespace remote_usb {
         }
         boost::system::error_code ignored;
         startup_timer_.cancel();
+        revocation_timer_.cancel();
         local_acceptor_.close(ignored);
         if (attach_operation_ != 0) {
           controller_.cancel(attach_operation_);
@@ -480,6 +524,8 @@ namespace remote_usb {
       std::string handshake_;
       const std::string ready_line_ { "{\"op\":\"ready\"}\n" };
       asio::steady_timer startup_timer_;
+      asio::steady_timer revocation_timer_ { stream_.get_executor() };
+      client_session::revocation_flag_t revoked_;
       std::array<std::uint8_t, 64 * 1024> remote_buffer_ {};
       std::array<std::uint8_t, 64 * 1024> local_buffer_ {};
       std::atomic_bool finished_ { false };
