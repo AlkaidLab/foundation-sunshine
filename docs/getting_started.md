@@ -315,6 +315,12 @@ recommended for most users. No support will be provided!}
 2. Open command prompt as administrator
 3. Firewall rules
 
+   The installer and portable script allow the configured Sunshine ports from the local subnet
+   on Domain and Private networks. UPnP opts the streaming ports into WAN access.
+   The Web UI uses its own access setting. File mapping, USB forwarding, and DSU keep
+   local-subnet rules when enabled. Reapply the rules after changing ports or these settings.
+   For manual port forwarding or access from another subnet, use rules scoped to your clients.
+
    Install:
    ```bash
    cd /d {path to extracted directory}
