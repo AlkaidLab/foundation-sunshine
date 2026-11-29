@@ -111,9 +111,8 @@
         "settings": {
           "display": "windowed",
           "fps": 60,
-          "hdr": false,
           "preset": "medium",
-          "renderScale": 1.0,
+          "renderScale": 1,
           "resolution": "1920×1080",
           "vsync": true
         },
@@ -213,7 +212,7 @@
           "hdr": false,
           "masterVolume": 80,
           "preset": "high",
-          "renderScale": 1.0,
+          "renderScale": 1,
           "resolution": "1920×1080",
           "vsync": false
         },
@@ -348,7 +347,7 @@
           "kind": "slider",
           "marks": [
             0.6,
-            1.0,
+            1,
             1.5
           ],
           "max": 1.5,
@@ -1418,7 +1417,7 @@
           "kind": "slider",
           "marks": [
             0.6,
-            1.0,
+            1,
             1.5
           ],
           "max": 1.5,
@@ -5202,7 +5201,7 @@
         "postGrade": "low",
         "preset": "high",
         "reflection": "low",
-        "renderScale": 1.0,
+        "renderScale": 1,
         "resizable": false,
         "resolution": "1920×1080",
         "resolutionQuality": "1.2",
@@ -5249,7 +5248,7 @@
         "musicVolume": 10,
         "preset": "high",
         "reflection": "verylow",
-        "renderScale": 1.0,
+        "renderScale": 1,
         "resizable": false,
         "resolution": "1920×1080",
         "resolutionQuality": "off",
@@ -5292,7 +5291,7 @@
         "gameBoost": false,
         "gi": "high",
         "graphicsApi": "11.1ns",
-        "hdr": true,
+        "hdr": false,
         "masterVolume": 10,
         "motionBlur": true,
         "musicVolume": 10,
@@ -5357,7 +5356,7 @@
         "rayQuality": "medium",
         "rayTracing": false,
         "reflection": "medium",
-        "renderScale": 1.0,
+        "renderScale": 1,
         "resizable": false,
         "resolution": "1920×1080",
         "resolutionIndex": -1,
@@ -5383,7 +5382,6 @@
         "vsync",
         "renderScale",
         "preset",
-        "hdr",
         "shadow",
         "aa",
         "fog",
@@ -5426,7 +5424,7 @@
         "graphicsApi": "11.1ns",
         "hdr": false,
         "preset": "high",
-        "renderScale": 1.0,
+        "renderScale": 1,
         "resizable": false,
         "resolution": "1920×1080",
         "vsync": false
@@ -5560,7 +5558,7 @@
             "kind": "slider",
             "marks": [
               0.6,
-              1.0,
+              1,
               1.5
             ],
             "max": 1.5,
@@ -6630,7 +6628,7 @@
             "kind": "slider",
             "marks": [
               0.6,
-              1.0,
+              1,
               1.5
             ],
             "max": 1.5,
@@ -7598,18 +7596,13 @@
             "kind": "slider",
             "marks": [
               0.8,
-              1.0,
+              1,
               1.2
             ],
             "max": 1.2,
             "min": 0.8,
             "section": "quality",
             "step": 0.2
-          },
-          {
-            "key": "hdr",
-            "kind": "toggle",
-            "section": "quality"
           },
           {
             "def": false,
