@@ -28,6 +28,9 @@ namespace nvhttp::pairing {
   client_session::revocation_flag_t
   session_revocation_flag(std::string_view uuid);
 
+  client_session::revocation_flag_t
+  session_revocation_flag_for_cert(const X509 *cert);
+
   const char *
   verify_client_certificate(X509 *cert, bool close_verify_safe);
 

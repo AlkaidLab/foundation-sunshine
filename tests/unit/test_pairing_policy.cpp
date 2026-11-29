@@ -70,6 +70,7 @@ TEST_F(PairingPolicy, DisabledCertificateIsDeniedInBothVerificationModesAndAfter
   EXPECT_NE(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
   EXPECT_NE(nvhttp::pairing::verify_client_certificate(certificate.get(), true), nullptr);
   EXPECT_TRUE(nvhttp::pairing::client_uuid_for_cert(certificate.get()).empty());
+  EXPECT_FALSE(nvhttp::pairing::session_revocation_flag_for_cert(certificate.get()));
   EXPECT_EQ(nvhttp::pairing::verify_client_certificate(other.get(), false), nullptr);
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
   nvhttp::pairing::load_state();
@@ -158,24 +159,30 @@ TEST_F(PairingPolicy, ReloadRevokesRemovedAndDisabledClients) {
 }
 
 TEST_F(PairingPolicy, ReloadRevokesReplacedCertificatesAndKeepsEquivalentOnes) {
-  const auto first_session = nvhttp::pairing::session_revocation_flag("first");
-  const auto second_session = nvhttp::pairing::session_revocation_flag("second");
+  const auto first_cert = crypto::x509(first.x509);
+  const auto second_cert = crypto::x509(second.x509);
+  const auto first_session = nvhttp::pairing::session_revocation_flag_for_cert(first_cert.get());
+  const auto second_session = nvhttp::pairing::session_revocation_flag_for_cert(second_cert.get());
   ASSERT_TRUE(first_session);
   ASSERT_TRUE(second_session);
 
   auto state = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state));
   auto &devices = state.at("root").at("named_devices");
-  devices.at(0)["cert"] = crypto::gen_creds("policy-replacement", 2048).x509;
+  const auto replacement = crypto::gen_creds("policy-replacement", 2048);
+  devices.at(0)["cert"] = replacement.x509;
   devices.at(1)["cert"] = second.x509 + "\n";
   std::ofstream(config::nvhttp.file_state) << state;
   nvhttp::pairing::load_state();
   EXPECT_TRUE(first_session->load());
   EXPECT_FALSE(second_session->load());
-  const auto replacement_session = nvhttp::pairing::session_revocation_flag("first");
+  EXPECT_FALSE(nvhttp::pairing::session_revocation_flag_for_cert(first_cert.get()));
+  const auto replacement_cert = crypto::x509(replacement.x509);
+  const auto replacement_session = nvhttp::pairing::session_revocation_flag_for_cert(replacement_cert.get());
   ASSERT_TRUE(replacement_session);
   EXPECT_NE(replacement_session, first_session);
   EXPECT_FALSE(replacement_session->load());
-  EXPECT_EQ(nvhttp::pairing::session_revocation_flag("second"), second_session);
+  EXPECT_EQ(nvhttp::pairing::session_revocation_flag("first"), replacement_session);
+  EXPECT_EQ(nvhttp::pairing::session_revocation_flag_for_cert(second_cert.get()), second_session);
 }
 
 TEST_F(PairingPolicy, DisablingRevokesAnAlreadyEstablishedTlsConnection) {

@@ -148,6 +148,22 @@ namespace nvhttp {
     static std::recursive_mutex client_mutation_mutex;
     static pair_rate_limiter_t pair_rate_limit;
 
+    const named_cert_t *
+    find_enabled_client_for_cert_locked(const X509 *cert) {
+      if (!cert) return nullptr;
+      for (const auto &client : client_root.named_devices) {
+        if (client.enabled && crypto::x509_matches_pem(cert, client.cert)) return &client;
+      }
+      return nullptr;
+    }
+
+    client_session::revocation_flag_t
+    session_revocation_flag_locked(const std::string &uuid) {
+      auto &flag = session_revocations[uuid];
+      if (!flag) flag = std::make_shared<std::atomic_bool>(false);
+      return flag;
+    }
+
     void
     revoke_sessions_locked(const std::string &uuid) {
       if (const auto flag = session_revocations.find(uuid); flag != session_revocations.end()) {
@@ -576,17 +592,9 @@ namespace nvhttp {
 
     std::string
     client_uuid_for_cert(const X509 *cert) {
-      if (!cert) {
-        return {};
-      }
-
       std::shared_lock<std::shared_mutex> cl(client_state_mutex);
-      for (const auto &named_cert : client_root.named_devices) {
-        if (named_cert.enabled && crypto::x509_matches_pem(cert, named_cert.cert)) {
-          return named_cert.uuid;
-        }
-      }
-      return {};
+      const auto *client = find_enabled_client_for_cert_locked(cert);
+      return client ? client->uuid : std::string {};
     }
 
     const char *
@@ -612,10 +620,15 @@ namespace nvhttp {
         return client.uuid == uuid && client.enabled;
       });
       if (found == client_root.named_devices.end()) return {};
+      return session_revocation_flag_locked(found->uuid);
+    }
 
-      auto &flag = session_revocations[found->uuid];
-      if (!flag) flag = std::make_shared<std::atomic_bool>(false);
-      return flag;
+    client_session::revocation_flag_t
+    session_revocation_flag_for_cert(const X509 *cert) {
+      std::unique_lock lock { client_state_mutex };
+      const auto *client = find_enabled_client_for_cert_locked(cert);
+      if (!client || client->uuid.empty()) return {};
+      return session_revocation_flag_locked(client->uuid);
     }
 
     void

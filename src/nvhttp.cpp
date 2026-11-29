@@ -1230,9 +1230,7 @@ namespace nvhttp {
         tunnel_config.verify_client_cert = [](X509 *cert) {
           return pairing::verify_client_certificate(cert, false) == nullptr;
         };
-        tunnel_config.revocation_flag_for_cert = [](X509 *cert) {
-          return pairing::session_revocation_flag(pairing::client_uuid_for_cert(cert));
-        };
+        tunnel_config.revocation_flag_for_cert = pairing::session_revocation_flag_for_cert;
         // Optional USB forwarding must never claim a core TCP listener first.
         const auto tunnel_port = tunnel_config.port;
         const bool reserved_port = tunnel_port == port_http || tunnel_port == port_https ||
