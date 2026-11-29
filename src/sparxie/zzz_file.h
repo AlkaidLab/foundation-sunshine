@@ -9,7 +9,8 @@ namespace sparxie {
   std::vector<std::vector<std::uint8_t>>
   load_zzz_magics(const fs::path &host_data, const std::vector<fs::path> &asset_roots);
 
-  // Reads the file-backed settings (fps, vsync, renderScale, preset, hdr) of
+  // Reads the four supported file-backed settings (fps, vsync, renderScale
+  // and preset) of one install.
   // one install. Returns false when no key decodes the file; the values keep
   // what the caller put in, so the caller reports the fields unavailable.
   bool
@@ -23,7 +24,7 @@ namespace sparxie {
   bool
   zzz_write_general_data(const fs::path &file, const std::vector<std::vector<std::uint8_t>> &magics, const GameValues &values, const std::set<std::string> &fields, std::string &error);
 
-  // The file-backed items beyond fps, vsync, render scale, preset and HDR.
+  // The file-backed items beyond fps, vsync, render scale and preset.
   // Tokens and defaults follow Collapse Zenless GeneralData (d478585).
   json
   zzz_file_catalog();
