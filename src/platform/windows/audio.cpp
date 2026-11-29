@@ -1380,6 +1380,26 @@ namespace platf::audio {
       return !assigned_sink.empty();
     }
 
+    void
+    capture_original_defaults() override {
+      std::lock_guard lock { assigned_sink_mutex };
+
+      // A pending restore keeps the true original in its chain, and an active assignment means the
+      // live default is one Sunshine chose itself: neither situation needs a snapshot.
+      if (restore_pending || assigned_sink_device_id) {
+        return;
+      }
+
+      auto roles = capture_default_device_roles();
+      if (!roles) {
+        return;
+      }
+
+      pre_switch_original_roles = std::move(*roles);
+      pre_switch_roles_captured_at = std::chrono::steady_clock::now();
+      BOOST_LOG(debug) << "Captured the default audio roles before the display switch";
+    }
+
   private:
     /**
      * @brief Move the default roles that still point at the assigned sink back to their originals.
@@ -1510,6 +1530,12 @@ namespace platf::audio {
           }
         }
       }
+      else {
+        // Without a pending chain to inherit, the roles captured before the display switch are the
+        // true originals: the live capture only sees what Windows moved the default to after the
+        // switch removed the device.
+        apply_pre_switch_roles_snapshot(*original_device_roles);
+      }
 
       if (set_default_device_roles(*device_id, sink, *original_device_roles)) {
         return -1;
@@ -1519,6 +1545,26 @@ namespace platf::audio {
       assigned_sink_device_id = *device_id;
       original_default_device_roles = std::move(*original_device_roles);
       return 0;
+    }
+
+    /**
+     * @brief Prefer the roles captured before the display switch over the ones captured now.
+     *        Consumes the snapshot.
+     * @pre `assigned_sink_mutex` is held.
+     */
+    void
+    apply_pre_switch_roles_snapshot(std::vector<std::optional<std::wstring>> &roles) {
+      const bool fresh = pre_switch_original_roles.size() == roles.size() &&
+                         std::chrono::steady_clock::now() - pre_switch_roles_captured_at < std::chrono::seconds { 30 };
+      if (fresh) {
+        for (std::size_t role = 0; role < roles.size(); ++role) {
+          if (pre_switch_original_roles[role]) {
+            roles[role] = std::move(pre_switch_original_roles[role]);
+          }
+        }
+      }
+
+      pre_switch_original_roles.clear();
     }
 
   public:
@@ -1850,6 +1896,10 @@ namespace platf::audio {
     std::optional<std::wstring> assigned_sink_device_id;
     std::vector<std::optional<std::wstring>> original_default_device_roles;
     std::mutex assigned_sink_mutex;
+    // the default roles captured before a display switch removed their device; set_sink() prefers
+    // them over a live capture, which only sees what Windows moved the default to. Guarded by the mutex.
+    std::vector<std::optional<std::wstring>> pre_switch_original_roles;
+    std::chrono::steady_clock::time_point pre_switch_roles_captured_at {};
     // set while a restore waits for the original device; read without the mutex on the MMDevice callback thread
     std::atomic_bool restore_pending { false };
     // guards the queued attempts and `shutting_down`; never held across a COM call
