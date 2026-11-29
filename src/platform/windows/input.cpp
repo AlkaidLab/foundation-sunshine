@@ -10,8 +10,10 @@
 #include <windows.h>
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <thread>
@@ -571,46 +573,44 @@ namespace platf {
     ~input_raw_t() {
       delete vigem;
       delete vmouse_dev;
-      if (dsu_server) {
-        dsu_server->stop();
-        delete dsu_server;
-        dsu_server = nullptr;
-      }
     }
 
-    // 初始化DSU服务器（延迟初始化）
     void
-    init_dsu_server() {
-      if (dsu_server != nullptr) return;
-
-      // 获取DSU服务器端口
-      uint16_t server_port = config::input.dsu_server_port;
-
-      dsu_server = new dsu_server_t { server_port };
-      if (dsu_server->start()) {
-        dsu_server->stop();
-        delete dsu_server;
-        dsu_server = nullptr;
-      }
-    }
-
-    /**
-     * @brief 在 DSU 服务已启用但未成功启动时输出一次告警。
-     */
-    void
-    log_dsu_uninitialized() {
-      if (dsu_uninitialized_warning_logged) {
+    send_dsu_motion(const gamepad_motion_t &motion) {
+      if (!config::input.enable_dsu_server ||
+          (motion.motionType != LI_MOTION_TYPE_ACCEL && motion.motionType != LI_MOTION_TYPE_GYRO)) {
         return;
       }
+      const auto type = motion.motionType == LI_MOTION_TYPE_ACCEL ?
+                          dsu_server_t::motion_type_e::accelerometer :
+                          dsu_server_t::motion_type_e::gyroscope;
 
-      dsu_uninitialized_warning_logged = true;
-      BOOST_LOG(warning) << "DSU服务器未初始化，无法发送运动数据";
+      std::lock_guard lock { dsu_mutex };
+      if (!dsu_server) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < dsu_retry_at) return;
+        auto server = std::make_unique<dsu_server_t>(config::input.dsu_server_port);
+        if (server->start() != 0) {
+          // Motion events may arrive many times per second while a port is busy.
+          dsu_retry_at = now + 5s;
+          return;
+        }
+        dsu_server = std::move(server);
+      }
+      dsu_server->send_motion_data(motion.id.globalIndex, type, motion.x, motion.y, motion.z);
+    }
+
+    bool
+    dsu_available() const {
+      std::lock_guard lock { dsu_mutex };
+      return dsu_server != nullptr;
     }
 
     vigem_t *vigem;
     std::unique_ptr<ds5::native_client_t> ds5_native;
-    dsu_server_t *dsu_server;
-    bool dsu_uninitialized_warning_logged = false;
+    mutable std::mutex dsu_mutex;
+    std::unique_ptr<dsu_server_t> dsu_server;
+    std::chrono::steady_clock::time_point dsu_retry_at = std::chrono::steady_clock::time_point::min();
     vmouse::device_t *vmouse_dev;
     int vmouse_vscroll_accum = 0;
     int vmouse_hscroll_accum = 0;
@@ -633,9 +633,6 @@ namespace platf {
     }
 
     raw.ds5_native = std::make_unique<ds5::native_client_t>();
-
-    // 初始化DSU服务器（延迟初始化，只在需要时创建）
-    raw.dsu_server = nullptr;
 
     // 初始化虚拟鼠标设备
     if (config::input.virtual_mouse) {
@@ -2590,32 +2587,7 @@ namespace platf {
     ds4_update_motion(gamepad, motion.motionType, motion.x, motion.y, motion.z);
     ds4_update_ts_and_send(vigem, motion.id.globalIndex);
 
-    if (!raw->dsu_server && config::input.enable_dsu_server) {
-      raw->init_dsu_server();
-    }
-
-    if (raw->dsu_server) {
-      if (motion.motionType == LI_MOTION_TYPE_ACCEL) {
-        // 发送加速度数据
-        BOOST_LOG(debug) << "发送加速度数据到DSU服务器";
-        raw->dsu_server->send_motion_data(motion.id.globalIndex,
-          motion.x, motion.y, motion.z,
-          0.0f, 0.0f, 0.0f);
-      }
-      else if (motion.motionType == LI_MOTION_TYPE_GYRO) {
-        // 发送陀螺仪数据
-        BOOST_LOG(debug) << "发送陀螺仪数据到DSU服务器";
-        raw->dsu_server->send_motion_data(motion.id.globalIndex,
-          0.0f, 0.0f, 0.0f,
-          motion.x, motion.y, motion.z);
-      }
-      else {
-        BOOST_LOG(debug) << "未知的运动数据类型: " << (int) motion.motionType;
-      }
-    }
-    else if (config::input.enable_dsu_server) {
-      raw->log_dsu_uninitialized();
-    }
+    raw->send_dsu_motion(motion);
   }
 
   /**
@@ -2733,9 +2705,8 @@ namespace platf {
     }
 
     auto vigem = ((input_raw_t *) input)->vigem;
-    auto dsu_server = ((input_raw_t *) input)->dsu_server;
     auto enabled = vigem != nullptr;
-    auto switch_enabled = dsu_server != nullptr;
+    auto switch_enabled = ((input_raw_t *) input)->dsu_available();
     auto ds5_available = ((input_raw_t *) input)->ds5_native != nullptr;
     auto reason = enabled ? "" : "gamepads.vigem-not-available";
     auto switch_reason = switch_enabled ? "" : "gamepads.motion-server-not-available";

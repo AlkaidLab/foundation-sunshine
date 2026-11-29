@@ -1,0 +1,315 @@
+/**
+ * @file tests/tools/test_dsu_server.cpp
+ * @brief Loopback tests for the production DSU listener and subscription handling.
+ */
+#include "src/platform/windows/dsu_server.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include <boost/crc.hpp>
+#include <gtest/gtest.h>
+
+#include "src/logging_severity.h"
+
+boost::log::sources::severity_logger<int> debug(1);
+boost::log::sources::severity_logger<int> info(2);
+boost::log::sources::severity_logger<int> warning(3);
+
+namespace {
+  using namespace std::chrono_literals;
+  namespace asio = boost::asio;
+  using asio::ip::udp;
+  using platf::dsu_server_t;
+
+  constexpr uint32_t info_message = 0x100001;
+  constexpr uint32_t data_message = 0x100002;
+  constexpr uint32_t client_id = 0x12345678;
+  using bytes_t = std::vector<uint8_t>;
+
+  template <class T>
+  void
+  store_number(uint8_t *out, T value) {
+    std::memcpy(out, &value, sizeof(value));
+  }
+
+  template <class T>
+  T
+  load_number(const uint8_t *in) {
+    T value;
+    std::memcpy(&value, in, sizeof(value));
+    return value;
+  }
+
+  uint32_t
+  crc(std::span<const uint8_t> packet) {
+    boost::crc_32_type checksum;
+    checksum.process_bytes(packet.data(), packet.size());
+    return checksum.checksum();
+  }
+
+  bytes_t
+  request(uint32_t type, std::span<const uint8_t> payload, uint32_t id = client_id) {
+    bytes_t packet(20 + payload.size());
+    std::copy_n("DSUC", 4, packet.data());
+    store_number<uint16_t>(packet.data() + 4, 1001);
+    store_number<uint16_t>(packet.data() + 6, static_cast<uint16_t>(4 + payload.size()));
+    store_number<uint32_t>(packet.data() + 12, id);
+    store_number<uint32_t>(packet.data() + 16, type);
+    std::ranges::copy(payload, packet.begin() + 20);
+    store_number<uint32_t>(packet.data() + 8, crc(packet));
+    return packet;
+  }
+
+  void
+  expect_reply(const bytes_t &packet, uint32_t type, uint32_t id = client_id) {
+    ASSERT_GE(packet.size(), 20u);
+    EXPECT_EQ(load_number<uint32_t>(packet.data()), 0x53555344u);
+    EXPECT_EQ(load_number<uint16_t>(packet.data() + 4), 1001);
+    EXPECT_EQ(load_number<uint16_t>(packet.data() + 6), packet.size() - sizeof(platf::dsu_header));
+    EXPECT_EQ(load_number<uint32_t>(packet.data() + 12), id);
+    EXPECT_EQ(load_number<uint32_t>(packet.data() + 16), type);
+    auto zeroed = packet;
+    store_number<uint32_t>(zeroed.data() + 8, 0);
+    EXPECT_EQ(load_number<uint32_t>(packet.data() + 8), crc(zeroed));
+  }
+
+  class peer_t {
+  public:
+    explicit peer_t(const udp::endpoint &server) {
+      socket_.bind({ asio::ip::address_v4::loopback(), 0 });
+      socket_.connect(server);
+    }
+
+    void
+    send(const bytes_t &packet) {
+      ASSERT_EQ(socket_.send(asio::buffer(packet)), packet.size());
+    }
+
+    void
+    subscribe(uint8_t flags, uint8_t slot, uint32_t id = client_id) {
+      const std::array<uint8_t, 8> payload { flags, slot };
+      send(request(data_message, payload, id));
+    }
+
+    bytes_t
+    read(std::chrono::milliseconds timeout = 2s) {
+      bytes_t packet(128);
+      size_t received = 0;
+      socket_.async_receive(asio::buffer(packet), [&](const boost::system::error_code &ec, size_t size) {
+        if (!ec) received = size;
+      });
+      io_.restart();
+      io_.run_for(timeout);
+      if (!io_.stopped()) {
+        socket_.cancel();
+        io_.run();
+      }
+      packet.resize(received);
+      return packet;
+    }
+
+    // The reply establishes that earlier requests from this socket were dispatched.
+    void
+    sync() {
+      send(request(info_message, std::array<uint8_t, 5> { 1, 0, 0, 0, 0 }));
+      ASSERT_EQ(read().size(), sizeof(platf::dsu_info_response));
+    }
+
+  private:
+    asio::io_context io_;
+    udp::socket socket_ { io_, udp::v4() };
+  };
+
+  class DsuServer: public testing::Test {
+  protected:
+    void
+    SetUp() override {
+      ASSERT_EQ(server.start(), 0);
+      const auto endpoint = server.local_endpoint();
+      ASSERT_TRUE(endpoint);
+      address = *endpoint;
+    }
+
+    dsu_server_t server { 0 };
+    udp::endpoint address;
+  };
+}  // namespace
+
+TEST_F(DsuServer, BindsOnlyIpv4LoopbackAndReleasesThePort) {
+  EXPECT_EQ(address.address(), asio::ip::address_v4::loopback());
+  dsu_server_t same_port { address.port() };
+  EXPECT_NE(same_port.start(), 0);
+  EXPECT_FALSE(same_port.local_endpoint());
+
+  server.stop();
+  EXPECT_FALSE(server.local_endpoint());
+  ASSERT_EQ(same_port.start(), 0);
+  ASSERT_TRUE(same_port.local_endpoint());
+  EXPECT_EQ(*same_port.local_endpoint(), address);
+}
+
+TEST_F(DsuServer, ReturnsOneInfoReplyPerRequestedSlot) {
+  peer_t peer { address };
+  peer.send(request(info_message, std::array<uint8_t, 6> { 2, 0, 0, 0, 0, 2 }));
+  for (uint8_t slot : { 0, 2 }) {
+    const auto reply = peer.read();
+    ASSERT_EQ(reply.size(), sizeof(platf::dsu_info_response));
+    expect_reply(reply, info_message);
+    EXPECT_EQ(reply[20], slot);
+  }
+
+  // Cemu uses a fixed four-slot buffer for its single-slot query.
+  peer.send(request(info_message, std::array<uint8_t, 8> { 1, 0, 0, 0, 2, 0, 0, 0 }));
+  const auto padded_reply = peer.read();
+  ASSERT_EQ(padded_reply.size(), sizeof(platf::dsu_info_response));
+  EXPECT_EQ(padded_reply[20], 2);
+  EXPECT_TRUE(peer.read(50ms).empty());
+  EXPECT_EQ(server.get_client_count(), 0u);
+}
+
+TEST_F(DsuServer, InvalidHeaderOrPayloadDoesNotRegisterAClient) {
+  peer_t peer { address };
+  const auto valid = request(data_message, std::array<uint8_t, 8> {});
+  auto bad_crc = valid;
+  bad_crc[8] ^= 1;
+  peer.send(bad_crc);
+  auto incomplete = valid;
+  incomplete.pop_back();
+  peer.send(incomplete);
+  auto wrong_sender = valid;
+  wrong_sender[3] = 'S';
+  peer.send(wrong_sender);
+  peer.subscribe(1, 4);
+  peer.sync();
+
+  EXPECT_EQ(server.get_client_count(), 0u);
+  server.send_motion_data(0, dsu_server_t::motion_type_e::gyroscope, 3, 4, 5);
+  EXPECT_TRUE(peer.read(50ms).empty());
+}
+
+TEST_F(DsuServer, KeepsMultipleSlotsAndForwardsZeroMotionSamples) {
+  peer_t peer { address };
+  peer.subscribe(1, 0);
+  peer.subscribe(1, 2);
+  peer.sync();
+  ASSERT_EQ(server.get_client_count(), 1u);
+
+  const auto gyro = dsu_server_t::motion_type_e::gyroscope;
+  server.send_motion_data(1, gyro, 9, 8, 7);
+  server.send_motion_data(0, gyro, 3, 4, 5);
+  server.send_motion_data(2, gyro, 3, 4, 5);
+  server.send_motion_data(0, gyro, 0, 0, 0);
+
+  for (const auto slot : { 0, 2, 0 }) {
+    const auto reply = peer.read();
+    ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
+    expect_reply(reply, data_message);
+    EXPECT_EQ(reply[20], slot);
+    platf::dsu_data_packet packet {};
+    std::memcpy(&packet, reply.data(), sizeof(packet));
+    const auto was_zero = packet.packet_id == 3;
+    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_pitch), was_zero ? 0.0f : 3.0f);
+    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_yaw), was_zero ? 0.0f : -5.0f);
+    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_roll), was_zero ? 0.0f : 4.0f);
+  }
+  EXPECT_TRUE(peer.read(50ms).empty());
+}
+
+TEST_F(DsuServer, ANewClientOnTheSameSocketDoesNotInheritOldSlots) {
+  peer_t peer { address };
+  peer.subscribe(1, 0);
+  peer.subscribe(1, 1, client_id + 1);
+  peer.sync();
+
+  server.send_motion_data(0, dsu_server_t::motion_type_e::accelerometer, 1, 2, 3);
+  server.send_motion_data(1, dsu_server_t::motion_type_e::accelerometer, 1, 2, 3);
+  const auto reply = peer.read();
+  ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
+  expect_reply(reply, data_message, client_id + 1);
+  EXPECT_EQ(reply[20], 1);
+  EXPECT_TRUE(peer.read(50ms).empty());
+}
+
+TEST_F(DsuServer, RecognizesTheAdvertisedVirtualControllerMac) {
+  peer_t peer { address };
+  peer.send(request(info_message, std::array<uint8_t, 5> { 1, 0, 0, 0, 0 }));
+  const auto info_reply = peer.read();
+  ASSERT_EQ(info_reply.size(), sizeof(platf::dsu_info_response));
+  platf::dsu_info_response controller {};
+  std::memcpy(&controller, info_reply.data(), sizeof(controller));
+
+  std::array<uint8_t, 8> payload { 2 };
+  std::ranges::copy(controller.shared.mac_address, payload.data() + 2);
+  auto unrelated_mac = payload;
+  unrelated_mac[2] ^= 1;
+  peer.send(request(data_message, unrelated_mac));
+  peer.sync();
+  EXPECT_EQ(server.get_client_count(), 0u);
+
+  peer.send(request(data_message, payload));
+  peer.sync();
+  ASSERT_EQ(server.get_client_count(), 1u);
+  server.send_motion_data(0, dsu_server_t::motion_type_e::gyroscope, 1, 2, 3);
+  const auto reply = peer.read();
+  ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
+  platf::dsu_data_packet motion {};
+  std::memcpy(&motion, reply.data(), sizeof(motion));
+  EXPECT_TRUE(std::ranges::equal(motion.shared.mac_address, controller.shared.mac_address));
+}
+
+TEST_F(DsuServer, KeepsExistingClientsAtTheSubscriptionLimit) {
+  std::vector<std::unique_ptr<peer_t>> peers;
+  for (int i = 0; i < 33; ++i) {
+    auto peer = std::make_unique<peer_t>(address);
+    peer->subscribe(0, 0);
+    peer->sync();
+    peers.emplace_back(std::move(peer));
+  }
+  ASSERT_EQ(server.get_client_count(), 32u);
+
+  server.send_motion_data(0, dsu_server_t::motion_type_e::accelerometer, 1, 2, 3);
+  EXPECT_EQ(peers.front()->read().size(), sizeof(platf::dsu_data_packet));
+  EXPECT_TRUE(peers.back()->read(50ms).empty());
+}
+
+TEST_F(DsuServer, ExpiresInactiveSubscriptions) {
+  peer_t peer { address };
+  peer.subscribe(0, 0);
+  peer.sync();
+  ASSERT_EQ(server.get_client_count(), 1u);
+
+  const auto deadline = std::chrono::steady_clock::now() + 23s;
+  while (server.get_client_count() != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(100ms);
+  }
+  ASSERT_EQ(server.get_client_count(), 0u);
+  server.send_motion_data(0, dsu_server_t::motion_type_e::gyroscope, 1, 2, 3);
+  EXPECT_TRUE(peer.read(50ms).empty());
+  peer.subscribe(0, 0);
+  peer.sync();
+  EXPECT_EQ(server.get_client_count(), 1u);
+}
+
+TEST_F(DsuServer, StopsAndRestartsDuringMotionDelivery) {
+  peer_t peer { address };
+  peer.subscribe(0, 0);
+  peer.sync();
+
+  std::jthread delivery([this](std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      server.send_motion_data(0, dsu_server_t::motion_type_e::accelerometer, 1, 2, 3);
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+  ASSERT_EQ(peer.read().size(), sizeof(platf::dsu_data_packet));
+  server.stop();
+  EXPECT_EQ(server.get_client_count(), 0u);
+  ASSERT_EQ(server.start(), 0);
+  EXPECT_EQ(server.get_client_count(), 0u);
+}
