@@ -1769,7 +1769,11 @@
     },
     "warnings": "warnings",
     "not_reported": "Not reported by the client",
-    "dropped": "frames dropped"
+    "dropped": "frames dropped",
+    "setup_account": {
+      "action": "Create account",
+      "message": "Create your Web UI account to sign in from other devices"
+    }
   },
   "index": {
     "check_updates": "Check for updates",
@@ -2167,6 +2171,7 @@
     "show_password": "Show password",
     "success": "Success!",
     "username": "Username",
-    "welcome_success": "This page will reload soon, your browser will ask you for the new credentials"
+    "welcome_success": "Account created. Taking you to Foundation Sunshine…",
+    "password_length": "Password must be 12 to 128 bytes (UTF-8 encoded)"
   }
 }

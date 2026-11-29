@@ -9,6 +9,13 @@
       <MBanner v-if="hostStatus === 'error'" tone="error" icon="error">
         <b>{{ $t('_common.error') }}</b> {{ $t('index.startup_errors').replace(/<[^>]+>/g, '') }}
       </MBanner>
+      <!-- the skipped first-run account: the panel can open this page without one, so this banner leads to the setup page until an account exists -->
+      <MBanner v-if="setupNotice" tone="info" icon="person_add" class="setup-banner">
+        {{ $t('home.setup_account.message') }}
+        <template #actions>
+          <MButton variant="danger" icon="arrow_forward" @click="goCreateAccount">{{ $t('home.setup_account.action') }}</MButton>
+        </template>
+      </MBanner>
       <!-- the host's startup problems as a compact card: one short line each, the original message behind a toggle, the log and (where known) the fix at the trailing end -->
       <!-- the safe mode, the encoder check that runs after the start, and a failure that lay in the graphics driver (the same component as the Panel home) -->
       <MDriverGuardNotice :guard="driverGuard" :locale="String(locale)" :open="openExternalUrl" @dismiss="dismissDriver" @retry="retryProbe" />
@@ -91,6 +98,16 @@ const webShell = inject('webShell', null)
 // the host's last answer (hostData keeps it): the page starts from it and the read below replaces it
 const hostConfig = ref(hostData.peek('config'))
 const hostStatus = ref(hostConfig.value ? 'ready' : 'loading')
+// the host has no account yet (a remote browser cannot even open this page; the panel can): offer the setup page once
+const setupNotice = ref(false)
+// 登录页的建号模式：主机报 setup_required 时它就是创建账号页
+const goCreateAccount = () => { window.location.href = '/login?setup=1' }
+onMounted(async () => {
+  try {
+    const session = await apiJson('/api/auth/session')
+    setupNotice.value = session?.setup_required === true
+  } catch { /* a host that cannot be read shows no notice */ }
+})
 const edit = ref(false)
 const T = computed(() => homeTexts(locale.value))
 
@@ -521,3 +538,9 @@ onBeforeUnmount(() => {
   shellLive.stop()
 })
 </script>
+
+<style scoped>
+/* 组件默认把 actions 放到文字下的第二行；这里改成同一行右侧，按钮用红色突出 */
+.m-banner.setup-banner { grid-template-columns: auto 1fr auto; padding-block: 12px; }
+.m-banner.setup-banner :deep(.m-banner__actions) { grid-column: 3; grid-row: 1; align-self: center; }
+</style>

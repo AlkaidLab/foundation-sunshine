@@ -1762,7 +1762,11 @@
       "ready": "Redo",
       "unknown": "Okänd"
     },
-    "warnings": "varningar"
+    "warnings": "varningar",
+    "setup_account": {
+      "action": "Skapa konto",
+      "message": "Skapa ett konto för webbgränssnittet så du kan logga in från andra enheter"
+    }
   },
   "index": {
     "check_updates": "Sök efter uppdateringar",
@@ -2159,6 +2163,7 @@
     "show_password": "Visa lösenord",
     "success": "Klart!",
     "username": "Användarnamn",
-    "welcome_success": "Denna sida kommer att laddas om snart, din webbläsare kommer att be dig om nya uppgifter"
+    "welcome_success": "Kontot har skapats. Öppnar Foundation Sunshine…",
+    "password_length": "Lösenordet måste vara 12 till 128 byte (UTF-8-kodat)"
   }
 }

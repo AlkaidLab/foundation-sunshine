@@ -1762,7 +1762,11 @@
       "ready": "Připraveno",
       "unknown": "Neznámé"
     },
-    "warnings": "varování"
+    "warnings": "varování",
+    "setup_account": {
+      "action": "Vytvořit účet",
+      "message": "Vytvořte si účet webového rozhraní, abyste se mohli přihlásit z jiných zařízení"
+    }
   },
   "index": {
     "check_updates": "Zkontrolovat aktualizace",
@@ -2159,6 +2163,7 @@
     "show_password": "Zobrazit heslo",
     "success": "Úspěch!",
     "username": "Uživatelské jméno",
-    "welcome_success": "Tato stránka se brzy obnoví, váš prohlížeč vás požádá o nové přihlašovací údaje."
+    "welcome_success": "Účet vytvořen. Otevíráme Foundation Sunshine…",
+    "password_length": "Heslo musí mít 12 až 128 bajtů (kódování UTF-8)"
   }
 }

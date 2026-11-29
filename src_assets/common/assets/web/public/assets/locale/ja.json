@@ -1762,7 +1762,11 @@
       "ready": "Ready",
       "unknown": "不明"
     },
-    "warnings": "warnings"
+    "warnings": "warnings",
+    "setup_account": {
+      "action": "アカウントを作成",
+      "message": "他のデバイスからサインインするには、Web UI のアカウントを作成してください"
+    }
   },
   "index": {
     "check_updates": "更新を確認",
@@ -2159,6 +2163,7 @@
     "show_password": "パスワードを表示",
     "success": "成功！",
     "username": "ユーザー名",
-    "welcome_success": "このページはまもなく再読み込みされます。ブラウザーは新しい資格情報を要求します。"
+    "welcome_success": "アカウントを作成しました。Foundation Sunshine を開いています…",
+    "password_length": "パスワードは12〜128バイト（UTF-8 エンコード）で入力してください"
   }
 }

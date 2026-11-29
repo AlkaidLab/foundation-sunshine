@@ -1762,7 +1762,11 @@
       "ready": "Gotowe",
       "unknown": "Nieznany"
     },
-    "warnings": "ostrzeżenia"
+    "warnings": "ostrzeżenia",
+    "setup_account": {
+      "action": "Utwórz konto",
+      "message": "Utwórz konto interfejsu webowego, aby logować się z innych urządzeń"
+    }
   },
   "index": {
     "check_updates": "Sprawdź aktualizacje",
@@ -2159,6 +2163,7 @@
     "show_password": "Pokaż hasło",
     "success": "Sukces!",
     "username": "Nazwa użytkownika",
-    "welcome_success": "Strona zostanie wkrótce przeładowana, a przeglądarka poprosi o podanie nowych danych uwierzytelniających"
+    "welcome_success": "Konto utworzone. Przechodzimy do Foundation Sunshine…",
+    "password_length": "Hasło musi mieć od 12 do 128 bajtów (kodowanie UTF-8)"
   }
 }

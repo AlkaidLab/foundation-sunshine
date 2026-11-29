@@ -1769,7 +1769,11 @@
     },
     "warnings": "警告",
     "not_reported": "客户端未上报",
-    "dropped": "帧被丢弃"
+    "dropped": "帧被丢弃",
+    "setup_account": {
+      "action": "去创建账号",
+      "message": "尚未创建 Web UI 账号，创建后才能在其他设备上登录使用"
+    }
   },
   "index": {
     "check_updates": "检查更新",
@@ -2167,6 +2171,7 @@
     "show_password": "显示密码",
     "success": "成功！",
     "username": "用户名",
-    "welcome_success": "页面即将刷新，浏览器将提示您输入新的账户信息"
+    "welcome_success": "账号创建成功，正在进入 Foundation Sunshine…",
+    "password_length": "密码长度需 12–128 字节（按 UTF-8 编码计算）"
   }
 }
