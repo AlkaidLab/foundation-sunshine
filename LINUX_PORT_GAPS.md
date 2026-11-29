@@ -1106,3 +1106,75 @@ Big Screen 快捷方式（`src/default_apps.h:32-36`、`src/main.cpp:667-670`）
    标题与正文一起改成"已修 2026-11-21"，状态与证据对齐。
 3. §2.11 的 `src/video.cpp:1764-1770` → `:1838-1844`；§10.5 的 `kmsgrab.cpp:1031` → `:1069`；
    §10.2 的 `:610-624/:772-787` → `:614/:674/:779`。
+
+---
+
+## 十二、2026-11-29 上游同步（`9e5dcb8f..ceef0a27`，80 个提交，**已合并**）
+
+2026-11-29 合并完成（merge commit `4993c5d1`，tag `v0.9.6-linux-upstream-sync`），合并前先造了
+树不变的合并提交 `65111599` 把真实同步点 `9e5dcb8f` 写进历史（上次的 `011a8ee8` 是单父 squash
+合并，merge-base 还停在 `d4508310`，否则会有 56 个假冲突）。区间规模 468 文件 +35157/−16708，
+control-panel 子模块 `7f4f6976 → dadbe0f3`，foundation-ui 钉 `c0cfbeb2`，
+`src/platform/linux/` 零上游改动。结论：**0 个新的功能性缺口**（新出现的 Windows 专属能力见
+§12.4），同步期实际处理 **1 处编译硬断点、1 处语义冲突、1 处构建前提变化、1 个工具链缺席**。
+
+| 组 | 提交 | 自动继承 | 仅 Windows | 需 Linux 跟进 |
+| --- | --- | --- | --- | --- |
+| WebUI / 安装器 / 打包 / 构建 / CI | 约 41 | 15（含 web 源） | 26 | 1（foundation-ui 重拉，§12.2） |
+| 流媒体 / HDR / NR / 音频 | 7 | 5 | 1（#1416 的 Windows 采集分支） | 1（§12.1 冲突） |
+| 网络 / 会话 / 设置 / 剪贴板 | 8 | 8 | 0 | 0 |
+| 虚拟屏 / VDD | 1 | 1 | 0 | 1（§12.1 冲突） |
+| 应用封面 / 海报 / sparxie | 5 | 2 | 3（§12.4） | 0 |
+| DS5 / USB / 输入 / USBIP | 5 | 3 | 2 | 0 |
+| Windows 桥 / 反馈 / PyroWave / 面板 | 约 11 | 6 | 4 | 0 |
+
+### §12.1 语义冲突（1 个文件）
+
+`src/display_device/vdd_capability.cpp`：上游把能力查询拆成 `query_state()` / `query_detail()`，
+Linux 侧我们直接问 VDD 助手（`vdd_utils::get_vdd_status()`）。解法是保留上游结构、把 Linux 分支
+挂进 `query_detail()`——无条件 include `vdd_utils.h`，填 `detail.control_available` / `state`，
+`driver_unreachable` 时按 `classify_unreachable(running, problem_code_valid, problem_code)` 报
+`detail.unreachable`。Windows 半边取上游原文，字节不变。
+
+### §12.2 构建断点与前提（已修）
+
+| 项 | 症状 | 做法 |
+| --- | --- | --- |
+| `tests/CMakeLists.txt` `poster_unit_tests` | 三个目标文件报 `fatal error: boost/process/v1.hpp：没有那个文件或目录`（`src/platform/common.h:24`） | 链接 `Boost::process Boost::system`（与 #10.5 的 pyrowave 同一模式；Windows 侧系统级可寻，属于无害并集） |
+| foundation-ui 钉到 `c0cfbeb2` | 新 exports（`./registry`、`./brand-assets`、`./device-icons`、`./help-tiles`）与两个 build script，旧 node_modules 解析失败 | `.cache/foundation-ui` fetch 该 sha 后重新 `npm ci`（`--cache $PWD/.cache/npm-cache`） |
+| control-panel 子模块 | `7f4f6976 → dadbe0f3` | 只被 `cmake/targets/windows.cmake` 引用，Linux 构建不受影响；用 `git update-index --cacheinfo` 记录指针 |
+| **CUDA 工具链缺席** | 本机 `/opt/cuda` 已删、`nvcc` 不在 PATH、无 cuda 包，原 cache 的 `CMAKE_CUDA_COMPILER` 配置期即失效 | 以 `SUNSHINE_ENABLE_CUDA=OFF` 重配（旧 cache 备份 `/tmp/CMakeCache.build.cuda.bak`）。**NVFBC 与 NVENC 零拷贝直连因此不编入**，普通 NVENC/VAAPI/KMS 路径照旧；恢复需重装工具链 |
+
+### §12.3 顺带继承、无需改动
+
+- `#1434` 默认 sink 运行时切换：逻辑在平台无关的 `src/audio_sink_switch.h` 模板里，Linux 的
+  `server_t::set_sink` 已实现，`has_assigned_sink()` / `restore_sink_if_assigned()` 走基类默认
+  （false），即"没有归属感知实现"的平路径。
+- `#1416` 虚拟屏重建后的采集恢复：`src/streaming/display_recovery.h` 是模板 + 平台无关判据，
+  上游提交自述 Linux 定向测试通过。
+- `#1484` 海报缓存目录：`platf::appdata()/covers/cache/poster`，Linux 上即
+  `~/.config/sunshine/covers/cache/poster`。
+- `#1467` FEC 退避、`#1490` 双栈 IPv4 下的 ABR：纯共享逻辑。
+
+### §12.4 本次新增的 Windows 专属能力（不算缺口，记一笔）
+
+1. **host 生成的封面**（`src/generated_cover.{h,cpp}`，1540 行）：渲染器是 dwrite/d2d1/Windows
+   Imaging Component，头文件自己写明"Windows owns the renderer. Other platforms keep their existing
+   application art behaviour until their host renderer is added"——Linux 是显式 no-op，不是漏移植。
+2. **`pin_prompt`** 与 USB wired streaming（`usb_stream_tunnel` 整个在 `if (WIN32)` 里）。
+3. 安装器 / WebView2 / 卸载器主体、`--feedback` 收集、Windows 桥。
+
+### §12.5 同步后的测试基线
+
+`ctest` 共 **108 个 suite**，107 通过。`test_sunshine` **1588 例：1575 通过 / 12 跳过 / 1 环境失败**
+（`NvhttpApps.StreamsLargeAssetOverTlsAndPreservesNotFoundAndBadArguments` 缺
+`/usr/share/sunshine` 资产；`EncoderVariants/EncoderTest` 的 `SetUpTestSuite` 在 headless 下仍失败，
+三个编码器用例 SKIP——`cap_sys_admin` 与无显示环境所致，与 CUDA 关闭无关）。
+`tools/audit-windows-parity.py 9e5dcb8f..HEAD`：check2 29 个 Linux-only 源 0 unlisted / 0 leak；
+check1 列出的 610 行全部是上游自己改在 Windows 区域内的行，无需处理。
+
+### §12.6 结论
+
+同步后 Linux 侧功能面**没有收窄**（CUDA 关闭是工具链缺席的结果，与本区间代码无关），也没有出现
+必须移植的新共享契约。需要人跟进的两件事都属环境：重装 CUDA 工具链以恢复 NVFBC/零拷贝路径、
+以及每次上游改 pin 后重跑 foundation-ui 的 `npm ci`。

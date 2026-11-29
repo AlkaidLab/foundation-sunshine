@@ -24,12 +24,12 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline: 102 suites, 100 pass; the Encoder SetUpTestSuite failure
-                           # inside test_sunshine is headless-only (needs cap_sys_admin)
-                           # (1531 cases, 1524 pass, 6 skip, 1 env-dependent failure: NvhttpApps
-                           #  needs /usr/share/sunshine/assets). ConfigHttpRoutes' cover upload
-                           # writes platf::appdata() — under a read-only $HOME, set
-                           # XDG_CONFIG_HOME to a writable dir or it reports 400.
+cd build && ctest          # baseline after 2026-11-29 sync: 108 suites, 107 pass; the Encoder
+                           # SetUpTestSuite failure inside test_sunshine is headless-only (needs
+                           # cap_sys_admin) (1588 cases, 1575 pass, 12 skip, 1 env-dependent
+                           # failure: NvhttpApps needs /usr/share/sunshine/assets).
+                           # ConfigHttpRoutes' cover upload writes platf::appdata() — under a
+                           # read-only $HOME, set XDG_CONFIG_HOME to a writable dir or it reports 400.
 ```
 
 Three source prerequisites are not in this repo (upstream CI clones them into sibling dirs):
@@ -60,6 +60,12 @@ no CUDA toolkit is needed to run it, and nothing changes for Moonlight clients.
 CUDA adds the NVFBC path and removes the NVENC GPU->RAM->GPU round trip; the
 ordinary KMS/Wayland/X11 paths stay compiled in. `SUNSHINE_BUILD_DIR=<dir>
 makepkg -f` packages another build tree instead of `build/`.
+
+This box had the toolkit removed (`/opt/cuda` gone, no `nvcc`): a fresh configure then
+fails on the cached `CMAKE_CUDA_COMPILER`, so build with `-DSUNSHINE_ENABLE_CUDA=OFF`
+instead — NVFBC and the zero-copy path drop out, NVENC/VAAPI/KMS still work. Reuse the
+existing `build/`: a new build directory re-FetchContent's Boost (~824 MB), which is
+where a from-scratch configure spends its time.
 
 Session-bus features (clipboard host, GNOME display config, the KWin foreground
 producer) are genuinely optional: `cmake/compile_definitions/linux.cmake` defines

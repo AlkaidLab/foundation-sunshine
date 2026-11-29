@@ -1302,6 +1302,56 @@ Windows 原生 USB/IP 客户端；`src/haptics/authored_ir.cpp` 进 host 源 →
 `test_sunshine` 1174 用例 / 1167 通过 / 6 跳过 / 1 失败（`NvhttpApps.*` 缺
 `/usr/share/sunshine/box.png`）+ `EncoderVariants/EncoderTest: SetUpTestSuite`（缺 `cap_sys_admin`）。
 
+### 6.37 2026-11-29 上游同步（`9e5dcb8f..ceef0a27`，80 个提交）
+
+规模 **80 提交 / 468 文件 / +35157 −16708**，control-panel 子模块 `7f4f6976 → dadbe0f3`，
+foundation-ui 固定 sha `3eac607c → c0cfbeb2`，合并提交 `4993c5d1`（tag `v0.9.6-linux-upstream-sync`）。
+`src/platform/linux/` 仍然零上游改动——本区间没有一条提交碰 Linux 后端。
+
+**先修历史，再合并。** 上次同步 `011a8ee8` 是单父 squash 合并，`9e5dcb8f` 不是 HEAD 的祖先，
+`git merge-base HEAD origin/master` 还停在 `d4508310`，直接 merge 会拿 76 个提交的旧基线去比，
+产生 **56 个冲突**（绝大多数是 add/add 假冲突）。做法：`git commit-tree HEAD^{tree} -p HEAD -p
+9e5dcb8f` 造一个树不变的合并提交 `65111599`，把真实同步点写进历史；之后 `--no-commit` 干跑只剩
+**2 处真冲突**。合并前备份分支 `backup/pre-sync-20261129`。
+
+**2 处冲突的解法**：
+
+| 文件 | 取法 | 理由 |
+| --- | --- | --- |
+| `src/display_device/vdd_capability.cpp` | 上游 `query_state()`/`query_detail()` 结构 + 保留 `#ifdef __linux__` 分支 | Linux 把 VDD 助手映射到同一份 status 面：无条件 include `vdd_utils.h`，直接取 `vdd_utils::get_vdd_status()`（`src/display_device/vdd_utils.cpp:143`）填 `detail.control_available/state`，`driver_unreachable` 时 `detail.unreachable = classify_unreachable(running, problem_code_valid, problem_code)` |
+| `src_assets/common/sunshine-control-panel` | `dadbe0f3`（v2026.1128.123806） | 上游安装器资产；只有 `cmake/targets/windows.cmake:24` 会 add_subdirectory 它，Linux 构建不引用 |
+
+**1 处编译硬断点**：共享 `src/platform/common.h:24` 引 `boost/process/v1.hpp`，上游新增的
+`poster_unit_tests`（`src/nvhttp/poster.cpp` → `platform/common.h`）在 Linux 上没链接
+`Boost::process`，三个目标文件一起报 `fatal error: boost/process/v1.hpp：没有那个文件或目录`。
+`tests/CMakeLists.txt:316` 补 `Boost::process Boost::system`（Windows 侧本来就系统级可寻，
+链接这两项是无害的并集）。
+
+**构建前提的两处变化**：
+
+1. foundation-ui 钉到 `c0cfbeb2`（`package.json` 新增 `./registry`、`./brand-assets`、
+   `./device-icons`、`./help-tiles` 四个 exports 与两个 build script），**必须重新 `npm ci`**。
+   `.cache/foundation-ui` 的 origin 指向只读 sibling，没有该 commit 时直接从
+   `https://github.com/AlkaidLab/foundation-ui.git` 按 sha 取。
+2. **CUDA 工具链已不在本机**（`/opt/cuda` 消失、`nvcc` 不在 PATH、pacman 无 cuda 包），原
+   `build/` 缓存的 `CMAKE_CUDA_COMPILER` 失效，配置期即失败。本次以
+   `-DSUNSHINE_ENABLE_CUDA=OFF` 就地重配（旧 cache 备份在 `/tmp/CMakeCache.build.cuda.bak`）。
+   代价是 **NVFBC 抓屏与 NVENC 的 GPU→RAM→GPU 直连不编入**，普通 NVENC/VAAPI/KMS 路径照旧；
+   恢复需重装工具链。另：新建 build 目录会重新 FetchContent 下载 Boost（824 MB），复用
+   已有 `build/_deps` 是唯一省时的办法。
+
+**Linux 侧顺带继承、无需改动**：`#1434` 的默认 sink 运行时切换走 `src/audio_sink_switch.h`
+模板，Linux 的 `server_t::set_sink` 已存在，`has_assigned_sink()` 默认 false 走平路径；
+`#1416` 的 `src/streaming/display_recovery.h` 是平台无关模板；`#1484` 把海报缓存挪到
+`platf::appdata()/covers/cache/poster`，Linux 上即 `~/.config/sunshine/covers/cache/poster`。
+**Windows-only 新功能**记进 `LINUX_PORT_GAPS.md` §12.4（host 生成的封面渲染器 `generated_cover`、
+`pin_prompt`、USB wired streaming、安装器与 WebUI 主体）。
+
+**验证**：`Sunshine version: 2026.1129.235715.4993c5d1.杂鱼`；`ctest` **108 套件 107 通过**；
+`test_sunshine` **1588 用例 / 1575 通过 / 12 跳过 / 1 失败**（`NvhttpApps.*` 仍缺
+`/usr/share/sunshine` 资产）+ `EncoderVariants/EncoderTest: SetUpTestSuite`（headless，无
+`cap_sys_admin`）；`tools/audit-windows-parity.py` check2：29 个 Linux-only 源 0 unlisted / 0 leak。
+
 ## 九、测试基线
 
 2026-11-19（并入上游 `d4508310` 之后），CUDA=ON 构建树：
