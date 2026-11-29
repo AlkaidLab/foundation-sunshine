@@ -88,7 +88,8 @@ TEST(Catalog, DescribesTheSettingsAndSparxieItemsOfEachTitle) {
   EXPECT_EQ(std::find(zzz_plain.begin(), zzz_plain.end(), "shadow"), zzz_plain.end());
   EXPECT_EQ(std::find(zzz_plain.begin(), zzz_plain.end(), "fps"), zzz_plain.end());
   const std::vector<std::string> with_file = keys(sparxie::catalog_json(true)[2], "settings");
-  EXPECT_TRUE(in_order(with_file, { "resolution", "display", "fps", "vsync", "preset", "renderScale", "hdr", "shadow", "masterVolume", "textLanguage", "launchWidth", "dxVersion" })) << "with the magic the file-backed items are there";
+  EXPECT_TRUE(in_order(with_file, { "resolution", "display", "fps", "vsync", "preset", "renderScale", "shadow", "masterVolume", "textLanguage", "launchWidth", "dxVersion" })) << "with the magic the four supported file-backed items are there";
+  EXPECT_EQ(std::find(with_file.begin(), with_file.end(), "hdr"), with_file.end()) << "Zenless HDR metadata is not exposed as a setting";
   for (const auto &field : genshin["sparxie"]["fields"])
     if (field.value("key", std::string()) == "scale")
       EXPECT_EQ(field.value("inputs", sparxie::json::array()), sparxie::json::array({ "touch" })) << "the touch interface scale is for touch only";
