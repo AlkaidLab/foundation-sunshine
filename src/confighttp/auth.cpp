@@ -425,6 +425,28 @@ namespace confighttp {
              http::reload_user_creds(config::sunshine.credentials_file) == 0;
     }
 
+    enum class setup_result_e { ok,
+      invalid_username,
+      invalid_password,
+      already_done,
+      failed };
+
+    setup_result_e
+    setup_credentials(const std::string &username, const std::string &password) {
+      if (username.empty() || username.size() > maximum_username_length) {
+        return setup_result_e::invalid_username;
+      }
+      if (password.size() < minimum_password_length || password.size() > maximum_password_length) {
+        return setup_result_e::invalid_password;
+      }
+
+      std::lock_guard lock(credentials_mutex);
+      if (http::user_creds_exist(config::sunshine.credentials_file) || !config::sunshine.username.empty()) {
+        return setup_result_e::already_done;
+      }
+      return save_credentials_locked(username, password) ? setup_result_e::ok : setup_result_e::failed;
+    }
+
     sessions::store_t &
     session_store() {
       static sessions::store_t store;
@@ -476,6 +498,16 @@ namespace confighttp {
         return http::origin_web_ui_allowed >= net::WAN;
       }
       return net::from_address(address) <= http::origin_web_ui_allowed;
+    }
+
+    bool
+    authorize_credentials_request(const resp_https_t &response, const req_https_t &request) {
+      if (!authorize_browser_request(response, request)) return false;
+      if (!address_allowed(request)) {
+        response->write(web::StatusCode::forbidden);
+        return false;
+      }
+      return check_content_type(response, request, "application/json");
     }
 
     bool
@@ -556,14 +588,13 @@ namespace confighttp {
 
     static void
     savePassword(resp_https_t response, req_https_t request) {
-      if (!authorize_browser_request(response, request)) return;
-      if (!check_content_type(response, request, "application/json")) return;
-      if (credentials_exist() && !authenticate(response, request)) return;
+      if (!authorize_credentials_request(response, request)) return;
+      const auto initializing = !credentials_exist();
+      if (!initializing && !authenticate(response, request)) return;
 
       print_req(request);
 
       std::stringstream ss;
-      std::stringstream configStream;
       ss << request->content.rdbuf();
 
       pt::ptree inputTree, outputTree;
@@ -582,6 +613,34 @@ namespace confighttp {
         auto newPassword = inputTree.count("newPassword") > 0 ? inputTree.get<std::string>("newPassword") : "";
         auto confirmPassword = inputTree.count("confirmNewPassword") > 0 ? inputTree.get<std::string>("confirmNewPassword") : "";
 
+        if (newUsername.empty()) newUsername = username;
+        if (initializing) {
+          outputTree.put("status", false);
+          if (newPassword != confirmPassword) {
+            outputTree.put("error", "Password Mismatch");
+            return;
+          }
+          switch (setup_credentials(newUsername, newPassword)) {
+            case setup_result_e::ok:
+              session_store().revoke_all();
+              outputTree.put("status", true);
+              break;
+            case setup_result_e::invalid_username:
+              outputTree.put("error", "Invalid Username");
+              break;
+            case setup_result_e::invalid_password:
+              outputTree.put("error", "Password must be between 12 and 128 characters");
+              break;
+            case setup_result_e::already_done:
+              outputTree.put("error", "Setup already completed");
+              break;
+            case setup_result_e::failed:
+              outputTree.put("error", "Failed to save credentials");
+              break;
+          }
+          return;
+        }
+
         // Validate credential lengths
         if (newUsername.size() > 128) {
           outputTree.put("status", false);
@@ -594,7 +653,6 @@ namespace confighttp {
           return;
         }
 
-        if (newUsername.length() == 0) newUsername = username;
         if (newUsername.length() == 0) {
           outputTree.put("status", false);
           outputTree.put("error", "Invalid Username");
@@ -602,7 +660,7 @@ namespace confighttp {
         else {
           const auto snapshot = snapshot_credentials();
           const auto hash = util::hex(crypto::hash(std::string(password) + snapshot.salt)).to_string();
-          if (snapshot.username.empty() || (boost::iequals(username, snapshot.username) && constant_time_equal(hash, snapshot.password))) {
+          if (boost::iequals(username, snapshot.username) && constant_time_equal(hash, snapshot.password)) {
             if (newPassword.empty() || newPassword != confirmPassword) {
               outputTree.put("status", false);
               outputTree.put("error", "Password Mismatch");
@@ -810,49 +868,32 @@ load();
 
     void
     handleSetup(resp_https_t response, req_https_t request) {
-      if (!authorize_browser_request(response, request)) return;
-      if (!address_allowed(request)) {
-        response->write(web::StatusCode::forbidden);
-        return;
-      }
-      if (!check_content_type(response, request, "application/json")) return;
+      if (!authorize_credentials_request(response, request)) return;
 
       nlohmann::json body;
       if (!read_json_request(response, request, body)) return;
 
       std::string username;
       std::string password;
-      if (!read_string(body, "username", username) || !read_string(body, "password", password) ||
-          username.empty() || username.size() > maximum_username_length) {
+      if (!read_string(body, "username", username) || !read_string(body, "password", password)) {
         write_json_error(std::move(response), web::StatusCode::bad_request, "Invalid setup request");
         return;
       }
-      if (password.size() < minimum_password_length || password.size() > maximum_password_length) {
-        write_json_error(std::move(response), web::StatusCode::bad_request,
-          "Password must be between 12 and 128 characters");
-        return;
-      }
-
-      enum class setup_result_e { ok,
-        already_done,
-        failed };
-      auto setup_result = setup_result_e::ok;
-      {
-        std::lock_guard lock(credentials_mutex);
-        if (http::user_creds_exist(config::sunshine.credentials_file) || !config::sunshine.username.empty()) {
-          setup_result = setup_result_e::already_done;
-        }
-        else if (!save_credentials_locked(username, password)) {
-          setup_result = setup_result_e::failed;
-        }
-      }
-      if (setup_result == setup_result_e::already_done) {
-        write_json_error(std::move(response), web::StatusCode::conflict, "Setup already completed");
-        return;
-      }
-      if (setup_result == setup_result_e::failed) {
-        write_json_error(std::move(response), web::StatusCode::internal_server_error, "Failed to save credentials");
-        return;
+      switch (setup_credentials(username, password)) {
+        case setup_result_e::ok:
+          break;
+        case setup_result_e::invalid_username:
+          write_json_error(std::move(response), web::StatusCode::bad_request, "Invalid setup request");
+          return;
+        case setup_result_e::invalid_password:
+          write_json_error(std::move(response), web::StatusCode::bad_request, "Password must be between 12 and 128 characters");
+          return;
+        case setup_result_e::already_done:
+          write_json_error(std::move(response), web::StatusCode::conflict, "Setup already completed");
+          return;
+        case setup_result_e::failed:
+          write_json_error(std::move(response), web::StatusCode::internal_server_error, "Failed to save credentials");
+          return;
       }
 
       const auto client = client_description(request);

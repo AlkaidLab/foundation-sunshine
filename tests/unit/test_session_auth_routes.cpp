@@ -817,6 +817,54 @@ TEST_F(SessionAuthRoutes, SetupRunsOnlyWhileNoCredentialsExist) {
   EXPECT_EQ(second->status_code, "409 Conflict");
 }
 
+TEST_F(SessionAuthRoutes, FirstRunEndpointsShareTheConfiguredOriginPolicy) {
+  config::sunshine.username.clear();
+  config::sunshine.password.clear();
+  http::test_credentials_exist = false;
+  http::origin_web_ui_allowed = net::LAN;
+  auto client = connect();
+
+  const web::CaseInsensitiveMultimap headers {
+    { "Content-Type", "application/json" },
+    { "Forwarded", "for=192.0.2.1" },
+  };
+  EXPECT_EQ(client->request("POST", "/api/auth/setup",
+    json { { "username", "new-user" }, { "password", "twelve-chars!" } }.dump(), headers)->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("POST", "/api/password",
+    json { { "newUsername", "new-user" }, { "newPassword", "twelve-chars!" }, { "confirmNewPassword", "twelve-chars!" } }.dump(),
+    headers)->status_code, "403 Forbidden");
+  EXPECT_FALSE(http::test_credentials_exist);
+}
+
+TEST_F(SessionAuthRoutes, LegacySetupPreservesItsResponseAndUsesTheSharedCredentialPolicy) {
+  config::sunshine.username.clear();
+  config::sunshine.password.clear();
+  http::test_credentials_exist = false;
+  http::origin_web_ui_allowed = net::LAN;
+  auto client = connect();
+  const auto legacy_setup = [&client](const std::string &password) {
+    return client->request("POST", "/api/password",
+      json { { "newUsername", "legacy-user" }, { "newPassword", password }, { "confirmNewPassword", password } }.dump(),
+      { { "Content-Type", "application/json" } });
+  };
+
+  const auto short_password = legacy_setup("short");
+  ASSERT_EQ(short_password->status_code, "200 OK");
+  EXPECT_EQ(json::parse(short_password->content.string()).at("status"), "false");
+  EXPECT_FALSE(http::test_credentials_exist);
+
+  const auto setup = legacy_setup("twelve-chars!");
+  ASSERT_EQ(setup->status_code, "200 OK");
+  EXPECT_EQ(json::parse(setup->content.string()).at("status"), "true");
+  EXPECT_EQ(config::sunshine.username, "legacy-user");
+
+  const auto second = client->request("POST", "/api/auth/setup",
+    json { { "username", "another" }, { "password", "twelve-chars!" } }.dump(),
+    { { "Content-Type", "application/json" } });
+  EXPECT_EQ(second->status_code, "409 Conflict");
+  EXPECT_EQ(config::sunshine.username, "legacy-user");
+}
+
 TEST_F(SessionAuthRoutes, PasswordChangeRevokesOtherSessionsAndKeepsCurrent) {
   auto client = connect();
   const auto first = login(*client, "route-user", "route-password");
