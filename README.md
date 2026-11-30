@@ -94,7 +94,7 @@ Foundation Sunshine 是基于 [Sunshine](https://github.com/SunshineStream/Sunsh
 <a href="docs/zh-CN/features.md#dualsense-与虚拟手柄"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/strip-5-dark.webp"><img src="assets/readme/strip-5.webp" width="380" alt="输入与手柄：触控板、手写笔与原生 DualSense"></picture></a>&nbsp;
 <a href="docs/zh-CN/features.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/strip-6-dark.webp"><img src="assets/readme/strip-6.webp" width="380" alt="桌面协作：剪贴板、文件共享与会话控制"></picture></a></p>
 
-- **零延迟硬件鼠标：** 精准移动、快速转向、瞄准更接近本地体验，专为远程游戏输入打造；支持按游戏选择鼠标模式。
+- **低延迟硬件鼠标：** 精准移动、快速转向、瞄准更接近本地体验，专为远程游戏输入打造；支持按游戏选择鼠标模式。
 - **全格式 HDR 画面：** 场景自适应 HDR 逐帧分析画面亮度；HDR10+、HDR Vivid 动态元数据与 Dolby Vision（Profile 8.1 / 8.4）全链路支持，按屏幕实际亮度校准，SDR 游戏也能通过 RTX HDR 转为 HDR 输出；[ZakoDisplay](https://github.com/qiin2333/zako-vdd) 无需物理显示器即可提供 HDR 虚拟屏与多种屏幕组合。
 - **原生 DualSense 专业体验：** 在被控电脑上呈现原生 PS5 手柄，自适应扳机、触觉反馈、陀螺仪、触控板和灯光完整可用，支持按游戏和设备保存调校方案，让远程游戏享受完整手柄体验。
 - **iPad USB 有线串流：** iPad 通过 USB 线连接电脑完成发现、配对和串流，不依赖 Wi-Fi；支持 USB 外设转发和客户端麦克风回传，适合追求稳定连接的用户。
