@@ -21,6 +21,8 @@ extern "C" {
 #include "src/logging.h"
 #include "src/utility.h"
 #include "src/video.h"
+
+#include "frame_pacing.h"
 #include "wayland.h"
 
 #define SUNSHINE_STRINGVIEW_HELPER(x) x##sv
@@ -801,7 +803,7 @@ namespace cuda {
 
       platf::capture_e
       capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        auto next_frame = std::chrono::steady_clock::now();
+        frame_pacing::pacer_t pacer { delay };
 
         {
           // We must create at least one texture on this thread before calling NvFBCToCudaSetUp()
@@ -822,19 +824,23 @@ namespace cuda {
 
         while (true) {
           auto now = std::chrono::steady_clock::now();
-          if (next_frame > now) {
-            std::this_thread::sleep_for(next_frame - now);
-            sleep_overshoot_logger.first_point(next_frame);
+          if (const auto target = pacer.wait_target(now)) {
+            std::this_thread::sleep_for(*target - now);
+            sleep_overshoot_logger.first_point(*target);
             sleep_overshoot_logger.second_point_now_and_log();
-          }
-
-          next_frame += delay;
-          if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-            next_frame = now + delay;
           }
 
           std::shared_ptr<platf::img_t> img_out;
           auto status = snapshot(pull_free_image_cb, img_out, 150ms, *cursor);
+          // Group pacing: anchor the next slot to this frame's presentation time
+          // so a late frame starts a new group instead of shifting the cadence.
+          if (status == platf::capture_e::ok && img_out) {
+            pacer.observe(img_out->frame_timestamp);
+          }
+          else {
+            pacer.reset();
+          }
+
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::error:
