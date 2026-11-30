@@ -503,7 +503,13 @@ namespace platf {
     auto const max_iovs_per_msg = send_info.payload_buffers.size() + (send_info.headers ? 1 : 0);
 
 #ifdef UDP_SEGMENT
-    {
+    // Do not use UDP GSO for fixed-size video packets. Some NICs (observed
+    // with NVIDIA nvethernet) re-segment at the path MTU instead of the
+    // requested segment size, which shifts every following packet boundary
+    // and corrupts the RTP stream. sendmmsg() below sends exactly one
+    // datagram per packet and is correct on all paths.
+    constexpr bool use_udp_gso = false;
+    if (use_udp_gso) {
       // UDP GSO on Linux currently only supports sending 64K or 64 segments at a time
       size_t seg_index = 0;
       const size_t seg_max = 65536 / 1500;
