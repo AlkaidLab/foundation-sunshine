@@ -470,16 +470,14 @@ RFI 全部实机通过）。**仍缺**：平台 encode device（把 CUDA/系统�
 BT.709/BT.2020 转换）与 `video.cpp` 的接线（当前 `encoder_t nvenc` 在 Linux 仍是 avcodec 的
 `hevc_nvenc` 路径），以及颜色/HDR 参数与 Windows 侧逐项对齐。
 
-**接线尝试与发现（未落地）**：按 Windows `nvenc_d3d11_on_cuda` 的思路，平台设备应复用捕获侧的
-CUDA 上下文——ffmpeg 的 CUDA hwframes 在 `AVCUDADeviceContext::cuda_ctx` 里，捕获帧就活在那里，
-设备指针不能跨上下文共享。给编码器加 `use_external_context()` 后实测：只要在 ffmpeg 的主上下文上
-创建会话（哪怕不拷贝、不编码），进程就在 `cuCtxPopCurrent` 处因 `corrupted size vs. prev_size`
-中止；同样的代码在本类自建上下文上完全正常。本机 `SUNSHINE_ENABLE_CUDA=OFF`（没有 CUDA 工具链），
-捕获帧其实来自系统内存，ffmpeg 的 hwframes 只是为这次实验临时建的，所以无法判断是该上下文形态
-引起，还是我们这类在"非自建主上下文"上的初始化顺序有问题。结论：接线不采用"借用 ffmpeg 上下文"，
-而应由编码器自建上下文并在**同一个**上下文内完成转换（`src/platform/linux/cuda.cu` 的 sws 内核
-正好是这种形态），这需要一台 `SUNSHINE_ENABLE_CUDA=ON` 的机器实测后才能落地；在此之前不提交
-无法验证的接线代码。
+**接线尝试与发现**：按 Windows `nvenc_d3d11_on_cuda` 的思路，平台设备应复用捕获帧所在的 CUDA
+上下文——ffmpeg 的 CUDA hwframes 在 `AVCUDADeviceContext::cuda_ctx` 里，设备指针不能跨上下文共享。
+给编码器加 `use_external_context()` 后实测：**上下文由调用方持有（并比编码器活得久）时可用**，
+包括直接建在 ffmpeg hwframe 池的上下文上——`tools/nvenc_encoder_probe.cpp` 用它建会话、分配注册面
+与编码，退出干净。最初的三次"`corrupted size vs. prev_size`"是实验代码的生命周期错误：上下文
+（或 hwframe 池）在编码器析构之前就被释放，而析构会再次 push 该上下文来释放注册面；把 encoder
+放进内层作用域、上下文放外层后不再复现。本机 `SUNSHINE_ENABLE_CUDA=OFF`，所以验证走的是
+ffmpeg 自建上下文 + 系统内存帧，真实 CUDA 捕获路径仍需 CUDA 构建复验。
 
 ### 6.6 ABR 前台应用检测
 

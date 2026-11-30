@@ -197,7 +197,11 @@ User installs packages themselves (sudo needs a password).
   avcodec `hevc_nvenc` path. Its probe (`nvenc_encoder_probe`, ctest `nvenc_encoder_integration`)
   links the encoder sources standalone and therefore needs the `log_severity_stub.cpp` /
   `config_globals_stub.cpp` stand-ins, `-no-pie` (BOOST_LOG emits PC32 relocations) and the ffmpeg
-  libraries (the HDR10+ metadata code calls `av_dynamic_hdr_plus_to_t35`).
+  libraries (the HDR10+ metadata code calls `av_dynamic_hdr_plus_to_t35`). Its
+  `use_external_context()` lets a caller own the CUDA context (that is how a future CUDA capture
+  backend will share FFmpeg's `AVCUDADeviceContext::cuda_ctx`); the owner must keep it alive until
+  the encoder is destructed, because the destructor pushes it again to unregister the surface — the
+  probe covers both orders.
 - `src/ds5/tuning_runtime.h:native_path_compiled()` is false off Windows by design, so the
   tuning page reports the native keys as UNAVAILABLE on Linux; only the analysis keys
   (`src/haptics/authored_ir.cpp`) have a Linux consumer.
