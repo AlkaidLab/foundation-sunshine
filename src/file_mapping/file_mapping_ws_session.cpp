@@ -37,6 +37,7 @@ namespace file_mapping_ws {
     transport_config_t config,
     std::function<void()> on_close):
       ws_(std::move(stream)),
+      authentication_timer_(ws_.get_executor()),
       validate_token_(std::move(validate_token)),
       authorize_peer_uuid_(std::move(authorize_peer_uuid)),
       core_(std::move(core)),
@@ -54,6 +55,13 @@ namespace file_mapping_ws {
 
   void
   beast_session_t::start() {
+    authentication_timer_.expires_after(config_.authentication_timeout);
+    authentication_timer_.async_wait([self = shared_from_this()](beast::error_code ec) {
+      // A completion already queued before cancel() can still report success.
+      if (!ec && self->core_.state() == session_state_e::awaiting_hello) {
+        self->close_with_error("file mapping authentication timed out");
+      }
+    });
     ws_.read_message_max(std::max<std::uint64_t>(config_.max_control_frame_bytes, config_.max_binary_frame_bytes));
     ws_.next_layer().async_handshake(ssl::stream_base::server,
       [self = shared_from_this()](beast::error_code ec) {
@@ -76,7 +84,9 @@ namespace file_mapping_ws {
       return;
     }
 
-    http::async_read(ws_.next_layer(), read_buffer_, upgrade_request_,
+    upgrade_request_.header_limit(16 * 1024);
+    upgrade_request_.body_limit(0);
+    http::async_read_header(ws_.next_layer(), read_buffer_, upgrade_request_,
       [self = shared_from_this()](beast::error_code read_ec, std::size_t bytes_transferred) {
         self->on_ws_request(read_ec, bytes_transferred);
       });
@@ -88,13 +98,14 @@ namespace file_mapping_ws {
       close_with_error("WebSocket upgrade request read failed: " + ec.message());
       return;
     }
-    if (!websocket::is_upgrade(upgrade_request_)) {
-      close_with_error("WebSocket upgrade request is missing required upgrade headers");
+    const auto &request = upgrade_request_.get();
+    if (!upgrade_request_.is_done() || !websocket::is_upgrade(request)) {
+      close_with_error("Invalid WebSocket upgrade request");
       return;
     }
 
     const auto target_result = validate_session_target(
-      upgrade_request_.target(),
+      request.target(),
       expected_path_,
       validate_token_);
     if (!target_result.ok) {
@@ -103,7 +114,7 @@ namespace file_mapping_ws {
     }
 
     core_ = session_core_t { "host", target_result.client_uuid, authorize_peer_uuid_, operations_context_ };
-    ws_.async_accept(upgrade_request_, [self = shared_from_this()](beast::error_code accept_ec) {
+    ws_.async_accept(request, [self = shared_from_this()](beast::error_code accept_ec) {
       self->on_ws_accept(accept_ec);
     });
   }
@@ -134,7 +145,7 @@ namespace file_mapping_ws {
   void
   beast_session_t::on_read(beast::error_code ec, std::size_t /*bytes_transferred*/) {
     if (ec == websocket::error::closed) {
-      close_requested_ = true;
+      close_with_error();
       return;
     }
     if (ec) {
@@ -142,13 +153,14 @@ namespace file_mapping_ws {
       return;
     }
 
+    const auto authenticating = core_.state() == session_state_e::awaiting_hello;
     inbound_result_t result;
     if (ws_.got_text()) {
       if (read_buffer_.size() > config_.max_control_frame_bytes) {
         close_with_error("WebSocket text frame exceeds configured size limit");
         return;
       }
-      result = core_.handle_text(beast::buffers_to_string(read_buffer_.data()));
+      result = core_.handle_text(beast::buffers_to_string(read_buffer_.data()), authentication_timer_.expiry());
     }
     else {
       if (read_buffer_.size() > config_.max_binary_frame_bytes) {
@@ -160,6 +172,9 @@ namespace file_mapping_ws {
       result = core_.handle_binary(bytes.data(), bytes.size());
     }
     read_buffer_.consume(read_buffer_.size());
+    if (authenticating && core_.state() == session_state_e::ready) {
+      authentication_timer_.cancel();
+    }
 
     if (!result.ok && !result.reply && !result.error.empty()) {
       BOOST_LOG(warning) << "File mapping WebSocket session rejected message: " << result.error;
@@ -245,6 +260,7 @@ namespace file_mapping_ws {
 
     close_requested_ = true;
     socket_closed_ = true;
+    authentication_timer_.cancel();
     beast::error_code ignored;
     ws_.next_layer().next_layer().shutdown(tcp::socket::shutdown_both, ignored);
     ws_.next_layer().next_layer().close(ignored);

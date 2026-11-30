@@ -8,6 +8,7 @@
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
 #include "src/file_mapping/file_mapping_store.h"
+#include "src/file_mapping/service.h"
 #include <mutex>
 
 using namespace std::literals;
@@ -23,6 +24,7 @@ namespace file_mapping::config_http {
     bool
     persistFileMappingStoreOrRestore(std::vector<file_mapping::mapping_t> previous_mappings) {
       if (file_mapping_store::persist_to_config(file_mapping_store::global())) {
+        host_service().refresh_listener();
         return true;
       }
 

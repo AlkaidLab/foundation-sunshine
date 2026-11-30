@@ -11,6 +11,7 @@
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl/stream.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/ssl.hpp>
@@ -57,8 +58,9 @@ namespace file_mapping_ws {
     void close_with_error(const std::string &reason = {});
 
     websocket_stream_t ws_;
+    asio::steady_timer authentication_timer_;
     beast::flat_buffer read_buffer_;
-    http::request<http::string_body> upgrade_request_;
+    http::request_parser<http::empty_body> upgrade_request_;
     session_token_validator_t validate_token_;
     client_uuid_authorizer_t authorize_peer_uuid_;
     session_core_t core_;

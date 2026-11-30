@@ -1179,7 +1179,7 @@ namespace nvhttp {
       return false;
     };
 
-    file_mapping::service_t file_mapping_service;
+    auto &file_mapping_service = file_mapping::host_service();
     file_mapping::service_t::config_t file_mapping_config;
     file_mapping_config.bind_address = bind_address.empty() ? "0.0.0.0" : bind_address;
     file_mapping_config.port = config::nvhttp.file_mapping_port;
