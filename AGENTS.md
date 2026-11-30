@@ -12,7 +12,8 @@ gracefully when it is absent — never assume kscreen-doctor exists.
 
 **Read before touching sensitive areas:**
 - `LINUX_MIGRATION_REPORT.md` — what was ported, how, with file/line evidence
-- `LINUX_PORT_GAPS.md` — remaining gap backlog (partial / feasible / non-portable)
+- `LINUX_PORT_GAPS.md` — remaining gap backlog (partial / feasible / non-portable); **§十三** 是
+  2026-11-30 按代码复核后的权威差异清单与计数（A 17 / B 8 / C 9 / D 10，G22 为首选修复）
 
 ## Build / test / package
 
@@ -194,6 +195,21 @@ User installs packages themselves (sudo needs a password).
 - `src/ds5/tuning_runtime.h:native_path_compiled()` is false off Windows by design, so the
   tuning page reports the native keys as UNAVAILABLE on Linux; only the analysis keys
   (`src/haptics/authored_ir.cpp`) have a Linux consumer.
+- "API returned 200" proves nothing for Windows-backed features: `/api/image-enhancement/*`
+  answers with an empty catalog (no backend compiled), `pre_encode_filter` stores and reads but
+  `strip_unusable_pre_encode_filter()` (`src/video.cpp:4531-4544`) drops it with a warning at
+  stream time, and PyroWave's advertisement/dispatch blocks are compiled out (`#ifdef _WIN32` at
+  `src/rtsp.cpp:1374` and `src/video.cpp:3215-3224`), so a client selecting it gets 415.
+  `/api/system-load` (src/system_load_stub.cpp), the four empty doctor fields
+  (src/doctor/doctor_os.cpp:477-494) and the touch-keyboard settings belong to the same bucket.
+- HDR capture is only decidable on kmsgrab (`is_hdr()` at src/platform/linux/kmsgrab.cpp:1031);
+  wlr/Wayland and every X11 session encode SDR even when the client asks for HDR.
+- Upstream #1498 (wait for the first DV RPU before the first frame) gates only the nvenc/amf
+  sessions; Linux's avcodec session (src/video.cpp:786, staging :2908-2911, inject :2949-2954)
+  has no startup gate — tracked as G22 in LINUX_PORT_GAPS.md.
+- `src/remote_usb/virtual_touchscreen_device.*` is in no cmake list (dead files); the live
+  touch device is inputtino's uinput touchscreen (`src/platform/linux/input/inputtino.cpp`) —
+  do not wire the dead files up.
 
 ## Windows parity conventions (enforced — the user audits these)
 

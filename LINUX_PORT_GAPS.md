@@ -1,10 +1,13 @@
 # Linux 移植遗留差距清单
 
-- **基线**：`linux-migration` 分支（包版本跟随二进制版本戳
-  `<YYYY>.<MMDD>.<HHMMSS>.<commit>-1`，如 `2026.1119.121039.72ad94d4-1`；2026-11-19 已并入上游
-  `origin/master` `d4508310`，
-  同步链 `ed415026` → `7a0995e2` → `c211d711` → `0219abe2` → `6d41627e` → `d4508310`）
-- **对照**：fork Windows 版（AlkaidLab master `3d76d35d`）的全部增强功能
+- **基线**：2026-11-30，`linux-migration` HEAD `30639260`（构建戳
+  `2026.1130.101333.d76c7e37`）。已并入上游 `origin/master` `ceef0a27`（merge `4993c5d1`，
+  tag `v0.9.6-linux-upstream-sync`）；同步链 `ed415026` → `7a0995e2` → `c211d711` →
+  `0219abe2` → `6d41627e` → `d4508310` → `9e5dcb8f` → `ceef0a27`。包版本跟随二进制版本戳
+  `<YYYY>.<MMDD>.<HHMMSS>.<commit>-1`。
+- **对照**：同一棵树里的 Windows 实现——`src/platform/windows/**`、
+  `cmake/compile_definitions/windows.cmake` 的编入集、以及 `#ifdef _WIN32` 内的共享分支。
+  **判定只看代码与构建清单，不看文档自述**；2026-11-30 的全量复核见 §十三。
 - **用途**：**结论清单**（2026-10-22 起）。可做的都已落地或已评估收束；每项含代码位置、证据与
   **重启判据**（什么条件变化才值得重新开启）
 - **约定**：✅ 已完成｜⏸ 已评估收束（附重启判据）｜⛔ 本质不可移植｜○ 等上游定义协议
@@ -21,17 +24,17 @@
 非 KDE 桌面走合成器）、远程麦克风、ABR 前台检测
 （KWin / wlroots toplevel / niri IPC / X11 四个生产者）、托盘/向导/打包。
 
-**剩余待办：6 项**（2026-11-21 全量复核，统一编号见 §十一）。上游 `d4508310..9e5dcb8f`
-的 68 个提交已合并（§十），同步期修掉 2 处编译硬断点、1 处行为缺口、3 个语义冲突文件，
-并把 DS5 体感速率（键 101）接上；随后又把可做清单里建议动手的两项落地——G01 KWin
-虚拟触屏对象竞态（`da7ba028`，§7.8）与 G03 sparxie 平台层取图/解码（`b4be7db3`，§6.31）——
-原可做清单里的 5 项因此结案。当前分布：
-**真实可做未做 6 项**（§十一 A-1，均为按需/低优先或明确不做）、
+**剩余待办不是 0。** 2026-10-22 的六项收束仍然有效（§十一）；2026-11-21 的"可做未做 6 项"
+因为 G22 变成 **7 项**（§十一 A-1）。2026-11-30 又用"逐行对照 Windows 实现"的方式重做了一次
+全量复核（§十三），把能力缺口重新分成四层：**A 结构性缺口 17 项**（§三）、
+**B 等价但机制不同 8 类**、**C 配置在但静默失效 9 处**、**D 行为级差异 10 条**
+（其中 G22 是真 bug，其余是精度/体验差异）。当前分布：
+**真实可做未做 7 项**（§十一 A-1，含 G22）、
 **4 项等上游或被上游阻塞**（§十一 A-2）、
 **已评估收束 6 项**（§十一 A-3 = §一 §1.5 帧管线契约 / §1.7 音频位深；§二 §2.7 DS5 sidecar /
 §2.8 NVENC 直连 / §2.9 Tauri 面板 / §2.11 VAAPI 4:4:4 —— 每项都写明证据与"什么条件变化才重新开启"）、
-**10 项本质不可移植**（§十一 A-4 = §三，含 Windows 对应物与 Linux 现状）。
-判定依据分三类：**本机没有验收对象**（无 DS5 硬件 / 无 wlroots、GNOME 会话）、
+**A 类本质不可移植 17 项**（§三 / §十一 A-4，含 Windows 对应物与 Linux 现状）。
+判定依据分三类：**本机没有验收对象**（无 DS5 硬件 / 无 wlroots、GNOME 会话 / 无 Windows Panel agent）、
 **本机驱动没有该能力**（nvidia VAAPI 只解码）、
 **收益已被替代路径吃掉**（WebUI 覆盖面板、avcodec 覆盖 NVENC 直连、PipeWire 无损转换覆盖位深）。
 （2026-10-22 告一段落、已从待办中移除：§1.2 HDR 分析精度（逐像素 maxRGB）、§1.3 剪贴板图片 + 非 KDE
@@ -145,8 +148,9 @@
     `src/platform/common.h:29` 引入；`src/video_colorspace.cpp:58`、`src/rtsp.cpp:1844/1861`、
     `src/image_enhancement/nr_defaults.h:5` 都在共享层消费它。
   - 采集端能力开关 `platf::display_t::supports_pre_encode_filter()` 的基类返回 **false**
-    （`src/platform/common.h:758`），**唯一 override 在 `src/platform/windows/display.h:383`**；
-    `src/video.cpp:4317` 一旦看到 false 就关掉滤镜并重解管线策略。
+    （`src/platform/common.h:859`），**唯一 override 在 `src/platform/windows/display.h:383`**；
+    共享的 `strip_unusable_pre_encode_filter()`（`src/video.cpp:4531-4544`）一旦看到 false 就
+    打 warning 并把 `config.pre_encode_filter` 置回 none。
   - 两个真实滤镜 `external_sdr_to_hdr` / `external_neural_enhancement` 的实现是
     `src/platform/windows/pre_encode_filter.cpp`（D3D11 计算着色器路径），属 §三 不可移植清单。
 - **重启判据**：上游把 pre_encode_filter 抽成带平台后端的接口（出现非 Windows 的
@@ -438,7 +442,7 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
   - 本机 VAAPI 驱动是 `/usr/lib/dri/nvidia_drv_video.so`（`libva-nvidia-driver`），**只实现解码**：
     `nm -D` 只导出 `__vaDriverInit_1_0`，`strings` 里 `NvEncodeAPICreateInstance|nvEncode|NvEncoder`
     命中 **0** 次 ⇒ 它不会暴露任何编码 entrypoint。
-  - `src/video.cpp:1838-1844` 的 vaapi 条目第三对格式仍是 `AV_PIX_FMT_NONE, AV_PIX_FMT_NONE`
+  - `src/video.cpp:1917-1924` 的 vaapi 条目第三对格式仍是 `AV_PIX_FMT_NONE, AV_PIX_FMT_NONE`
     （无 444），与文档记录一致；`get_va_profile()` 虽能把 `HEVC_REXT` 映射到 `Main444/Main444_10`，
     但探测会因驱动不支持而自然拒绝。
 - **重启判据**：本机换成 Intel/AMD iGPU（或出现带编码的 VAAPI 驱动），且确有 HEVC 4:4:4 的保真
@@ -448,17 +452,29 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
 
 ## 三、⛔ 本质不可移植（含原因与 Linux 对应物）
 
-| Windows 功能 | 不可移植原因 | Linux 对应物 / 状态 |
-|---|---|---|
-| Zako Direct 零拷贝借帧 | D3D11 共享纹理，无 Linux 对等机制 | KMS 捕获直读 DRM plane（功能面已覆盖） |
-| WGC 捕获 | Windows Graphics Capture API | kmsgrab ✅ |
-| rtx_hdr / TrueHDR 链 | RTX Video HDR = NVIDIA Windows 驱动 API + D3D11 合成管线 | ⛔ 无；且 `rtsp.cpp` 的 TrueHDR PQ 链路整体 Windows 门控 |
-| AMF 硬件编码 | AMD Windows 运行时 | VAAPI（上游已有；N 卡不适用） |
-| HLG 捕获源 → DV P8.4 | 内核 `HDR_OUTPUT_METADATA` UAPI 只定义 PQ/SDR | ⛔ 等内核演进；P8.1 已覆盖 DV 主流 |
-| ZakoVDD 硬件光标导出通道 | Windows 驱动私有通道 | KMS 光标平面（合成器渲染光标进捕获）✅ |
-| 触摸键盘自动唤起 | Windows 任务栏注册表机制 | 头文件本身非 Windows 即 no-op，无需处理 |
-| nvprefs 驱动设置 | NVIDIA Windows 控制面板 API | nvidia-drm modeset 参数（系统层已配置）✅ |
-| 服务包装器 / UAC 提权 / Win 深色模式 / GFE 兼容 | Windows 平台概念 | systemd 用户服务 ✅ / 无此概念 ✅ |
+口径：Windows 树里有、Linux 侧**没有整条可替代的栈**（不是"换个 API 就能做"）。逐条给出
+Windows 证据、不可移植原因与 Linux 现状——**能用替代路径覆盖功能面的不算缺口**，那类见 §五 与
+§十三 B。共 **17 项**（2026-11-30 复核）。
+
+| # | Windows 功能 | Windows 证据 | 不可移植原因 | Linux 现状 |
+|---|---|---|---|---|
+| 1 | Zako Direct 零拷贝借帧 | D3D11 共享纹理跨进程传帧 | 无 Linux 对等机制 | KMS 捕获直读 DRM plane，功能面已覆盖 |
+| 2 | **WGC 窗口级捕获** | `src/platform/windows/display_wgc.cpp:447`（`Direct3D11CaptureFramePool` 可按窗口建帧池） | Windows Graphics Capture API | ❌ 只有整屏：kmsgrab、XShm（`src/platform/linux/x11grab.cpp:414` 抓 root）、`zwlr_export_dmabuf`（`src/platform/linux/wayland.h:53` 导出输出）；仓库里**没有** portal/PipeWire 采集，Wayland 下拿不到单窗口 |
+| 3 | **ZakoVDD 驱动直供/密封通道** | `src/platform/windows/display_vdd.cpp:494`（共享纹理 + 密封通道，SYSTEM/登录前/HDR 下可采） | 驱动私有 IPC + 会话 0 模型 | VDD 只是真实 DRM connector（`src/display_device/vdd_utils.cpp:2915`），画面仍靠 kmsgrab，必须有用户会话 |
+| 4 | RTX HDR / TrueHDR / DLSS NR | `cmake/compile_definitions/windows.cmake:204-219` + `src/platform/windows/image_enhancement/**` | RTX Video SDK + D3D11 计算着色器 | ❌ 未编译；Linux 采集设备 `supports_pre_encode_filter()` 恒 false（`src/platform/common.h:859`），配置项在串流时被剥离（`src/video.cpp:4531-4544`） |
+| 5 | AMF 硬件编码 | `src/video.cpp:1339` | AMD Windows 运行时 | VAAPI（上游已有；N 卡不适用） |
+| 6 | HLG 捕获源 → DV P8.4 | — | 内核 `HDR_OUTPUT_METADATA` UAPI 只定义 PQ/SDR | ⛔ 等内核演进；P8.1 已覆盖 DV 主流（§六） |
+| 7 | ZakoVDD 硬件光标导出通道 | — | 驱动私有通道 | KMS 光标平面（合成器把光标渲染进捕获） |
+| 8 | **nvprefs 驱动设置** | `cmake/compile_definitions/windows.cmake:77` | NVIDIA Windows 控制面板 API | ❌ 完全缺席：`/api/config` 无 `nvidia_vsync`，nvidia-drm modeset 属系统层 |
+| 9 | **DS5 原生 HID 客户端 + 耳机/麦克风** | `cmake/compile_definitions/windows.cmake:191-195`（`ds5_native_client`、`ds5_pad_audio`） | 主机侧 PowerShell/.NET HID 工具链 + 私有音频面 | `src/platform/linux/input/inputtino.cpp:132-145` 明写没有 DS5 状态/音频触觉；Linux 的 DS5 只是 uhid 手柄（§2.7 的 sidecar 决策） |
+| 10 | **虚拟麦克风 UAC1 + 虚拟 USB 设备** | `src/platform/windows/usbip_device_transport.h:54`（全树唯一的 `virtual_usb::transport` 实现） | Windows 驱动栈 | ❌ 无 transport；`src/virtual_usb/uac1_microphone.cpp` 编了模型但无投递端，`loopback_usbip_bridge` 无消费者（远程 USB 反向隧道另见 §2.2，那条是通的） |
+| 11 | **空间音频 MAT 实况采集** | `cmake/dependencies/mat_capture.cmake:3-16`（`NOT WIN32` 直接 return） | Dolby Atmos over HDMI 的认证分片采集 | ❌ 源码不进 Linux 构建；`mat_live` 配置照常解析但恒空（§5.7） |
+| 12 | **触摸键盘自动唤起** | `src/platform/windows/touch_keyboard_session.cpp`（仅 `windows.cmake:196-197` 收集） | Windows 任务栏注册表机制 | ❌ 无实现文件、配置也不隐藏；`nvhttp.cpp` 的 lease 在 `#ifdef _WIN32` 内 |
+| 13 | 虚拟鼠标 UMDF 驱动 | `src/platform/windows/virtual_mouse.h:2-10` | Windows 驱动 | `src/platform/linux/input/inputtino.cpp:40-42` 空实现 |
+| 14 | **GUI Panel/Agent 渲染 + launch splash 绘制 + text_context 观察者** | `gui_agent_supervisor.cpp` 仅 `windows.cmake:186`；Panel 是 Windows GUI agent | 桌面外壳组件 + UIA/InputPane | 状态机与 HTTP 路由在，但没有渲染者/观察者：launch splash 只发布状态，text_context 因 `gui_alive()` 恒 false 而 RTSP 不广告（`src/rtsp.cpp:1284`） |
+| 15 | 崩溃 minidump / WER | `src/telemetry/crash_win.cpp` | Windows 错误报告 | `src/telemetry/crash_posix.cpp` 只有信号 + `/proc/self/maps`，无 minidump |
+| 16 | 系统负载 / GPU 利用率 | `src/platform/windows/system_load_win.cpp`（PDH + DXGI） | Windows 性能计数器 | `src/system_load_stub.cpp` 恒返回空，`/api/system-load` 无数据 |
+| 17 | 服务包装器 / UAC 提权 / Win 深色模式 / GFE 兼容 | — | Windows 平台概念 | systemd 用户服务 / 无此概念 ✅ |
 
 ---
 
@@ -503,9 +519,11 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
   `tests/unit/test_pyrowave.cpp` 在 Linux 跑通。缺的是**平台后端**：
   `src/platform/windows/pyrowave/{cpu_encoder,gpu_encoder,transport}.cpp` 只在 `windows.cmake`；
   `video.cpp` 的 PyroWave 编码派发整块位于 `#ifdef _WIN32`。
-- **Linux 行为**：本分支从未把 PyroWave 编码器注册进编码器表，客户端不会协商到它；即便协商到，
-  `encode()` 的派发链会落到末尾 `return -1`，会话按既有的"PyroWave 会话初始化失败 → shutdown"
-  路径结束，不会静默出坏流。
+- **Linux 行为**：共享脚手架编译、单测跑通，但 Linux 侧**不会协商到它**：RTSP 广告段整段在
+  `#ifdef _WIN32` 内（`src/rtsp.cpp:1374`），共享编码派发里的 PyroWave 分支也在 `_WIN32` 内
+  （`src/video.cpp:3215-3224`），编码器表里没有 Linux 的 PyroWave 条目。客户端若强行对
+  experimental video format 发 ANNOUNCE，`pyrowave::is_server_runtime_available()` 为假会直接
+  415 UNSUPPORTED MEDIA TYPE（`src/rtsp.cpp:1976-1980`），不会静默出坏流。
 - **若要做**：Linux 需要 CPU 后端（x264/x265 软件编码 + 块级封装，`cpu_encoder.cpp` 无 D3D 依赖，
   是最可行的一块）与传输层（`transport.cpp` 的 socket/重建路径）。GPU 互操作（`gpu_interop.cpp`）
   在 Linux 需对应 CUDA/EGL 纹理导入。
@@ -595,7 +613,7 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
 
 ---
 
-## 六、仍未完成（诚实清单）
+## 六、仍未完成（诚实清单，2026-11-30 复核）
 
 1. **HLG 域分析源**：Linux 的分析器只按 PQ 解释像素，因此 HLG 会话没有 HDR Vivid、DV P8.4 也被门控
    拒绝。补齐需要新的分析源（预编码线性域，或 shader/readback 的 HLG 域映射），属独立特性；
@@ -603,18 +621,12 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
 2. **显示后端的剩余边界**（§2.10）：五个后端都已落地（kscreen / Mutter / niri / wlr-randr /
    RandR）。仍缺的只有两处协议级空白，且都不在 Linux 侧可控范围内：niri 没有 HDR 与主屏接口
    （显式跳过），wlr-output-management 没有映射到输出的 API（同样显式跳过）。
-3. **D15 复制拓扑**（§1.4）：**已完成**（2026-10-22）。KDE 走 `kscreen-doctor --output.<name>.mirror.<other>`
-   （真机验证 `replication source: 1`），GNOME 走 Mutter `ApplyMonitorsConfig` 的多 connector
-   logical monitor，X11 走共用 CRTC；niri 与 wlr 无镜像接口，显式跳过。
-4. **§四的有意保留差异**：如需翻转，按各条给出的理由逐项决策即可。
-5. **DisplayID 扩展块（中，可选）**：> 655.35 MHz 的模式（3440x1440@120/144、3840x2160@90/120/144）
+3. **DisplayID 扩展块（中，可选）**：> 655.35 MHz 的模式（3440x1440@120/144、3840x2160@90/120/144）
    目前只能明确拒绝。要真正支持，需要在 EDID 里追加 DisplayID 扩展块（24 位像素时钟），并让 base
    block 的首选 DTD 退回一个可行模式、由会话显式切到该模式；成败取决于内核 DRM 与 KWin 是否把
    DisplayID timing 纳入模式表，需实机验证。
-6. **合成器未重探测 EDID 改写的可能**（低）：若实机出现"模式可行但始终未生效"，即为此因。
-7. **KWin 触屏 D-Bus 对象竞态**（中）：见 §7.8 的"⚠ 已知缺陷"——对象路径按内核事件节点猜、
-   KWin 还没发布就 apply，静默失败后该会话触控没有输出归属。
-8. **客户端→主机的 UDP 数据面走隧道时可能整段丢失**（环境类，不是代码缺口，2026-11-19 现场）：
+4. **合成器未重探测 EDID 改写的可能**（低）：若实机出现"模式可行但始终未生效"，即为此因。
+5. **客户端→主机的 UDP 数据面走隧道时可能整段丢失**（环境类，不是代码缺口，2026-11-19 现场）：
    症状是 RTSP 六步全 200、`CLIENT CONNECTED`、鼠标事件正常，却在 10s 后两条
    `Error: Initial Ping Timeout [src/stream.cpp:4553:recv_ping]`，全天日志没有任何 `Received ping`。
    判别三步：①`grep "Received ping"` 有没有（没有 = 一个 UDP 包都没到，不是 payload 不匹配）；
@@ -625,6 +637,9 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
    说明这几条 TCP 是被本机代理接住再本地连进来的），唯独 47998/48001 的 UDP 零到达；
    同一客户端当天上午走另一张网 `QiE2035`（`tun1`）时 `Received ping` 正常。
    结论：主机侧（绑 `0.0.0.0`、按 session id 匹配、防火墙全 inactive）无需改动，换传输路径即可验证。
+6. **C 类"配置在但静默失效"**（§十三 C，共 9 处）：不是协议缺口而是体验债——图像增强 API 返回
+   空 catalog、`pre_encode_filter` 串流时被剥离、`mat_live`/`usb_wired`/`nvidia_vsync`/触屏键盘
+   可设无效、DS5 原生键在调参页 UNAVAILABLE、doctor 四项空、`/api/system-load` 空。
 
 ---
 
@@ -1049,11 +1064,12 @@ UNAVAILABLE。现在：`src/ds5/tuning_runtime.h` 新增 `default_motion_report_
 ## 十一、全量缺口清单（2026-11-21 复核，基线 `b4be7db3`）
 
 口径：**"缺口"= 上游或本 fork Windows 树上已有、Linux 侧还没做到的功能与细节**。已落地的不列，
-已评估收束的归 A-3，本质做不到的归 A-4。共 **28 项在册**：可做未做 **6**、等上游 **4**、
-已收束 **6**、不可移植 **10**，另有 **5 项已在同步期或之后落地**（G01/G03/G04/G10/G11）；
-另有 3 项已评估为"不是缺口"。
+已评估收束的归 A-3，本质做不到的归 A-4。共 **34 项在册**：可做未做 **7**、等上游 **4**、
+已收束 **6**、不可移植 **17**，另有 **5 项已在同步期或之后落地**（G01/G03/G04/G10/G11）；
+另有 3 项已评估为"不是缺口"。**本节是 2026-11-21 的快照；2026-11-30 的第四层复核**（C 类静默失效、
+D 类行为差异、G22）**见 §十三，计数以 §十三 为准。**
 
-### A-1 真实可做、尚未做（6 项，均为按需/低优先或明确不做）
+### A-1 真实可做、尚未做（7 项，均为按需/低优先，唯 G22 建议动手）
 
 | 编号 | 项 | 代码位置 | 影响 | 建议 |
 | --- | --- | --- | --- | --- |
@@ -1063,6 +1079,7 @@ UNAVAILABLE。现在：`src/ds5/tuning_runtime.h` 新增 `default_motion_report_
 | G07 | HLG 分析源 | `kmsgrab.cpp:1069/1064`、`video.cpp:2807/3639/3735` | HLG 桌面完全无法启用，也没有亮度分析源 | 不做（上游 #1387 亦只做 Windows 方法 B） |
 | G08 | DisplayID 扩展块 | `vdd_edid.h:24`（`kMaxDtdPixelClockHz=655350000.0`）、`:105`；`vdd_edid.cpp:75/197` | 超高刷/深色宽色域 EDID 表达受限 | 等真实需求 |
 | G09 | 远端麦克风 S16 | `src/platform/linux/audio.cpp:752`（`PA_SAMPLE_S16LE` 单声道；null-sink 才是 float，`:47`） | 客人送 float 时多一次服务端转换 | 可做不值（无损） |
+| G22 | **DV 首帧启动门控未覆盖 avcodec 路径** | 门控只在 `nvenc_encode_session_t`（`src/video.cpp:1275`）与 `amf_encode_session_t`（`:1425`）；Linux 唯一路径 `avcodec_encode_session_t`（`:786`）只有 stage/inject（`:2908-2911`、`:2949-2954`） | DV 会话可能发出首帧无 RPU 的 IDR——正是上游 #1498 要修的症状 | **建议修**：把"等首帧 RPU"抽成会话钩子，avcodec 路径同样等待（§十三 D） |
 
 已完成、从本表移出的五项：G01 KWin 虚拟触屏对象竞态（`da7ba028`，§7.8）、G03 sparxie 平台层
 取图/解码（`b4be7db3`，§6.31）、G04 DS5 体感速率（`4a9f97d5`）、G10 发送背压（`fef4aac4`）、
@@ -1081,18 +1098,21 @@ G11 两处编译硬断点（`011a8ee8`）。
 
 | 编号 | 项 | 位置 | 收束理由 |
 | --- | --- | --- | --- |
-| G16 | frame_contract | `src/platform/common.h:838` 基类 false，唯一 override 在 `platform/windows/display.h:388` | §1.5 |
+| G16 | frame_contract | `src/platform/common.h:859` 基类 false，唯一 override 在 `platform/windows/display.h:383` | §1.5 |
 | G17 | 音频位深匹配 | Linux sink float32 vs Windows PolicyConfig | §1.7（本轮修正了 §1.7 对麦克风侧的表述） |
 | G18 | DS5 sidecar | `src/platform/windows/ds5/{ds5_native_client,ds5_pad_audio,ds5_paced_reply}` | §2.7 |
 | G19 | NVENC 直连 | `cmake/compile_definitions/linux.cmake:110-118` 只编 `nvenc/frame_budget` | §2.8 |
 | G20 | Tauri 控制面板 | — | §2.9 |
-| G21 | VAAPI 4:4:4 | `src/video.cpp:1838-1844` 第三对 `AV_PIX_FMT_NONE` | §2.11 |
+| G21 | VAAPI 4:4:4 | `src/video.cpp:1917-1924`（vaapi 条目的 444 槽位仍是 `AV_PIX_FMT_NONE, AV_PIX_FMT_NONE`） | §2.11 |
 
-### A-4 本质不可移植（10 项，详见 §三）
+### A-4 本质不可移植（17 项，逐条见 §三）
 
-Zako Direct / WGC / rtx_hdr·TrueHDR / AMF / HLG→DV P8.4 / ZakoVDD 硬件光标（Linux 用 KMS 光标平面，
-`kmsgrab.cpp:996-1024`）/ 触摸键盘（`src/touch_keyboard_session.h` 非 Win no-op）/ nvprefs /
-服务包装器·UAC·GFE / §5.4 DLSS NR·RTX HDR·Game Bar。
+Zako Direct / **WGC 窗口级捕获** / **VDD 驱动直供/密封通道** / rtx_hdr·TrueHDR·DLSS NR / AMF /
+HLG→DV P8.4 / ZakoVDD 硬件光标（Linux 用 KMS 光标平面，`kmsgrab.cpp:996-1024`）/
+**nvprefs** / **DS5 原生 HID 客户端 + 耳机/麦克风** / **虚拟麦克风 UAC1 + 虚拟 USB 设备** /
+**MAT 实况** / **触摸键盘**（Linux 无实现文件，配置不隐藏）/ 虚拟鼠标 UMDF /
+**GUI Panel·launch splash·text_context 观察者** / 崩溃 minidump / 系统负载·GPU 利用率 /
+服务包装器·UAC·GFE。
 
 ### A-5 已确认"不是缺口"（3 项）
 
@@ -1104,8 +1124,11 @@ Big Screen 快捷方式（`src/default_apps.h:32-36`、`src/main.cpp:667-670`）
 1. §1.7 原写"麦克风混音侧同样是 float32"——错，实为 `audio.cpp:752` 的 `PA_SAMPLE_S16LE` 单声道。
 2. §7.8 标题原为 ✅，正文却写"⚠ 已知缺陷（未修）"——本轮先改为 ⚠，随后 G01 落地又把
    标题与正文一起改成"已修 2026-11-21"，状态与证据对齐。
-3. §2.11 的 `src/video.cpp:1764-1770` → `:1838-1844`；§10.5 的 `kmsgrab.cpp:1031` → `:1069`；
-   §10.2 的 `:610-624/:772-787` → `:614/:674/:779`。
+3. §2.11 的 `src/video.cpp:1764-1770` → `:1838-1844` → **`:1917-1924`**（2026-11-30 再核）；§10.5 的
+   `kmsgrab.cpp:1031` → `:1069`；§10.2 的 `:610-624/:772-787` → `:614/:674/:779`。
+4. 2026-11-30 复核又纠正三处：§三 曾把 WGC 写成"kmsgrab ✅"（kmsgrab 只能整屏，Linux 无窗口级
+   采集）；§三 曾写"触摸键盘头文件非 Windows 即 no-op"（Linux 根本不编译该文件、配置也不隐藏）；
+   §五 5.1 曾写"从未把 PyroWave 注册进编码器表"（共享注册代码在，是运行时可用性判断让它不广告）。
 
 ---
 
@@ -1115,8 +1138,10 @@ Big Screen 快捷方式（`src/default_apps.h:32-36`、`src/main.cpp:667-670`）
 树不变的合并提交 `65111599` 把真实同步点 `9e5dcb8f` 写进历史（上次的 `011a8ee8` 是单父 squash
 合并，merge-base 还停在 `d4508310`，否则会有 56 个假冲突）。区间规模 468 文件 +35157/−16708，
 control-panel 子模块 `7f4f6976 → dadbe0f3`，foundation-ui 钉 `c0cfbeb2`，
-`src/platform/linux/` 零上游改动。结论：**0 个新的功能性缺口**（新出现的 Windows 专属能力见
-§12.4），同步期实际处理 **1 处编译硬断点、1 处语义冲突、1 处构建前提变化、1 个工具链缺席**。
+`src/platform/linux/` 零上游改动。**同步期没有引入新的 Linux 缺口**（新出现的 Windows 专属能力
+见 §12.4），实际处理 **1 处编译硬断点、1 处语义冲突、1 处构建前提变化、1 个工具链缺席**。
+注意 §12.1 的原措辞"0 个新的功能性缺口"在 2026-11-30 复核后不再成立：上游 #1498 的 DV 首帧
+门控没覆盖 Linux 唯一使用的 avcodec 路径（G22），详见 §十三 13.4。
 
 | 组 | 提交 | 自动继承 | 仅 Windows | 需 Linux 跟进 |
 | --- | --- | --- | --- | --- |
@@ -1175,7 +1200,94 @@ check1 列出的 610 行全部是上游自己改在 Windows 区域内的行，�
 
 ### §12.6 结论
 
-同步后 Linux 侧功能面**没有收窄**（CUDA 关闭是工具链缺席的结果，与本区间代码无关），也没有出现
-必须移植的新共享契约。唯一的环境事项是：每次上游改 foundation-ui pin 后要重跑 `npm ci`。
+同步后 Linux 侧功能面**没有收窄**（CUDA 关闭是工具链缺席的结果，与本区间代码无关），
+本区间也没有出现必须移植的新共享契约。但复核发现本区间 #1498 的修复**在 Linux 上部分失效**：
+"等首帧 DV RPU"的门控只挂在 nvenc/amf 会话，Linux 唯一使用的 avcodec 会话没有挂钩——
+记为 **G22**（§十一 A-1、§十三 D），是本次复核唯一建议动手修的项。唯一的环境事项是：每次上游改 foundation-ui pin 后要重跑 `npm ci`。
 CUDA 工具链已装回（cuda 13.5，`/opt/cuda`），正式包按 AGENTS.md 的 `SUNSHINE_ENABLE_CUDA=ON`
 配方构建，`-DSUNSHINE_ENABLE_CUDA=OFF` 只作为工具链缺席时的降级路径。
+
+---
+
+## 十三、2026-11-30 全量差异复核（对照 Windows 实现，代码为准）
+
+方法：先看共享层里我们对上游的改动
+（`git diff --stat origin/master...HEAD -- src ':(exclude)src/platform/windows' ':(exclude)src/platform/linux'`
+= 48 文件 +7221/−474），再逐项对照 `src/platform/windows/**`、`cmake/compile_definitions/windows.cmake`
+的编入集与 `#ifdef _WIN32` 内的共享分支。两轮独立审计（采集/编码/流媒体；输入/外设/音频/显示/
+系统集成）＋对关键行号的人工抽查。**本节计数是权威口径，§十一 的 2026-11-21 快照已被覆盖。**
+
+| 层 | 含义 | 数量 | 位置 |
+| --- | --- | --- | --- |
+| A 结构性缺口 | Windows 有、Linux 没有整条栈 | 17 | §三 |
+| B 等价但机制不同 | 能力在，实现路线不同 | 8 类 | §13.1 |
+| C 配置在但静默失效 | 最容易误判成"已移植" | 9 处 | §13.2 |
+| D 行为级细节差异 | 能用但精度/体验不同 | 10 条 | §13.3（G22 是真 bug） |
+
+### 13.1 B：等价但机制不同（不算缺口）
+
+| 能力 | Windows | Linux |
+| --- | --- | --- |
+| 采集 | DXGI Duplication / WGC（可窗口） | KMS plane（`kmsgrab`）/ XShm（`x11grab.cpp:414` 整屏）/ wlr-dmabuf（`wayland.h:53` 整屏） |
+| 编码 | NVENC SDK 13 / AMF / PyroWave GPU | FFmpeg NVENC / VAAPI / 共享 Vulkan 编码器（`src/video.cpp:2036`）/ 软件 |
+| 音频 | WASAPI 虚拟声卡 | Pulse null-sink + monitor（`src/platform/linux/audio.cpp:379-500`） |
+| 输入 | SendInput + ViGEm | uinput / uhid（inputtino） |
+| 显示配置 | Windows CCD | kscreen / Mutter / niri / wlroots / RandR 五路（`src/platform/linux/display_device.cpp:2089`） |
+| 虚拟显示 | ZakoVDD 驱动 | EDID + DRM connector + sysfs/debugfs 强制点亮 |
+| 远程 USB 反向隧道 | usbip-win2 | `usbip` CLI + vhci（`src/remote_usb/remote_usb_host_controller.cpp:251-264`） |
+| 托盘 | Windows shell | libnotify + StatusNotifier |
+
+### 13.2 C：配置在、功能静默失效（建议显式标 unsupported，而不是静默剥离）
+
+| # | 入口 | 位置 | 现象 |
+| --- | --- | --- | --- |
+| 1 | `GET/POST /api/image-enhancement/*` | `src/image_enhancement/config.cpp:893-908` | 后端宏未定义 → 返回 200 但 catalog 为空 |
+| 2 | `pre_encode_filter` | `src/video.cpp:4531-4544` | 可存可读，串流时 warning 后置回 none |
+| 3 | `audio.mat_live` | `src/spatial_transport/mat_live_session.h:25-45`、`src/config.cpp:535` | 解析但 `prepare_live()` 恒空 |
+| 4 | `usb_wired_streaming_enabled` / `pin_prompt` | `usb_stream_tunnel` 整个 `if (WIN32)` | 解析无效 |
+| 5 | `nvidia_vsync` | nvprefs 未编（`windows.cmake:77`） | `/api/config` 无该节点 |
+| 6 | 触屏键盘设置 | `touch_keyboard_session` 未编 | 可设，永不弹 |
+| 7 | DS5 调参页原生键 | `src/ds5/tuning_runtime.h:195-206` | UNAVAILABLE（上游设计好的降级，非缺陷） |
+| 8 | doctor | `src/doctor/doctor_os.cpp:477-494` | `audio_endpoints`/`usbip`/`vdd_driver_version`/`windows_build` 恒空 |
+| 9 | `GET /api/system-load` | `src/system_load_stub.cpp` | 恒空 |
+
+### 13.3 D：行为级差异（按影响排序）
+
+| # | 差异 | 证据 | 影响 |
+| --- | --- | --- | --- |
+| 1 | **G22** DV 首帧门控不覆盖 avcodec | 门控在 `src/video.cpp:1275`（nvenc）/`:1425`（amf）；`:786` 的 avcodec 会话只有 stage/inject | Linux DV 会话可能发首帧无 RPU 的 IDR（#1498 要修的症状） |
+| 2 | HDR 采集判定仅 KMS | 只有 `src/platform/linux/kmsgrab.cpp:1031` 实现 `is_hdr()`；wlgrab/x11grab 没有 | KDE 走到 wlr 回退、以及所有 X11 会话，HDR 请求实际输出 SDR（`src/video_colorspace.cpp:66`） |
+| 3 | X11 无 HDR 开关 | `src/platform/linux/display_device.cpp:1819-1836` 明确拒绝 + 一次性 warning | X11 会话切不了 HDR（KDE/Mutter 可以） |
+| 4 | HDR 亮度分析仅 PQ | `src/video.cpp:2883` 注释 "the analyzer is PQ-only" | HLG 会话没有 HDR Vivid / DV P8.4 动态元数据 |
+| 5 | 帧节奏无 group 补偿 | Windows `src/platform/windows/display_base.cpp:382-400`；Linux 各后端只 `sleep_for`（`kmsgrab.cpp:1466`） | 单帧迟到不会被整组纠偏，长跑可能累计漂移 |
+| 6 | DS5 体感上报率 | `src/ds5/src/ds5/tuning_runtime.h:39-46`：Windows 250 Hz / Linux 100 Hz | 体感差异 |
+| 7 | VDD HDR 恒 true | `src/display_device/vdd_utils.cpp:3353` | EDID 静态声明，无运行时开关 |
+| 8 | 无 ICC/颜色配置持久化 | `src/platform/linux/display_device.cpp:61-99` 的 `persistent_data_t` 无该字段 | 客户端选的校准 profile 被忽略 |
+| 9 | 音频默认设备"归属恢复"缺 | `src/platform/common.h:918-925` 默认 false | 不会判断用户是否改过默认 sink 再决定恢复 |
+| 10 | 触控笔 barrelRoll | 只有 Windows 消费该轴 | 扭转轴丢失 |
+
+### 13.4 上游 2026-11-29 三个视频修复在 Linux 的落地
+
+| 提交 | 落地 | Linux 是否生效 |
+| --- | --- | --- |
+| #1421 去掉每帧 NR 轮询 | ✅ 共享代码在 | 路径可达但**无源**：Linux 设备的 `nr_change_event()` 返回空，本来就没有可轮询的东西 |
+| #1498 等首帧 DV RPU | ✅ 在 | ❌ **不覆盖 Linux 唯一使用的 FFmpeg 编码会话**（G22） |
+| #1416 VDD 重建后恢复采集 | ✅ 在（`src/streaming/display_recovery.h`） | ⚠️ 会话保留/显示重选是共享代码、真生效；Windows 的 ZAKO→VDD 逻辑别名在 Linux 直接 `return name`（`src/video.cpp:2181`），因为 Linux 的 VDD 本来就是普通 DRM 输出名 |
+
+### 13.5 本次复核推翻的旧结论（已就地修正）
+
+1. §三 曾把 **WGC** 写成"kmsgrab ✅"——kmsgrab/XShm/wlr-dmabuf 都只能**整屏**，Linux 没有窗口级
+   采集，也没有 portal/PipeWire 实现。
+2. §三 曾写"触摸键盘头文件非 Windows 即 no-op，无需处理"——Linux **根本不编译**该文件
+   （只在 `windows.cmake` 收集），配置也不隐藏，属于能力缺失而不是"无需处理"。
+3. §五 5.1 曾写"从未把 PyroWave 注册进编码器表"——注册/派发代码在共享层，是
+   `pyrowave::is_server_runtime_available()` 与 `#ifdef _WIN32` 的广告段让它不可协商；
+   强行 ANNOUNCE 会得到 415（`src/rtsp.cpp:1976-1980`）。
+4. §六 第 7 条（KWin 触屏 D-Bus 对象竞态）已由 `da7ba028` 修掉（§7.8），不再是待办。
+5. §12.6 曾写"0 个新的功能性缺口"——#1498 在 Linux 上部分失效，记 G22。
+6. `LINUX_MIGRATION_REPORT.md` §七 曾把 **text_context** 列为"纯数据通道 ✅"——主机端 HTTP
+   观察接口在，但 Linux 没有 GUI agent，`bridge_t::gui_alive()` 恒 false，RTSP 不广告
+   `remote_text_context`（`src/rtsp.cpp:1284`），实际不可用。
+7. 显示设置的恢复**不是"重启后才发生"**：Linux 在流结束就 `revert_settings()`
+   （定义 `src/platform/linux/display_device.cpp:2654`，调用 `:2443`），重启恢复只是崩溃兜底；
+   `src/remote_usb/virtual_touchscreen_device.*` 不在任何 cmake 清单里，是死文件。
