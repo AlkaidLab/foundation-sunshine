@@ -1369,3 +1369,49 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 
 **重启判据**：P2 每项开始前先在任务树建 spike 子任务，spike 结论（能/不能、帧率、崩溃面）
 写回本节；不满足判据的项移入 §三，不再挂"待办"。
+
+---
+
+## 十五、2026-11-30 上游同步（`ceef0a27..132befce`，13 个提交，**已合并**）
+
+2026-11-30 合并完成（merge commit `59dd6ac5`，tag `v0.9.19-linux-upstream-sync`），
+**零冲突**。区间规模 77 文件 +9060/−4247，大头是 WebUI/i18n/安装器与面板构建号；
+`src/platform/linux/` 依然是零上游改动。详细逐项记录见 `LINUX_MIGRATION_REPORT.md` §6.45。
+
+| 组 | 提交 | 自动继承 | 仅 Windows | 需 Linux 跟进 |
+| --- | --- | --- | --- | --- |
+| 文件传输 / 剪贴板文件（#1385、#1488） | 1 | 1（共享宿主源全编，Windows 打开文件的特权逻辑在 `#ifdef _WIN32` 里） | 0 | 0，但 Linux 没有 GUI agent 产生 offer（见下） |
+| 文件映射 WSS 启停与会话关闭（#1533、#1550） | 2 | 2 | 0 | 0 |
+| 音频默认扬声器重试（#1530） | 1 | 0（Windows `platform/windows/audio.cpp`） | 1 | 0，共享头只加状态字段 |
+| 会话认证 / 建号 / 捕获目标 / i18n / 面板 / 安装器（#1526、#1536、#1539、#1541、#1543、#1544、#1546、#1529、#1551） | 9 | 7（WebUI 静态资源、i18n、共享会话代码） | 2（安装器/面板） | 0 |
+
+### §15.1 Linux 侧实际所得
+
+- **客户端拉取宿主文件**：`src/file_transfer/*` 进共享宿主源，Linux 上 `POST /api/v1/file-transfer/offers`
+  登记的文件由客户端经配对通道 Range 拉取，读写权限就是 sunshine 运行用户的权限；Windows 的
+  SYSTEM→交互用户代持在本机不存在，也不需要。**注意**：offer 通常由 Windows 的 GUI agent 在用户
+  复制文件时创建，Linux 没有这个 agent，所以路由可用但不会自动有内容——与 `/api/system-load` 那类
+  "接口在、生产者无"同一口径，不要据此宣称 Linux 支持"复制文件到客户端"。
+- **会话撤销**：`src/client_session_revocation.h` 与 nvhttp/pairing 的改动不依赖平台，Linux 自动获得；
+  `tests/unit/test_pairing_policy.cpp` 也在 Linux 构建里。
+- **文件映射 WSS**：启停改读共享配置、解绑/禁用时关闭已建立会话；`file_mapping` 模块 Linux 本来就在编，
+  这两处是纯共享逻辑。
+
+### §15.2 合并过程记录
+
+- `git fetch origin master --tags` 时 `src_assets/common/sunshine-control-panel` 子模块 fetch 失败
+  （`upload-pack: not our ref`），主仓库不受影响；随后在子模块里单独 `git fetch` 成功，面板 pin 跟到
+  `32f829dd`（上游 #1529/#1541/#1551 连跳三次）。面板只进 Windows 安装包、`ninja sunshine` 不依赖，
+  因此没有重跑 `npm ci`。
+- 合并后第一次 `ctest` 报 `ConfigHttpRoutes.PreservesThePreSplitRouteInventory` 失败，属于
+  **假回归**：`ninja sunshine` 不重建 `test_sunshine`，旧二进制注册旧路由而磁盘上的 fixture 已含新路由。
+  重建后通过；后续验证共享路由改动时要显式 `ninja test_sunshine`。
+- `ninja sunshine` 无 error；全量 ctest 117 套件 / 116 通过（`NvhttpApps` 缺 assets、
+  `EncoderVariants` 需 `cap_sys_admin` 为已知环境项）；`audit-windows-parity.py` 37 源 0 未登记 0 泄漏；
+  `audit-windows-inventory.py` 无"Windows 专属目录之外缺 Linux 账户"的源。
+
+### §15.3 结论
+
+本区间没有引入新的 Linux 缺口，也没有需要移植的新共享契约；唯一的"新产品"（宿主→客户端文件传输）
+在 Linux 上是可用的文件读取实现，但缺少产生 offer 的 GUI agent，按"接口在、生产者无"记录，
+不计为已对齐功能。

@@ -28,8 +28,9 @@ usb_wired/pin_prompt、nvidia_vsync、触屏键盘、DS5 原生键），以及 *
 barrelRoll 需 inputtino 暴露 twist 轴、ICC 归合成器、X11 缺 HDR 开关）。逐条证据、Linux 对应物与
 判定见 `LINUX_PORT_GAPS.md` §三、§十三、§十四。
 
-**上游同步状态**：2026-11-29 并入 `origin/master` `ceef0a27`（80 个提交 / 468 文件，
-merge `4993c5d1`，tag `v0.9.6-linux-upstream-sync`）。此前同步点：2026-10-22 `7a0995e2`
+**上游同步状态**：2026-11-30 并入 `origin/master` `132befce`（13 个提交 / 77 文件，
+merge `59dd6ac5`，tag `v0.9.19-linux-upstream-sync`，§6.45）；上一次是 2026-11-29 的
+`ceef0a27`（80 个提交 / 468 文件，merge `4993c5d1`，tag `v0.9.6-linux-upstream-sync`）。此前同步点：2026-10-22 `7a0995e2`
 （§6.34 起记录了 `6d41627e`、`d4508310`、`9e5dcb8f` 三次后续同步）。`src/platform/linux/`
 在这 80 个提交里零改动，合并只处理 1 处语义冲突与 1 处测试链接断点（§6.37）。
 
@@ -527,6 +528,36 @@ PQ-only（`src/video.cpp:2883` 的旧注释），于是 HLG 会话既没有 Vivi
 - **边界**：硬件路径（FFmpeg CUDA/VAAPI 的 hwframe 回读、D3D11）本次只改了门控，没有同样加 HLG
   分支，HLG 会话在那些路径上仍只拿 base layer；X11 的 HDR 开关依旧不存在（HLG 桌面要先由合成器
   打开 HDR），所以本项是"分析器不再拒绝 HLG"，不是"HLG 会话端到端可用"。
+
+### 6.45 2026-11-30 上游同步（`ceef0a27..132befce`，13 个提交）
+
+`git fetch origin master`（子模块 `sunshine-control-panel` 的 fetch 因远端未提供该对象失败，
+不影响主仓库）后差集：77 个文件、+9060/−4247，其中大部分是 WebUI/i18n/安装器与面板构建号。
+合并 `59dd6ac5`，**零冲突**，tag `v0.9.19-linux-upstream-sync`。
+
+- **文件传输（新共享模块）**：`src/file_transfer/*`（#1385，含 #1488 的单文件兼容协议）进
+  `cmake/sources/host.cmake` 的共享宿主源，因此 Linux 也编译：`POST /api/v1/file-transfer/offers`
+  登记宿主文件，客户端经配对通道 `GET /api/v1/file-transfer/<id>/<index>` 拉取（支持 Range），
+  `inbound` 路由供客户端反向推送。Windows 专属部分（SYSTEM 服务替交互用户打开文件/解析映射盘）
+  全在 `#ifdef _WIN32` 里；Linux 走普通 `std::ifstream`，权限就是运行用户的权限。
+- **文件映射 WSS**（#1533、#1550）：WSS 启停改读共享配置，解绑/禁用时关闭已建立的映射会话；
+  两端都是共享代码，Linux 的 `file_mapping` 模块原本就在构建里。
+- **音频**（#1530）：默认扬声器恢复失败时保留状态并事件驱动重试——Windows 的
+  `src/platform/windows/audio.cpp` 改动，共享 `audio_sink_switch.h` 只加状态字段，Linux 的
+  `audio.cpp` 与行为不变。
+- **会话撤销/配对策略**：新增 `src/client_session_revocation.h`，`nvhttp`/`pairing` 改动与
+  `tests/unit/test_pairing_policy.cpp` 一起进共享层，Linux 自动获得（撤销逻辑不依赖平台）。
+- **WebUI/面板**：`src_assets/common/sunshine-control-panel` 的上游 pin 连跳三次（#1529/#1541/#1551），已跟进到
+  `32f829dd`（子模块单独 `git fetch` 后可用；foundation-ui 钉值未变）。面板只进 Windows 安装包，
+  `ninja sunshine` 不依赖它，所以这次没有重跑 `npm ci`。WebUI 的改动（建号走会话认证、捕获目标标记实验性、添加应用入口）由共享静态资源
+  承载，Linux 端无需改代码。
+- **验证**：`ninja sunshine` 无 error；全量 ctest **117 套件 / 116 通过**，唯一失败仍是
+  `test_sunshine` 里的两个已知环境项（`NvhttpApps` 缺 `/usr/share/sunshine/assets`、
+  `EncoderVariants` 需 `cap_sys_admin`）；`tools/audit-windows-parity.py` 37 个 Linux-only 源
+  0 未登记 0 泄漏；`tools/audit-windows-inventory.py` 报告"Windows 专属目录之外没有缺 Linux 账户的源"。
+- **一次假的回归**：合并后第一次 `ctest` 报 `ConfigHttpRoutes.PreservesThePreSplitRouteInventory`
+  失败，根因是 `ninja sunshine` 不重建 `test_sunshine`——旧二进制注册旧路由，磁盘上的
+  `tests/fixtures/confighttp_routes.json` 已含新路由。重建后通过，不是代码问题。
 
 ### 6.6 ABR 前台应用检测
 

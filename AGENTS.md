@@ -226,6 +226,11 @@ User installs packages themselves (sudo needs a password).
   `src/rtsp.cpp:1374` and `src/video.cpp:3215-3224`), so a client selecting it gets 415.
   `/api/system-load` (src/system_load_stub.cpp), the four empty doctor fields
   (src/doctor/doctor_os.cpp:477-494) and the touch-keyboard settings belong to the same bucket.
+  Clipboard file transfer landed upstream in #1385 (`src/file_transfer/`, shared host sources,
+  so Linux serves `POST /api/v1/file-transfer/offers` and Range downloads with the service
+  user's permissions) but offers are normally registered by the Windows GUI agent when the
+  user copies files — on Linux the route exists with no producer, so do not advertise
+  "copy files to the client" as a Linux feature.
 - Window capture (`capture_target=window` + `window_title`) is an X11-only crop: `misc.cpp` routes it
   to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
   moves/closes. Wayland still streams whole displays through the ScreenCast portal (libpipewire
