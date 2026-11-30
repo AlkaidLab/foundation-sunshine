@@ -94,6 +94,7 @@ int main(int argc, char **argv) {
   if (mode == "limited") config.max_sessions = 2;
   if (mode == "invalid-address") config.bind_address = "invalid-address";
   if (mode == "missing-verifier") config.verify_client_cert = {};
+  if (mode == "missing-authorization") config.authorization_for_cert = {};
   if (mode == "zero-limit") config.max_sessions = 0;
   remote_usb::reverse_tunnel_service service(std::move(host));
   if (!service.start(std::move(config))) return 1;

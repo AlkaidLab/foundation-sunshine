@@ -64,7 +64,7 @@ def main():
         (root / "wrong-token").write_text("wrong")
         sequence = 0
 
-        for mode in ("invalid-address", "missing-verifier", "zero-limit"):
+        for mode in ("invalid-address", "missing-verifier", "missing-authorization", "zero-limit"):
             result = subprocess.run([args.server_probe, str(root / "server.crt"),
                 str(root / "server.key"), str(root / "client.crt"), str(root / "token"),
                 "0", "synthetic", str(root / "unused.stop"), mode],
