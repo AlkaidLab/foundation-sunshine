@@ -1143,7 +1143,7 @@ Linux 侧我们直接问 VDD 助手（`vdd_utils::get_vdd_status()`）。解法�
 | `tests/CMakeLists.txt` `poster_unit_tests` | 三个目标文件报 `fatal error: boost/process/v1.hpp：没有那个文件或目录`（`src/platform/common.h:24`） | 链接 `Boost::process Boost::system`（与 #10.5 的 pyrowave 同一模式；Windows 侧系统级可寻，属于无害并集） |
 | foundation-ui 钉到 `c0cfbeb2` | 新 exports（`./registry`、`./brand-assets`、`./device-icons`、`./help-tiles`）与两个 build script，旧 node_modules 解析失败 | `.cache/foundation-ui` fetch 该 sha 后重新 `npm ci`（`--cache $PWD/.cache/npm-cache`） |
 | control-panel 子模块 | `7f4f6976 → dadbe0f3` | 只被 `cmake/targets/windows.cmake` 引用，Linux 构建不受影响；用 `git update-index --cacheinfo` 记录指针 |
-| **CUDA 工具链缺席** | 本机 `/opt/cuda` 已删、`nvcc` 不在 PATH、无 cuda 包，原 cache 的 `CMAKE_CUDA_COMPILER` 配置期即失效 | 以 `SUNSHINE_ENABLE_CUDA=OFF` 重配（旧 cache 备份 `/tmp/CMakeCache.build.cuda.bak`）。**NVFBC 与 NVENC 零拷贝直连因此不编入**，普通 NVENC/VAAPI/KMS 路径照旧；恢复需重装工具链 |
+| **CUDA 工具链一度缺席** | 合并验证时 `/opt/cuda` 已删、`nvcc` 不在 PATH、无 cuda 包，原 cache 的 `CMAKE_CUDA_COMPILER` 配置期即失效 | 先以 `SUNSHINE_ENABLE_CUDA=OFF` 重配完成合并验证（旧 cache 备份 `/tmp/CMakeCache.build.cuda.bak`）；工具链装回（cuda 13.5）后用 `SUNSHINE_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86` 重编，两版 `ctest` 结果一致。OFF 版会排除 **NVFBC 与 NVENC 零拷贝直连**，普通 NVENC/VAAPI/KMS 路径照旧——正式包必须用 ON 版 |
 
 ### §12.3 顺带继承、无需改动
 
@@ -1176,5 +1176,6 @@ check1 列出的 610 行全部是上游自己改在 Windows 区域内的行，�
 ### §12.6 结论
 
 同步后 Linux 侧功能面**没有收窄**（CUDA 关闭是工具链缺席的结果，与本区间代码无关），也没有出现
-必须移植的新共享契约。需要人跟进的两件事都属环境：重装 CUDA 工具链以恢复 NVFBC/零拷贝路径、
-以及每次上游改 pin 后重跑 foundation-ui 的 `npm ci`。
+必须移植的新共享契约。唯一的环境事项是：每次上游改 foundation-ui pin 后要重跑 `npm ci`。
+CUDA 工具链已装回（cuda 13.5，`/opt/cuda`），正式包按 AGENTS.md 的 `SUNSHINE_ENABLE_CUDA=ON`
+配方构建，`-DSUNSHINE_ENABLE_CUDA=OFF` 只作为工具链缺席时的降级路径。

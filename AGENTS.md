@@ -61,11 +61,13 @@ CUDA adds the NVFBC path and removes the NVENC GPU->RAM->GPU round trip; the
 ordinary KMS/Wayland/X11 paths stay compiled in. `SUNSHINE_BUILD_DIR=<dir>
 makepkg -f` packages another build tree instead of `build/`.
 
-This box had the toolkit removed (`/opt/cuda` gone, no `nvcc`): a fresh configure then
-fails on the cached `CMAKE_CUDA_COMPILER`, so build with `-DSUNSHINE_ENABLE_CUDA=OFF`
-instead — NVFBC and the zero-copy path drop out, NVENC/VAAPI/KMS still work. Reuse the
-existing `build/`: a new build directory re-FetchContent's Boost (~824 MB), which is
-where a from-scratch configure spends its time.
+If `/opt/cuda` is missing (it happened once: no `nvcc`, no cuda package, and the cached
+`CMAKE_CUDA_COMPILER` makes configure fail), `-DSUNSHINE_ENABLE_CUDA=OFF` is the fallback —
+NVFBC and the zero-copy path drop out, NVENC/VAAPI/KMS still work, and the test results are
+identical. Keep the ON recipe for shipping builds; locally cuda 13.5 lives in `/opt/cuda` and
+`-DCMAKE_CUDA_ARCHITECTURES=86` covers the RTX 3050. Always reconfigure the existing `build/`:
+flipping OFF→ON is a ~14 min incremental rebuild, while a new build directory
+re-FetchContent's Boost (~824 MB), which is where a from-scratch configure spends its time.
 
 Session-bus features (clipboard host, GNOME display config, the KWin foreground
 producer) are genuinely optional: `cmake/compile_definitions/linux.cmake` defines

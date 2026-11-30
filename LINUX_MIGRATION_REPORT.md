@@ -1333,12 +1333,16 @@ foundation-ui 固定 sha `3eac607c → c0cfbeb2`，合并提交 `4993c5d1`（tag
    `./device-icons`、`./help-tiles` 四个 exports 与两个 build script），**必须重新 `npm ci`**。
    `.cache/foundation-ui` 的 origin 指向只读 sibling，没有该 commit 时直接从
    `https://github.com/AlkaidLab/foundation-ui.git` 按 sha 取。
-2. **CUDA 工具链已不在本机**（`/opt/cuda` 消失、`nvcc` 不在 PATH、pacman 无 cuda 包），原
-   `build/` 缓存的 `CMAKE_CUDA_COMPILER` 失效，配置期即失败。本次以
-   `-DSUNSHINE_ENABLE_CUDA=OFF` 就地重配（旧 cache 备份在 `/tmp/CMakeCache.build.cuda.bak`）。
-   代价是 **NVFBC 抓屏与 NVENC 的 GPU→RAM→GPU 直连不编入**，普通 NVENC/VAAPI/KMS 路径照旧；
-   恢复需重装工具链。另：新建 build 目录会重新 FetchContent 下载 Boost（824 MB），复用
-   已有 `build/_deps` 是唯一省时的办法。
+2. **合并验证期 CUDA 工具链一度缺席**（`/opt/cuda` 消失、`nvcc` 不在 PATH、pacman 无 cuda 包），
+   原 `build/` 缓存的 `CMAKE_CUDA_COMPILER` 失效，配置期即失败。于是先以
+   `-DSUNSHINE_ENABLE_CUDA=OFF` 就地重配（旧 cache 备份在 `/tmp/CMakeCache.build.cuda.bak`）
+   把合并验证做完；随后工具链装回（cuda 13.5，`/opt/cuda`），再用
+   `-DSUNSHINE_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86` 重编，二进制
+   `2026.1130.101333.d76c7e37`，`ctest` 结果与 OFF 版完全一致（见下）。
+   注意 OFF 版会把 **NVFBC 抓屏与 NVENC 的 GPU→RAM→GPU 直连**排除在外，普通
+   NVENC/VAAPI/KMS 路径照旧——所以正式包仍按 AGENTS.md 的 CUDA 配方构建。
+   另：新建 build 目录会重新 FetchContent 下载 Boost（824 MB），复用已有 `build/_deps`
+   是唯一省时的办法；从 OFF 切回 ON 只是增量重编。
 
 **Linux 侧顺带继承、无需改动**：`#1434` 的默认 sink 运行时切换走 `src/audio_sink_switch.h`
 模板，Linux 的 `server_t::set_sink` 已存在，`has_assigned_sink()` 默认 false 走平路径；
@@ -1347,7 +1351,9 @@ foundation-ui 固定 sha `3eac607c → c0cfbeb2`，合并提交 `4993c5d1`（tag
 **Windows-only 新功能**记进 `LINUX_PORT_GAPS.md` §12.4（host 生成的封面渲染器 `generated_cover`、
 `pin_prompt`、USB wired streaming、安装器与 WebUI 主体）。
 
-**验证**：`Sunshine version: 2026.1129.235715.4993c5d1.杂鱼`；`ctest` **108 套件 107 通过**；
+**验证**：`Sunshine version: 2026.1130.101333.d76c7e37`（CUDA 13.5 / sm_86；同一提交的
+`-DSUNSHINE_ENABLE_CUDA=OFF` 版是 `2026.1129.235715.4993c5d1.杂鱼`，两版测试结果一致）；
+`ctest` **108 套件 107 通过**；
 `test_sunshine` **1588 用例 / 1575 通过 / 12 跳过 / 1 失败**（`NvhttpApps.*` 仍缺
 `/usr/share/sunshine` 资产）+ `EncoderVariants/EncoderTest: SetUpTestSuite`（headless，无
 `cap_sys_admin`）；`tools/audit-windows-parity.py` check2：29 个 Linux-only 源 0 unlisted / 0 leak。
