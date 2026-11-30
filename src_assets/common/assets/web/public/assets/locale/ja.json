@@ -1039,6 +1039,8 @@
     "port_web_ui_proxy_warning": "Web UI をリバースプロキシする場合は、Sunshine ホストの実際のネットワークインターフェース IP をアップストリームアドレスに指定してください。localhost、127.0.0.0/8、または IPv6 ループバックアドレス ::1 をプロキシ先に使用しないでください。",
     "preset_better": "画質優先",
     "preset_faster": "速さ優先",
+    "pyrowave_progressive": "PyroWave プログレッシブ出力",
+    "pyrowave_progressive_desc": "GPU がフレームの残りをエンコードしている間に低周波ブロックを送信します。失敗すると、そのストリームはフレーム単位の送信に切り替わります。SDR と静的 HDR が対象です。",
     "qp": "量子化パラメータ",
     "qp_desc": "デバイスによっては、Constant Bit Rateをサポートしていない可能性があります。これらのデバイスでは、QPが代わりに使用されます。値が高いほど圧縮が多くなりますが、品質が低下します。",
     "qsv_coder": "QuickSync コーダー (H264)",

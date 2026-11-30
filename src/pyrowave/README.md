@@ -130,7 +130,9 @@ Surface、尺寸和实际 Vulkan 创建预检，避免仅凭默认设备探针�
 
 ### 诊断与性能记录
 
-Windows GPU 编码可以在 `sunshine.conf` 中设置 `pyrowave_progressive = enabled`，重启主机后建立新的 PyroWave 会话。默认关闭。启用后，GPU 先给出低频编码块和最终帧长度，主机可提前发出完整的 PYRF 数据包。剩余数据和 XOR 校验沿原格式提交，接收端继续按完整帧解码。CPU 编码和逐帧动态 HDR 元数据会话走整帧路径。
+Windows GPU 的 SDR 和静态 HDR 会话默认启用渐进输出。GPU 先给出低频编码块和最终帧长度，主机可提前发出完整的 PYRF 数据包。读取失败时，后续帧改用整帧输出。提交或同步失败时，主机会为这个会话重建一次整帧 GPU 编码器。CPU 编码和动态 HDR 使用整帧输出。
+
+要手动使用整帧，在「显示与视频 → 编码与码率」关闭「PyroWave 渐进输出」，或在 `sunshine.conf` 设置 `pyrowave_progressive = disabled`。重启 Sunshine 后建立新会话即可生效。
 
 性能快照中的 `pyrowave.prefixes_submitted` 表示主机已向 UDP 或 Direct USB 队列完整提交的前缀数。如果广播线程来不及取前缀，完整帧会直接替换它。对比两种模式时，应使用同一场景、码率和客户端，分别记录首个图像包、完整解码与首次呈现的 P95。
 

@@ -1039,6 +1039,8 @@
     "port_web_ui_proxy_warning": "Pokud pro Web UI používáte reverzní proxy, nastavte jako upstream skutečnou IP adresu síťového rozhraní hostitele Sunshine. Jako cíl proxy nepoužívejte localhost, 127.0.0.0/8 ani zpětnou IPv6 adresu ::1.",
     "preset_better": "Lepší obraz",
     "preset_faster": "Rychlejší",
+    "pyrowave_progressive": "Progresivní výstup PyroWave",
+    "pyrowave_progressive_desc": "Odesílá nízkofrekvenční bloky, zatímco GPU kóduje zbytek snímku. Při selhání se přenos přepne na celé snímky. Platí pro SDR a statické HDR.",
     "qp": "Parametr kvantizace",
     "qp_desc": "Některá zařízení nemusí podporovat Constant Bit Rate. Pro tato zařízení se místo toho používá QP. Vyšší hodnota znamená větší kompresi, ale menší kvalitu.",
     "qsv_coder": "Kodér QuickSync (H264)",

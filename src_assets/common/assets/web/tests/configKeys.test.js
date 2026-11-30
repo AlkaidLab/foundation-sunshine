@@ -21,7 +21,6 @@ const NO_CONTROL = Object.freeze({
   nvenc_lookahead_depth: 'commented out in the original UI',
   nvenc_lookahead_level: 'commented out in the original UI',
   nvenc_temporal_filter: 'commented out in the original UI',
-  pyrowave_progressive: 'opt-in Windows GPU mode enabled in sunshine.conf, documented in the host configuration reference',
   session_absolute_hours: 'new with the web login sessions (12 h default, 1..720): the defaults suit a person, no control in the redesigned UI, set in the config file',
   session_idle_minutes: 'new with the web login sessions (30 min default, 1..1440): the defaults suit a person, no control in the redesigned UI, set in the config file',
   session_remember_days: 'new with the web login sessions (30 days default, 1..365): the defaults suit a person, no control in the redesigned UI, set in the config file',

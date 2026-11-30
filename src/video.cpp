@@ -4558,6 +4558,7 @@ namespace video {
     const bool is_pyrowave = config.videoFormat == static_cast<int>(LI_PYROWAVE_VIDEO_FORMAT);
 #ifdef _WIN32
     bool pyrowave_gpu_disabled = false;
+    platf::pyrowave_windows::gpu_output_policy_t pyrowave_output {config::video.pyrowave_progressive, config.dynamic_hdr_format};
     bool pyrowave_session_is_gpu = false;
     bool pyrowave_fallback_reinit_pending = false;
     bool pyrowave_terminal_failure_pending = false;
@@ -4739,7 +4740,7 @@ namespace video {
         // These callbacks run after this branch ends. Copy branch-local
         // invariants; only the enclosing capture state may be referenced.
         session_factory = [&config, &display, &ref,
-                            &pyrowave_gpu_disabled, &pyrowave_session_is_gpu,
+                            &pyrowave_gpu_disabled, &pyrowave_session_is_gpu, &pyrowave_output,
                             &pyrowave_fallback_reinit_pending, &pyrowave_terminal_failure_pending,
                             pyrowave_packet_boundary,
                             pyrowave_frame_rate_num, pyrowave_frame_rate_den,
@@ -4750,7 +4751,7 @@ namespace video {
               auto gpu_session = platf::pyrowave_windows::make_gpu_encoder(
                 base_display, config, pyrowave_packet_boundary,
                 pyrowave_frame_rate_num,
-                pyrowave_frame_rate_den);
+                pyrowave_frame_rate_den, pyrowave_output);
               if (gpu_session) {
                 pyrowave_session_is_gpu = true;
                 return gpu_session;
@@ -4809,13 +4810,18 @@ namespace video {
           return cpu_session;
         };
         backend_failure_handler = [&ref, &shutdown_event,
-                                    &pyrowave_gpu_disabled, &pyrowave_session_is_gpu,
+                                    &pyrowave_gpu_disabled, &pyrowave_session_is_gpu, &pyrowave_output,
                                     &pyrowave_fallback_reinit_pending, &pyrowave_terminal_failure_pending,
                                     pyrowave_cpu_fallback_allowed]() {
           if (pyrowave_terminal_failure_pending) {
             pyrowave_terminal_failure_pending = false;
             BOOST_LOG(error) << "PyroWave backend initialization failed with no supported fallback; ending video session"sv;
             shutdown_event->raise(true);
+          }
+          else if (pyrowave_session_is_gpu && pyrowave_output.fall_back_to_whole_frame()) {
+            // An unsuccessful submission or fence wait may leave ownership unknown.
+            // The encode loop destroys this encoder before the factory creates fresh interop resources.
+            BOOST_LOG(warning) << "PyroWave progressive GPU backend failed; rebuilding this stream for whole-frame GPU output"sv;
           }
           else if (pyrowave_session_is_gpu && !pyrowave_cpu_fallback_allowed) {
             pyrowave_session_is_gpu = false;

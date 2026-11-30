@@ -1039,6 +1039,8 @@
     "port_web_ui_proxy_warning": "Jeśli używasz odwrotnego proxy dla Web UI, ustaw jako adres upstream rzeczywisty adres IP interfejsu sieciowego hosta Sunshine. Nie używaj localhost, 127.0.0.0/8 ani adresu pętli zwrotnej IPv6 ::1 jako celu proxy.",
     "preset_better": "Lepszy obraz",
     "preset_faster": "Szybszy",
+    "pyrowave_progressive": "Progresywne wyjście PyroWave",
+    "pyrowave_progressive_desc": "Wysyła bloki niskoczęstotliwościowe, gdy GPU koduje resztę klatki. W razie błędu strumień przechodzi na wysyłanie całych klatek. Dotyczy SDR i statycznego HDR.",
     "qp": "Parametr kwantyzacji",
     "qp_desc": "Niektóre urządzenia mogą nie obsługiwać stałej szybkości transmisji. W przypadku tych urządzeń zamiast tego używana jest wartość QP. Wyższa wartość oznacza większą kompresję, ale niższą jakość.",
     "qsv_coder": "Koder QuickSync (H264)",

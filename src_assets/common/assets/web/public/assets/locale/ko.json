@@ -1039,6 +1039,8 @@
     "port_web_ui_proxy_warning": "Web UI를 리버스 프록시하는 경우 Sunshine 호스트의 실제 네트워크 인터페이스 IP를 업스트림 주소로 사용하세요. localhost, 127.0.0.0/8 또는 IPv6 루프백 주소 ::1을 프록시 대상으로 사용하지 마세요.",
     "preset_better": "화질 좋은 쪽",
     "preset_faster": "빠른 쪽",
+    "pyrowave_progressive": "PyroWave 점진적 출력",
+    "pyrowave_progressive_desc": "GPU가 프레임의 나머지 부분을 인코딩하는 동안 저주파 블록을 먼저 전송합니다. 실패하면 해당 스트림은 전체 프레임 전송으로 전환됩니다. SDR과 정적 HDR에 적용됩니다.",
     "qp": "양자화 파라미터",
     "qp_desc": "일부 디바이스는 고정 비트 전송률을 지원하지 않을 수 있습니다. 이러한 디바이스에서는 대신 QP가 사용됩니다. 값이 높을수록 압축률이 높아지지만 품질은 떨어집니다.",
     "qsv_coder": "퀵싱크 코더(H264)",

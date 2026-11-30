@@ -18,11 +18,13 @@
 #include "pyrowave_progressive.h"
 #include "src/platform/windows/pyrowave/color_metadata.h"
 #include "src/platform/windows/pyrowave/encoded_packet_view.h"
+#include "src/platform/windows/pyrowave/gpu_encoder.h"
 #include "src/platform/windows/pyrowave/rate_control.h"
 #include "src/platform/windows/pyrowave/transport.h"
 #endif
 
 extern "C" {
+#include "third-party/moonlight-common-c/src/DynamicHdr.h"
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
 #include "third-party/moonlight-common-c/src/PyrowaveReassembly.h"
 }
@@ -139,6 +141,25 @@ TEST(PyrowaveApi, UsesTheForkVersionNamespace) {
   EXPECT_EQ(config.expected_api_version.major, major);
   EXPECT_EQ(config.expected_api_version.minor, minor);
   EXPECT_EQ(config.expected_api_version.patch, patch);
+}
+
+TEST(PyrowaveGpuOutputPolicyTest, FallsBackOncePerEligibleStream) {
+  using platf::pyrowave_windows::gpu_output_policy_t;
+  gpu_output_policy_t first {true, 0};
+  gpu_output_policy_t other {true, 0};
+  EXPECT_TRUE(first.progressive());
+  EXPECT_TRUE(first.fall_back_to_whole_frame());
+  EXPECT_FALSE(first.progressive());
+  EXPECT_FALSE(first.fall_back_to_whole_frame());
+  EXPECT_TRUE(other.progressive());
+}
+
+TEST(PyrowaveGpuOutputPolicyTest, OptOutAndDynamicHdrStartWithWholeFrames) {
+  using platf::pyrowave_windows::gpu_output_policy_t;
+  for (auto mode : {gpu_output_policy_t {false, 0}, gpu_output_policy_t {true, DYNAMIC_HDR_FORMAT_VIVID_PQ}}) {
+    EXPECT_FALSE(mode.progressive());
+    EXPECT_FALSE(mode.fall_back_to_whole_frame());
+  }
 }
 
 TEST(PyrowaveApi, RejectsInvalidContextsWithoutAccessingADevice) {

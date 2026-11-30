@@ -1039,6 +1039,8 @@
     "port_web_ui_proxy_warning": "Si utiliza un proxy inverso para la Web UI, use como dirección upstream la IP real de una interfaz de red del host Sunshine. No use localhost, 127.0.0.0/8 ni la dirección de bucle invertido IPv6 ::1 como destino del proxy.",
     "preset_better": "Mejor imagen",
     "preset_faster": "Más rápido",
+    "pyrowave_progressive": "Salida progresiva de PyroWave",
+    "pyrowave_progressive_desc": "Envía los bloques de baja frecuencia mientras la GPU codifica el resto del fotograma. Si falla, la transmisión pasa a enviar fotogramas completos. Se aplica a SDR y HDR estático.",
     "qp": "Parámetro de Cuantización",
     "qp_desc": "Algunos dispositivos pueden no soportar tasa de bits constante. Para esos dispositivos, se utiliza QP en su lugar. Un valor más alto significa más compresión, pero menos calidad.",
     "qsv_coder": "Codificador QuickSync (H264)",

@@ -95,8 +95,10 @@ namespace platf::pyrowave_windows {
         const video::config_t &config,
         std::size_t packet_boundary,
         int frame_rate_num,
-        int frame_rate_den):
+        int frame_rate_den,
+        gpu_output_policy_t &output_policy):
           packet_boundary_ { packet_boundary },
+          output_policy_ { output_policy },
           width_ { config.width },
           height_ { config.height },
           perf_session_id_ { config.perf_session_id },
@@ -276,8 +278,6 @@ namespace platf::pyrowave_windows {
                           << config.dynamic_hdr_format << ", target_peak_nits=" << target_peak;
         }
 
-        // Keep the existing post-frame sampling point for dynamic HDR metadata.
-        progressive_ = ::config::video.pyrowave_progressive && !hdr_producer_.enabled();
         bitstream_.resize(pyrowave_max_bitstream_size);
         const auto initial_frame_budget = frame_budget();
         BOOST_LOG(info) << "[PyroWaveEncoder][GPU] rate-control budget="
@@ -286,7 +286,7 @@ namespace platf::pyrowave_windows {
                         << pyrowave_frame_bits_per_pixel(initial_frame_budget, width_, height_)
                         << ", target_bitrate=" << bitrate_kbps_ << " Kbps"
                         << ", budget_fps=" << frame_rate_num_ << '/' << frame_rate_den_
-                        << ", progressive=" << progressive_;
+                        << ", progressive=" << output_policy_.progressive();
         initialized_ = true;
       }
 
@@ -404,13 +404,13 @@ namespace platf::pyrowave_windows {
         const pyrowave_rate_control rate_control {
           .maximum_bitstream_size = frame_budget,
         };
-        const auto submit = progressive_ ? pyrowave_encoder_encode_gpu_progressive : pyrowave_encoder_encode_gpu;
+        const auto submit = output_policy_.progressive() ? pyrowave_encoder_encode_gpu_progressive : pyrowave_encoder_encode_gpu;
         const auto encode_result = submit(
           encoder_.get(), &acquire, &release, &buffers_, &rate_control);
         if (encode_result != PYROWAVE_SUCCESS) {
           return encode_failure(frame_number, "pyrowave-gpu-encode", static_cast<int>(encode_result));
         }
-        if (progressive_) {
+        if (output_policy_.progressive()) {
           std::size_t ready = 0, total = 0;
           const auto read = pyrowave_encoder_read_prefix(encoder_.get(), bitstream_.data(), bitstream_.size(), &ready, &total);
           transport_publish_result_t published;
@@ -435,7 +435,7 @@ namespace platf::pyrowave_windows {
           if (read != PYROWAVE_SUCCESS || detail_failed) {
             // The interop fence succeeded. Drop this independent frame and keep
             // the GPU session on the ordinary path if progressive readback failed.
-            progressive_ = false;
+            output_policy_.fall_back_to_whole_frame();
             perf::record_pyrowave_failure(perf_session_id_, perf::pyrowave_failure_stage_e::encode);
             BOOST_LOG(warning) << "[PyroWaveEncoder][GPU] progressive readback failed at frame " << frame_number
                                << ", switching to whole-frame output";
@@ -647,7 +647,7 @@ namespace platf::pyrowave_windows {
       }
 
       std::size_t packet_boundary_;
-      bool progressive_ = false;
+      gpu_output_policy_t &output_policy_;
       int width_ = 0;
       int height_ = 0;
       std::uint32_t perf_session_id_ = 0;
@@ -681,10 +681,11 @@ namespace platf::pyrowave_windows {
     const video::config_t &config,
     std::size_t packet_boundary,
     int frame_rate_num,
-    int frame_rate_den) {
+    int frame_rate_den,
+    gpu_output_policy_t &output_policy) {
     try {
       auto session = std::make_unique<gpu_encoder_session_t>(
-        std::move(display), config, packet_boundary, frame_rate_num, frame_rate_den);
+        std::move(display), config, packet_boundary, frame_rate_num, frame_rate_den, output_policy);
       if (!session->ready()) {
         BOOST_LOG(warning) << "PyroWave GPU backend could not be initialized after detailed probe";
         return {};

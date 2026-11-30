@@ -1039,6 +1039,8 @@
     "port_web_ui_proxy_warning": "Web UI için ters proxy kullanıyorsanız upstream adresi olarak Sunshine ana makinesinin gerçek ağ arabirimi IP adresini kullanın. Proxy hedefi olarak localhost, 127.0.0.0/8 veya IPv6 geri döngü adresi ::1 kullanmayın.",
     "preset_better": "Daha iyi görüntü",
     "preset_faster": "Daha hızlı",
+    "pyrowave_progressive": "PyroWave aşamalı çıkışı",
+    "pyrowave_progressive_desc": "GPU karenin geri kalanını kodlarken düşük frekanslı blokları gönderir. Hata oluşursa yayın tam kare gönderimine geçer. SDR ve statik HDR için geçerlidir.",
     "qp": "Kuantizasyon Parametresi",
     "qp_desc": "Bazı cihazlar Sabit Bit Hızını desteklemeyebilir. Bu cihazlar için bunun yerine QP kullanılır. Daha yüksek değer daha fazla sıkıştırma, ancak daha az kalite anlamına gelir.",
     "qsv_coder": "QuickSync Kodlayıcı (H264)",

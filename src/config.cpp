@@ -543,7 +543,7 @@ namespace config {
     false,  // wgc_disable_secure_desktop (disabled by default for security)
     true,  // dynamic_resolution_follow_display (default: on; matches existing behavior. Set false for legacy clients like PSVita Moonlight.)
     64 * 1024,  // video_pacing_threshold (protect small-queue paths from large frame bursts)
-    false,  // pyrowave_progressive (opt in on measured GPU/transport combinations)
+    true,  // pyrowave_progressive
   };
 
   audio_t audio {

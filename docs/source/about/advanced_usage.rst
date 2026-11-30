@@ -1137,10 +1137,11 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
 pyrowave_progressive
 ^^^^^^^^^^^^^^^^^^^^
 
-Set ``pyrowave_progressive = enabled`` in the host configuration file to send low-frequency
-PyroWave blocks while the Windows GPU packs the rest of the frame. The default is ``disabled``.
-The option applies to SDR and static HDR GPU sessions. CPU encoding and dynamic HDR use
-whole-frame output. Restart Sunshine and start a new stream to apply the setting.
+Windows GPU sessions using SDR or static HDR send low-frequency PyroWave blocks as soon as they are ready.
+If progressive output fails, Sunshine switches that stream to whole-frame GPU output.
+CPU encoding and dynamic HDR use whole frames. To force whole frames, turn off **PyroWave progressive output**
+under **Display & Video → Encoding & bitrate**, or set ``pyrowave_progressive = disabled`` in the host configuration file.
+Restart Sunshine and start a new stream after changing the setting.
 
 `hevc_mode <https://localhost:47990/config/#hevc_mode>`__
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
