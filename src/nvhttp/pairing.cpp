@@ -70,6 +70,30 @@ namespace nvhttp {
       return file_handler::path_from_utf8(config::nvhttp.file_state);
     }
 
+    // True when the state file is absent or can be read back as JSON. A save
+    // after an unreadable existing file fails in the read phase and leaves the
+    // caller free to rebuild, while a save after a healthy file fails in the
+    // write phase and leaves the old file untouched.
+    bool
+    state_file_readable() {
+      try {
+        const auto state_path = state_file_path();
+        if (!fs::exists(state_path)) {
+          return true;
+        }
+        std::ifstream state_file { state_path };
+        if (!state_file.is_open()) {
+          return false;
+        }
+        pt::ptree probe;
+        pt::read_json(state_file, probe);
+        return true;
+      }
+      catch (std::exception &) {
+        return false;
+      }
+    }
+
     std::string
     masked_client_id(std::string_view uuid) {
       const auto visible = std::min<std::size_t>(uuid.size(), 8);
@@ -978,9 +1002,13 @@ namespace nvhttp {
   unpair_client(std::string uuid) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     bool removed = false;
+    client_t candidate;
     {
-      std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-      auto &devices = client_root.named_devices;
+      std::shared_lock<std::shared_mutex> lock(client_state_mutex);
+      candidate = client_root;
+    }
+    {
+      auto &devices = candidate.named_devices;
       for (auto it = devices.begin(); it != devices.end();) {
         if (it->uuid == uuid) {
           it = devices.erase(it);
@@ -992,7 +1020,18 @@ namespace nvhttp {
       }
     }
 
-    save_state();
+    // The live client records stay untouched until the removal is persisted:
+    // a reader must never see a client disappear that ends up staying paired.
+    // An unreadable state file keeps its rebuild path; a write failure with a
+    // healthy file reports the failure while the records are exactly as they
+    // were before.
+    if (removed && !save_state(true, &candidate)) {
+      if (state_file_readable()) {
+        BOOST_LOG(error) << "Couldn't save "sv << config::nvhttp.file_state << "; the client stays paired [client="sv << masked_client_id(uuid) << ']';
+        return -1;
+      }
+      BOOST_LOG(warning) << "Couldn't save "sv << config::nvhttp.file_state << "; rebuilding it from scratch"sv;
+    }
     pairing::load_state();
     return removed;
   }

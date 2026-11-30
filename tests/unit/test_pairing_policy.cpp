@@ -101,6 +101,34 @@ TEST_F(PairingPolicy, FailedPersistenceDoesNotReportSuccessOrChangeTrust) {
   EXPECT_FALSE(nvhttp::set_client_enabled("unknown", false));
 }
 
+TEST_F(PairingPolicy, FailedUnpairPersistencePutsTheClientBackAndReportsFailure) {
+  auto certificate = crypto::x509(first.x509);
+  const auto session = nvhttp::pairing::session_authorization("first");
+  const auto other_session = nvhttp::pairing::session_authorization("second");
+  ASSERT_FALSE(session.expired());
+  ASSERT_FALSE(other_session.expired());
+  // A directory at the temp-file path makes every save fail after the existing
+  // state file was read: exactly the write-failure branch of unpair_client.
+  std::filesystem::create_directories(directory / "state.json.tmp");
+  EXPECT_EQ(nvhttp::unpair_client("first"), -1);
+  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_FALSE(session.expired());
+  EXPECT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
+  EXPECT_FALSE(other_session.expired());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
+  // The original state file is untouched and still holds both clients.
+  {
+    std::ifstream file(config::nvhttp.file_state);
+    const auto state = nlohmann::json::parse(file);
+    EXPECT_EQ(state.at("root").at("named_devices").size(), 2U);
+  }
+  // An unknown client still reports "not found" and changes nothing.
+  EXPECT_EQ(nvhttp::unpair_client("unknown"), 0);
+  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_FALSE(session.expired());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
+}
+
 TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
   const auto first_session = nvhttp::pairing::session_authorization("first");
   const auto second_session = nvhttp::pairing::session_authorization("second");

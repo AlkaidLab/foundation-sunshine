@@ -386,8 +386,12 @@ namespace confighttp::clients {
           return;
         }
 
-        const bool removed = nvhttp::unpair_client(uuid);
+        const int result = nvhttp::unpair_client(uuid);
+        const bool removed = result == 1;
         outputTree.put("status", removed);
+        if (result < 0) {
+          outputTree.put("error", "Client state could not be saved; the client stays paired");
+        }
         if (removed) rtsp_stream::terminate_client_sessions(uuid);
 
         if (removed && nvhttp::get_all_clients().empty()) {
