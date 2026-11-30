@@ -43,7 +43,7 @@ JPEG XS 两组每帧均为 406 个数据报，对应输入的完整解码亮度�
 
 ### PyroWave 渐进输出实现
 
-Windows GPU 实现使用仓库固定版本的 PyroWave 渐进编码扩展，保留了原生序列头、块顺序和 PYRF 格式。第一批 GPU 工作按同一量化结果算出整帧长度、写出低频块，第二批填入细节。生产路径先发布已完整打包的 PYRF 前缀，随后提供含全部数据和校验包的完整帧。如果前缀已发出，广播线程从相应包位置继续。每帧单独记录前缀状态，广播线程可以同时服务其他会话。[扩展接口](https://github.com/AlkaidLab/pyrowave/blob/38b961aa3a63e86aeae0e52e381db1be9f2774b1/pyrowave_progressive.h) · [Sunshine 配置](../../../src/pyrowave/README.md)
+Windows GPU 实现使用仓库固定版本的 PyroWave 渐进编码扩展，保留了原生序列头、块顺序和 PYRF 格式。第一批 GPU 工作按同一量化结果算出整帧长度、写出低频块，第二批填入细节。生产路径先发布已完整打包的 PYRF 前缀，随后提供含全部数据和校验包的完整帧。如果前缀已发出，广播线程从相应包位置继续。每帧单独记录前缀状态，广播线程可以同时服务其他会话。[扩展接口](https://github.com/AlkaidLab/pyrowave/blob/301b142d45e9cb7743e6b26a1561473c7227c511/pyrowave_progressive.h) · [Sunshine 配置](../../../src/pyrowave/README.md)
 
 在同一台 780M 上补做了 PyroWave 对照，两种模式均按最多 1,344 字节发送 UDP 载荷，在接收端收齐后调用原解码器。每组两轮各 96 帧，顺序为整帧、渐进、渐进、整帧。样本为 3840×2160 合成帧，预算 518,400 字节/帧。两组实际码量和完整解码亮度哈希逐帧一致。
 
