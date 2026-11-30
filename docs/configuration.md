@@ -2049,6 +2049,14 @@ provide the desktop of a separate RDP session.
     </tr>
 </table>
 
+### pyrowave_progressive
+
+Set `pyrowave_progressive = enabled` in the host configuration file to send low-frequency
+PyroWave blocks while the Windows GPU packs the rest of the frame. The default is `disabled`.
+The setting applies to GPU sessions using SDR or static HDR. CPU encoding and dynamic HDR
+use whole-frame output. Restart Sunshine and start a new stream after changing the setting.
+The session's `pyrowave.prefixes_submitted` performance counter counts prefixes submitted to UDP or Direct USB.
+
 ### [hevc_mode](https://localhost:47990/config/#hevc_mode)
 
 <table>

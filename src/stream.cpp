@@ -3817,7 +3817,11 @@ namespace stream {
         }
       }
 
-      const auto encoded_bytes = payload.size();
+      const auto &prefix = packet->pyrowave_prefix;
+      const bool prefix_only = prefix && payload.size() == prefix->bytes;
+      const auto encoded_bytes = prefix ? prefix->frame_bytes : payload.size();
+      const std::size_t already_sent = prefix && !prefix_only && prefix->sent ? prefix->bytes : 0;
+      payload.remove_prefix(already_sent);
       const bool is_pyrowave = session->config.monitor.videoFormat == LI_PYROWAVE_VIDEO_FORMAT;
       if (is_pyrowave && payload.empty()) {
         BOOST_LOG(error) << "[PyroWaveTransport] discarding empty video frame " << packet->frame_index();
@@ -3845,7 +3849,7 @@ namespace stream {
         processing_start = packet->pipeline_trace->capture_ready;
       }
 
-      if (processing_start) {
+      if (processing_start && !prefix_only) {
         auto duration_to_latency = [](const std::chrono::steady_clock::duration &duration) {
           const auto duration_us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
           return (uint16_t) std::clamp<decltype(duration_us)>((duration_us + 50) / 100, 0, std::numeric_limits<uint16_t>::max());
@@ -3917,7 +3921,7 @@ namespace stream {
 
       payload = std::string_view { (char *) payload_new.data(), payload_new.size() };
 
-      const auto frame_data = (payload.size() + blocksize - 1) / blocksize;
+      const auto frame_data = prefix ? encoded_bytes / payload_blocksize : (payload.size() + blocksize - 1) / blocksize;
       if (!is_pyrowave) {
         const auto now = steady_now_ms();
         requested_fec = session->config.fec_control->percentage(frame_data, session->config.minRequiredFecPackets, now);
@@ -3945,15 +3949,7 @@ namespace stream {
         fecPercentage = 0;
       }
       const auto fec_blocks_needed = layout->count;
-      std::array<std::string_view, video_fec::max_blocks> fec_blocks;
-      auto fec_blocks_begin = fec_blocks.begin();
-      auto fec_blocks_end = fec_blocks.begin() + fec_blocks_needed;
-      size_t offset = 0;
-      for (size_t i = 0; i < fec_blocks_needed; ++i) {
-        const auto bytes = std::min(payload.size() - offset, static_cast<size_t>(layout->blocks[i].data) * blocksize);
-        fec_blocks[i] = payload.substr(offset, bytes);
-        offset += bytes;
-      }
+      const auto fec_blocks = video_fec::slice_blocks(*layout, payload, already_sent / payload_blocksize, blocksize);
 
       const auto frame_send_begin = std::chrono::steady_clock::now();
       try {
@@ -3990,14 +3986,17 @@ namespace stream {
         // capture presentation timestamp. Frames without a capture timestamp
         // (intentional duplicates) take the time this frame's send starts.
         const bool frame_is_dupe = !packet->frame_timestamp;
-        const auto presentation_time = packet->frame_timestamp.value_or(pacing.start);
+        const auto presentation_time = prefix && prefix->presentation_time ? *prefix->presentation_time : packet->frame_timestamp.value_or(pacing.start);
+        if (prefix_only) prefix->presentation_time = presentation_time;
         const auto timestamp = video_rtp_timestamp(presentation_time, video_epoch);
 
         std::size_t frame_sent_packets = 0;  // packets of this frame that reached the socket: a frame that could not be sent is not a sent frame
         bool direct_usb_frame_failed = false;
-        auto blockIndex = 0;
-        std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
-          if (direct_usb_frame_failed) return;
+        auto next_block = 0;
+        std::for_each(fec_blocks.begin(), fec_blocks.begin() + fec_blocks_needed, [&](const video_fec::block_slice_t &slice) {
+          const auto blockIndex = next_block++;
+          const auto current_payload = slice.payload;
+          if (direct_usb_frame_failed || current_payload.empty()) return;
           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
 
           for (int x = 0; x < packets && !direct_usb_frame_failed; ++x) {
@@ -4011,10 +4010,10 @@ namespace stream {
             inspect->packet.multiFecBlocks = (blockIndex << 4) | ((fec_blocks_needed - 1) << 6);
 
             inspect->packet.flags = FLAG_CONTAINS_PIC_DATA;
-            if (x == 0) {
+            if (x + slice.first_shard == 0) {
               inspect->packet.flags |= FLAG_SOF;
             }
-            if (x == packets - 1) {
+            if (x + slice.first_shard + 1 == layout->blocks[blockIndex].data) {
               inspect->packet.flags |= FLAG_EOF;
             }
           }
@@ -4045,8 +4044,8 @@ namespace stream {
             auto *inspect = (video_packet_raw_t *) shards.data(x);
 
             inspect->packet.fecInfo =
-              (x << 12 |
-                shards.data_shards << 22 |
+              ((x + slice.first_shard) << 12 |
+                static_cast<uint32_t>(layout->blocks[blockIndex].data) << 22 |
                 shards.percentage << 4);
 
             inspect->rtp.header = 0x80 | FLAG_EXTENSION;
@@ -4159,11 +4158,15 @@ namespace stream {
                              << (packet->is_idr() ? " Key" : "")
                              << (packet->after_ref_frame_invalidation ? " RFI" : "");
 
-          ++blockIndex;
           lowseq += shards.size();
         });
 
         session->video.lowseq = lowseq;
+        if (prefix_only) {
+          prefix->sent = !direct_usb_frame_failed && frame_sent_packets == prefix->bytes / payload_blocksize;
+          if (prefix->sent) perf::record_pyrowave_queue_event(session->launch_session_id, perf::pyrowave_queue_event_e::prefix_submitted);
+          continue;
+        }
 
         // stream health: the time this frame took to send, and how long after its packet was ready the last byte left
         {

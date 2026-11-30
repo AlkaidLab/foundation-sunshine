@@ -71,6 +71,7 @@ namespace perf {
         std::uint64_t packetization_failures = 0;
         std::uint64_t recovery_failures = 0;
         std::uint64_t pending_frames_replaced = 0;
+        std::uint64_t prefixes_submitted = 0;
         std::uint64_t frames_dropped_queue_full = 0;
       } pyrowave;
     };
@@ -358,6 +359,7 @@ namespace perf {
         { "packetization_failures", session.pyrowave.packetization_failures },
         { "recovery_failures", session.pyrowave.recovery_failures },
         { "pending_frames_replaced", session.pyrowave.pending_frames_replaced },
+        { "prefixes_submitted", session.pyrowave.prefixes_submitted },
         { "frames_dropped_queue_full", session.pyrowave.frames_dropped_queue_full },
       };
       return item;
@@ -521,6 +523,7 @@ namespace perf {
     it->second.pyrowave.enabled = true;
     if (event == pyrowave_queue_event_e::replaced_pending) ++it->second.pyrowave.pending_frames_replaced;
     else if (event == pyrowave_queue_event_e::dropped_full) ++it->second.pyrowave.frames_dropped_queue_full;
+    else if (event == pyrowave_queue_event_e::prefix_submitted) ++it->second.pyrowave.prefixes_submitted;
   }
 
   void record_capture_frame(std::uint32_t session_id, const std::shared_ptr<capture_source_counter_t> &source, clock_t::time_point now) {

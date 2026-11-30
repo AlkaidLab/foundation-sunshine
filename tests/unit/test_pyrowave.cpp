@@ -15,6 +15,7 @@
 #include "third-party/moonlight-common-c/tests/PyrowaveDynamicHdrFixtures.h"
 #ifdef _WIN32
 #include <vulkan/vulkan.h>
+#include "pyrowave_progressive.h"
 #include "src/platform/windows/pyrowave/color_metadata.h"
 #include "src/platform/windows/pyrowave/encoded_packet_view.h"
 #include "src/platform/windows/pyrowave/rate_control.h"
@@ -142,6 +143,9 @@ TEST(PyrowaveApi, UsesTheForkVersionNamespace) {
 
 TEST(PyrowaveApi, RejectsInvalidContextsWithoutAccessingADevice) {
   pyrowave_cpu_buffer buffer {};
+  EXPECT_EQ(pyrowave_encoder_encode_gpu_progressive(nullptr, nullptr, nullptr, nullptr, nullptr), PYROWAVE_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(pyrowave_encoder_read_prefix(nullptr, nullptr, 0, nullptr, nullptr), PYROWAVE_ERROR_INVALID_ARGUMENT);
+  EXPECT_EQ(pyrowave_encoder_read_detail(nullptr, nullptr, 0, nullptr), PYROWAVE_ERROR_INVALID_ARGUMENT);
   EXPECT_EQ(pyrowave_encoder_set_frame_context(nullptr, -1), PYROWAVE_ERROR_INVALID_ARGUMENT);
   EXPECT_EQ(pyrowave_encoder_set_frame_context(nullptr, PYROWAVE_MAX_FRAME_CONTEXTS), PYROWAVE_ERROR_INVALID_ARGUMENT);
   EXPECT_EQ(pyrowave_decoder_decode_cpu_buffer_async(nullptr, &buffer, -1), PYROWAVE_ERROR_INVALID_ARGUMENT);
@@ -1082,6 +1086,80 @@ TEST(PyrowaveTransportTest, BorrowedInputSurvivesMutationAfterPublish) {
   EXPECT_EQ(written, expected.size());
   EXPECT_EQ(decoded, expected);
   LiPyrowaveReassemblyDestroy(&state);
+}
+
+TEST(PyrowaveTransportTest, ProgressivePrefixAndSuffixRecoverWithTheOriginalReceiver) {
+  constexpr std::size_t payload = 1312, wire = payload + LI_PYROWAVE_WIRE_HEADER_SIZE;
+  std::vector<std::uint8_t> expected(71 * payload + 9);
+  for (std::size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<uint8_t>(i * 13);
+  for (bool take_prefix : {false, true}) {
+    SCOPED_TRACE(take_prefix);
+    auto mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = mail->queue<video::packet_t>("pyrowave-progressive");
+    std::vector<std::uint8_t> image(expected.size());
+    constexpr std::size_t ready = 19 * payload + 31;
+    std::copy_n(expected.begin(), ready, image.begin());
+    video::packet_t early;
+    const platf::pyrowave_windows::progressive_input_t feed {ready, [&] {
+      if (take_prefix) early = packets->pop(std::chrono::milliseconds(0));
+      std::copy(expected.begin() + ready, expected.end(), image.begin() + ready);
+      return true;
+    }};
+    const auto result = platf::pyrowave_windows::publish_transport_frame(5, image, payload, 123, packets, 7,
+      std::chrono::steady_clock::now(), std::nullopt, nullptr, &feed);
+    ASSERT_EQ(result.status, transport_status::queued);
+    auto whole = packets->pop(std::chrono::milliseconds(0));
+    ASSERT_TRUE(whole);
+    ASSERT_TRUE(whole->pyrowave_prefix);
+    ASSERT_EQ(whole->pyrowave_prefix->frame_bytes, whole->data_size());
+    ASSERT_EQ(whole->pyrowave_prefix->bytes, 20 * wire);
+    EXPECT_FALSE(whole->pyrowave_prefix->sent);
+    ASSERT_EQ(static_cast<bool>(early), take_prefix);
+    ASSERT_FALSE(packets->peek());
+    LI_PYROWAVE_REASSEMBLY_STATE state;
+    LiPyrowaveReassemblyInitialize(&state, 1024 * 1024);
+    const auto receive = [&](const video::packet_t &packet, std::size_t begin, std::size_t missing) {
+      for (auto pos = begin; pos < packet->data_size(); pos += wire) {
+        if (pos != missing) LiPyrowaveReassemblyPushPacket(&state, packet->data() + pos, wire, 1000, 100000);
+      }
+    };
+    std::size_t begin = 0;
+    if (early) {
+      ASSERT_EQ(early->pyrowave_prefix, whole->pyrowave_prefix);
+      ASSERT_EQ(early->data_size(), whole->pyrowave_prefix->bytes);
+      ASSERT_TRUE(std::equal(early->data(), early->data() + early->data_size(), whole->data()));
+      receive(early, 0, 2 * wire); // Drop a prefix DATA shard, recovered by suffix parity.
+      EXPECT_FALSE(LiPyrowaveReassemblyIsComplete(&state));
+      begin = early->data_size();
+    }
+    receive(whole, begin, 35 * wire); // A different FEC group.
+    EXPECT_TRUE(LiPyrowaveReassemblyIsComplete(&state));
+    std::vector<std::uint8_t> decoded(expected.size());
+    size_t written = 0;
+    EXPECT_EQ(LiPyrowaveReassemblyCopyFrame(&state, decoded.data(), decoded.size(), &written, nullptr),
+              LI_PYROWAVE_REASSEMBLY_COMPLETE);
+    EXPECT_EQ(written, expected.size());
+    EXPECT_EQ(decoded, expected);
+    LiPyrowaveReassemblyDestroy(&state);
+  }
+}
+
+TEST(PyrowaveTransportTest, ProgressiveReadFailureNeverQueuesACompleteFrame) {
+  auto mail = std::make_shared<safe::mail_raw_t>();
+  auto packets = mail->queue<video::packet_t>("pyrowave-progressive-failure");
+  std::vector<std::uint8_t> image(9000, 0x35);
+  for (std::size_t ready : {8u, 3500u}) {
+    const platf::pyrowave_windows::progressive_input_t feed {ready, [] { return false; }};
+    const auto result = platf::pyrowave_windows::publish_transport_frame(9, image, 1312, 0, packets, 0,
+      std::nullopt, std::nullopt, nullptr, &feed);
+    EXPECT_EQ(result.status, transport_status::failure);
+    auto prefix = packets->pop(std::chrono::milliseconds(0));
+    EXPECT_EQ(static_cast<bool>(prefix), ready > 8);
+    if (prefix) {
+      EXPECT_LT(prefix->data_size(), prefix->pyrowave_prefix->frame_bytes);
+    }
+    EXPECT_FALSE(packets->peek());
+  }
 }
 
 TEST(PyrowaveTransportTest, ReplacesOnlyItsOwnPendingFrameAndKeepsQueueOrder) {
