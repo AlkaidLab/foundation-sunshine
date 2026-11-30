@@ -36,7 +36,7 @@ CUDA is used for NVFBC capture.
         <td rowspan="3">11.8.0</td>
         <td rowspan="3">450.80.02</td>
         <td rowspan="3">35;50;52;60;61;62;70;72;75;80;86;87;89;90</td>
-        <td>sunshine.AppImage</td>
+        <td>Sunshine_{version}_{arch}.AppImage</td>
     </tr>
     <tr>
         <td>sunshine-ubuntu-22.04-{arch}.deb</td>
@@ -87,11 +87,15 @@ According to AppImageLint the supported distro matrix of the AppImage is below.
 - ✖ CentOS 7
 
 ##### Install
-1. Download [sunshine.AppImage](https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine.AppImage)
-   into your home directory.
+1. Download the AppImage for your architecture from the
+   [latest release page](https://github.com/SunshineStream/Sunshine/releases/latest) — the file
+   name carries the version and architecture, for example
+   `Sunshine_2026.914.233613_x86_64.AppImage` — into your home directory, then rename it to
+   `sunshine.AppImage` so the commands below work as written.
    ```bash
    cd ~
-   wget https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine.AppImage
+   wget https://github.com/SunshineStream/Sunshine/releases/download/<release tag>/Sunshine_<version>_<arch>.AppImage
+   mv Sunshine_<version>_<arch>.AppImage sunshine.AppImage
    ```
 2. Open terminal and run the following command.
    ```bash
@@ -297,7 +301,7 @@ sudo port uninstall sunshine
 #### Installer (recommended)
 
 1. Download and install
-   [sunshine-windows-installer.exe](https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine-windows-installer.exe)
+   [Sunshine-Windows-AMD64-installer.msi](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-AMD64-installer.msi)
 
 @attention{You should carefully select or unselect the options you want to install. Do not blindly install or
 enable features.}
@@ -311,7 +315,7 @@ overflow menu. Different versions of Windows may provide slightly different step
 recommended for most users. No support will be provided!}
 
 1. Download and extract
-   [sunshine-windows-portable.zip](https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine-windows-portable.zip)
+   [Sunshine-Windows-AMD64-lite.zip](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-AMD64-lite.zip)
 2. Open command prompt as administrator
 3. Firewall rules
 

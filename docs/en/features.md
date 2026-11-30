@@ -74,7 +74,7 @@ Encoding supports NVIDIA NVENC, AMD AMF, Intel Quick Sync, and software fallback
 
 ### VRR and input activity boost
 
-With variable refresh rate enabled, the stream frame rate follows the game's actual render rate, and idle frames stop being encoded. Input activity boost raises the encoding cadence for a short window after keyboard or mouse input so the picture follows instantly (enabled by default, 60 FPS target, 150 ms window).
+With variable refresh rate enabled, the stream frame rate follows the game's actual render rate, and idle frames stop being encoded. Input activity boost raises the encoding cadence for a short window after keyboard or mouse input so the picture follows instantly (enabled by default, 60 FPS target, 150 ms window). It only takes effect when its target raises the current minimum encoding cadence — a 60 FPS boost target with a 60 FPS VRR minimum stays idle.
 
 **Enable and check:**
 
@@ -142,7 +142,7 @@ The host injects mouse input as a virtual hardware device, so games using Raw In
 
 1. Install the virtual mouse driver from the desktop control panel's input components.
 2. The global switch lives in Settings → Input → Virtual mouse driver; a per-app mouse mode (Auto / Virtual mouse / SendInput) is also available in application settings.
-3. Confirm responsiveness in a mouse-driven game; if anything misbehaves, switch that game's mouse mode back to Auto first.
+3. Confirm responsiveness in a mouse-driven game; if anything misbehaves, switch that game's mouse mode to SendInput first — Auto follows the global setting, which still uses the virtual mouse when it is enabled.
 
 Without the driver or with the switch off, Foundation falls back to system input and keeps working. Windows only.
 
