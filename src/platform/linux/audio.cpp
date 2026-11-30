@@ -672,6 +672,37 @@ namespace platf {
         return 0;
       }
 
+      bool
+      has_assigned_sink() override {
+        return !requested_sink.empty();
+      }
+
+      bool
+      restore_sink_if_assigned(const std::string &sink) override {
+        if (requested_sink.empty()) {
+          return false;
+        }
+
+        // Only restore when this controller still owns the default: a user who
+        // picked another sink mid-stream must keep their choice.
+        const auto current = get_default_sink_name();
+        const bool owns_default = !current.empty() && current == requested_sink;
+        const auto assigned = std::move(requested_sink);
+        requested_sink.clear();
+        if (!owns_default) {
+          BOOST_LOG(info) << "Default sink changed to ["sv << current << "] outside Sunshine; leaving it alone"sv;
+          return true;
+        }
+        if (sink.empty() || sink == assigned) {
+          return true;
+        }
+        const int status = set_sink(sink);
+        // Handing the default back releases ownership: the next switch records
+        // the restored sink as the pre-stream default instead of re-restoring it.
+        requested_sink.clear();
+        return status == 0;
+      }
+
       int
       write_mic_pcm(const std::int16_t *samples, std::size_t frame_count) override {
         if (!mic_play) {
