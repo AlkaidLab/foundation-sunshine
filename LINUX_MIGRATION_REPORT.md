@@ -495,6 +495,39 @@ PIE 链接时报 `recompile with -fPIE`）。
 放进内层作用域、上下文放外层后不再复现。本机 `SUNSHINE_ENABLE_CUDA=OFF`，所以验证走的是
 ffmpeg 自建上下文 + 系统内存帧，真实 CUDA 捕获路径仍需 CUDA 构建复验。
 
+### 6.44 HDR 亮度分析支持 HLG（2026-11-30）
+
+Windows 侧的分析器同时服务 HDR10（PQ）与 HLG（HDR Vivid、DV P8.4）；Linux 移植早期把它写成
+PQ-only（`src/video.cpp:2883` 的旧注释），于是 HLG 会话既没有 Vivid 预热也没有 DV P8.4 动态元数据。
+本节补上 HLG 分支。
+
+- **`src/video_hdr_analyzer.h`**：`frame_t` 增加 `transfer`（`transfer_e::{ pq, hlg }`）与
+  `hlg_peak_nits`（默认 1000）。`detail` 新增 `hlg_inverse_oetf()`（ARIB STD-B67：`s<=0.5 ? s²/3 :
+  (exp((s-0.55991073)/0.17883277)+0.28466892)/12`）、`hlg_scene_luma()`（BT.2020 系数
+  0.2627/0.6780/0.0593）与 `hlg_display_nits()`（BT.2100 OOTF：`Ld = peak · Ys^(γ-1) · Es`，
+  γ = `video::hlg_system_gamma(peak)`）。
+- **直方图键空间仍是 PQ**：HLG 逐像素先算 nits 再 `nits_to_pq()` 入桶，因此 `signal_lut`/`nits_lut`
+  两种传递函数下完全一致（`signal_lut[code]=code/1023`、`nits_lut[code]=pq_to_nits(...)`）。这一点
+  踩过一次：首版把 LUT 按 HLG 信号建、直方图键却是 PQ 信号，中性 0.75 的码值读出 76.4 nits
+  （正确值 203.15），单测 `HlgNeutralCodeMapsThroughTheOotf` 抓住了它。
+- **`analysis_max_nits`**：PQ 恒 `st2084_peak_nits`（10000）；HLG 取 `min(peak, 10000)`，因为 HLG
+  的亮度上限就是显示峰值，不能按 PQ 的 10000 报。
+- **`src/video.cpp`**：`analyze_pq_frame()` 改名 `analyze_luminance_frame(AVFrame*, colorspace,
+  peak_nits, stats, sequence)` 并按 `colorspace.transfer_function()` 选 PQ/HLG；软件设备
+  （`avcodec_software_encode_device_t`）记录 `luminance_analysis_peak_nits`（创建时来自
+  `dynamic_metadata_target_peak_nits`）；门控从 `colorspace_is_pq(...)` 改为
+  `hdr_luminance_transfer_analyzable(...)`（PQ 或 HLG），覆盖软件设备的 enabled/available 与硬件
+  路径的 `hw_download_analysis`；avcodec 会话的 DV 门控改成"8.1+PQ 或 8.4+HLG"，与 nvenc/amf 两处
+  一致。
+- **实测/测试**：`tests/unit/test_video_hdr_analyzer.cpp` 新增 3 例——中性码走 OOTF（0.75 码值
+  ⇒ 203.15 nits）、`analysis_max_nits` 跟显示峰值（600 ⇒ 600，20000 ⇒ 截到 10000，PQ ⇒ 10000）、
+  饱和原色在 HLG 下比同码值中性更暗（OOTF 按 scene luma 缩放，与 PQ 域相反）；`VideoHdrAnalyzer.*`
+  共 13 例全过，全量 ctest 117 套件 / 116 通过（`test_sunshine` 内仍是两个已知环境项：
+  `NvhttpApps` 缺 `/usr/share/sunshine/assets`、`EncoderVariants` 需 `cap_sys_admin`）。
+- **边界**：硬件路径（FFmpeg CUDA/VAAPI 的 hwframe 回读、D3D11）本次只改了门控，没有同样加 HLG
+  分支，HLG 会话在那些路径上仍只拿 base layer；X11 的 HDR 开关依旧不存在（HLG 桌面要先由合成器
+  打开 HDR），所以本项是"分析器不再拒绝 HLG"，不是"HLG 会话端到端可用"。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。

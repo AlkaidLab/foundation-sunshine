@@ -1784,6 +1784,11 @@ file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/tools/")
 # The Sparxie host tests have their own target (tests/sparxie/CMakeLists.txt: sparxie_unit_tests, with the fixtures directory it needs); the aggregate executable cannot compile them.
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/sparxie/")
+# tests/portal and tests/nvenc hold standalone programs and shared stand-ins, not
+# GoogleTest cases: they define their own main()/file-scope globals and are linked
+# only into the probe targets below.
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/portal/")
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/nvenc/")
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_calibration.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_devices.cpp)

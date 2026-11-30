@@ -128,6 +128,13 @@ User installs packages themselves (sudo needs a password).
 - HDR analyzer feeds `encode_device_t::hdr_luminance_stats`; constants come from
   `video_hdr_metadata.h` (`detail::st2084_*`) — do not re-derive PQ math
   (widespread fractions `c3=2399/...`, `m2=×32` are wrong; 100 nits ⇒ signal 0.5081).
+  It handles both transfers: `frame_t::transfer` picks PQ or HLG (ARIB STD-B67 inverse
+  OETF + BT.2100 OOTF), but the histogram buckets and every percentile stay in the **PQ
+  signal domain** (HLG nits are converted with `nits_to_pq` before binning) — building the
+  LUTs from the HLG signal while binning in PQ silently returns the wrong nits (a neutral
+  0.75 code read 76 nits instead of 203). `analysis_max_nits` is 10000 for PQ and
+  `min(hlg_peak_nits, 10000)` for HLG. Gate analysis with
+  `hdr_luminance_transfer_analyzable()`, not `colorspace_is_pq()`.
 
 ## Known gotchas
 

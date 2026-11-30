@@ -629,8 +629,9 @@ Windows 证据、不可移植原因与 Linux 现状——**能用替代路径覆
 
 ## 六、仍未完成（诚实清单，2026-11-30 复核）
 
-1. **HLG 域分析源**：Linux 的分析器只按 PQ 解释像素，因此 HLG 会话没有 HDR Vivid、DV P8.4 也被门控
-   拒绝。补齐需要新的分析源（预编码线性域，或 shader/readback 的 HLG 域映射），属独立特性；
+1. **HLG 域分析源**（2026-11-30 已补）：分析器按 `frame.transfer` 走 ARIB STD-B67 反 OETF +
+   BT.2100 OOTF，直方图仍在 PQ 域，`analysis_max_nits` 对 HLG 取 `min(显示峰值,10000)`；HLG 会话
+   的 HDR Vivid 与 DV P8.4 门控随之放开（硬件 hwframe 回读路径仍只走 PQ）；
    本机（PQ + NVIDIA）也无法端到端验证。
 2. **显示后端的剩余边界**（§2.10）：五个后端都已落地（kscreen / Mutter / niri / wlr-randr /
    RandR）。仍缺的只有两处协议级空白，且都不在 Linux 侧可控范围内：niri 没有 HDR 与主屏接口
@@ -1270,7 +1271,7 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 | # | 差异 | 证据 | 影响 |
 | --- | --- | --- | --- |
 | 1 | X11 无 HDR 开关 | `src/platform/linux/display_device.cpp:1819-1836` 明确拒绝 + 一次性 warning；XRandR 本身没有 HDR 属性可写 | 显式选显示器的 X11 会话能判 HDR（`x11_attr_t::is_hdr()`），"默认整屏"会话现在用 `x11_output_lookup` 取 root 原点所在 CRTC 的输出名再判（2026-11-30），但整条链都切不了 HDR |
-| 2 | HDR 亮度分析仅 PQ | `src/video.cpp:2883` 注释 "the analyzer is PQ-only" | HLG 会话没有 HDR Vivid / DV P8.4 动态元数据 |
+| 2 | HDR 亮度分析（原 PQ-only） | 分析器现已按 `transfer` 走 PQ/HLG（§六 6.44）；硬件 hwframe 回读路径仍只走 PQ | 软件路径的 HLG 会话已能产出 Vivid/P8.4 元数据；硬件路径待补 |
 | 3 | DS5 体感上报率 | `src/ds5/src/ds5/tuning_runtime.h:39-46`：Windows 250 Hz / Linux 100 Hz | 体感差异 |
 | 4 | VDD HDR 恒 true | `src/display_device/vdd_utils.cpp:3353` | EDID 静态声明，无运行时开关 |
 | 5 | 无 ICC/颜色配置持久化 | 颜色管理归合成器，`display_device` 五后端都无设置入口 | 客户端选的校准 profile 被忽略（不可行，已移入 §三 口径） |
@@ -1325,13 +1326,12 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 | 音频默认设备归属 | `restore_sink_if_assigned()`/`has_assigned_sink()` 按默认 sink 判定，用户改选则保留，还原后释放所有权 |
 | 帧节奏 | `frame_pacing.{h,cpp}` 组调度（首帧时间戳锚定、绝对相位、错过作废）+ 7 个捕获循环改造 + 6 个单测 |
 | HDR 判定 | `drm_hdr_probe.{h,cpp}` 按输出名解析 connector 的 `HDR_OUTPUT_METADATA`，kmsgrab 复用；`wlgrab`/`x11grab` 覆盖 `is_hdr()` |
+| HDR 亮度分析 HLG | 分析器按 `frame.transfer` 选 PQ/HLG：ARIB STD-B67 反 OETF + BT.2100 OOTF（`D` 取 `min(峰值,10000)`），直方图键统一在 PQ 域；门控改 `hdr_luminance_transfer_analyzable`，avcodec DV 门控与 nvenc/amf 同步为 8.1+PQ / 8.4+HLG（§六 6.44） |
 
 ### 14.3 剩余（P1 未收束）
 
 - **X11 HDR 开关**：`display_device.cpp:1819-1836` 仍是拒绝 + 警告；XRandR 没有 HDR 属性，
   需要 KMS connector 直写或等合成器接口，属显示后端协议空白（§六第 2 条）。
-- **HDR 亮度分析 HLG**：分析器刻意 PQ-only（`src/video.cpp:2883`），补 HLG 要新写 EOTF 分支
-  与 HDR Vivid 预热门控，工作量中等。
 - **barrelRoll**：inputtino 的笔设备没有 twist 轴；可行路径是自建 uinput ABS_WHEEL 或给
   inputtino 提 PR，属外部依赖。
 - **ICC**：颜色管理归合成器，判定为不可行（已移入 §三 口径）。

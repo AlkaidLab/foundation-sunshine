@@ -495,11 +495,13 @@ namespace video {
      * @brief Hand a converted frame to the shared max(R,G,B) analyzer.
      * @details The Windows analyzer runs a compute shader over scRGB frames and sees
      *          true per-pixel max(R,G,B); here the same quantity is reconstructed from
-     *          the PQ YCbCr planes on the CPU. The arithmetic lives in
-     *          video_hdr_analyzer.h so it is unit tested without a capture device.
+     *          the YCbCr planes on the CPU, for both the PQ and the HLG transfer.
+     *          The arithmetic lives in video_hdr_analyzer.h so it is unit tested
+     *          without a capture device.
      */
     void
-    analyze_pq_frame(AVFrame *sw_frame, platf::hdr_frame_luminance_stats_t &stats, std::uint64_t &sequence) {
+    analyze_luminance_frame(AVFrame *sw_frame, const video::sunshine_colorspace_t &colorspace, float peak_nits,
+      platf::hdr_frame_luminance_stats_t &stats, std::uint64_t &sequence) {
       const auto fmt = (AVPixelFormat) sw_frame->format;
       if (!luminance_analysis_format_supported(fmt)) {
         return;
@@ -514,6 +516,8 @@ namespace video {
       frame.shift = luminance_analysis_format_is_msb_aligned(fmt) ? 6 : 0;
       frame.chroma_subsample = (fmt == AV_PIX_FMT_P010LE || fmt == AV_PIX_FMT_YUV420P10LE) ? 2 : 1;
       frame.limited_range = sw_frame->color_range != AVCOL_RANGE_JPEG;
+      frame.transfer = video::colorspace_is_hlg(colorspace) ? hdr_analyzer::transfer_e::hlg : hdr_analyzer::transfer_e::pq;
+      frame.hlg_peak_nits = peak_nits;
       // PQ content is BT.2020 almost by definition; only an explicit BT.709-family
       // tag switches the matrix.
       frame.bt2020 = !(sw_frame->colorspace == AVCOL_SPC_BT709 || sw_frame->colorspace == AVCOL_SPC_BT470BG ||
@@ -583,7 +587,7 @@ namespace video {
         // Vivid startup gate) four times faster for the same content. The frames
         // in between keep the previous statistics, which those filters ignore.
         luminance_analysis_counter = 0;
-        analyze_pq_frame(sw_frame.get(), hdr_luminance_stats, luminance_sequence);
+        analyze_luminance_frame(sw_frame.get(), colorspace, luminance_analysis_peak_nits, hdr_luminance_stats, luminance_sequence);
       }
 
       return 0;
@@ -710,6 +714,9 @@ namespace video {
     // Set alongside colorspace when HDR10+ dynamic metadata is enabled and
     // this device can feed the analyzer (see make_avcodec_encode_session).
     bool luminance_analysis_enabled = false;
+
+    /// Display peak feeding HLG's OOTF in the analyzer (PQ ignores it).
+    float luminance_analysis_peak_nits = 1000.0f;
     std::uint64_t luminance_sequence = 0;
     int luminance_analysis_counter = 0;
 
@@ -1057,7 +1064,8 @@ namespace video {
         return;
       }
 
-      analyze_pq_frame(hw_analysis_frame.get(), device->hdr_luminance_stats, hw_analysis_sequence);
+      analyze_luminance_frame(hw_analysis_frame.get(), device->colorspace, static_cast<float>(dynamic_metadata_target_peak_nits),
+        device->hdr_luminance_stats, hw_analysis_sequence);
     }
 
     // Runtime HDR status published to the WebUI (GET /api/runtime/hdr). Only
@@ -1098,6 +1106,16 @@ namespace video {
    * encode device: the user has not turned it off and the capture backend actually
    * implements it.
    */
+  /**
+   * @brief Whether the CPU analyzer knows this transfer function.
+   * @details PQ is absolute nits; HLG needs the inverse OETF + OOTF, which
+   *          video_hdr_analyzer.h implements for both.
+   */
+  inline bool
+  hdr_luminance_transfer_analyzable(const sunshine_colorspace_t &colorspace) {
+    return colorspace_is_pq(colorspace) || colorspace_is_hlg(colorspace);
+  }
+
   inline bool
   hdr_luminance_analysis_usable(bool device_supports_analysis) {
     return config::video.hdr_luminance_analysis != "off" && device_supports_analysis;
@@ -2900,9 +2918,10 @@ namespace video {
         // no serializer, so build the registered T.35 payload here and stage it
         // for the access unit that carries this frame's pts back. The temporal
         // filtering above is shared with the side-data path, so both formats
-        // stay frame-aligned. HLG would additionally need the Vivid startup
-        // preroll gate the native paths use, but the analyzer is PQ-only, so
-        // HLG never yields valid stats here.
+        // stay frame-aligned. HLG stats do exist now (the analyzer walks the
+        // HLG OOTF), but this software path has no Vivid startup preroll gate
+        // yet, so an HLG session here splices Vivid from the first frame unlike
+        // the native paths.
         if (session.vivid_splice_enabled && filtered.vivid.valid) {
           std::vector<std::uint8_t> payload;
           if (hdr_metadata::serialize_vivid_t35(filtered.vivid, payload) > 0) {
@@ -3702,11 +3721,13 @@ namespace video {
       software_encode_device->video_format = config.videoFormat;
       const auto negotiated_dynamic = static_cast<hdr::dynamic_hdr_format_e>(config.dynamic_hdr_format);
       software_encode_device->luminance_analysis_enabled =
-        colorspace_is_pq(colorspace) && config::video.hdr_luminance_analysis != "off"sv &&
+        hdr_luminance_transfer_analyzable(colorspace) && config::video.hdr_luminance_analysis != "off"sv &&
         (hdr_metadata::formats_for(colorspace, config.videoFormat).hdr10plus ||
-         negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_81);
+         negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 ||
+         negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_84);
       software_encode_device->hdr_luminance_analysis_available =
-        colorspace_is_pq(colorspace) && config::video.hdr_luminance_analysis != "off"sv;
+        hdr_luminance_transfer_analyzable(colorspace) && config::video.hdr_luminance_analysis != "off"sv;
+      software_encode_device->luminance_analysis_peak_nits = static_cast<float>(dynamic_metadata_target_peak_nits);
       software_analysis_enabled = software_encode_device->luminance_analysis_enabled;
 
       encode_device_final = std::move(software_encode_device);
@@ -3732,12 +3753,13 @@ namespace video {
 #if !defined(_WIN32)
     if (encode_device_final->data &&
         !encode_device_final->hdr_luminance_analysis_available &&
-        colorspace_is_pq(encode_device_final->colorspace) &&
+        hdr_luminance_transfer_analyzable(encode_device_final->colorspace) &&
         config::video.hdr_luminance_analysis != "off"sv) {
       const auto negotiated = static_cast<hdr::dynamic_hdr_format_e>(config.dynamic_hdr_format);
       hw_download_analysis =
         hdr_metadata::formats_for(encode_device_final->colorspace, config.videoFormat).hdr10plus ||
-        negotiated == hdr::dynamic_hdr_format_e::dolby_vision_profile_81;
+        negotiated == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 ||
+        negotiated == hdr::dynamic_hdr_format_e::dolby_vision_profile_84;
       if (hw_download_analysis) {
         encode_device_final->hdr_luminance_analysis_available = true;
       }
@@ -3746,14 +3768,18 @@ namespace video {
 
     // Dolby Vision P8.1 rides PQ; the RPU's L1 needs the luminance analyzer,
     // so a negotiated session without analysis streams an HDR10 base layer
-    // only (the client decoder falls back by design). P8.4 needs HLG, which
-    // the KMS capture path cannot produce.
+    // only (the client decoder falls back by design). P8.4 needs HLG, which the
+    // CPU analyzer now covers through its inverse OETF + OOTF branch.
     const auto negotiated_dynamic = static_cast<hdr::dynamic_hdr_format_e>(config.dynamic_hdr_format);
     const bool dv_negotiated = negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 ||
                                negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_84;
+    // 8.1 rides PQ, 8.4 rides HLG: the RPU metadata domain is the same
+    // (profile84.md Phase 0), only the required base-layer transfer differs.
     const bool dv_transfer_ok =
-      negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 &&
-      colorspace_is_pq(encode_device_final->colorspace);
+      (negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 &&
+        colorspace_is_pq(encode_device_final->colorspace)) ||
+      (negotiated_dynamic == hdr::dynamic_hdr_format_e::dolby_vision_profile_84 &&
+        colorspace_is_hlg(encode_device_final->colorspace));
     const bool dv_analysis_usable = hdr_luminance_analysis_usable(encode_device_final->hdr_luminance_analysis_available);
 
     // HDR Vivid carriage on the avcodec path. FFmpeg ships a Vivid parser but no

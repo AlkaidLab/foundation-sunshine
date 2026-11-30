@@ -127,3 +127,4 @@ logs_archive/
 # secondary build trees (CUDA / experiments)
 build-cuda/
 build-nols/
+test_sunshine.log*

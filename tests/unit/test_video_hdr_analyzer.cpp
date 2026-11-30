@@ -3,6 +3,7 @@
  * @brief Tests for the CPU-side max(R,G,B) analyzer behind the HDR10+ metadata.
  */
 // local includes
+#include "src/video_colorspace.h"
 #include "src/video_hdr_analyzer.h"
 
 // standard includes
@@ -262,6 +263,60 @@ namespace {
     analyzer::analyze(frame.frame, stats, sequence);
     EXPECT_EQ(sequence, 2u);
     EXPECT_EQ(stats.sample_sequence, 2u);
+  }
+
+  /// HLG frames go through the inverse OETF and the BT.2100 OOTF before the histogram.
+  TEST(VideoHdrAnalyzer, HlgNeutralCodeMapsThroughTheOotf) {
+    constexpr float peak_nits = 1000.0f;
+    constexpr float coded = 0.75f;
+
+    frame_buf_t frame(8, 8, 1);
+    frame.frame.transfer = analyzer::transfer_e::hlg;
+    frame.frame.hlg_peak_nits = peak_nits;
+    frame.fill(coded, coded, coded);
+
+    const auto stats = frame.run();
+    ASSERT_TRUE(stats.valid);
+
+    // Neutral HLG: Ys == E' (the inverse OETF of the coded value), and the OOTF
+    // turns it into Ld = alpha * Ys^gamma for every component.
+    const auto scene = coded <= 0.5f ? coded * coded / 3.0f : (std::exp((coded - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f;
+    const auto expected = peak_nits * std::pow(scene, video::hlg_system_gamma(peak_nits));
+    EXPECT_TRUE(near(stats.max_maxrgb, expected, 0.02f)) << "max_maxrgb=" << stats.max_maxrgb << " expected=" << expected;
+    EXPECT_TRUE(near(stats.avg_maxrgb, expected, 0.02f));
+  }
+
+  /// HLG's analysis clamp is the display peak (capped at the PQ peak), not 10000 nits.
+  TEST(VideoHdrAnalyzer, HlgAnalysisMaxNitsFollowsTheDisplayPeak) {
+    frame_buf_t low(4, 4, 1);
+    low.frame.transfer = analyzer::transfer_e::hlg;
+    low.frame.hlg_peak_nits = 600.0f;
+    low.fill(0.5f, 0.5f, 0.5f);
+    EXPECT_TRUE(near(low.run().analysis_max_nits, 600.0f, 0.001f));
+
+    frame_buf_t high(4, 4, 1);
+    high.frame.transfer = analyzer::transfer_e::hlg;
+    high.frame.hlg_peak_nits = 20000.0f;
+    high.fill(0.5f, 0.5f, 0.5f);
+    EXPECT_TRUE(near(high.run().analysis_max_nits, hdr_metadata::st2084_peak_nits, 0.001f));
+
+    frame_buf_t pq(4, 4, 1);
+    pq.fill(0.5f, 0.5f, 0.5f);
+    EXPECT_TRUE(near(pq.run().analysis_max_nits, hdr_metadata::st2084_peak_nits, 0.001f));
+  }
+
+  /// HLG's OOTF scales every component by the scene luma, so a saturated primary is
+  /// darker than neutral at the same coded level - the opposite of the PQ domain.
+  TEST(VideoHdrAnalyzer, HlgSaturatedPrimaryIsDarkerThanNeutralAtTheSameCodedLevel) {
+    frame_buf_t neutral(8, 8, 1);
+    neutral.frame.transfer = analyzer::transfer_e::hlg;
+    neutral.fill(0.6f, 0.6f, 0.6f);
+
+    frame_buf_t red(8, 8, 1);
+    red.frame.transfer = analyzer::transfer_e::hlg;
+    red.fill(0.6f, 0.0f, 0.0f);
+
+    EXPECT_LT(red.run().max_maxrgb, neutral.run().max_maxrgb);
   }
 
   /// BT.709 content must not be decoded with BT.2020 coefficients.

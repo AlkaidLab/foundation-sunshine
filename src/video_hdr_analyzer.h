@@ -9,8 +9,11 @@
  * for saturated primaries - pure red at PQ 0.5081 (100 nits) has a luma of about
  * 0.13, i.e. 1.2 nits - which is exactly what the HDR10+ maxSCL must not be based on.
  *
- * Only the PQ signal arithmetic lives here; the PQ transfer function itself comes from
- * video_hdr_metadata.h so the analyzer and the metadata writers cannot drift apart.
+ * Both transfers are supported: PQ frames are read straight in the PQ signal domain,
+ * while HLG frames are pushed through ARIB STD-B67's inverse OETF and the BT.2100 OOTF
+ * (system gamma from video_colorspace.h, display peak from the session) so both end up
+ * in nits. The transfer functions themselves come from video_hdr_metadata.h /
+ * video_colorspace.h so the analyzer and the metadata writers cannot drift apart.
  */
 #pragma once
 
@@ -41,6 +44,12 @@ namespace video::hdr_analyzer {
    * read with nearest-neighbour siting; the analysis runs on a downscaled frame, so
    * interpolating here would cost more than the statistic is worth.
    */
+  /// Which transfer function the samples carry.
+  enum class transfer_e {
+    pq,
+    hlg,
+  };
+
   struct frame_t {
     plane_t y;
     plane_t cb;
@@ -52,6 +61,10 @@ namespace video::hdr_analyzer {
     bool limited_range = true;
     /// BT.2020 non-constant-luminance coefficients; BT.709 otherwise.
     bool bt2020 = true;
+    /// PQ content is read in the PQ signal domain; HLG needs its OETF inverted first.
+    transfer_e transfer = transfer_e::pq;
+    /// Display peak the HLG OOTF scales to (ignored for PQ).
+    float hlg_peak_nits = 1000.0f;
 
     bool
     has_chroma() const {
@@ -91,8 +104,20 @@ namespace video::hdr_analyzer {
      *          the exact reciprocals of the forward ones, so a grey triple returns
      *          its own luma (max(R,G,B) == Y when R == G == B).
      */
-    inline float
-    max_rgb_signal(float y, float cb, float cr, bool bt2020) {
+    /// One R'G'B' triple in the coded (non-linear) signal domain.
+    struct rgb_signal_t {
+      float r = 0.0f;
+      float g = 0.0f;
+      float b = 0.0f;
+
+      float
+      max() const {
+        return std::max(r, std::max(g, b));
+      }
+    };
+
+    inline rgb_signal_t
+    rgb_signal(float y, float cb, float cr, bool bt2020) {
       // R' = Y' + 2(1-Kr)Cr, B' = Y' + 2(1-Kb)Cb, G' = Y' - (Kr R' + Kb B')/Kg
       const float kr = bt2020 ? 0.2627f : 0.2126f;
       const float kb = bt2020 ? 0.0593f : 0.0722f;
@@ -102,7 +127,38 @@ namespace video::hdr_analyzer {
       const float b = y + 2.0f * (1.0f - kb) * cb;
       const float g = y - (kr * r + kb * b - y * (kr + kb)) / kg;
 
-      return std::max(r, std::max(g, b));
+      return { r, g, b };
+    }
+
+    inline float
+    max_rgb_signal(float y, float cb, float cr, bool bt2020) {
+      return rgb_signal(y, cb, cr, bt2020).max();
+    }
+
+    /**
+     * @brief ARIB STD-B67 inverse OETF: a coded component back to scene light.
+     * @details HLG's scene light is relative; the OOTF in `hlg_display_nits()`
+     *          turns it into display light using the display peak.
+     */
+    inline float
+    hlg_inverse_oetf(float signal) {
+      constexpr float a = 0.17883277f;
+      constexpr float b = 0.28466892f;
+      constexpr float c = 0.55991073f;
+      const float coded = std::clamp(signal, 0.0f, 1.0f);
+      return coded <= 0.5f ? coded * coded / 3.0f : (std::exp((coded - c) / a) + b) / 12.0f;
+    }
+
+    /// BT.2020 luma of scene light; HLG always uses the BT.2020 primaries.
+    inline float
+    hlg_scene_luma(const rgb_signal_t &scene) {
+      return std::max(0.2627f * scene.r + 0.6780f * scene.g + 0.0593f * scene.b, 0.0f);
+    }
+
+    /// BT.2100 OOTF for one component: Ld = alpha * Ys^(gamma-1) * Es.
+    inline float
+    hlg_display_nits(float component, float scene_luma, float gamma, float peak_nits) {
+      return peak_nits * std::pow(scene_luma, gamma - 1.0f) * std::max(component, 0.0f);
     }
   }  // namespace detail
 
@@ -120,16 +176,23 @@ namespace video::hdr_analyzer {
     }
 
     const auto limited = frame.limited_range;
+    const bool hlg = frame.transfer == transfer_e::hlg;
+    // HLG's OOTF turns scene light into display light with a peak-dependent gamma;
+    // PQ carries absolute nits already.
+    const float hlg_gamma = hlg ? hlg_system_gamma(frame.hlg_peak_nits) : 0.0f;
 
     float signal_lut[code_max + 1];
     float nits_lut[code_max + 1];
     for (int code = 0; code <= code_max; ++code) {
-      // The histogram is keyed by a 10-bit code; map it through the same range
-      // remap the samples went through so both ends agree.
+      // Map the code through the same range remap the samples went through so
+      // both ends agree.
       auto c = code;
       if (limited) {
         c = ((code - limited_y_low) * code_max) / limited_y_span;
       }
+      // The histogram is keyed in the PQ signal domain for both transfers: HLG
+      // samples are converted to nits and then to PQ before they are binned, so the
+      // LUTs (and the percentiles below) speak PQ no matter what the frame carried.
       signal_lut[code] = std::clamp(c, 0, code_max) / float(code_max);
       nits_lut[code] = hdr_metadata::pq_to_nits(signal_lut[code]);
     }
@@ -161,11 +224,25 @@ namespace video::hdr_analyzer {
         }
 
         const auto chroma_col = col / step;
-        const auto signal = max_rgb_signal(
-          luma_signal(y_line[col], frame.shift, limited),
-          chroma_signal(cb_line[chroma_col], frame.shift, limited),
-          chroma_signal(cr_line[chroma_col], frame.shift, limited),
-          frame.bt2020);
+        const auto y = luma_signal(y_line[col], frame.shift, limited);
+        const auto cb = chroma_signal(cb_line[chroma_col], frame.shift, limited);
+        const auto cr = chroma_signal(cr_line[chroma_col], frame.shift, limited);
+        const auto coded = rgb_signal(y, cb, cr, frame.bt2020);
+
+        float signal;
+        if (hlg) {
+          // HLG's OOTF is a per-pixel operation (gamma on the scene luma, then
+          // scale every component), so it cannot be folded into the LUTs.
+          const rgb_signal_t scene { hlg_inverse_oetf(coded.r), hlg_inverse_oetf(coded.g), hlg_inverse_oetf(coded.b) };
+          const auto scene_luma = hlg_scene_luma(scene);
+          const auto nits = std::max(hlg_display_nits(scene.r, scene_luma, hlg_gamma, frame.hlg_peak_nits),
+            std::max(hlg_display_nits(scene.g, scene_luma, hlg_gamma, frame.hlg_peak_nits),
+              hlg_display_nits(scene.b, scene_luma, hlg_gamma, frame.hlg_peak_nits)));
+          signal = hdr_metadata::nits_to_pq(nits);
+        }
+        else {
+          signal = coded.max();
+        }
 
         // Back to the histogram's key space: the same limited-range remap as the LUTs.
         auto code = (int) std::lround(std::clamp(signal, 0.0f, 1.0f) * float(code_max));
@@ -223,9 +300,10 @@ namespace video::hdr_analyzer {
     stats.avg_maxrgb_pq = (float) (signal_sum / total);
     stats.near_black_fraction = (float) ((double) near_black / total);
     stats.near_black_stats_valid = true;
-    // PQ's analysis clamp is the ST 2084 peak; when HLG analysis lands it must
-    // follow the Windows rule instead (min(display peak, this peak)).
-    stats.analysis_max_nits = hdr_metadata::st2084_peak_nits;
+    // PQ's analysis clamp is the ST 2084 peak. HLG analysis follows the Windows
+    // rule instead: the lower of the display peak and the PQ peak, because the
+    // OOTF already scaled the frame to the display peak.
+    stats.analysis_max_nits = hlg ? std::min(frame.hlg_peak_nits, hdr_metadata::st2084_peak_nits) : hdr_metadata::st2084_peak_nits;
     stats.sample_sequence = ++sequence;
     stats.valid = true;
 
