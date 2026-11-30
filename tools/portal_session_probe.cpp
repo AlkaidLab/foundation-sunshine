@@ -8,7 +8,7 @@
  * the Request.Response signal, prints the session handle and closes the session
  * again. It is deliberately not part of the cmake build:
  *
- *     g++ -std=c++20 -O2 -I../.. tools/portal_session_probe.cpp -o /tmp/portal_session_probe -lsystemd
+ *     g++ -std=c++20 -O2 -I. tools/portal_session_probe.cpp -o /tmp/portal_session_probe -lsystemd
  *     /tmp/portal_session_probe
  *
  * Two things the future client must copy from here:
@@ -26,6 +26,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+
+#include "src/platform/linux/portal_paths.h"
 
 namespace {
 
@@ -91,14 +93,28 @@ main() {
   }
 
   response_t response;
+  // A client has to know the Request path before it calls: the portal may answer before the
+  // reply to CreateSession has been read, and Response is unicast, so a late subscription
+  // misses it. Derive the path, subscribe to exactly that one, and check the portal agrees.
+  const char *unique_name = nullptr;
+  sd_bus_get_unique_name(bus, &unique_name);
+  const auto predicted_request = platf::linux_portal::request_path(unique_name ? unique_name : "",
+    "sunshine_portal_probe");
+  if (predicted_request.empty()) {
+    std::fprintf(stderr, "portal probe: cannot derive the Request path\n");
+    sd_bus_unref(bus);
+    return 1;
+  }
+
   sd_bus_slot *slot = nullptr;
-  if (sd_bus_add_match(bus, &slot,
-        "type='signal',interface='org.freedesktop.portal.Request',member='Response'",
-        on_response, &response) < 0) {
+  const auto match = "type='signal',interface='org.freedesktop.portal.Request',member='Response',path='" +
+                     predicted_request + "'";
+  if (sd_bus_add_match(bus, &slot, match.c_str(), on_response, &response) < 0) {
     std::fprintf(stderr, "portal probe: cannot subscribe to Request.Response\n");
     sd_bus_unref(bus);
     return 1;
   }
+  request_path = predicted_request;
 
   sd_bus_message *call = nullptr;
   if (sd_bus_message_new_method_call(bus, &call, "org.freedesktop.portal.Desktop",
@@ -137,9 +153,18 @@ main() {
 
   const char *path = nullptr;
   sd_bus_message_read(reply, "o", &path);
-  request_path = path ? path : "";
-  std::printf("request=%s\n", request_path.c_str());
+  const std::string returned_path = path ? path : "";
+  const bool path_matches = returned_path == predicted_request;
+  std::printf("request=%s predicted=%s matches=%s\n", returned_path.c_str(),
+    predicted_request.c_str(), path_matches ? "yes" : "no");
+  request_path = returned_path;
   sd_bus_message_unref(reply);
+  if (!path_matches) {
+    std::fprintf(stderr, "portal probe: the portal returned a different Request path\n");
+    sd_bus_slot_unref(slot);
+    sd_bus_unref(bus);
+    return 1;
+  }
 
   // The portal answers within milliseconds; the budget is for a backend that
   // has to be activated for the first time.

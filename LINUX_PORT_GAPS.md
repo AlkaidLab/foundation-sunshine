@@ -1335,7 +1335,10 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 `CreateSession` 返回 `code=0`、`session_handle=/org/freedesktop/portal/desktop/session/<caller>/<token>`，随后 `Session.Close` 成功，整个往返 <100 ms。**踩到的坑**（三条，都要写进实现）：
 (1) `a{sv}` 必须一次拼完：`sd_bus_message_append (m, "{sv}", key, "s", value)`。先 `append("s", key)` 再 `append("v", "s", value)` 会在第二步静默失败（返回 -ENXIO），字典变空，portal 随即在 `xdp-session.c:296: assertion failed: (session->token != NULL)` 处 abort 并自动重启——这是客户端 marshalling 的 bug，不是 portal 的缺陷（用 `dbus-daemon` 起独立总线 + 桩服务复现过）。两个 token 都必须给：`handle_token` 定 Request 路径，`session_handle_token` 定 Session 路径。
 (2) `org.freedesktop.portal.Request.Response` 是**单播**信号（destination=调用方唯一名），`dbus-monitor`/`busctl monitor` 看不到，调试必须在同一连接上 add_match；同理 `busctl` 一退出就触发 peer-disconnect，会话随即被 portal 关闭，别用它判断会话是否存在。
-(3) 后续 SelectSources/Start/OpenPipeWireRemote 仍未验证；Start 可能弹选择器，无头测试要避开它（或先确认 KDE 后端在 Start 才弹窗）。 |
+(3) Request/Session 路径要**先算后订阅**：`src/platform/linux/portal_paths.h` 提供
+`request_path()`/`session_path()`（纯函数，7 例单测），`tools/portal_session_probe.cpp` 已用它与
+portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可能早于 CreateSession 的回复到达。
+(4) 后续 SelectSources/Start/OpenPipeWireRemote 仍未验证；Start 可能弹选择器，无头测试要避开它（或先确认 KDE 后端在 Start 才弹窗）。 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，

@@ -327,6 +327,13 @@ close=ok
 直接 abort。用 `dbus-daemon` 起独立总线、再挂一个桩服务接收 `CreateSession` 即可离线复现/验证
 参数编码（桩会打印收到的 key 与 variant 类型），不必拿真 portal 试错。
 
+Request 路径规则也抽成了纯函数：`src/platform/linux/portal_paths.h` 的 `escaped_sender()` /
+`request_path()` / `session_path()`（`:1.545` + `sunshine_portal_probe` →
+`/org/freedesktop/portal/desktop/request/1_545/sunshine_portal_probe`），配
+`tests/unit/test_portal_paths.cpp` 7 例。探测工具现在**先**按规则算出 Request 路径、只订阅该路径，
+再拿 portal 的返回值核对——实测 `predicted=… matches=yes`。这一步是必须的：`Response` 是单播，
+portal 可能在 `CreateSession` 的回复被读走之前就发出信号，晚订阅就会漏。
+
 仍未验证：`SelectSources` / `Start` / `OpenPipeWireRemote`（`Start` 可能弹选择器，无头测试要避开）。
 
 ### 6.6 ABR 前台应用检测
@@ -1528,6 +1535,7 @@ test_sunshine: 680 用例，672 通过，8 跳过，0 失败
 | 修完 6.35 探测冷却/拓扑回滚 | 三态探测、冷却旁路、15s 预算、失败回滚拓扑 | 680 / 672 |
 | 并入上游 `d4508310`（76 提交） | 14 冲突 + 三处 Linux-only 测试/链接修复 | 1174 / 1167 |
 | 并入上游 `ceef0a27`（80 提交）+ P0/P1 收束 | 2 冲突（`vdd_capability.cpp`、控制面板指针）+ 16 个功能提交 | 1589 / 1575（13 跳过；`NvhttpApps` 缺 assets、`EncoderVariants` 无 `cap_sys_admin`） |
+| 2026-11-30 第 7 轮：portal 会话探测 + 路径纯函数 | `tools/portal_session_probe.cpp`、`src/platform/linux/portal_paths.h` + 7 例 | 1617 / 1603（12 跳过；失败仍是上面两项环境依赖） |
 
 从 843 降到 650 是上游 `c211d711`（#1176 测试清理）删掉重复、空跑与外网用例
 所致——`tests/unit/test_audio.cpp`、`test_mouse.cpp`、`test_entry_handler.cpp`、
