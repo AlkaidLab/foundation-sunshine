@@ -25,7 +25,7 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline 2026-11-30: 111 suites, 110 pass. Inside test_sunshine the
+cd build && ctest          # baseline 2026-11-30: 113 suites, 112 pass. Inside test_sunshine the
                            # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
                            # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
                            # -j or the shared Logging tests also lose a race.

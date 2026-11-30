@@ -1,0 +1,34 @@
+[2026-11-21 09:18:48.573]: Tests: From /home/qie2035/projects/cpp/foundation-sunshine/tests/unit/test_confighttp_routes.cpp:364 [tests/tests_events.h:30:OnTestStart]
+[2026-11-21 09:18:48.573]: Tests:   ConfigHttpRoutes/ChunkedCoverUploadPreservesDecodedBinaryAndRejectsCrossSiteBeforeWriting started [tests/tests_events.h:31:OnTestStart]
+[2026-11-21 09:18:48.639]: Debug: vdd: failed to raise capabilities (unprivileged build?)
+[2026-11-21 09:18:49.000]: Info: vdd: [kscreen-doctor output.eDP-1.enable] exit=0 output: Enabling output 2
+[2026-11-21 09:18:49.000]: Info: vdd: restored physical output eDP-1
+[2026-11-21 09:18:49.363]: Info: vdd: [kscreen-doctor output.eDP-1.enable] exit=0 output: Enabling output 2
+[2026-11-21 09:18:49.363]: Info: vdd: restored physical output eDP-1
+[2026-11-21 09:18:49.363]: Debug: display enumeration: DP-2(active) eDP-1(active) 
+[2026-11-21 09:18:49.367]: Debug: Web UI: rejected cross-site browser request to [/api/covers/upload]
+[2026-11-21 09:18:49.369]: Tests: At /home/qie2035/projects/cpp/foundation-sunshine/tests/unit/test_confighttp_routes.cpp:393 [tests/tests_events.h:37:OnTestPartResult]
+[2026-11-21 09:18:49.369]: Tests:   Failure: Expected equality of these values:
+  response.result_int()
+    Which is: 400
+  200
+{
+    "error": "Failed to create file"
+}
+
+ [tests/tests_events.h:46:OnTestPartResult]
+[2026-11-21 09:18:49.369]: Tests: ConfigHttpRoutes/ChunkedCoverUploadPreservesDecodedBinaryAndRejectsCrossSiteBeforeWriting failed [tests/tests_events.h:59:OnTestEnd]
+[2026-11-21 09:18:49.369]: Tests: From /home/qie2035/projects/cpp/foundation-sunshine/tests/unit/test_crypto.cpp:326 [tests/tests_events.h:30:OnTestStart]
+[2026-11-21 09:18:49.369]: Tests:   NvhttpApps/StreamsLargeAssetOverTlsAndPreservesNotFoundAndBadArguments started [tests/tests_events.h:31:OnTestStart]
+[2026-11-21 09:18:49.444]: Debug: Request - Protocol: HTTPS, IP: 127.0.0.1, PORT: 38430, METHOD: GET, PATH: /appasset
+[2026-11-21 09:18:49.799]: Debug: Request - Protocol: HTTPS, IP: 127.0.0.1, PORT: 38440, METHOD: GET, PATH: /appasset
+[2026-11-21 09:18:49.800]: Tests: At /home/qie2035/projects/cpp/foundation-sunshine/tests/unit/test_crypto.cpp:435 [tests/tests_events.h:37:OnTestPartResult]
+[2026-11-21 09:18:49.800]: Tests:   Non-fatal failure: Expected equality of these values:
+  result.result_int()
+    Which is: 404
+  expected
+    Which is: 200
+ [tests/tests_events.h:46:OnTestPartResult]
+[2026-11-21 09:18:49.845]: Debug: Request - Protocol: HTTPS, IP: 127.0.0.1, PORT: 38450, METHOD: GET, PATH: /appasset
+[2026-11-21 09:18:49.845]: Warning: AppAsset error: appid
+[2026-11-21 09:18:49.852]: Tests: NvhttpApps/StreamsLargeAssetOverTlsAndPreservesNotFoundAndBadArguments failed [tests/tests_events.h:59:OnTestEnd]
