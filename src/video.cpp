@@ -4818,10 +4818,10 @@ namespace video {
             BOOST_LOG(error) << "PyroWave backend initialization failed with no supported fallback; ending video session"sv;
             shutdown_event->raise(true);
           }
-          else if (pyrowave_session_is_gpu && pyrowave_output.fall_back_to_whole_frame()) {
+          else if (pyrowave_session_is_gpu && pyrowave_output.retry_with_fresh_gpu()) {
             // An unsuccessful submission or fence wait may leave ownership unknown.
             // The encode loop destroys this encoder before the factory creates fresh interop resources.
-            BOOST_LOG(warning) << "PyroWave progressive GPU backend failed; rebuilding this stream for whole-frame GPU output"sv;
+            BOOST_LOG(warning) << "PyroWave GPU backend failed; retrying this stream with a fresh whole-frame GPU encoder"sv;
           }
           else if (pyrowave_session_is_gpu && !pyrowave_cpu_fallback_allowed) {
             pyrowave_session_is_gpu = false;

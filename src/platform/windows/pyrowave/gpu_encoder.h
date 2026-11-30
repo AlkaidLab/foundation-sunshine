@@ -30,10 +30,16 @@ namespace platf::pyrowave_windows {
         progressive_ {dynamic_hdr_format == 0} {}
 
     bool progressive() const noexcept { return progressive_; }
-    bool fall_back_to_whole_frame() noexcept { return std::exchange(progressive_, false); }
+    void use_whole_frames() noexcept { progressive_ = false; }
+
+    bool retry_with_fresh_gpu() noexcept {
+      use_whole_frames();
+      return std::exchange(gpu_retry_available_, false);
+    }
 
   private:
     bool progressive_;
+    bool gpu_retry_available_ = true;
   };
 
   [[nodiscard]] std::unique_ptr<video::encode_session_t>

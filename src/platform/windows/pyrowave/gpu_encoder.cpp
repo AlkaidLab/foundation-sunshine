@@ -435,7 +435,7 @@ namespace platf::pyrowave_windows {
           if (read != PYROWAVE_SUCCESS || detail_failed) {
             // The interop fence succeeded. Drop this independent frame and keep
             // the GPU session on the ordinary path if progressive readback failed.
-            output_policy_.fall_back_to_whole_frame();
+            output_policy_.use_whole_frames();
             perf::record_pyrowave_failure(perf_session_id_, perf::pyrowave_failure_stage_e::encode);
             BOOST_LOG(warning) << "[PyroWaveEncoder][GPU] progressive readback failed at frame " << frame_number
                                << ", switching to whole-frame output";

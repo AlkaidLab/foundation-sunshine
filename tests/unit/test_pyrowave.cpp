@@ -148,10 +148,14 @@ TEST(PyrowaveGpuOutputPolicyTest, FallsBackOncePerEligibleStream) {
   gpu_output_policy_t first {DYNAMIC_HDR_FORMAT_NONE};
   gpu_output_policy_t other {DYNAMIC_HDR_FORMAT_NONE};
   EXPECT_TRUE(first.progressive());
-  EXPECT_TRUE(first.fall_back_to_whole_frame());
+  EXPECT_TRUE(first.retry_with_fresh_gpu());
   EXPECT_FALSE(first.progressive());
-  EXPECT_FALSE(first.fall_back_to_whole_frame());
+  EXPECT_FALSE(first.retry_with_fresh_gpu());
   EXPECT_TRUE(other.progressive());
+  other.use_whole_frames();
+  EXPECT_FALSE(other.progressive());
+  EXPECT_TRUE(other.retry_with_fresh_gpu());
+  EXPECT_FALSE(other.retry_with_fresh_gpu());
 }
 
 TEST(PyrowaveGpuOutputPolicyTest, DynamicHdrStartsWithWholeFrames) {
@@ -159,7 +163,8 @@ TEST(PyrowaveGpuOutputPolicyTest, DynamicHdrStartsWithWholeFrames) {
   for (const auto &fixture : PyrowaveDynamicHdrFixtures) {
     gpu_output_policy_t mode {fixture.format};
     EXPECT_FALSE(mode.progressive());
-    EXPECT_FALSE(mode.fall_back_to_whole_frame());
+    EXPECT_TRUE(mode.retry_with_fresh_gpu());
+    EXPECT_FALSE(mode.retry_with_fresh_gpu());
   }
 }
 
