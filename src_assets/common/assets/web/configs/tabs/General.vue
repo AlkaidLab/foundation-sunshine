@@ -86,6 +86,7 @@ const sleepModes = computed(() => [['0', 'suspend'], ['1', 'hibernate'], ['2', '
         <CfgChoice :config="config" k="pin_prompt" def="fullscreen" :options="pinPrompts" />
         <CfgSwitch v-if="!isEmbeddedGui" :config="config" k="system_tray" :on="true" :off="false" def="true" />
         <CfgSwitch :config="config" k="stop_on_last_video_session" :on="true" :off="false" def="false" />
+        <CfgSwitch v-if="String(config?.stop_on_last_video_session ?? 'false') === 'true'" :config="config" k="stop_and_terminate_on_last_video_session" :on="true" :off="false" def="false" />
         <CfgSwitch :config="config" k="launch_splash" :on="true" :off="false" def="true" />
       </MGroup>
     </MSection>

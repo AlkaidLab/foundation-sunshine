@@ -1187,6 +1187,8 @@
     "sleep_mode_suspend": "대기 모드 (S3 절전)",
     "stop_on_last_video_session": "모든 클라이언트 연결이 끊기면 스트리밍 종료",
     "stop_on_last_video_session_desc": "이 설정을 저장하고 적용하면 모든 클라이언트의 연결이 끊길 때 Sunshine이 애플리케이션을 종료하고 디스플레이를 복원합니다. 비활성화하면 기존 Resume 동작을 유지합니다.",
+    "stop_and_terminate_on_last_video_session": "Also end the app on disconnect",
+    "stop_and_terminate_on_last_video_session_desc": "Together with auto-end, the running app is terminated as well when the last client disconnects. This restores the previous behavior where a disconnect could close the app.",
     "launch_splash": "실행 화면",
     "launch_splash_desc": "게임이 실행되는 동안 게임 창이 나타날 때까지 스트리밍 중인 디스플레이에 게임 이름과 진행 상황을 표시합니다.",
     "stream_audio": "오디오 스트리밍 활성화",

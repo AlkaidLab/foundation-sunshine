@@ -1187,6 +1187,8 @@
     "sleep_mode_suspend": "Uspání (S3)",
     "stop_on_last_video_session": "Ukončit streamování po odpojení všech klientů",
     "stop_on_last_video_session_desc": "Po uložení a použití tohoto nastavení Sunshine ukončí aplikaci a obnoví displej, jakmile se odpojí všichni klienti. Je-li vypnuto, zachová se stávající chování Resume.",
+    "stop_and_terminate_on_last_video_session": "Also end the app on disconnect",
+    "stop_and_terminate_on_last_video_session_desc": "Together with auto-end, the running app is terminated as well when the last client disconnects. This restores the previous behavior where a disconnect could close the app.",
     "launch_splash": "Úvodní obrazovka spuštění",
     "launch_splash_desc": "Při spouštění hry zobrazuje streamovaný displej její název a průběh, dokud se neobjeví okno hry.",
     "stream_audio": "Povolit streamování zvuku",

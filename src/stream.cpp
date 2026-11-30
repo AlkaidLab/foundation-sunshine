@@ -4775,7 +4775,7 @@ namespace stream {
     }
 
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session) {
+    request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
       if (!global_cancel_pending.test_and_set(boost::memory_order_acq_rel)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
@@ -4785,7 +4785,7 @@ namespace stream {
                    (video_session_count() == 0 &&
                      rtsp_stream::pending_session_count() == 0);
           },
-          [](bool termination_started) {
+          [terminate_app](bool termination_started) {
             auto clear_pending = util::fail_guard([]() {
               global_cancel_pending.clear(boost::memory_order_release);
             });
@@ -4795,7 +4795,7 @@ namespace stream {
             }
 
             try {
-              if (proc::proc.running() > 0) {
+              if (terminate_app && proc::proc.running() > 0) {
                 proc::proc.terminate();
               }
             }
@@ -5025,7 +5025,8 @@ namespace stream {
           if (config::stream.stop_on_last_video_session &&
               stop_reason != stop_reason_e::client_cancel &&
               stop_reason != stop_reason_e::host_terminate) {
-            request_global_cancel("Automatic cancel after the last video session ended"sv, true);
+            request_global_cancel("Automatic cancel after the last video session ended"sv, true,
+              config::stream.stop_and_terminate_on_last_video_session);
           }
         }
       }

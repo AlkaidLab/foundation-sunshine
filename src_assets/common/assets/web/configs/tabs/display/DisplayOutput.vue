@@ -87,6 +87,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
     <MFooter v-if="prepEffect">{{ t('config.prep_effect_prefix', { effect: prepEffect }) }}</MFooter>
     <MGroup>
       <CfgSwitch :config="config" k="stop_on_last_video_session" :on="true" :off="false" def="false" icon="logout" />
+      <CfgSwitch v-if="String(config?.stop_on_last_video_session ?? 'false') === 'true'" :config="config" k="stop_and_terminate_on_last_video_session" :on="true" :off="false" def="false" />
     </MGroup>
     <MGroup>
       <MItem icon="dark_mode" wrap :title="t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
