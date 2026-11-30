@@ -1002,13 +1002,15 @@ namespace nvhttp {
   unpair_client(std::string uuid) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     bool removed = false;
-    std::vector<named_cert_t> removed_devices;
+    client_t candidate;
     {
-      std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-      auto &devices = client_root.named_devices;
+      std::shared_lock<std::shared_mutex> lock(client_state_mutex);
+      candidate = client_root;
+    }
+    {
+      auto &devices = candidate.named_devices;
       for (auto it = devices.begin(); it != devices.end();) {
         if (it->uuid == uuid) {
-          removed_devices.push_back(*it);
           it = devices.erase(it);
           removed = true;
         }
@@ -1018,17 +1020,13 @@ namespace nvhttp {
       }
     }
 
-    // Readers must not observe a client removal until it is persisted. When
-    // the state file itself is unreadable the removal is rebuilt from scratch
-    // below; when the write failed the file still holds the client, so it is
-    // put back and the removal is reported as failed.
-    if (removed && !save_state()) {
+    // The live client records stay untouched until the removal is persisted:
+    // a reader must never see a client disappear that ends up staying paired.
+    // An unreadable state file keeps its rebuild path; a write failure with a
+    // healthy file reports the failure while the records are exactly as they
+    // were before.
+    if (removed && !save_state(true, &candidate)) {
       if (state_file_readable()) {
-        std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-        auto &devices = client_root.named_devices;
-        for (auto &device : removed_devices) {
-          devices.emplace_back(std::move(device));
-        }
         BOOST_LOG(error) << "Couldn't save "sv << config::nvhttp.file_state << "; the client stays paired [client="sv << masked_client_id(uuid) << ']';
         return -1;
       }
