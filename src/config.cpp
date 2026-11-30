@@ -543,7 +543,6 @@ namespace config {
     false,  // wgc_disable_secure_desktop (disabled by default for security)
     true,  // dynamic_resolution_follow_display (default: on; matches existing behavior. Set false for legacy clients like PSVita Moonlight.)
     64 * 1024,  // video_pacing_threshold (protect small-queue paths from large frame bursts)
-    false,  // pyrowave_progressive (opt in on measured GPU/transport combinations)
   };
 
   audio_t audio {
@@ -1485,7 +1484,6 @@ namespace config {
     bool_f(vars, "wgc_disable_secure_desktop", video.wgc_disable_secure_desktop);
     bool_f(vars, "dynamic_resolution_follow_display", video.dynamic_resolution_follow_display);
     int_between_f(vars, "video_pacing_threshold", video.video_pacing_threshold, { 0, 16 * 1024 * 1024 });
-    bool_f(vars, "pyrowave_progressive", video.pyrowave_progressive);
     bool_f(vars, "vdd_keep_enabled", video.vdd_keep_enabled);
     bool_f(vars, "vdd_headless_create", video.vdd_headless_create_enabled);
     bool_f(vars, "vdd_reuse", video.vdd_reuse);

@@ -18,11 +18,13 @@
 #include "pyrowave_progressive.h"
 #include "src/platform/windows/pyrowave/color_metadata.h"
 #include "src/platform/windows/pyrowave/encoded_packet_view.h"
+#include "src/platform/windows/pyrowave/gpu_encoder.h"
 #include "src/platform/windows/pyrowave/rate_control.h"
 #include "src/platform/windows/pyrowave/transport.h"
 #endif
 
 extern "C" {
+#include "third-party/moonlight-common-c/src/DynamicHdr.h"
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
 #include "third-party/moonlight-common-c/src/PyrowaveReassembly.h"
 }
@@ -139,6 +141,31 @@ TEST(PyrowaveApi, UsesTheForkVersionNamespace) {
   EXPECT_EQ(config.expected_api_version.major, major);
   EXPECT_EQ(config.expected_api_version.minor, minor);
   EXPECT_EQ(config.expected_api_version.patch, patch);
+}
+
+TEST(PyrowaveGpuOutputPolicyTest, FallsBackOncePerEligibleStream) {
+  using platf::pyrowave_windows::gpu_output_policy_t;
+  gpu_output_policy_t first {DYNAMIC_HDR_FORMAT_NONE};
+  gpu_output_policy_t other {DYNAMIC_HDR_FORMAT_NONE};
+  EXPECT_TRUE(first.progressive());
+  EXPECT_TRUE(first.retry_with_fresh_gpu());
+  EXPECT_FALSE(first.progressive());
+  EXPECT_FALSE(first.retry_with_fresh_gpu());
+  EXPECT_TRUE(other.progressive());
+  other.use_whole_frames();
+  EXPECT_FALSE(other.progressive());
+  EXPECT_TRUE(other.retry_with_fresh_gpu());
+  EXPECT_FALSE(other.retry_with_fresh_gpu());
+}
+
+TEST(PyrowaveGpuOutputPolicyTest, DynamicHdrStartsWithWholeFrames) {
+  using platf::pyrowave_windows::gpu_output_policy_t;
+  for (const auto &fixture : PyrowaveDynamicHdrFixtures) {
+    gpu_output_policy_t mode {fixture.format};
+    EXPECT_FALSE(mode.progressive());
+    EXPECT_TRUE(mode.retry_with_fresh_gpu());
+    EXPECT_FALSE(mode.retry_with_fresh_gpu());
+  }
 }
 
 TEST(PyrowaveApi, RejectsInvalidContextsWithoutAccessingADevice) {
