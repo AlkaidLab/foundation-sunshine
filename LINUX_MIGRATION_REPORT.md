@@ -19,12 +19,14 @@
 成熟代码；fork 的 Windows 增强（虚拟显示器、物理显示器 display_device、HDR 动态元数据三件套、
 剪贴板主机同步、远程麦克风、ABR 前台检测、托盘）已逐项移植。
 
-已移植项的清单与证据见 §六。真正的待办集中在三层：**1 项建议修的 bug**（G22：上游 #1498 的
-DV 首帧门控没盖住 Linux 唯一使用的 avcodec 会话）、**9 处"配置在但静默失效"**（图像增强 API、
-pre_encode_filter、mat_live、usb_wired、nvidia_vsync、触屏键盘、DS5 原生键、doctor、
-`/api/system-load`）、以及 **17 项结构性缺口**（窗口级采集、VDD 驱动直供、RTX HDR/DLSS NR、
-nvprefs、DS5 音频面、MAT、minidump 等）。逐条证据、Linux 对应物与判定见
-`LINUX_PORT_GAPS.md` §三、§十三。
+已移植项的清单与证据见 §六。**2026-11-30 的 P0/P1 收束**（§6.38）修掉了 G22，并把 9 处静默失效
+中的 5 处改成诚实应答或真值：`/api/system-load` 现在读 `/proc` + NVML；图像增强 API 返回
+`supported=false`；doctor 的 usbip 真探测、音频端点带理由；Windows-only 配置项启动时一次性点名。
+仍是待办的：**P2 结构性缺口 17 项**（窗口级采集、VDD 驱动直供、RTX HDR/DLSS NR、nvprefs、
+DS5 原生 HID + 耳机、MAT、minidump 等），**5 处静默/收窄配置**（pre_encode_filter、mat_live、
+usb_wired/pin_prompt、nvidia_vsync、触屏键盘、DS5 原生键），以及 **P1 未收束的 3 条**（触控笔
+barrelRoll 需 inputtino 暴露 twist 轴、ICC 归合成器、X11 缺 HDR 开关）。逐条证据、Linux 对应物与
+判定见 `LINUX_PORT_GAPS.md` §三、§十三、§十四。
 
 **上游同步状态**：2026-11-29 并入 `origin/master` `ceef0a27`（80 个提交 / 468 文件，
 merge `4993c5d1`，tag `v0.9.6-linux-upstream-sync`）。此前同步点：2026-10-22 `7a0995e2`
@@ -40,7 +42,7 @@ merge `4993c5d1`，tag `v0.9.6-linux-upstream-sync`）。此前同步点：2026-
 
 | 层面 | 现状 |
 |---|---|
-| Linux 平台代码 | `src/platform/linux/` 文件齐全（kmsgrab / wlgrab / x11grab / vaapi / cuda / wayland / graphics / audio / input），为上游成熟代码；另有若干显式 no-op（`system_load_stub`、虚拟鼠标、text_context 观察者、触屏键盘），见 `LINUX_PORT_GAPS.md` §十三 |
+| Linux 平台代码 | `src/platform/linux/` 文件齐全（kmsgrab / wlgrab / x11grab / vaapi / cuda / wayland / graphics / audio / input），为上游成熟代码；另有若干显式 no-op（虚拟鼠标、text_context 观察者、触屏键盘；`system_load_linux` 已取代 stub），见 `LINUX_PORT_GAPS.md` §十三 |
 | FFmpeg 依赖 | 用子模块 `third-party/build-deps/dist/Linux-x86_64` 的静态库（avcodec/avutil/swscale + x264/x265/SVT-AV1/hdr10plus/cbs） |
 | Boost | 要求**精确 1.92.0**；Arch 当前即 1.92.0。版本不匹配时 CMake 自动 FetchContent 联网下载（`cmake/dependencies/Boost_Sunshine.cmake`）；系统包路径下 `Boost::format` 可能未定义，已补指向 `Boost::headers` 的 INTERFACE 目标 |
 | WebUI | Vue/Vite，`npm run build` 交叉生成静态资产，跨平台 |
@@ -1093,6 +1095,27 @@ CMake：`cmake/compile_definitions/linux.cmake` 用 `pkg_check_modules(LIBWEBP l
 PNG 往返解码、解码失败诊断、残缺 WebP、自身进程识别、根卷列表）全过；
 `tests/sparxie` 全套 251 例通过；整机 `test_sunshine` 与其余 101 个 ctest 套件基线不变。
 
+### 6.38 P0/P1 收束：诚实声明、G22、帧节奏、HDR 判定、音频归属（2026-11-30）
+
+按 `LINUX_PORT_GAPS.md` §十三 的分层清单，先把"谎报能力"和真 bug 收掉，再补体验差异。
+
+| 项 | 改动 | 证据 |
+|---|---|---|
+| **G22** DV 首帧门控 | `encode_avcodec()` 在 `dolby_vision_.stage()` 之前加启动门控：`startup_pending()` 时 `prepare_frame()` 返回 hold 则丢弃该帧、返回 idr/timed_out 则强制 I 帧，首个 RPU 未注入时关闭 DV 并回退 base layer，与 nvenc/amf 一致 | `src/video.cpp`（`encode_avcodec` 内） |
+| 系统负载 | 新 `src/platform/linux/system_load_linux.cpp`：`/proc/stat` 两采样求 CPU 占用、`/proc/meminfo` 求内存、NVML `dlopen`（缺驱动则 GPU 字段为空） | `src/system_load_stub.cpp` 转发；`tests/unit/test_system_load.cpp` |
+| doctor | usbip 按 PATH 上 `usbip` + `vhci_hcd` 平台设备真探测；`audio_endpoints` 返回 `checked=false` 与理由（该单元不链 libpulse 客户端）；`vdd_driver_version`/`windows_build` 在 Linux 无对应概念 | `src/doctor/doctor_os.cpp`；`tests/unit/test_doctor.cpp` |
+| 图像增强能力 | `/api/image-enhancement/config` 与 `/status` 增加 `supported`：Linux 无后端时 `false`，前端据此隐藏页面 | `src/image_enhancement/api.cpp`、`config.h` |
+| Windows-only 配置 | `keep_sink_default`、`mat_live`、`usb_wired_streaming_enabled`、`wgc_disable_secure_desktop`、`pin_prompt` 启动时各警告一次 | `src/config.cpp` |
+| 清点工具 | `tools/audit-windows-inventory.py` 比对两平台 cmake 源集，列出只在 Windows 编译的源 | 脚本 |
+| 音频默认设备归属 | `restore_sink_if_assigned()` / `has_assigned_sink()` 按 PulseAudio 默认 sink 实现：只在仍拥有默认时还原，用户中途改选则保留，还原后释放所有权 | `src/platform/linux/audio.cpp` |
+| 帧节奏 | 新 `src/platform/linux/frame_pacing.{h,cpp}`：组锚定首帧 `frame_timestamp`、绝对相位 `start+n*period`、错过槽位作废重锚；7 个捕获循环改用 `pacer_t` | `tests/unit/test_frame_pacing.cpp` 6 例 |
+| HDR 判定 | 新 `src/platform/linux/drm_hdr_probe.{h,cpp}`：按输出名解析 DRM connector 读 `HDR_OUTPUT_METADATA`，kmsgrab 复用同一解析；`wlgrab`/`x11grab` 覆盖 `is_hdr()` | 四个 Linux 源文件 |
+
+验证：CUDA ON / sm_86 全量构建通过；新增 `frame_pacing_unit_tests` 后 109 套件 108 通过，
+`test_sunshine` 仍只有两个已知环境失败（缺 assets、无 `cap_sys_admin`）；`ctest -j` 下
+`Logging/*` 偶发失败是共享日志伪冲突，单跑必过。仍未收束：P2 结构性缺口、pre_encode_filter、
+mat_live、触屏键盘、DS5 原生键、barrelRoll（inputtino 无 twist 轴）、ICC（归合成器）。
+
 ## 七、功能可用性矩阵
 
 > 2026-11-30 复核后重写。口径：✅ 只收"Linux 端到端有实现"；Windows 有而 Linux 收窄或代价高的进
@@ -1118,30 +1141,26 @@ PNG 往返解码、解码失败诊断、残缺 WebP、自身进程识别、根�
 | 剪贴板主机同步（文本 + 图片） | KDE：klipper sd-bus + ext-data-control；niri/sway/Hyprland 文本走 ext-data-control；共用帧/回声/blob 回退（§6.4、§6.14） |
 | 远程麦克风写主机 | 虚拟 null-sink + 背压队列 + 默认录音设备切换（§6.5） |
 | HDR 静态元数据（MDCV/CLL） | kmsgrab 读 DRM blob → avcodec side data |
-| HDR10+ / DV P8.1 / HDR Vivid（动态） | avcodec 路径全通（§6.3），分析器逐像素 maxRGB（§6.20） |
+| HDR10+ / DV P8.1 / HDR Vivid（动态） | avcodec 路径全通（§6.3），分析器逐像素 maxRGB（§6.20）；DV 首帧 RPU 启动门控已覆盖 avcodec 会话（G22 修复） |
 | 增强托盘 | 打开 UI/语言/项目链接/重启/退出 + 通知 + VDD 子菜单（§6.9） |
 | nvhttp 扩展 API | dynamic_params / network_probe / sessions / abr_api / ai_api / pairing |
 | perf_recorder / input_activity / video_probe / cursor_channel | 跨平台；cursor_channel 因无光标生产者干净禁用 |
 | 音频增强：Opus DRED / 持续音频 / 7.1.4 12 声道 | DRED 是 libopus≥1.5 编译期特性检测；12ch 有 Linux null-sink 实现 |
 | AI API Key 凭据 | Secret Service（libsecret），无 keyring 时降级为 `SUNSHINE_LLM_API_KEY`（§6.11） |
 | DSU 运动广播 | 共享协议 + inputtino motion 转发，Cemu/Ryujinx 可用（§6.17） |
+| `/api/runtime/system` 负载 | `/proc/stat` + `/proc/meminfo` + NVML（dlopen），无 NVIDIA 驱动时 GPU 字段为空 |
 
 ### ⚠️ 降级可用（编译运行正常，功能面收窄）
 
 | 功能 | Linux 状态 |
 |---|---|
-| HDR 采集 | `is_hdr()` 只有 kmsgrab 实现（`kmsgrab.cpp:1031`）；KDE 合成器走 wlr 回退、所有 X11 会话按 SDR 编码（`src/video_colorspace.cpp:66`）；X11 无 HDR 开关（`display_device.cpp:1819-1836`） |
+| HDR 采集 | `is_hdr()` 现在覆盖 KMS、wlr Wayland（按输出名解析 DRM connector）与 X11（显式输出名）；仍缺的是 **X11 侧 HDR 开关**（`display_device.cpp:1819-1836` 拒绝并只警告一次）与「默认整屏」X11 会话无法判定输出 |
 | HLG 编码与 DV P8.4 | 内核 UAPI 不接受 HLG EOTF（`kmsgrab.cpp:951-952`），属内核限制；P8.1 覆盖主流 |
-| DV 首帧 RPU 等待 | 上游 #1498 的门控只挂 nvenc/amf 会话，Linux 唯一路径 avcodec 缺 → **G22** |
-| 预编码滤镜 / 图像增强 | 共享策略层在（`src/video.cpp:4531-4544`），但 Linux 无 `supports_pre_encode_filter()` override：串流时剥离并 warning；`/api/image-enhancement/*` 返回 200 + 空 catalog |
-| 帧节奏 | 无 group 补偿，单帧迟到不纠偏（Windows `display_base.cpp:382-400` vs Linux 各后端 `sleep_for`） |
+| 预编码滤镜 / 图像增强 | 共享策略层在（`src/video.cpp:4531-4544`），但 Linux 无 `supports_pre_encode_filter()` override：串流时剥离并 warning；`/api/image-enhancement/*` 现返回 `supported=false` 的诚实应答 |
 | DS5 体感上报率 | 100 Hz（Windows 250 Hz，`src/ds5/src/ds5/tuning_runtime.h:39-46`） |
-| 音频默认设备归属 | merge/restore 没有"恢复为用户原设备"（`src/platform/common.h:918-925` 默认 false） |
-| 颜色 profile / ICC | KScreen/Mutter/wlr 设置不持久化（`display_device.cpp:61-99`） |
-| 触控笔 barrelRoll | 只有 Windows 消费 |
+| 触控笔 barrelRoll | 共享层已有字段；inputtino 的 `PenTablet::place_tool` 没有 twist 轴，需自建 uinput 轴或上游补 API |
 | PyroWave 编码 | 共享脚手架编译进 Linux 但不协商：广告与派发段是 `#ifdef _WIN32`（`src/rtsp.cpp:1374`、`src/video.cpp:3215-3224`），客户端选它 ANNOUNCE 415 |
-| `/api/system-load` / GPU 利用率 | `src/system_load_stub.cpp` 恒定空 |
-| doctor | audio_endpoints / usbip / vdd_driver_version / windows_build 四项空（`src/doctor/doctor_os.cpp:477-494`） |
+| doctor | usbip 已按 PATH/vhci_hcd 真探测；audio_endpoints 返回 `checked=false` + 理由（不链 PulseAudio 客户端）；vdd_driver_version / windows_build 在 Linux 无对应概念 |
 | 崩溃转储 | 信号 + `/proc/self/maps`（`src/telemetry/crash_posix.cpp`），无 minidump/WER |
 | 远程 USB（USB/IP 主机） | 后端可用（§6.15）；vhci `attach` 仅 root 可写，端到端需 root 或 sudoers 包装 |
 | frame_contract（帧管线契约） | 策略层跨平台（`src/platform/frame_contract.cpp`），只有 Windows 采集端消费 |
@@ -1165,6 +1184,7 @@ PNG 往返解码、解码失败诊断、残缺 WebP、自身进程识别、根�
 | 服务包装器 / UAC / GFE 集成 | Windows 安装与权限模型专属 |
 | Zako Direct 零拷贝借帧 | D3D11 共享纹理；KMS 直读 DRM plane 已覆盖功能面 |
 | 虚拟扬声器位深匹配 | Windows PolicyConfig COM；Linux 固定 `PA_SAMPLE_FLOAT32`（质量无损） |
+| 颜色 profile / ICC 持久化 | 颜色管理归合成器（KWin 系统设置、niri 无对应接口），`display_device` 五后端都没有设置入口 |
 
 不可移植项的完整原因与 Linux 对应物见 `LINUX_PORT_GAPS.md` §三。
 

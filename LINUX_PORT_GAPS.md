@@ -1221,8 +1221,8 @@ CUDA 工具链已装回（cuda 13.5，`/opt/cuda`），正式包按 AGENTS.md �
 | --- | --- | --- | --- |
 | A 结构性缺口 | Windows 有、Linux 没有整条栈 | 17 | §三 |
 | B 等价但机制不同 | 能力在，实现路线不同 | 8 类 | §13.1 |
-| C 配置在但静默失效 | 最容易误判成"已移植" | 9 处 | §13.2 |
-| D 行为级细节差异 | 能用但精度/体验不同 | 10 条 | §13.3（G22 是真 bug） |
+| C 配置在但静默失效 | 最容易误判成"已移植" | 5 处（另有 4 处于 §14 改为诚实应答） | §13.2 |
+| D 行为级细节差异 | 能用但精度/体验不同 | 6 条（G22/帧节奏/音频归属/HDR 判定于 §14 修复） | §13.3 |
 
 ### 13.1 B：等价但机制不同（不算缺口）
 
@@ -1241,30 +1241,26 @@ CUDA 工具链已装回（cuda 13.5，`/opt/cuda`），正式包按 AGENTS.md �
 
 | # | 入口 | 位置 | 现象 |
 | --- | --- | --- | --- |
-| 1 | `GET/POST /api/image-enhancement/*` | `src/image_enhancement/config.cpp:893-908` | 后端宏未定义 → 返回 200 但 catalog 为空 |
-| 2 | `pre_encode_filter` | `src/video.cpp:4531-4544` | 可存可读，串流时 warning 后置回 none |
-| 3 | `audio.mat_live` | `src/spatial_transport/mat_live_session.h:25-45`、`src/config.cpp:535` | 解析但 `prepare_live()` 恒空 |
-| 4 | `usb_wired_streaming_enabled` / `pin_prompt` | `usb_stream_tunnel` 整个 `if (WIN32)` | 解析无效 |
-| 5 | `nvidia_vsync` | nvprefs 未编（`windows.cmake:77`） | `/api/config` 无该节点 |
-| 6 | 触屏键盘设置 | `touch_keyboard_session` 未编 | 可设，永不弹 |
-| 7 | DS5 调参页原生键 | `src/ds5/tuning_runtime.h:195-206` | UNAVAILABLE（上游设计好的降级，非缺陷） |
-| 8 | doctor | `src/doctor/doctor_os.cpp:477-494` | `audio_endpoints`/`usbip`/`vdd_driver_version`/`windows_build` 恒空 |
-| 9 | `GET /api/system-load` | `src/system_load_stub.cpp` | 恒空 |
+| 1 | `pre_encode_filter` | `src/video.cpp:4531-4544` | 可存可读，串流时 warning 后置回 none |
+| 2 | `audio.mat_live` | `src/spatial_transport/mat_live_session.h:25-45`、`src/config.cpp:535` | 解析但 `prepare_live()` 恒空 |
+| 3 | `nvidia_vsync` | nvprefs 未编（`windows.cmake:77`） | `/api/config` 无该节点 |
+| 4 | 触屏键盘设置 | `touch_keyboard_session` 未编 | 可设，永不弹 |
+| 5 | DS5 调参页原生键 | `src/ds5/tuning_runtime.h:195-206` | UNAVAILABLE（上游设计好的降级，非缺陷） |
+
+原先的 `image-enhancement`（现返回 `supported=false`）、`/api/system-load`（现读 `/proc` +
+NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_prompt`（启动时警告）已在
+§14 改为诚实应答或真值。
 
 ### 13.3 D：行为级差异（按影响排序）
 
 | # | 差异 | 证据 | 影响 |
 | --- | --- | --- | --- |
-| 1 | **G22** DV 首帧门控不覆盖 avcodec | 门控在 `src/video.cpp:1275`（nvenc）/`:1425`（amf）；`:786` 的 avcodec 会话只有 stage/inject | Linux DV 会话可能发首帧无 RPU 的 IDR（#1498 要修的症状） |
-| 2 | HDR 采集判定仅 KMS | 只有 `src/platform/linux/kmsgrab.cpp:1031` 实现 `is_hdr()`；wlgrab/x11grab 没有 | KDE 走到 wlr 回退、以及所有 X11 会话，HDR 请求实际输出 SDR（`src/video_colorspace.cpp:66`） |
-| 3 | X11 无 HDR 开关 | `src/platform/linux/display_device.cpp:1819-1836` 明确拒绝 + 一次性 warning | X11 会话切不了 HDR（KDE/Mutter 可以） |
-| 4 | HDR 亮度分析仅 PQ | `src/video.cpp:2883` 注释 "the analyzer is PQ-only" | HLG 会话没有 HDR Vivid / DV P8.4 动态元数据 |
-| 5 | 帧节奏无 group 补偿 | Windows `src/platform/windows/display_base.cpp:382-400`；Linux 各后端只 `sleep_for`（`kmsgrab.cpp:1466`） | 单帧迟到不会被整组纠偏，长跑可能累计漂移 |
-| 6 | DS5 体感上报率 | `src/ds5/src/ds5/tuning_runtime.h:39-46`：Windows 250 Hz / Linux 100 Hz | 体感差异 |
-| 7 | VDD HDR 恒 true | `src/display_device/vdd_utils.cpp:3353` | EDID 静态声明，无运行时开关 |
-| 8 | 无 ICC/颜色配置持久化 | `src/platform/linux/display_device.cpp:61-99` 的 `persistent_data_t` 无该字段 | 客户端选的校准 profile 被忽略 |
-| 9 | 音频默认设备"归属恢复"缺 | `src/platform/common.h:918-925` 默认 false | 不会判断用户是否改过默认 sink 再决定恢复 |
-| 10 | 触控笔 barrelRoll | 只有 Windows 消费该轴 | 扭转轴丢失 |
+| 1 | X11 无 HDR 开关、默认整屏会话无法判定输出 | `src/platform/linux/display_device.cpp:1819-1836` 明确拒绝 + 一次性 warning；`x11_attr_t` 只有显式选显示器时才拿到输出名 | 显式选显示器的 X11 会话现在能判 HDR，但切不了；"默认整屏"仍按 SDR |
+| 2 | HDR 亮度分析仅 PQ | `src/video.cpp:2883` 注释 "the analyzer is PQ-only" | HLG 会话没有 HDR Vivid / DV P8.4 动态元数据 |
+| 3 | DS5 体感上报率 | `src/ds5/src/ds5/tuning_runtime.h:39-46`：Windows 250 Hz / Linux 100 Hz | 体感差异 |
+| 4 | VDD HDR 恒 true | `src/display_device/vdd_utils.cpp:3353` | EDID 静态声明，无运行时开关 |
+| 5 | 无 ICC/颜色配置持久化 | 颜色管理归合成器，`display_device` 五后端都无设置入口 | 客户端选的校准 profile 被忽略（不可行，已移入 §三 口径） |
+| 6 | 触控笔 barrelRoll | 共享层有字段，inputtino `PenTablet::place_tool` 无 twist 轴 | 扭转轴丢失，需自建 uinput ABS_WHEEL 或 inputtino 上游补 API |
 
 ### 13.4 上游 2026-11-29 三个视频修复在 Linux 的落地
 
@@ -1291,3 +1287,49 @@ CUDA 工具链已装回（cuda 13.5，`/opt/cuda`），正式包按 AGENTS.md �
 7. 显示设置的恢复**不是"重启后才发生"**：Linux 在流结束就 `revert_settings()`
    （定义 `src/platform/linux/display_device.cpp:2654`，调用 `:2443`），重启恢复只是崩溃兜底；
    `src/remote_usb/virtual_touchscreen_device.*` 不在任何 cmake 清单里，是死文件。
+
+---
+
+## 十四、2026-11-30 P0/P1 落地记录与剩余排期
+
+> 本节记录 §十三 之后实际做掉的部分，并把剩余项按 P2 排期。计数以本节为准：A 17 / C 5 / D 6。
+
+### 14.1 已落地（P0，提交在新版 `v0.9.7` 之前）
+
+| 项 | 结果 |
+|---|---|
+| **G22** DV 首帧门控 | `encode_avcodec()` 在 `stage()` 前加门控：hold 丢帧、idr/timed_out 强制 I 帧、首个 RPU 缺失关闭 DV 回退 base layer |
+| 系统负载 | `system_load_linux.cpp`：`/proc/stat`、`/proc/meminfo`、NVML `dlopen`（无驱动则 GPU 空） |
+| doctor | usbip 真探测（PATH + `vhci_hcd`）；`audio_endpoints` = `checked=false` + 理由；VDD 版本/Windows build 明确不适用 |
+| 能力声明 | `image-enhancement` API 增加 `supported=false`；`keep_sink_default`/`mat_live`/`usb_wired`/`wgc_disable_secure_desktop`/`pin_prompt` 启动警告 |
+| 清点工具 | `tools/audit-windows-inventory.py`（Windows 58 源 / Linux 29 源 / 共享 227 源；`--strict` 可做回归门） |
+
+### 14.2 已落地（P1）
+
+| 项 | 结果 |
+|---|---|
+| 音频默认设备归属 | `restore_sink_if_assigned()`/`has_assigned_sink()` 按默认 sink 判定，用户改选则保留，还原后释放所有权 |
+| 帧节奏 | `frame_pacing.{h,cpp}` 组调度（首帧时间戳锚定、绝对相位、错过作废）+ 7 个捕获循环改造 + 6 个单测 |
+| HDR 判定 | `drm_hdr_probe.{h,cpp}` 按输出名解析 connector 的 `HDR_OUTPUT_METADATA`，kmsgrab 复用；`wlgrab`/`x11grab` 覆盖 `is_hdr()` |
+
+### 14.3 剩余（P1 未收束）
+
+- **X11 HDR 开关**：`display_device.cpp:1819-1836` 仍是拒绝 + 警告；XRandR 没有 HDR 属性，
+  需要 KMS connector 直写或等合成器接口，属显示后端协议空白（§六第 2 条）。
+- **HDR 亮度分析 HLG**：分析器刻意 PQ-only（`src/video.cpp:2883`），补 HLG 要新写 EOTF 分支
+  与 HDR Vivid 预热门控，工作量中等。
+- **barrelRoll**：inputtino 的笔设备没有 twist 轴；可行路径是自建 uinput ABS_WHEEL 或给
+  inputtino 提 PR，属外部依赖。
+- **ICC**：颜色管理归合成器，判定为不可行（已移入 §三 口径）。
+
+### 14.4 P2 结构性缺口（需要独立工程期，排期见任务树）
+
+| 优先级 | 缺口 | 方案与成本 |
+|---|---|---|
+| 1 | 窗口级采集（WGC 对应物） | ScreenCast portal + PipeWire + libspa 帧循环；Wayland 下唯一合法路径，X11 可保留 XShm 直接抓窗口。Spike：portal 可用性 + dmabuf 帧率。约 2–3 周 |
+| 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周 |
+| 3 | 虚拟麦克风 | UAC1 设备语义不可移植；等价物是 PipeWire 虚拟源 + 客户端麦克风回传。约 1 周 |
+| — | RTX HDR / TrueHDR / DLSS NR、DS5 音频面、MAT、minidump、GUI Panel/launch splash、触摸键盘、nvprefs、虚拟鼠标、VDD 驱动直供 | 判定为 Windows 专属或不可移植（§三），不做 |
+
+**重启判据**：P2 每项开始前先在任务树建 spike 子任务，spike 结论（能/不能、帧率、崩溃面）
+写回本节；不满足判据的项移入 §三，不再挂"待办"。
