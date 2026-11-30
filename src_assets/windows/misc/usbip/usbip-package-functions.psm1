@@ -49,6 +49,15 @@ function Remove-UsbipLegacy([string]$Root, [string]$HostRoot, [switch]$Confirmed
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
     if ($process.ExitCode -notin 0, 3010) { throw "Upstream USB/IP uninstall failed: $($process.ExitCode)" }
     $script:NeedsRestart = $true
+    # usbip-replace-inno-relaunch-20261130: unins000.exe relaunches itself from a
+    # temp copy and the first process can exit while the real uninstall is still
+    # running, so the registration can outlive Start-Process -Wait. Give the
+    # uninstaller time to finish before treating a remaining entry as an error.
+    $deadline = (Get-Date).AddSeconds(90)
+    while (@(Get-UsbipLegacyEntries).Count -ne 0 -and (Get-Date) -lt $deadline) {
+      Start-Sleep -Milliseconds 500
+    }
+    if (@(Get-UsbipLegacyEntries).Count -ne 0) { throw "Upstream USB/IP registration remains after the uninstaller exited $($process.ExitCode); replacement was not attempted" }
   }
   if (@(Get-UsbipLegacyEntries).Count -ne 0) { throw 'Upstream USB/IP registration remains; replacement was not attempted' }
 }
