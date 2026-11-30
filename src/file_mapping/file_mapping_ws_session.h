@@ -11,6 +11,7 @@
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ssl/stream.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/ssl.hpp>
@@ -46,6 +47,10 @@ namespace file_mapping_ws {
     void close();
 
   private:
+    bool
+    authorization_expired() const;
+    void
+    watch_revocation();
     void on_tls_handshake(beast::error_code ec);
     void on_ws_request(beast::error_code ec, std::size_t bytes_transferred);
     void on_ws_accept(beast::error_code ec);
@@ -66,6 +71,8 @@ namespace file_mapping_ws {
     file_mapping::operations::execution_context_t operations_context_;
     transport_config_t config_;
     std::function<void()> on_close_;
+    client_session::authorization_ref_t authorization_;
+    asio::steady_timer revocation_timer_ { ws_.get_executor() };
     std::deque<outbound_frame_t> write_queue_;
     std::string pending_close_reason_;
     bool write_active_ = false;

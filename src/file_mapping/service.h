@@ -31,6 +31,7 @@ namespace file_mapping {
       std::string private_key_file;
       std::string mappings_json;
       client_authorizer_fn authorize_client;
+      file_mapping_ws::client_authorization_provider_t authorization_for_client;
     };
 
     service_t() = default;
