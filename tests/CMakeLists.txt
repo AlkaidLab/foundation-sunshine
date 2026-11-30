@@ -218,6 +218,17 @@ target_link_libraries(video_pacing_unit_tests PRIVATE gtest_main sunshine_projec
 set_target_properties(video_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME video_pacing_unit_tests COMMAND video_pacing_unit_tests)
 
+if (UNIX AND NOT APPLE)
+    # The group pacer is a Linux source; it has no Windows counterpart to test there.
+    add_executable(frame_pacing_unit_tests
+            ${CMAKE_SOURCE_DIR}/src/platform/linux/frame_pacing.cpp
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_frame_pacing.cpp)
+    target_include_directories(frame_pacing_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(frame_pacing_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(frame_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME frame_pacing_unit_tests COMMAND frame_pacing_unit_tests)
+endif ()
+
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)
 target_include_directories(expected_failures_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(expected_failures_unit_tests PRIVATE gtest_main Boost::asio sunshine_project_options sunshine_coverage)
