@@ -13,7 +13,7 @@ gracefully when it is absent — never assume kscreen-doctor exists.
 **Read before touching sensitive areas:**
 - `LINUX_MIGRATION_REPORT.md` — what was ported, how, with file/line evidence
 - `LINUX_PORT_GAPS.md` — remaining gap backlog (partial / feasible / non-portable); **§十三** 是
-  2026-11-30 按代码复核后的权威差异清单与计数（A 17 / B 8 / C 9 / D 10，G22 为首选修复）
+  2026-11-30 按代码复核后的权威差异清单，**§十四** 记录 P0/P1 已落地项与 P2 排期（A 17 / C 5 / D 6）
 
 ## Build / test / package
 
@@ -202,11 +202,21 @@ User installs packages themselves (sudo needs a password).
   `src/rtsp.cpp:1374` and `src/video.cpp:3215-3224`), so a client selecting it gets 415.
   `/api/system-load` (src/system_load_stub.cpp), the four empty doctor fields
   (src/doctor/doctor_os.cpp:477-494) and the touch-keyboard settings belong to the same bucket.
-- HDR capture is only decidable on kmsgrab (`is_hdr()` at src/platform/linux/kmsgrab.cpp:1031);
-  wlr/Wayland and every X11 session encode SDR even when the client asks for HDR.
-- Upstream #1498 (wait for the first DV RPU before the first frame) gates only the nvenc/amf
-  sessions; Linux's avcodec session (src/video.cpp:786, staging :2908-2911, inject :2949-2954)
-  has no startup gate — tracked as G22 in LINUX_PORT_GAPS.md.
+- `is_hdr()` is implemented by kmsgrab and by `drm_hdr_probe` for wlgrab/x11grab (output name →
+  DRM connector → `HDR_OUTPUT_METADATA`). The remaining hole is the **X11 HDR switch**
+  (`display_device.cpp:1819-1836` refuses) and "default whole-screen" X11 sessions, which never
+  learn the output name — do not claim HDR for them.
+- Capture loops pace with `frame_pacing::pacer_t` (`src/platform/linux/frame_pacing.h`): the group
+  is anchored to the first frame's `frame_timestamp`, keeps the absolute phase `start + n*period`,
+  and is dropped on a missed slot. Do not reintroduce `next_frame = now + delay` re-anchoring.
+- Upstream #1498's first-DV-RPU gate covers all three sessions now: nvenc/amf in their
+  `encode_frame`, avcodec in `encode_avcodec()` before `dolby_vision_.stage()` (hold drops the
+  frame, idr/timed_out forces an I frame, a missing RPU disables DV for the session).
+- Default-sink ownership is ownership-aware (`src/platform/linux/audio.cpp`): restore only when
+  the controller still owns the default sink; a user's mid-stream choice wins.
+- `/api/runtime/system` is real on Linux (`src/platform/linux/system_load_linux.cpp`); GPU fields
+  are empty when NVML is absent. `tools/audit-windows-inventory.py` lists Windows sources with no
+  Linux account — run it after every upstream sync.
 - `src/remote_usb/virtual_touchscreen_device.*` is in no cmake list (dead files); the live
   touch device is inputtino's uinput touchscreen (`src/platform/linux/input/inputtino.cpp`) —
   do not wire the dead files up.
