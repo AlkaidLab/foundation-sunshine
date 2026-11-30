@@ -1418,7 +1418,19 @@
     "vb_cable_err_download": "下載失敗。請檢查網路後重試，或手動下載。",
     "vb_cable_err_signature": "VB-CABLE 安裝檔案驗證失敗，已停止安裝。",
     "vb_cable_err_admin": "Sunshine 沒有以系統管理員權限執行，無法安裝或啟用驅動程式。",
-    "vb_cable_err_failed": "沒有成功：VB-CABLE 仍無法使用。可開啟裝置管理員查看，或手動安裝。"
+    "vb_cable_err_failed": "沒有成功：VB-CABLE 仍無法使用。可開啟裝置管理員查看，或手動安裝。",
+    "input_activity_boost": "輸入動態加速",
+    "input_activity_boost_desc": "偵測到鍵鼠操作後短時提高串流幀率，讓畫面即時跟手。",
+    "input_activity_boost_fps": "加速幀率目標",
+    "input_activity_boost_fps_desc": "加速時間窗內串流瞄準的幀率。",
+    "input_activity_boost_window_ms": "加速時間窗（毫秒）",
+    "input_activity_boost_window_ms_desc": "最後一次操作後維持加速幀率的時長。",
+    "usb_wired_get_voidlink": "下載 VoidLink",
+    "usb_wired_ios_notice": "iPhone / iPad 有線串流需使用 VoidLink 用戶端",
+    "usb_wired_platform_ios_status": "支援（VoidLink 用戶端）",
+    "usb_wired_platform_wip": "開發中",
+    "usb_wired_streaming_description": "iPad 關閉 Wi-Fi 時，透過 USB 線完成探索、配對與串流，用戶端使用 VoidLink。需要安裝 Apple Mobile Device Service。儲存並套用後重新啟動 Sunshine 才會生效。",
+    "usb_wired_streaming_enabled": "啟用 USB 有線串流"
   },
   "connections": {
     "action_done": "用戶端操作已完成。",
@@ -2063,7 +2075,8 @@
     "system": "系統",
     "undo": "撤銷",
     "usb_forwarding": "USB 轉發",
-    "virtual_display": "基地虛擬顯示器"
+    "virtual_display": "基地虛擬顯示器",
+    "usb_wired_streaming": "USB 有線串流"
   },
   "tabs": {
     "advanced": "進階",
