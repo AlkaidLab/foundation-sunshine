@@ -428,13 +428,14 @@ function validateLocales(localeDir, checkKeepEnglishStale = false) {
   
   let hasErrors = false
   let hasParseErrors = false
+  let hasStaleKeepEnglish = false
   const results = []
   const keepEnglishDiffering = new Set()
   if (checkKeepEnglishStale) {
     const keepEnglishAll = Object.values(keepEnglishList).flat()
     const staleKeepEnglish = keepEnglishAll.filter((key) => !baseKeys.includes(key))
     if (staleKeepEnglish.length > 0) {
-      hasErrors = true
+      hasStaleKeepEnglish = true
       console.log('❌ scripts/i18n-keep-english.json lists ' + staleKeepEnglish.length + ' key(s) that en.json no longer has:')
       staleKeepEnglish.slice(0, 5).forEach((key) => console.log('     - ' + key))
       if (staleKeepEnglish.length > 5) {
@@ -458,9 +459,16 @@ function validateLocales(localeDir, checkKeepEnglishStale = false) {
     
     const localeKeys = getAllKeys(content).sort()
     const keepEnglishListed = keepEnglishList[localeFile.replace('.json', '')] || []
-    for (const key of keepEnglishListed) {
-      if (getValue(content, key) !== getValue(baseContent, key)) {
-        keepEnglishDiffering.add(key)
+    if (keepEnglishListed.length > 0) {
+      // Compare actual leaf values: collectValues keeps literal dotted key
+      // names intact, so whitelisted keys like apps.scan_warnings.steam.not_found
+      // are never split into fake nesting levels.
+      const baseValues = collectValues(baseContent)
+      const localeValues = collectValues(content)
+      for (const key of keepEnglishListed) {
+        if (localeValues.get(key) !== baseValues.get(key)) {
+          keepEnglishDiffering.add(key)
+        }
       }
     }
     const missingKeys = baseKeys.filter(key => !localeKeys.includes(key))
@@ -728,7 +736,7 @@ function validateLocales(localeDir, checkKeepEnglishStale = false) {
     (r.manualWebhookLanguageMismatches || 0) > 0 ||
     (r.manualMissing || 0) > 0
   )
-  if (hasParseErrors || hasManualErrors || (hasErrors && !syncMode)) {
+  if (hasParseErrors || hasManualErrors || hasStaleKeepEnglish || (hasErrors && !syncMode)) {
     if (!syncMode) {
       console.log('\n💡 Tip: Run with --sync flag to automatically add missing keys')
     } else {
