@@ -205,7 +205,11 @@ User installs packages themselves (sudo needs a password).
   (src/doctor/doctor_os.cpp:477-494) and the touch-keyboard settings belong to the same bucket.
 - Window capture (`capture_target=window` + `window_title`) is an X11-only crop: `misc.cpp` routes it
   to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
-  moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so.
+  moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so —
+  `tools/portal_probe.cpp` reports the session's ScreenCast capabilities (version 6, monitor/window/
+  virtual, three cursor modes on this box); a hand-written CreateSession that omits
+  `session_handle_token` aborts xdg-desktop-portal 1.20 (`xdp-session.c:296`), so pass both tokens
+  and treat a portal disconnect as a recoverable fallback to whole-display capture.
   The lookup itself lives in `src/platform/linux/x11_window_lookup.{h,cpp}` and is verified headlessly
   by `tools/test-x11-window-capture.sh` (Xvfb + xmessage + `tools/x11_lookup_probe.cpp`); ctest
   registers it as `x11_window_lookup_integration` on machines that have Xvfb and xmessage, so run
