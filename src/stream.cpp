@@ -190,7 +190,16 @@ namespace stream {
   }
 
   namespace {
-    boost::atomic_flag global_cancel_pending = BOOST_ATOMIC_FLAG_INIT;
+    // Pending global cancel state: a cancel is accepted while idle, and an
+    // explicit /cancel arriving while one is pending merges into it. The
+    // terminate intent is sticky: once any accepted request wants the app
+    // terminated, the in-flight cancel ends the app too.
+    enum cancel_state_e : int {
+      cancel_idle = 0,
+      cancel_stop = 1,
+      cancel_stop_and_terminate = 2,
+    };
+    boost::atomic<int> global_cancel_state { cancel_idle };
 
     std::uint32_t
     read_dynamic_param_u32(std::string_view payload, std::size_t offset) {
@@ -4776,7 +4785,9 @@ namespace stream {
 
     void
     request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
-      if (!global_cancel_pending.test_and_set(boost::memory_order_acq_rel)) {
+      const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
+      int expected = cancel_idle;
+      if (global_cancel_state.compare_exchange_strong(expected, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
@@ -4785,18 +4796,21 @@ namespace stream {
                    (video_session_count() == 0 &&
                      rtsp_stream::pending_session_count() == 0);
           },
-          [terminate_app](bool termination_started) {
-            auto clear_pending = util::fail_guard([]() {
-              global_cancel_pending.clear(boost::memory_order_release);
-            });
-
+          [](bool termination_started) {
             if (!termination_started) {
+              // The cancel was superseded (for example by a client resuming);
+              // release the slot so later requests are accepted.
+              global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
               return;
             }
 
             try {
-              if (terminate_app && proc::proc.running() > 0) {
-                proc::proc.terminate();
+              // Consume the merged intent: an explicit /cancel that arrived
+              // while this cancel was pending upgrades the slot to terminate.
+              if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
+                if (proc::proc.running() > 0) {
+                  proc::proc.terminate();
+                }
               }
             }
             catch (const std::exception &e) {
@@ -4820,6 +4834,10 @@ namespace stream {
           });
       }
       else {
+        // Merge into the in-flight cancel; upgrading to terminate is sticky.
+        if (terminate_app && expected == cancel_stop) {
+          global_cancel_state.compare_exchange_strong(expected, cancel_stop_and_terminate, boost::memory_order_acq_rel, boost::memory_order_acquire);
+        }
         BOOST_LOG(debug) << "Global app cancel is already in progress"sv;
       }
     }

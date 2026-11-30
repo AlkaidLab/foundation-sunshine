@@ -1186,7 +1186,7 @@
     "sleep_mode_hibernate": "休眠（S4）",
     "sleep_mode_suspend": "待命（S3 睡眠）",
     "stop_on_last_video_session": "自動結束串流",
-    "stop_on_last_video_session_desc": "所有用戶端中斷連線時，自動結束串流並還原顯示狀態。應用程式繼續執行，用戶端可重新連線繼續串流。",
+    "stop_on_last_video_session_desc": "所有用戶端中斷連線時，自動結束串流並還原顯示狀態。應用程式繼續執行，用戶端可重新連線繼續串流；若開啟「斷開後同時結束應用程式」，應用程式會一併結束。",
     "stop_and_terminate_on_last_video_session": "斷開後同時結束應用程式",
     "stop_and_terminate_on_last_video_session_desc": "搭配自動結束串流使用：最後一個用戶端斷開時，一併結束目前的應用程式（舊版行為）。關閉時應用程式繼續執行。",
     "launch_splash": "啟動畫面",
