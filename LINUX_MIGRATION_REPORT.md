@@ -1558,7 +1558,7 @@ test_sunshine: 680 用例，672 通过，8 跳过，0 失败
 | 并入上游 `d4508310`（76 提交） | 14 冲突 + 三处 Linux-only 测试/链接修复 | 1174 / 1167 |
 | 并入上游 `ceef0a27`（80 提交）+ P0/P1 收束 | 2 冲突（`vdd_capability.cpp`、控制面板指针）+ 16 个功能提交 | 1589 / 1575（13 跳过；`NvhttpApps` 缺 assets、`EncoderVariants` 无 `cap_sys_admin`） |
 | 2026-11-30 第 7 轮：portal 会话探测 + 路径纯函数 | `tools/portal_session_probe.cpp`、`src/platform/linux/portal_paths.h` + 7 例 | 1617 / 1603（12 跳过；失败仍是上面两项环境依赖） |
-| 2026-11-30 第 8 轮：ScreenCast 客户端 + 桩 portal 集成 | `src/platform/linux/portal_screencast.{h,cpp}`、`tests/portal/*` + `portal_client_integration` | 1617 / 1603（12 跳过；新增 1 个集成测试，失败仍是上面两项环境依赖） |
+| 2026-11-30 第 8 轮：ScreenCast 客户端 + 桩 portal 集成 | `src/platform/linux/portal_screencast.{h,cpp}`、`tests/portal/*` + `portal_client_integration` | 114 套件 / 113 通过（`test_sunshine` 1617 例不变，12 跳过；失败仍是上面两项环境依赖） |
 
 从 843 降到 650 是上游 `c211d711`（#1176 测试清理）删掉重复、空跑与外网用例
 所致——`tests/unit/test_audio.cpp`、`test_mouse.cpp`、`test_entry_handler.cpp`、
