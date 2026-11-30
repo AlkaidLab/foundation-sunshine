@@ -25,10 +25,10 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline after 2026-11-29 sync: 108 suites, 107 pass; the Encoder
-                           # SetUpTestSuite failure inside test_sunshine is headless-only (needs
-                           # cap_sys_admin) (1588 cases, 1575 pass, 12 skip, 1 env-dependent
-                           # failure: NvhttpApps needs /usr/share/sunshine/assets).
+cd build && ctest          # baseline 2026-11-30: 111 suites, 110 pass. Inside test_sunshine the
+                           # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
+                           # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
+                           # -j or the shared Logging tests also lose a race.
                            # ConfigHttpRoutes' cover upload writes platf::appdata() — under a
                            # read-only $HOME, set XDG_CONFIG_HOME to a writable dir or it reports 400.
 ```
@@ -206,8 +206,9 @@ User installs packages themselves (sudo needs a password).
   to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
   moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so.
   The lookup itself lives in `src/platform/linux/x11_window_lookup.{h,cpp}` and is verified headlessly
-  by `tools/test-x11-window-capture.sh` (Xvfb + xmessage + `tools/x11_lookup_probe.cpp`) — run it
-  after touching the lookup; it needs no desktop, only Xvfb/xmessage/libX11.
+  by `tools/test-x11-window-capture.sh` (Xvfb + xmessage + `tools/x11_lookup_probe.cpp`); ctest
+  registers it as `x11_window_lookup_integration` on machines that have Xvfb and xmessage, so run
+  the full suite after touching the lookup. Streaming the crop still needs a real session.
 - `is_hdr()` is implemented by kmsgrab and by `drm_hdr_probe` for wlgrab/x11grab (output name →
   DRM connector → `HDR_OUTPUT_METADATA`). The remaining hole is the **X11 HDR switch**
   (`display_device.cpp:1819-1836` refuses) and "default whole-screen" X11 sessions, which never

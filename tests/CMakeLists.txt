@@ -235,6 +235,25 @@ if (UNIX AND NOT APPLE)
     target_link_libraries(window_title_match_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
     set_target_properties(window_title_match_unit_tests PROPERTIES CXX_STANDARD 23)
     add_test(NAME window_title_match_unit_tests COMMAND window_title_match_unit_tests)
+
+    # The lookup against a real X server, headless: only registered where Xvfb and
+    # xmessage exist, so a machine without them skips it instead of failing.
+    if (X11_FOUND)
+        add_executable(x11_lookup_probe
+                ${CMAKE_SOURCE_DIR}/tools/x11_lookup_probe.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/x11_window_lookup.cpp)
+        target_include_directories(x11_lookup_probe PRIVATE "${CMAKE_SOURCE_DIR}/src/platform/linux")
+        target_link_libraries(x11_lookup_probe PRIVATE X11::X11)
+        set_target_properties(x11_lookup_probe PROPERTIES CXX_STANDARD 23)
+
+        find_program(XVFB_EXECUTABLE Xvfb)
+        find_program(XMESSAGE_EXECUTABLE xmessage)
+        if (XVFB_EXECUTABLE AND XMESSAGE_EXECUTABLE)
+            add_test(NAME x11_window_lookup_integration
+                    COMMAND ${CMAKE_SOURCE_DIR}/tools/test-x11-window-capture.sh $<TARGET_FILE:x11_lookup_probe>)
+            set_tests_properties(x11_window_lookup_integration PROPERTIES TIMEOUT 120)
+        endif ()
+    endif ()
 endif ()
 
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)

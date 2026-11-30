@@ -1160,7 +1160,8 @@ Wayland 会话由 `wlgrab` 打一条警告后仍抓整屏——单窗口在 Wayl
 用 `xmessage -geometry 300x200+120+80 -title "Probe Target"` 映射一个窗口，再跑
 `tools/x11_lookup_probe.cpp`（链接 `src/platform/linux/x11_window_lookup.{h,cpp}`）——返回
 `id=0x200020 geometry=300x200+121+81`（xmessage 自带 1px 边框）、`"probe"` 大小写不敏感命中、
-不存在的标题返回 not found。落点与 rose 几何一致。**尚未验证**的是"真的把该窗口画面编进流"：
+不存在的标题返回 not found。该检查已注册为 ctest `x11_window_lookup_integration`（仅当机器有
+Xvfb + xmessage 时注册，1.1 s）。**尚未验证**的是"真的把该窗口画面编进流"：
 本沙箱没有带 cookie 的 X 会话，需要用户在自己的 X11 桌面上用 `capture_target=window` 跑一次；
 Wayland 单窗口仍需 portal（❌，§14.4）。
 
