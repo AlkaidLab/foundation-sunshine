@@ -1244,7 +1244,7 @@
     "upnp_desc": "自動設定透過網際網路串流的連接埠轉發",
     "usb_forwarding_description": "允許已配對的用戶端轉送明確選取的 USB 裝置。需要 Windows USB/IP 驅動程式。儲存並重新啟動 Sunshine 後，用戶端會自動取得連線憑證。請勿對不受信任的用戶端啟用。",
     "usb_forwarding_enabled": "USB 轉送（實驗性）",
-    "usb_forwarding_enabled_desc": "讓用戶端使用插在這台電腦上的 USB 裝置。需要 USB/IP 驅動；請只在可信任的網路中使用。",
+    "usb_forwarding_enabled_desc": "讓用戶端把自己電腦上連接的 USB 裝置轉送給這台主機。需要 USB/IP 驅動程式；請只在可信任的網路中使用。",
     "usb_forwarding_port": "USB 轉送 TCP 連接埠",
     "usb_forwarding_port_hint": "0：自動（主要連接埠 + 7，通常為 47996）。輸入 1024–65535 以覆寫。用戶端會從主機取得實際連接埠。",
     "vaapi_strict_rc_buffer": "VAAPI 嚴格位元率控制緩衝",
@@ -1430,7 +1430,10 @@
     "usb_wired_platform_ios_status": "支援（VoidLink 用戶端）",
     "usb_wired_platform_wip": "開發中",
     "usb_wired_streaming_description": "iPad 關閉 Wi-Fi 時，透過 USB 線完成探索、配對與串流，用戶端使用 VoidLink。需要安裝 Apple Mobile Device Service。儲存並套用後重新啟動 Sunshine 才會生效。",
-    "usb_wired_streaming_enabled": "啟用 USB 有線串流"
+    "usb_wired_streaming_enabled": "啟用 USB 有線串流",
+    "usb_wired_platform_android": "Android",
+    "usb_wired_platform_ios": "iOS",
+    "usb_wired_platform_pc": "PC"
   },
   "connections": {
     "action_done": "用戶端操作已完成。",

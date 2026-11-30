@@ -1244,7 +1244,7 @@
     "upnp_desc": "Автоматичне налаштування переадресації портів для стримінгу через Інтернет",
     "usb_forwarding_description": "Дозволяє спареним клієнтам переспрямовувати явно вибрані USB-пристрої. Потрібен драйвер Windows USB/IP. Збережіть налаштування та перезапустіть Sunshine; клієнти автоматично отримають дані для підключення. Не вмикайте для ненадійних клієнтів.",
     "usb_forwarding_enabled": "Переспрямовування USB (експериментально)",
-    "usb_forwarding_enabled_desc": "Дозволяє клієнту використовувати USB-пристрої, підключені до цього комп'ютера. Потребує драйвера USB/IP; використовуйте лише в довіреній мережі.",
+    "usb_forwarding_enabled_desc": "Дозволяє клієнтам передавати на цей хост USB-пристрої, підключені до їх власного комп'ютера. Потребує драйвера USB/IP; використовуйте лише в довіреній мережі.",
     "usb_forwarding_port": "TCP-порт переспрямовування USB",
     "usb_forwarding_port_hint": "0: автоматично (основний порт + 7; зазвичай 47996). Укажіть 1024–65535, щоб перевизначити значення. Клієнти визначать фактичний порт хоста.",
     "vaapi_strict_rc_buffer": "Строгий буфер керування швидкістю VAAPI",
@@ -1430,7 +1430,10 @@
     "usb_wired_platform_ios_status": "Доступно (клієнт VoidLink)",
     "usb_wired_platform_wip": "У розробці",
     "usb_wired_streaming_description": "Виявлення, спарювання та трансляція через USB-кабель, коли Wi-Fi iPad вимкнено; клієнтом слугує VoidLink. Потрібен Apple Mobile Device Service. Щоб зміна набула чинності, застосуйте її та перезапустіть Sunshine.",
-    "usb_wired_streaming_enabled": "Увімкнути трансляцію через USB-кабель"
+    "usb_wired_streaming_enabled": "Увімкнути трансляцію через USB-кабель",
+    "usb_wired_platform_android": "Android",
+    "usb_wired_platform_ios": "iOS",
+    "usb_wired_platform_pc": "PC"
   },
   "connections": {
     "action_done": "Дію з клієнтом виконано.",
@@ -1664,7 +1667,7 @@
     },
     "test_panel": {
       "haptics": "HD haptics",
-      "note": "Надсилає тест контролерам поточної трансляції: коротка вібрація, потрійна вспышка світлової смуги, опір на кожному тригері 1,5 с. Світло й триггер клієнт має виконати за командою хоста; хост не може дізнатися, чи виконав це пад клієнта.",
+      "note": "Надсилає тест контролерам поточної трансляції: коротка вібрація, світлова смуга блимає тричі, опір на кожному тригері 1,5 с. Світло й триггер клієнт має виконати за командою хоста; хост не може дізнатися, чи виконав це пад клієнта.",
       "title": "Per-controller test",
       "result": {
         "sent": "Коротку вібрацію надіслано контролерам ({pads}). Хост не може дізнатися, чи зрушив пад клієнта.",
@@ -1678,7 +1681,7 @@
       "trigger_right": "Правий тригер",
       "stop": "Стоп",
       "sent": {
-        "identify": "Попросив {pads} контролер(и) тричі вспасти світловою смугою. Хост не може дізнатися, чи вспав пад клієнта.",
+        "identify": "Попросив {pads} контролер(и) тричі блимнути світловою смугою. Хост не може дізнатися, чи блимнув пад клієнта.",
         "trigger_left": "Попросив {pads} контролер(и) про опір 1,5 с на лівому тригері. Хост не може дізнатися, чи спрацював опір тригера клієнта.",
         "trigger_right": "Попросив {pads} контролер(и) про опір 1,5 с на правому тригері. Хост не може дізнатися, чи спрацював опір тригера клієнта.",
         "stop": "Тести світла, тригерів і вібрації зупинено."
@@ -1842,19 +1845,19 @@
       "skip_ssl_verify_warning": "Перевірку сертифіката вимкнено. Ідентичність HTTPS-сервера не перевірятиметься.",
       "status_unknown": "Стан завантажується під час відкриття",
       "test_payload": {
-        "event_type_label": "Тип події",
-        "heading": "Тест вебхука Sunshine",
-        "hostname_label": "Ім'я хоста",
-        "result": "Кінцеву точку вебхука досягнуто",
-        "result_label": "Результат",
-        "sample_application": "Тестовий застосунок Sunshine",
-        "sample_application_label": "Зразковий застосунок",
-        "sample_client": "Тестовий клієнт Sunshine",
-        "sample_client_label": "Зразковий клієнт",
-        "sample_stream": "1920x1080, 60 FPS, звук увімкнено",
-        "sample_stream_label": "Зразковий потік",
-        "time_label": "Час",
-        "title": "Тестове сповіщення"
+        "event_type_label": "Event Type",
+        "heading": "Sunshine Webhook Test",
+        "hostname_label": "Hostname",
+        "result": "Webhook endpoint reached",
+        "result_label": "Result",
+        "sample_application": "Sunshine Test Application",
+        "sample_application_label": "Sample Application",
+        "sample_client": "Sunshine Test Client",
+        "sample_client_label": "Sample Client",
+        "sample_stream": "1920x1080, 60 FPS, Audio Enabled",
+        "sample_stream_label": "Sample Stream",
+        "time_label": "Time",
+        "title": "Test Notification"
       },
       "test_retries": "Повторні спроби тесту (0–3)",
       "title": "Webhook",

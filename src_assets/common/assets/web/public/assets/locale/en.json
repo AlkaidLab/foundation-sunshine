@@ -1317,7 +1317,13 @@
       "file_state": "Where pairing and device state is kept between runs.",
       "log_path": "The log file the host writes.",
       "pkey": "The private key of the host certificate; clients pair against it.",
-      "cert": "The certificate the host presents to clients; changing it unpairs every client."
+      "cert": "The certificate the host presents to clients; changing it unpairs every client.",
+      "input_activity_boost": "Input activity boost",
+      "input_activity_boost_desc": "Raise the stream FPS for a short window after input so the picture follows instantly.",
+      "input_activity_boost_fps": "Boost FPS target",
+      "input_activity_boost_fps_desc": "FPS the stream aims for during the boost window.",
+      "input_activity_boost_window_ms": "Boost window (ms)",
+      "input_activity_boost_window_ms_desc": "How long the boosted FPS holds after the last input."
     },
     "route_display_auto": "Main display",
     "route_up_to": "up to {size}",

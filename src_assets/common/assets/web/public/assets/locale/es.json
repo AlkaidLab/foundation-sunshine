@@ -1244,7 +1244,7 @@
     "upnp_desc": "Configurar automáticamente el reenvío de puertos para transmitir a través de Internet",
     "usb_forwarding_description": "Permite que los clientes emparejados reenvíen dispositivos USB seleccionados explícitamente. Requiere el controlador Windows USB/IP. Guarda y reinicia Sunshine; los clientes obtendrán automáticamente las credenciales de conexión. No lo actives para clientes que no sean de confianza.",
     "usb_forwarding_enabled": "Reenvío USB (experimental)",
-    "usb_forwarding_enabled_desc": "Permite que un cliente use dispositivos USB conectados a este equipo. Necesita el controlador USB/IP; úsalo solo en una red de confianza.",
+    "usb_forwarding_enabled_desc": "Permite que los clientes reenvíen a este host dispositivos USB conectados a su propio equipo. Requiere el controlador USB/IP; úsalo solo en una red de confianza.",
     "usb_forwarding_port": "Puerto TCP de reenvío USB",
     "usb_forwarding_port_hint": "0: automático (puerto principal + 7; normalmente 47996). Introduce 1024–65535 para anularlo. Los clientes obtienen el puerto real del host.",
     "vaapi_strict_rc_buffer": "Búfer estricto de control de tasa VAAPI",
@@ -1430,7 +1430,10 @@
     "usb_wired_platform_ios_status": "Disponible (cliente VoidLink)",
     "usb_wired_platform_wip": "En desarrollo",
     "usb_wired_streaming_description": "Descubrimiento, emparejamiento y transmisión por el cable USB con el Wi-Fi del iPad desactivado, usando VoidLink como cliente. Requiere Apple Mobile Device Service. Aplica el cambio y reinicia Sunshine para que surta efecto.",
-    "usb_wired_streaming_enabled": "Activar la transmisión por cable USB"
+    "usb_wired_streaming_enabled": "Activar la transmisión por cable USB",
+    "usb_wired_platform_android": "Android",
+    "usb_wired_platform_ios": "iOS",
+    "usb_wired_platform_pc": "PC"
   },
   "connections": {
     "action_done": "Acción del cliente completada.",
@@ -1768,7 +1771,7 @@
       "vdd": "Foundation Virtual Display"
     },
     "target": "objetivo",
-    "underruns": "{n} subejecuciones",
+    "underruns": "{n} subdesbordamientos del búfer",
     "vdd_state": {
       "degraded": "Degradado",
       "ready": "Listo",
@@ -1842,19 +1845,19 @@
       "skip_ssl_verify_warning": "La verificación del certificado está desactivada. No se verificará la identidad del servidor HTTPS.",
       "status_unknown": "El estado se carga al abrir",
       "test_payload": {
-        "event_type_label": "Tipo de evento",
-        "heading": "Prueba de Webhook de Sunshine",
-        "hostname_label": "Nombre de host",
-        "result": "Se alcanzó el endpoint del Webhook",
-        "result_label": "Resultado",
-        "sample_application": "Aplicación de prueba de Sunshine",
-        "sample_application_label": "Aplicación de ejemplo",
-        "sample_client": "Cliente de prueba de Sunshine",
-        "sample_client_label": "Cliente de ejemplo",
-        "sample_stream": "1920x1080, 60 FPS, audio activado",
-        "sample_stream_label": "Transmisión de ejemplo",
-        "time_label": "Hora",
-        "title": "Notificación de prueba"
+        "event_type_label": "Event Type",
+        "heading": "Sunshine Webhook Test",
+        "hostname_label": "Hostname",
+        "result": "Webhook endpoint reached",
+        "result_label": "Result",
+        "sample_application": "Sunshine Test Application",
+        "sample_application_label": "Sample Application",
+        "sample_client": "Sunshine Test Client",
+        "sample_client_label": "Sample Client",
+        "sample_stream": "1920x1080, 60 FPS, Audio Enabled",
+        "sample_stream_label": "Sample Stream",
+        "time_label": "Time",
+        "title": "Test Notification"
       },
       "test_retries": "Reintentos de prueba (0–3)",
       "title": "Webhook",
