@@ -1328,7 +1328,9 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 |---|---|---|
 | 1 | 窗口级采集（WGC 对应物） | **X11 已落地**（`capture_target=window` + `window_title`，按标题匹配 `_NET_CLIENT_LIST`，裁剪 root 区域，窗口移动/关闭触发 reinit；标题打分在 `src/platform/linux/window_title_match.h`）。Wayland 剩余：ScreenCast portal + PipeWire + libspa 帧循环。Spike：portal 可用性 + dmabuf 帧率。约 2–3 周 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周 |
-| 3 | 虚拟麦克风 | UAC1 设备语义不可移植；等价物是 PipeWire 虚拟源 + 客户端麦克风回传。约 1 周 |
+| 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
+状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，
+只有其行为等价物 |
 | — | RTX HDR / TrueHDR / DLSS NR、DS5 音频面、MAT、minidump、GUI Panel/launch splash、触摸键盘、nvprefs、虚拟鼠标、VDD 驱动直供 | 判定为 Windows 专属或不可移植（§三），不做 |
 
 **重启判据**：P2 每项开始前先在任务树建 spike 子任务，spike 结论（能/不能、帧率、崩溃面）

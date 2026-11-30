@@ -19,6 +19,9 @@
 #include "src/platform/common.h"
 #include "src/rtsp.h"
 #include "src/spatial_audio/mat_live_status.h"
+#ifndef _WIN32
+  #include "src/platform/linux/mic_status.h"
+#endif
 #ifdef _WIN32
   #include "src/spatial_audio/mat_capture_process.h"
 #endif
@@ -403,12 +406,28 @@ namespace confighttp::diagnostics {
                                 { "input_frames", status.input_frames },
                               });
 #else
+      const auto status = platf::linux_mic_redirect_status();
       send_response(response, nlohmann::json {
                                 { "success", true },
-                                { "configured_backend", "disabled" },
-                                { "active_backend", "" },
-                                { "state", "unsupported" },
-                                { "component_available", false },
+                                { "configured_backend", status.configured_backend },
+                                { "active_backend", status.active_backend },
+                                { "fallback_reason", status.fallback_reason },
+                                { "component_available", status.component_available },
+                                { "online", status.online },
+                                { "device_created", status.device_created },
+                                { "host_streaming", status.host_streaming },
+                                { "generation", 0 },
+                                { "state", status.state },
+                                { "buffered_bytes", status.buffered_frames * 2 },
+                                { "buffered_capacity", status.buffered_capacity },
+                                { "underruns", 0 },
+                                { "dropped_frames", status.dropped_frames },
+                                { "submit_errors", 0 },
+                                { "last_error", status.last_error },
+                                { "error_code", status.error_code },
+                                { "input_peak", 0.0 },
+                                { "input_active_ms", status.input_active_ms },
+                                { "input_frames", status.input_frames },
                               });
 #endif
     }

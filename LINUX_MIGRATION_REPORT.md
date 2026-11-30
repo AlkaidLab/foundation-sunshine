@@ -277,6 +277,15 @@ apply/revert 编排对齐 Windows `settings.cpp`。后端有**五个**生产者�
   阻塞写与错误码映射（-2 设备丢失 / -1 一般错误）在 writer 线程完成并在下一次调用上报。
 - **默认录音设备切换**：`:536` `set_default_source_name()`——读当前默认源 → 指向 null-sink monitor →
   释放时还原；对 PulseAudio/PipeWire 通用。
+- **状态上报（2026-11-30 补）**：Windows 的 `mic_redirect_status()` 有 VB-Cable/USB/IP 会话状态可读，
+  Linux 此前对 `/api/microphone/status` 回 `state:"unsupported"`。现在 `mic_status_store`
+  （`src/platform/linux/audio.cpp` 匿名命名空间）由设备初始化/写路径/释放路径更新，
+  `platf::linux_mic_redirect_status()`（`src/platform/linux/mic_status.h`）给请求线程一份加锁快照：
+  `state` 取 `disabled / active / error / absent`，带 `active_backend="pulse_null_sink"`、
+  `input_frames`、`dropped_frames`、`buffered_frames/capacity`、`input_active_ms`（≤2 s 视为
+  `host_streaming`）。`getMicrophoneStatus` 与 doctor 的音频组在 Linux 上改用这份数据，面板不再看到
+  "unsupported"。字段是 Windows 结构的子集（没有 USB 代数/端点对象，故 `generation=0`、
+  `underruns/submit_errors` 恒 0、`input_peak` 不可得填 0）。
 
 ### 6.6 ABR 前台应用检测
 
@@ -1158,7 +1167,7 @@ Wayland 会话由 `wlgrab` 打一条警告后仍抓整屏——单窗口在 Wayl
 | 物理显示器 display_device | 五后端：kscreen / niri / Mutter / wlroots(wlr-randr) / RandR；分辨率 + 拓扑 + 持久化还原；HDR 只 kscreen 与 Mutter（§6.2/6.16/6.18/6.21/6.26/6.27） |
 | 复制拓扑（镜像） | Mutter 写同一 logical monitor（§6.18），KScreen 用 `output.<name>.mirror.<source>`（§6.19），回读经 `replication_source` 聚合 |
 | 剪贴板主机同步（文本 + 图片） | KDE：klipper sd-bus + ext-data-control；niri/sway/Hyprland 文本走 ext-data-control；共用帧/回声/blob 回退（§6.4、§6.14） |
-| 远程麦克风写主机 | 虚拟 null-sink + 背压队列 + 默认录音设备切换（§6.5） |
+| 远程麦克风写主机 | 虚拟 null-sink + 背压队列 + 默认录音设备切换 + 状态上报（§6.5） |
 | HDR 静态元数据（MDCV/CLL） | kmsgrab 读 DRM blob → avcodec side data |
 | HDR10+ / DV P8.1 / HDR Vivid（动态） | avcodec 路径全通（§6.3），分析器逐像素 maxRGB（§6.20）；DV 首帧 RPU 启动门控已覆盖 avcodec 会话（G22 修复） |
 | 增强托盘 | 打开 UI/语言/项目链接/重启/退出 + 通知 + VDD 子菜单（§6.9） |

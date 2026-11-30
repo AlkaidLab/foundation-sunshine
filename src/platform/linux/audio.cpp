@@ -21,6 +21,7 @@
 #include "src/thread_safe.h"
 
 #include "mic_queue.h"
+#include "mic_status.h"
 
 namespace platf {
   using namespace std::literals;
@@ -39,6 +40,29 @@ namespace platf {
     PA_CHANNEL_POSITION_TOP_REAR_LEFT,
     PA_CHANNEL_POSITION_TOP_REAR_RIGHT,
   };
+
+  namespace {
+    /**
+     * @brief Written by the redirect device, read by the status endpoint.
+     *
+     * The audio server owns the real state; this store is the thread-safe
+     * snapshot surface so a request thread never touches pa_simple or the queue.
+     */
+    struct mic_status_store_t {
+      std::mutex mutex;
+      std::string active_backend;
+      std::string error_code;
+      bool component_available { false };
+      bool device_created { false };
+      std::uint64_t input_frames { 0 };
+      std::uint32_t dropped_frames { 0 };
+      std::int32_t last_error { 0 };
+      std::uint32_t buffered_frames { 0 };
+      std::uint32_t buffered_capacity { 0 };
+      std::chrono::steady_clock::time_point last_input {};
+      bool has_input { false };
+    } mic_status_store;
+  }  // namespace
 
   std::string
   to_string(const char *name, const std::uint8_t *mapping, int channels) {
@@ -241,6 +265,10 @@ namespace platf {
       mic_writer_loop() {
         std::vector<std::int16_t> frame;
         while (mic_queue.pop(frame)) {
+          {
+            std::lock_guard lock { mic_status_store.mutex };
+            mic_status_store.buffered_frames = static_cast<std::uint32_t>(mic_queue.size());
+          }
           if (!mic_play || frame.empty()) {
             continue;
           }
@@ -257,6 +285,11 @@ namespace platf {
 
             const int code = (status == PA_ERR_CONNECTIONTERMINATED || status == PA_ERR_KILLED) ? -2 : -1;
             BOOST_LOG(error) << "pa_simple_write() to the virtual microphone failed: "sv << pa_strerror(status);
+            {
+              std::lock_guard lock { mic_status_store.mutex };
+              mic_status_store.last_error = status;
+              mic_status_store.error_code = code == -2 ? "stream_terminated" : "write_failed";
+            }
             mic_write_error.store(code);
             return;
           }
@@ -491,8 +524,7 @@ namespace platf {
             stereo,
             surround51,
             surround71,
-            index.surround714 != PA_INVALID_INDEX ? surround714 : ""
-          });
+            index.surround714 != PA_INVALID_INDEX ? surround714 : "" });
         }
 
         return std::make_optional(std::move(sink));
@@ -725,7 +757,18 @@ namespace platf {
         // owns the blocking write and a full queue is the documented drop
         // (the Linux equivalent of the Windows endpoint padding check).
         if (!mic_queue.push(samples, frame_count)) {
+          std::lock_guard lock { mic_status_store.mutex };
+          mic_status_store.dropped_frames += static_cast<std::uint32_t>(frame_count);
           return 0;
+        }
+
+        {
+          std::lock_guard lock { mic_status_store.mutex };
+          mic_status_store.input_frames += frame_count;
+          mic_status_store.buffered_frames = static_cast<std::uint32_t>(mic_queue.size());
+          mic_status_store.buffered_capacity = static_cast<std::uint32_t>(mic_queue.capacity());
+          mic_status_store.last_input = std::chrono::steady_clock::now();
+          mic_status_store.has_input = true;
         }
 
         // Matches the Windows backend: report the number of bytes handed over.
@@ -740,6 +783,10 @@ namespace platf {
         // null-sink path (the Linux equivalent of the VB-Cable backend).
         if (config::audio.microphone_redirect_backend == "disabled") {
           BOOST_LOG(info) << "Client microphone redirection backend is disabled"sv;
+          std::lock_guard lock { mic_status_store.mutex };
+          mic_status_store.active_backend.clear();
+          mic_status_store.error_code = "disabled_by_config";
+          mic_status_store.component_available = true;
           return -1;
         }
 
@@ -756,7 +803,8 @@ namespace platf {
           std::string { "rate=" } + std::to_string(mic_mixer::sample_rate) +
           " sink_name=" + k_mic_sink_name +
           " format=float channels=1 channel_map=mono "
-          "sink_properties=device.description=" + std::string { k_mic_sink_description };
+          "sink_properties=device.description=" +
+          std::string { k_mic_sink_description };
         auto alarm = safe::make_alarm<int>();
 
         op_t op {
@@ -777,6 +825,9 @@ namespace platf {
         mic_sink_index = static_cast<std::uint32_t>(*alarm->status());
         if (mic_sink_index == PA_INVALID_INDEX) {
           BOOST_LOG(error) << "Couldn't load the virtual microphone null-sink: "sv << pa_strerror(pa_context_errno(ctx.get()));
+          std::lock_guard lock { mic_status_store.mutex };
+          mic_status_store.error_code = "load_module_failed";
+          mic_status_store.component_available = true;
           return -1;
         }
 
@@ -798,6 +849,12 @@ namespace platf {
 
         if (!mic_play) {
           BOOST_LOG(error) << "Couldn't open the virtual microphone playback stream: "sv << pa_strerror(status);
+          {
+            std::lock_guard lock { mic_status_store.mutex };
+            mic_status_store.error_code = "playback_stream_failed";
+            mic_status_store.last_error = status;
+            mic_status_store.component_available = true;
+          }
           unload_null(mic_sink_index);
           mic_sink_index = PA_INVALID_INDEX;
           return -1;
@@ -835,6 +892,16 @@ namespace platf {
         mic_queue.reset();
         mic_write_error.store(0);
         mic_writer = std::thread([this] { mic_writer_loop(); });
+        {
+          std::lock_guard lock { mic_status_store.mutex };
+          mic_status_store.active_backend = "pulse_null_sink";
+          mic_status_store.error_code.clear();
+          mic_status_store.last_error = 0;
+          mic_status_store.component_available = true;
+          mic_status_store.device_created = true;
+          mic_status_store.buffered_frames = 0;
+          mic_status_store.buffered_capacity = static_cast<std::uint32_t>(mic_queue.capacity());
+        }
         return 0;
       }
 
@@ -861,6 +928,12 @@ namespace platf {
           }
           mic_previous_default_source.clear();
         }
+
+        std::lock_guard lock { mic_status_store.mutex };
+        mic_status_store.active_backend.clear();
+        mic_status_store.error_code.clear();
+        mic_status_store.device_created = false;
+        mic_status_store.buffered_frames = 0;
       }
 
       ~server_t() override {
@@ -904,4 +977,43 @@ namespace platf {
   init_audio_thread() {
     return std::make_unique<deinit_t>();
   }
+  linux_mic_redirect_status_t
+  linux_mic_redirect_status() {
+    linux_mic_redirect_status_t result;
+    result.configured_backend = config::audio.microphone_redirect_backend;
+
+    std::lock_guard lock { mic_status_store.mutex };
+    result.active_backend = mic_status_store.active_backend;
+    result.error_code = mic_status_store.error_code;
+    result.component_available = mic_status_store.component_available;
+    result.device_created = mic_status_store.device_created;
+    result.online = mic_status_store.device_created && !mic_status_store.active_backend.empty();
+    result.buffered_frames = mic_status_store.buffered_frames;
+    result.buffered_capacity = mic_status_store.buffered_capacity;
+    result.input_frames = mic_status_store.input_frames;
+    result.dropped_frames = mic_status_store.dropped_frames;
+    result.last_error = mic_status_store.last_error;
+
+    if (mic_status_store.has_input) {
+      const auto elapsed = std::chrono::steady_clock::now() - mic_status_store.last_input;
+      result.input_active_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+      result.host_streaming = result.input_active_ms <= 2000;
+    }
+
+    if (!result.error_code.empty()) {
+      result.state = "error";
+    }
+    else if (result.configured_backend == "disabled") {
+      result.state = "disabled";
+    }
+    else if (result.device_created) {
+      result.state = "active";
+    }
+    else {
+      result.state = "absent";
+    }
+
+    return result;
+  }
+
 }  // namespace platf
