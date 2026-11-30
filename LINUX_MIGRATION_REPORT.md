@@ -334,7 +334,29 @@ Request 路径规则也抽成了纯函数：`src/platform/linux/portal_paths.h` 
 再拿 portal 的返回值核对——实测 `predicted=… matches=yes`。这一步是必须的：`Response` 是单播，
 portal 可能在 `CreateSession` 的回复被读走之前就发出信号，晚订阅就会漏。
 
-仍未验证：`SelectSources` / `Start` / `OpenPipeWireRemote`（`Start` 可能弹选择器，无头测试要避开）。
+客户端这一半已收进产品代码：`src/platform/linux/portal_screencast.{h,cpp}` 的
+`platf::linux_portal::screencast_t` 把 `open → capabilities → create_session → select_sources →
+close` 封进一个 RAII 对象（每个调用用独立的 `handle_token`，先按规则算出 Request 路径并只订阅它，
+等 `Response` 时带 10 s 超时；`SUNSHINE_HAVE_SDBUS` 缺失时整类退化为"built without libsystemd"）。
+本机真 portal 实测（`CreateSession` + `Session.Close`，不触发 `Start`，因此不弹选择器）：
+
+```
+caps version=6 sources=7 cursors=7
+session=/org/freedesktop/portal/desktop/session/1_574/sunshine_session1
+closed=1
+```
+
+`SelectSources` 用 `tests/portal/stub_portal.cpp`（私有 `dbus-daemon` 上的桩 portal，实现
+`version`/`AvailableSourceTypes`/`AvailableCursorModes` 属性、`CreateSession`、`SelectSources`、
+`Session.Close`，并按调用者 sender 计算路径回 `Response`）无头验证：
+`tools/test-portal-client.sh` 起私有总线 → 桩 → `tests/portal/portal_client_probe.cpp`，
+ctest 里注册为 `portal_client_integration`，实测 0.12 s 通过、输出
+`ok capabilities version=6 sources=3 cursors=7` / `ok create_session …/sunshine_session1` /
+`ok select_sources` / `ok close`。桩的坑：`sd_bus_open_user()` 优先读 `DBUS_SESSION_BUS_ADDRESS`，
+脚本必须把它指向私有总线，否则桩会去抢真 portal 的名字（`-EEXIST`）。
+
+仍未实现：`Start` / `OpenPipeWireRemote` / PipeWire 帧消费（也就是真正的 Wayland 窗口取流；
+`Start` 会弹选择器，集成测试里需要桩继续扩展）。
 
 ### 6.6 ABR 前台应用检测
 
@@ -1536,6 +1558,7 @@ test_sunshine: 680 用例，672 通过，8 跳过，0 失败
 | 并入上游 `d4508310`（76 提交） | 14 冲突 + 三处 Linux-only 测试/链接修复 | 1174 / 1167 |
 | 并入上游 `ceef0a27`（80 提交）+ P0/P1 收束 | 2 冲突（`vdd_capability.cpp`、控制面板指针）+ 16 个功能提交 | 1589 / 1575（13 跳过；`NvhttpApps` 缺 assets、`EncoderVariants` 无 `cap_sys_admin`） |
 | 2026-11-30 第 7 轮：portal 会话探测 + 路径纯函数 | `tools/portal_session_probe.cpp`、`src/platform/linux/portal_paths.h` + 7 例 | 1617 / 1603（12 跳过；失败仍是上面两项环境依赖） |
+| 2026-11-30 第 8 轮：ScreenCast 客户端 + 桩 portal 集成 | `src/platform/linux/portal_screencast.{h,cpp}`、`tests/portal/*` + `portal_client_integration` | 1617 / 1603（12 跳过；新增 1 个集成测试，失败仍是上面两项环境依赖） |
 
 从 843 降到 650 是上游 `c211d711`（#1176 测试清理）删掉重复、空跑与外网用例
 所致——`tests/unit/test_audio.cpp`、`test_mouse.cpp`、`test_entry_handler.cpp`、

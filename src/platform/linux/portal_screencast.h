@@ -1,0 +1,105 @@
+/**
+ * @file src/platform/linux/portal_screencast.h
+ * @brief Client half of the xdg-desktop-portal ScreenCast interface.
+ *
+ * Wayland has no way to read a window or output buffer directly; the portal hands the client a
+ * PipeWire node instead. This class owns everything up to that point: the session, the source
+ * selection and the request/response bookkeeping of the portal's asynchronous API. Consuming the
+ * PipeWire stream is a separate step (a frame loop is not implemented yet).
+ *
+ * The portal answers most methods with an object path and then delivers the result as a unicast
+ * `org.freedesktop.portal.Request.Response` signal, so every call here has to subscribe to the
+ * predicted path *before* it sends the request — see portal_paths.h.
+ */
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace platf::linux_portal {
+
+  // ScreenCast capabilities, read from the portal's D-Bus properties.
+  struct screencast_caps_t {
+    std::uint32_t version { 0 };
+    std::uint32_t source_types { 0 };
+    std::uint32_t cursor_modes { 0 };
+  };
+
+  // Source and cursor bits as defined by the ScreenCast interface.
+  namespace source {
+    constexpr std::uint32_t monitor = 1;
+    constexpr std::uint32_t window = 2;
+    constexpr std::uint32_t virtual_display = 4;
+  }  // namespace source
+
+  namespace cursor {
+    constexpr std::uint32_t hidden = 1;
+    constexpr std::uint32_t embedded = 2;
+    constexpr std::uint32_t metadata = 4;
+  }  // namespace cursor
+
+  /**
+   * @brief One open ScreenCast session on the user session bus.
+   *
+   * Everything is best-effort: a host without a portal (no `XDG_RUNTIME_DIR`, no
+   * `org.freedesktop.portal.Desktop`, or a build without libsystemd) makes `open()` return null
+   * with a reason, and the caller is expected to fall back to whole-desktop capture.
+   */
+  class screencast_t {
+  public:
+    /**
+     * @brief Connect to the session bus and locate the portal's ScreenCast interface.
+     * @param error Filled with the reason on failure.
+     * @return The session client, or null.
+     */
+    static std::unique_ptr<screencast_t>
+    open(std::string *error);
+
+    ~screencast_t();
+
+    screencast_t(const screencast_t &) = delete;
+    screencast_t &
+    operator=(const screencast_t &) = delete;
+
+    /**
+     * @brief Read `version`, `AvailableSourceTypes` and `AvailableCursorModes`.
+     * @param error Filled with the reason when the portal cannot be queried.
+     */
+    std::optional<screencast_caps_t>
+    capabilities(std::string *error);
+
+    /**
+     * @brief Create the session this object speaks for.
+     *
+     * Sends both `handle_token` and `session_handle_token`; the portal aborts itself when the
+     * latter is missing, so it is not optional.
+     */
+    bool
+    create_session(std::string *error);
+
+    /**
+     * @brief Ask the session to capture `types` with the given cursor mode.
+     *
+     * Unlike Start this never shows UI; the choice is stored in the session.
+     */
+    bool
+    select_sources(std::uint32_t types, std::uint32_t cursor_modes, bool multiple, std::string *error);
+
+    // Object path of the session, empty until create_session() succeeded.
+    const std::string &
+    session_handle() const;
+
+    // Close the session if one is open; the destructor calls this too.
+    void
+    close();
+
+  private:
+    screencast_t();
+
+    struct impl_t;
+    std::unique_ptr<impl_t> impl;
+  };
+
+}  // namespace platf::linux_portal

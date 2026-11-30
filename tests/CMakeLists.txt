@@ -271,6 +271,34 @@ if (UNIX AND NOT APPLE)
             set_tests_properties(x11_window_lookup_integration PROPERTIES TIMEOUT 120)
         endif ()
     endif ()
+
+    # The ScreenCast client against a stub portal on a private session bus: headless, and it
+    # never touches the user's own bus or shows a picker.
+    if (LIBSYSTEMD_FOUND)
+        add_executable(portal_stub
+                ${CMAKE_SOURCE_DIR}/tests/portal/stub_portal.cpp)
+        target_include_directories(portal_stub PRIVATE "${CMAKE_SOURCE_DIR}")
+        target_compile_definitions(portal_stub PRIVATE SUNSHINE_HAVE_SDBUS)
+        target_link_libraries(portal_stub PRIVATE ${LIBSYSTEMD_LIBRARIES})
+        set_target_properties(portal_stub PROPERTIES CXX_STANDARD 23)
+
+        add_executable(portal_client_probe
+                ${CMAKE_SOURCE_DIR}/tests/portal/portal_client_probe.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/portal_screencast.cpp)
+        target_include_directories(portal_client_probe PRIVATE "${CMAKE_SOURCE_DIR}")
+        target_compile_definitions(portal_client_probe PRIVATE SUNSHINE_HAVE_SDBUS)
+        target_link_libraries(portal_client_probe PRIVATE ${LIBSYSTEMD_LIBRARIES})
+        set_target_properties(portal_client_probe PROPERTIES CXX_STANDARD 23)
+
+        find_program(DBUS_DAEMON_EXECUTABLE dbus-daemon)
+        if (DBUS_DAEMON_EXECUTABLE)
+            add_test(NAME portal_client_integration
+                    COMMAND ${CMAKE_SOURCE_DIR}/tools/test-portal-client.sh
+                            $<TARGET_FILE:portal_client_probe>
+                            $<TARGET_FILE:portal_stub>)
+            set_tests_properties(portal_client_integration PROPERTIES TIMEOUT 60)
+        endif ()
+    endif ()
 endif ()
 
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)

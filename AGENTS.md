@@ -25,7 +25,7 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline 2026-11-30: 113 suites, 112 pass. Inside test_sunshine the
+cd build && ctest          # baseline 2026-11-30: 114 suites, 113 pass. Inside test_sunshine the
                            # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
                            # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
                            # -j or the shared Logging tests also lose a race.
@@ -209,6 +209,13 @@ User installs packages themselves (sudo needs a password).
   `tools/portal_probe.cpp` reports the session's ScreenCast capabilities (version 6, monitor/window/
   virtual, three cursor modes on this box). The session lifecycle is now proven on this box by
   `tools/portal_session_probe.cpp` (CreateSession code=0, session handle, Session.Close, <100 ms).
+  The client half lives in `src/platform/linux/portal_screencast.{h,cpp}` (`screencast_t`:
+  open/capabilities/create_session/select_sources/close) and is covered headlessly by
+  `tests/portal/stub_portal.cpp` + `tools/test-portal-client.sh` (ctest `portal_client_integration`):
+  it starts a private `dbus-daemon` and **must** export `DBUS_SESSION_BUS_ADDRESS` at it, because
+  `sd_bus_open_user()` prefers that variable over `XDG_RUNTIME_DIR/bus` and the stub otherwise
+  lands on the user's real bus and loses the name with `-EEXIST`. `Start`/`OpenPipeWireRemote`/
+  PipeWire frame consumption are still missing.
   The one trap that cost three portal crashes: build `a{sv}` entries in a single
   `sd_bus_message_append (m, "{sv}", key, "s", value)`; splitting it into `append("s")` +
   `append("v","s")` fails with -ENXIO, sends an empty dict, and the portal then aborts at

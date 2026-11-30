@@ -1338,7 +1338,13 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 (3) Request/Session 路径要**先算后订阅**：`src/platform/linux/portal_paths.h` 提供
 `request_path()`/`session_path()`（纯函数，7 例单测），`tools/portal_session_probe.cpp` 已用它与
 portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可能早于 CreateSession 的回复到达。
-(4) 后续 SelectSources/Start/OpenPipeWireRemote 仍未验证；Start 可能弹选择器，无头测试要避开它（或先确认 KDE 后端在 Start 才弹窗）。 |
+(4) **客户端已入库**：`src/platform/linux/portal_screencast.{h,cpp}` 封装
+`open → capabilities → create_session → select_sources → close`（每次调用独立 `handle_token`、
+先算 Request 路径再订阅、`Response` 等 10 s 超时；无 libsystemd 时退化为不可用）。本机真 portal
+实测 `caps version=6 sources=7 cursors=7`、`CreateSession` + `Session.Close` 通过；
+`SelectSources` 由 `tests/portal/stub_portal.cpp`（私有总线上按调用者 sender 回 `Response` 的桩）
+在 ctest `portal_client_integration` 里无头验证。仍未实现：`Start` / `OpenPipeWireRemote` /
+PipeWire 帧消费——`Start` 会弹选择器，桩需要继续扩展后再测。 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，
