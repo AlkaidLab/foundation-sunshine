@@ -1331,7 +1331,10 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 
 | 优先级 | 缺口 | 方案与成本 |
 |---|---|---|
-| 1 | 窗口级采集（WGC 对应物） | **X11 已落地**（`capture_target=window` + `window_title`，按标题匹配 `_NET_CLIENT_LIST`，裁剪 root 区域，窗口移动/关闭触发 reinit；标题打分在 `src/platform/linux/window_title_match.h`）。Wayland 剩余：ScreenCast portal + PipeWire + libspa 帧循环。约 2–3 周。**2026-11-30 spike**：`tools/portal_probe.cpp`（只读）在本机实测 `org.freedesktop.portal.ScreenCast` **version=6**，`AvailableSourceTypes=0x7`（monitor/window/virtual）、`AvailableCursorModes=0x7`（hidden/embedded/metadata），`CreateSession/SelectSources/Start/OpenPipeWireRemote` 全在——portal 侧没有结构性障碍。**踩到的坑**：手写 CreateSession 只传 `handle_token` 不传 `session_handle_token` 时，xdg-desktop-portal 1.20 直接 abort（`xdp-session.c:296: assertion failed: (session->token != NULL)`），服务由 dbus 激活重启；正式实现必须两个 token 都传，且把 portal 崩溃当作可恢复错误（重连 + 退化为整屏）。 |
+| 1 | 窗口级采集（WGC 对应物） | **X11 已落地**（`capture_target=window` + `window_title`，按标题匹配 `_NET_CLIENT_LIST`，裁剪 root 区域，窗口移动/关闭触发 reinit；标题打分在 `src/platform/linux/window_title_match.h`）。Wayland 剩余：ScreenCast portal + PipeWire + libspa 帧循环。约 2–3 周。**2026-11-30 spike**：`tools/portal_probe.cpp`（只读）在本机实测 `org.freedesktop.portal.ScreenCast` **version=6**，`AvailableSourceTypes=0x7`（monitor/window/virtual）、`AvailableCursorModes=0x7`（hidden/embedded/metadata），`CreateSession/SelectSources/Start/OpenPipeWireRemote` 全在——portal 侧没有结构性障碍。**踩到的坑**（三条，都要写进实现）：
+(1) CreateSession 只传 `handle_token` 不传 `session_handle_token` 时，xdg-desktop-portal 1.20 直接 abort（`xdp-session.c:296: assertion failed: (session->token != NULL)`），服务由 dbus 激活重启——两个 token 必须都传，portal 崩溃要当可恢复错误（重连 + 退化为整屏）；
+(2) 用 `busctl` 补上两个 token 再调 CreateSession 已不再崩溃，能拿到 Request 对象路径，但 2 s 内没有 Response 信号、Session 对象也不出现，说明本机 portal/KDE 后端对"非 sandbox 客户端"的会话建立不是瞬时完成，实现里必须给足超时（秒级+重试）并把超时当失败而不是死等；
+(3) `org.freedesktop.portal.Request.Response` 是**单播**给调用方唯一名（destination=调用者），`dbus-monitor`/`busctl monitor` 看不到——调试时必须在同一连接上 add_match 监听，否则会误判成"portal 没响应"。 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，

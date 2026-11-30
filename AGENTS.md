@@ -208,8 +208,11 @@ User installs packages themselves (sudo needs a password).
   moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so —
   `tools/portal_probe.cpp` reports the session's ScreenCast capabilities (version 6, monitor/window/
   virtual, three cursor modes on this box); a hand-written CreateSession that omits
-  `session_handle_token` aborts xdg-desktop-portal 1.20 (`xdp-session.c:296`), so pass both tokens
-  and treat a portal disconnect as a recoverable fallback to whole-display capture.
+  `session_handle_token` aborts xdg-desktop-portal 1.20 (`xdp-session.c:296`), so pass both tokens,
+  give CreateSession a multi-second timeout (a non-sandboxed client is not answered instantly on
+  this box) and treat a portal disconnect/timeout as a recoverable fallback to whole-display
+  capture. The portal's `Request.Response` is a **unicast** signal to the caller's unique name, so
+  `dbus-monitor` cannot observe it — watch it from the same connection.
   The lookup itself lives in `src/platform/linux/x11_window_lookup.{h,cpp}` and is verified headlessly
   by `tools/test-x11-window-capture.sh` (Xvfb + xmessage + `tools/x11_lookup_probe.cpp`); ctest
   registers it as `x11_window_lookup_integration` on machines that have Xvfb and xmessage, so run
