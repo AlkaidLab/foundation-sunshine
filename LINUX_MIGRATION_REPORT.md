@@ -414,6 +414,62 @@ ok frame 320x6 stride=1280 bytes=7680 first=0x11
 编译通过），但**没有在真实 KWin/niri 会话上端到端跑过**——`Start` 的选择框无法自动化，需要用户手动
 点一次；这一步写进 §七 的矩阵里作为"待实机确认"。
 
+### 6.43 原生 NVENC 编码器骨架落地（2026-11-30）
+
+Windows 版的原生 NVENC（`src/nvenc/win/`）走两条路：`nvenc_d3d11_native` 直接吃 D3D11 纹理，
+`nvenc_d3d11_on_cuda` 用 D3D11↔CUDA 互操作，且只支持 `NV_ENC_BUFFER_FORMAT_YUV444_10BIT`
+（`cuMemAllocPitch(width*2, height*3, 16)` + 注册 `NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR`）。
+Linux 上没有 D3D11，捕获帧要么是 CUDA 设备内存（NvFBC / `src/platform/linux/cuda.cu` 的转换核），
+要么是系统内存，所以互操作层整体换成"注册一块线性 CUDA 输入面，由平台设备负责拷贝"。
+
+本轮入库：
+
+- `src/nvenc/linux/nvenc_cuda.{h,cpp}`：`class nvenc_cuda final : public nvenc_base`。`init_library()`
+  dlopen `libnvidia-encode.so.1`（再退 `libnvidia-encode.so`），用 `NvEncodeAPIGetMaxSupportedVersion`
+  拦下 API 版本低于头文件的驱动，`NvEncodeAPICreateInstance` 建函数表；再 dlopen
+  `libcuda.so.1`，`cuInit` → `cuDeviceGet(&device, 0)` → `cuCtxCreate(&context, 0, device)` 建独立
+  CUDA 上下文（`device` 就是 `NV_ENC_DEVICE_TYPE_CUDA` 会话的句柄）。整个编码器不链接 CUDA 工具链
+  也不链接 NVENC SDK，缺驱动时只是 `create_encoder()` 返回 false。
+- `create_and_register_input_buffer()` 按 `encoder_params.buffer_format` 算 (行宽, 行数, 格式)：
+  NV12→(w, h·1.5)、YUV420_10BIT→(w·2, h·1.5)、YUV444→(w, h·3)、YUV444_10BIT→(w·2, h·3)，一次
+  `cuMemAllocPitch` 分配后注册成 `CUDADEVICEPTR`（`width`/`height` 仍是逻辑宽高，`pitch` 是分配
+  行距，NVENC 自己按平面切）。`input_surface()`/`input_pitch()`/`input_rows()`/`input_row_bytes()`
+  给平台 device 描述拷贝目标，`with_context(body)` 负责进/出 CUDA 上下文。
+- 共享骨架 `src/nvenc/common_impl/nvenc_base.{h,cpp}` + `nvenc_utils.{h,cpp}` 以前只在 Windows 编
+  译，本轮加进 `cmake/compile_definitions/linux.cmake`。为跨平台改了两处：`CloseHandle(async_event_handle)`
+  包在 `#ifdef _WIN32`（Linux 侧本就没人创建 async event），`encodeGUID == NV_ENC_CODEC_HEVC_GUID`
+  改用文件内已有的 `equal_guids()`（Linux 的 `GUID` 没有 `operator==`）。两处都不在 Windows-only
+  预处理器区域里，`tools/audit-windows-parity.py` 复核干净。
+
+验证：`tools/nvenc_encoder_probe.cpp` 走生产类——`create_encoder()`（H.264、640×480、NV12、P4、
+two-pass、RFI、spatial-aq）、往注册面里 memset 出渐变亮度帧、`encode_frame()` 四帧、`set_bitrate(2000)`、
+再试 `invalidate_ref_frames(1,2)`。实测输出：
+
+```
+NvEnc: created encoder v1300 H.264 P4 cbr two-pass rfi spatial-aq
+nvenc probe: surface pitch=1024 rows=720
+nvenc probe: frame 0 -> 2740 bytes
+nvenc probe: frame 1 -> 434 bytes
+nvenc probe: frame 2 -> 429 bytes
+nvenc probe: frame 3 -> 429 bytes
+nvenc probe: bitrate changed to 2000 kbps
+nvenc probe: RFI range refused, recovering with a forced IDR
+nvenc probe: forced IDR -> 350 bytes
+```
+
+RFI 对超出驱动保留范围的区间返回 false 是契约内行为（`nvenc_base` 日志 `rfi request too large,
+generating IDR`），调用方按文档强制一帧 IDR 即可，probe 因此覆盖了这条恢复路径。该 probe 注册为
+ctest `nvenc_encoder_integration`（源码还需 `frame_budget.cpp`、`stat_trackers.cpp`、
+`video_hdr_bitstream.cpp`、`video_hdr_metadata.cpp`、`tests/nvenc/log_severity_stub.cpp`（六个
+severity logger 全局）、`tests/nvenc/config_globals_stub.cpp`（`config::sunshine`），链接 Boost
+log/format/process 与 `${FFMPEG_LIBRARIES}`；必须 `-no-pie`，否则 `BOOST_LOG` 的 PC32 重定位在
+PIE 链接时报 `recompile with -fPIE`）。
+
+**状态**：编码器本体与"真编码"闭环完成（驱动、函数表、CUDA 上下文、注册面、编码、码率调整、
+RFI 全部实机通过）。**仍缺**：平台 encode device（把 CUDA/系统内存帧拷进 `input_surface()` 并做
+BT.709/BT.2020 转换）与 `video.cpp` 的接线（当前 `encoder_t nvenc` 在 Linux 仍是 avcodec 的
+`hevc_nvenc` 路径），以及颜色/HDR 参数与 Windows 侧逐项对齐。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。

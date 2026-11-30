@@ -379,6 +379,15 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
   （cuDevicePrimaryCtxRetain 的主上下文）开 session 成功；RTX 3050 上 H.264/HEVC 均支持 YUV 4:4:4 与
   lookahead，HEVC 支持 10bit，**AV1 无编码器**（Ampere 预期）。结论不变：技术上通，收益仍是精细码控；
   但"技术上通"从此有实测证据，重新评估时不需要再猜。
+- **2026-11-30 追加（编码闭环）**：probe 现在不只报能力，还真的从 CUDA 设备内存编码一帧
+  640×480 NV12（`cuMemAlloc` + `nvEncRegisterResource` + `nvEncMapInputResource` +
+  `nvEncEncodePicture` + `nvEncLockBitstream`），本机输出
+  `encode: h264 640x480 NV12 -> 159 bytes, first=00 00 00 01`——即 CUDA↔NVENC 互操作、packet 回调
+  这两块 Linux 移植最没把握的地方已实测通过。两个坑：`NV_ENC_INITIALIZE_PARAMS::tuningInfo`
+  必须与 `nvEncGetEncodePresetConfigEx` 取配置时用的 tuning 一致，`NV_ENC_PIC_PARAMS::pictureStruct`
+  必须显式设 `NV_ENC_PIC_STRUCT_FRAME`（0 不是合法值），否则都返回 `NV_ENC_ERR_INVALID_PARAM`；
+  另外 `nvEncDestroyEncoder` 调两次会在驱动里 SIGSEGV。正式移植仍需 `src/nvenc/linux` 的
+  device/session 包装与 `video.cpp` 接线，工程量未变。
 
 
 ### 2.9 ⏸ Tauri 控制面板选择性移植——已评估，搁置（2026-10-22）
@@ -1352,7 +1361,7 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 帧搬运规则是 `portal_capture.h:copy_frame_rows()` + 6 例单测。**仍缺**：`Start` 的选择框只能用户手动
 点（源选择由 portal UI 决定），以及真实 KWin/niri 会话上的端到端复测——无头环境只能覆盖到"链路各段
 单独通过"。 |
-| 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
+| 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），并**已真实编码出一帧 H.264 packet**（159 字节 IDR）；同日晚些时候 `src/nvenc/linux/nvenc_cuda.{h,cpp}`（`nvenc_base` 子类：dlopen 双库、独立 CUDA 上下文、NV12/P010/YUV444 线性注册面）已进 Linux 构建，`nvenc_encoder_probe` / ctest `nvenc_encoder_integration` 用生产类实测 4 帧（2740/434/429/429 字节）+ 动态码率 + RFI 拒绝后强制 IDR。剩下：平台 encode device（帧→`input_surface()` 拷贝 + 色彩转换）与 `video.cpp` 接线（Linux 的 `encoder_t nvenc` 目前仍是 avcodec `hevc_nvenc`） |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，
 只有其行为等价物 |

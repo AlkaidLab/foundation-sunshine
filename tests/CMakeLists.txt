@@ -328,6 +328,30 @@ if (UNIX AND NOT APPLE)
             set_tests_properties(pipewire_capture_integration PROPERTIES TIMEOUT 90)
         endif ()
     endif ()
+
+    # The native NVENC encoder, exercised through the production class. It dlopen()s the driver, so
+    # a machine without the NVIDIA driver reports "skipping" instead of failing.
+    add_executable(nvenc_encoder_probe
+            ${CMAKE_SOURCE_DIR}/tools/nvenc_encoder_probe.cpp
+            ${CMAKE_SOURCE_DIR}/tests/nvenc/log_severity_stub.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_base.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.cpp
+            ${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp
+            ${CMAKE_SOURCE_DIR}/src/video_hdr_bitstream.cpp
+            ${CMAKE_SOURCE_DIR}/src/video_hdr_metadata.cpp
+            ${CMAKE_SOURCE_DIR}/tests/nvenc/config_globals_stub.cpp)
+    target_include_directories(nvenc_encoder_probe PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(nvenc_encoder_probe PRIVATE sunshine_project_options sunshine::host_headers sunshine::tls
+            Boost::boost Boost::log Boost::filesystem Boost::property_tree Boost::asio Boost::beast Boost::regex
+            Boost::format Boost::process ${FFMPEG_LIBRARIES} ${CMAKE_DL_LIBS})
+    set_target_properties(nvenc_encoder_probe PROPERTIES CXX_STANDARD 23)
+    # BOOST_LOG emits relocations against glibc's severity symbols; the static boost log build the
+    # project uses only links as a non-PIE executable.
+    target_link_options(nvenc_encoder_probe PRIVATE -no-pie)
+    add_test(NAME nvenc_encoder_integration COMMAND nvenc_encoder_probe)
+    set_tests_properties(nvenc_encoder_integration PROPERTIES TIMEOUT 120)
 endif ()
 
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)

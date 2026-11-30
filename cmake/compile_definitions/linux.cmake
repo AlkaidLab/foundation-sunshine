@@ -117,6 +117,17 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.h"
         "${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.cpp")
 
+# Native NVENC encoder: the same SDK the Windows build links, reached through dlopen on Linux so a
+# machine without the NVIDIA driver still builds. It lives in src/nvenc/linux/ because the CUDA
+# input surface has nothing in common with the D3D11 one.
+list(APPEND PLATFORM_TARGET_FILES
+        "${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_base.h"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_base.cpp"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.h"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.cpp"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.h"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.cpp")
+
 # drm
 if(${SUNSHINE_ENABLE_DRM})
     find_package(LIBDRM)

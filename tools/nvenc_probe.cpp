@@ -11,6 +11,12 @@
  * It is a spike tool, not part of the build: compile it by hand, as written in
  * LINUX_PORT_GAPS.md §14.4. Nothing here is linked into sunshine.
  *
+ * Besides the capability report it encodes one 640x480 NV12 frame out of CUDA memory and prints
+ * the packet size, which is the interop a Linux NVENC port depends on. Two traps cost a round
+ * each: `NV_ENC_INITIALIZE_PARAMS::tuningInfo` must match the tuning used for
+ * `nvEncGetEncodePresetConfigEx` (otherwise INVALID_PARAM), and `NV_ENC_PIC_PARAMS::pictureStruct`
+ * must be `NV_ENC_PIC_STRUCT_FRAME` (zero is not a valid value, also INVALID_PARAM).
+ *
  *   g++ -std=c++23 -O2 -I third-party/nvenc-headers/1301/include \
  *     tools/nvenc_probe.cpp -o /tmp/nvenc_probe -ldl
  */
@@ -41,6 +47,9 @@ namespace {
   using cuCtxPushCurrent_t = int (*)(void *);
   using cuCtxPopCurrent_t = int (*)(void **);
   using cuDevicePrimaryCtxRelease_t = int (*)(int);
+  using cuMemAlloc_t = int (*)(void **, std::size_t);
+  using cuMemFree_t = int (*)(void *);
+  using cuMemsetD8_t = int (*)(void *, unsigned char, std::size_t);
 
   struct cuda_ctx_t {
     void *library {};
@@ -48,6 +57,9 @@ namespace {
     cuCtxPushCurrent_t push {};
     cuCtxPopCurrent_t pop {};
     cuDevicePrimaryCtxRelease_t release {};
+    cuMemAlloc_t mem_alloc {};
+    cuMemFree_t mem_free {};
+    cuMemsetD8_t memset_d8 {};
     void *context {};
     int device {};
   };
@@ -65,6 +77,9 @@ namespace {
     cuda.push = resolve<cuCtxPushCurrent_t>(cuda.library, "cuCtxPushCurrent");
     cuda.pop = resolve<cuCtxPopCurrent_t>(cuda.library, "cuCtxPopCurrent");
     cuda.release = resolve<cuDevicePrimaryCtxRelease_t>(cuda.library, "cuDevicePrimaryCtxRelease");
+    cuda.mem_alloc = resolve<cuMemAlloc_t>(cuda.library, "cuMemAlloc_v2");
+    cuda.mem_free = resolve<cuMemFree_t>(cuda.library, "cuMemFree_v2");
+    cuda.memset_d8 = resolve<cuMemsetD8_t>(cuda.library, "cuMemsetD8_v2");
     if (!init || !get_device || !cuda.retain || !cuda.push || !cuda.pop || !cuda.release) {
       return false;
     }
@@ -88,6 +103,164 @@ namespace {
     if (std::memcmp(&guid, &NV_ENC_CODEC_AV1_GUID, sizeof(GUID)) == 0) return "av1";
     return "unknown";
   }
+}  // namespace
+
+
+namespace {
+
+  // Encode one black NV12 frame out of CUDA memory: the path a Linux NVENC port has to prove
+  // (CUDA device pointer -> registered resource -> packets) before any of it is worth porting.
+  void
+  encode_smoke_test(NV_ENCODE_API_FUNCTION_LIST &functions, cuda_ctx_t &cuda, void *session) {
+    constexpr std::uint32_t width = 640;
+    constexpr std::uint32_t height = 480;
+    const std::uint32_t pitch = 1024;  // NVENC wants an aligned pitch; 1024 is a multiple of 256
+
+    NV_ENC_PRESET_CONFIG preset {};
+    preset.version = NV_ENC_PRESET_CONFIG_VER;
+    preset.presetCfg.version = NV_ENC_CONFIG_VER;
+    const NV_ENC_TUNING_INFO tunings[] {
+      NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, NV_ENC_TUNING_INFO_LOW_LATENCY, NV_ENC_TUNING_INFO_HIGH_QUALITY,
+    };
+    bool got_preset = false;
+    NV_ENC_TUNING_INFO tuning = NV_ENC_TUNING_INFO_UNDEFINED;
+    for (const auto candidate : tunings) {
+      if (functions.nvEncGetEncodePresetConfigEx(session, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P3_GUID, candidate, &preset) == NV_ENC_SUCCESS) {
+        std::printf("encode: preset tuning=%d\n", static_cast<int>(candidate));
+        tuning = candidate;
+        got_preset = true;
+        break;
+      }
+    }
+    if (!got_preset) {
+      std::printf("encode: no profile configuration\n");
+      return;
+    }
+
+    NV_ENC_CONFIG config = preset.presetCfg;
+    config.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
+    config.gopLength = 30;
+    config.frameIntervalP = 1;
+    config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
+    config.rcParams.averageBitRate = 4000000;
+    config.rcParams.maxBitRate = 4000000;
+
+    NV_ENC_INITIALIZE_PARAMS init {};
+    init.version = NV_ENC_INITIALIZE_PARAMS_VER;
+    init.encodeGUID = NV_ENC_CODEC_H264_GUID;
+    init.presetGUID = NV_ENC_PRESET_P3_GUID;
+    init.encodeWidth = width;
+    init.encodeHeight = height;
+    init.maxEncodeWidth = width;
+    init.maxEncodeHeight = height;
+    init.darWidth = width;
+    init.darHeight = height;
+    init.frameRateNum = 60;
+    init.frameRateDen = 1;
+    init.enableEncodeAsync = 0;
+    init.enablePTD = 1;
+    init.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+    // The driver rejects the session with NV_ENC_ERR_INVALID_PARAM unless tuningInfo matches the
+    // tuning the preset configuration was fetched with.
+    init.tuningInfo = tuning;
+    init.encodeConfig = &config;
+
+    const auto init_status = functions.nvEncInitializeEncoder(session, &init);
+    if (init_status != NV_ENC_SUCCESS) {
+      std::printf("encode: nvEncInitializeEncoder failed (0x%x)\n", static_cast<unsigned>(init_status));
+      return;
+    }
+
+    void *device_ptr = nullptr;
+    const std::size_t frame_bytes = static_cast<std::size_t>(pitch) * height * 3 / 2;
+    if (cuda.mem_alloc(&device_ptr, frame_bytes) != 0 || !device_ptr) {
+      std::printf("encode: cuMemAlloc failed\n");
+      return;
+    }
+    cuda.memset_d8(device_ptr, 16, static_cast<std::size_t>(pitch) * height);                 // Y
+    cuda.memset_d8(static_cast<std::uint8_t *>(device_ptr) + static_cast<std::size_t>(pitch) * height, 128,
+                   static_cast<std::size_t>(pitch) * height / 2);                             // UV
+
+    NV_ENC_REGISTER_RESOURCE registered {};
+    registered.version = NV_ENC_REGISTER_RESOURCE_VER;
+    registered.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+    registered.width = width;
+    registered.height = height;
+    registered.pitch = pitch;
+    registered.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
+    registered.resourceToRegister = device_ptr;
+    if (functions.nvEncRegisterResource(session, &registered) != NV_ENC_SUCCESS) {
+      std::printf("encode: nvEncRegisterResource failed\n");
+      cuda.mem_free(device_ptr);
+      return;
+    }
+
+    NV_ENC_MAP_INPUT_RESOURCE mapped {};
+    mapped.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
+    mapped.registeredResource = registered.registeredResource;
+    if (functions.nvEncMapInputResource(session, &mapped) != NV_ENC_SUCCESS) {
+      std::printf("encode: nvEncMapInputResource failed\n");
+      functions.nvEncUnregisterResource(session, registered.registeredResource);
+      cuda.mem_free(device_ptr);
+      return;
+    }
+
+
+    NV_ENC_CREATE_BITSTREAM_BUFFER bitstream {};
+    bitstream.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+    bitstream.size = 0;  // deprecated; the driver sizes the buffer
+    if (functions.nvEncCreateBitstreamBuffer(session, &bitstream) != NV_ENC_SUCCESS) {
+      std::printf("encode: nvEncCreateBitstreamBuffer failed\n");
+      functions.nvEncUnmapInputResource(session, mapped.mappedResource);
+      functions.nvEncUnregisterResource(session, registered.registeredResource);
+      cuda.mem_free(device_ptr);
+      return;
+    }
+
+    NV_ENC_PIC_PARAMS picture {};
+    picture.version = NV_ENC_PIC_PARAMS_VER;
+    picture.inputWidth = width;
+    picture.inputHeight = height;
+    picture.inputPitch = pitch;
+    picture.inputBuffer = mapped.mappedResource;
+    picture.outputBitstream = bitstream.bitstreamBuffer;
+    picture.bufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
+    picture.pictureType = NV_ENC_PIC_TYPE_IDR;
+    picture.encodePicFlags = 0;
+    picture.frameIdx = 0;
+    picture.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
+
+    const auto encode_status = functions.nvEncEncodePicture(session, &picture);
+    if (encode_status != NV_ENC_SUCCESS) {
+      std::printf("encode: nvEncEncodePicture failed (0x%x)\n", static_cast<unsigned>(encode_status));
+    }
+    else {
+      NV_ENC_LOCK_BITSTREAM lock {};
+      lock.version = NV_ENC_LOCK_BITSTREAM_VER;
+      lock.outputBitstream = bitstream.bitstreamBuffer;
+      lock.doNotWait = 0;
+      if (functions.nvEncLockBitstream(session, &lock) == NV_ENC_SUCCESS) {
+        const auto size = lock.bitstreamSizeInBytes;
+        std::printf("encode: h264 640x480 NV12 -> %u bytes, first=%02x %02x %02x %02x\n", size,
+                    size > 0 ? static_cast<std::uint8_t *>(lock.bitstreamBufferPtr)[0] : 0,
+                    size > 1 ? static_cast<std::uint8_t *>(lock.bitstreamBufferPtr)[1] : 0,
+                    size > 2 ? static_cast<std::uint8_t *>(lock.bitstreamBufferPtr)[2] : 0,
+                    size > 3 ? static_cast<std::uint8_t *>(lock.bitstreamBufferPtr)[3] : 0);
+        functions.nvEncUnlockBitstream(session, lock.outputBitstream);
+      }
+      else {
+        std::printf("encode: nvEncLockBitstream failed\n");
+      }
+    }
+
+    functions.nvEncDestroyBitstreamBuffer(session, bitstream.bitstreamBuffer);
+    functions.nvEncUnmapInputResource(session, mapped.mappedResource);
+    functions.nvEncUnregisterResource(session, registered.registeredResource);
+    cuda.mem_free(device_ptr);
+    // The encoder itself is destroyed by main(); destroying it here made the second
+    // nvEncDestroyEncoder segfault inside the driver.
+  }
+
 }  // namespace
 
 int
@@ -170,6 +343,8 @@ main() {
     std::printf("%s: presets=%u profiles=%u yuv444=%d lookahead=%d multi_ref=%d 10bit=%d\n",
                 std::string(codec_name(codec)).c_str(), preset_count, profile_count, yuv444, lookahead, multi_ref, ten_bit);
   }
+
+  encode_smoke_test(functions, cuda, session);
 
   functions.nvEncDestroyEncoder(session);
   void *popped = nullptr;

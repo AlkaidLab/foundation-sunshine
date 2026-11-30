@@ -25,7 +25,7 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline 2026-11-30: 116 suites, 115 pass. Inside test_sunshine the
+cd build && ctest          # baseline 2026-11-30: 117 suites, 116 pass. Inside test_sunshine the
                            # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
                            # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
                            # -j or the shared Logging tests also lose a race.
@@ -192,6 +192,12 @@ User installs packages themselves (sudo needs a password).
   `DS5_TUNING_TEST_NATIVE_PATH`, which only its own `ds5_tuning_unit_tests` target defines,
   and the button-map suite needs the vendored ds5 core that only the WIN32 link line adds.
   Both run as their own ctest entries — do not "fix" them by defining the macro globally.
+- The native NVENC encoder (`src/nvenc/linux/nvenc_cuda.*`, a `nvenc_base` subclass) only builds into
+  `sunshine` on Linux and is not wired into `video.cpp` yet, so `encoder_t nvenc` there is still the
+  avcodec `hevc_nvenc` path. Its probe (`nvenc_encoder_probe`, ctest `nvenc_encoder_integration`)
+  links the encoder sources standalone and therefore needs the `log_severity_stub.cpp` /
+  `config_globals_stub.cpp` stand-ins, `-no-pie` (BOOST_LOG emits PC32 relocations) and the ffmpeg
+  libraries (the HDR10+ metadata code calls `av_dynamic_hdr_plus_to_t35`).
 - `src/ds5/tuning_runtime.h:native_path_compiled()` is false off Windows by design, so the
   tuning page reports the native keys as UNAVAILABLE on Linux; only the analysis keys
   (`src/haptics/authored_ir.cpp`) have a Linux consumer.
