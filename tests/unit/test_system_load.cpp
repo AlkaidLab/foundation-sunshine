@@ -2,9 +2,11 @@
  * @file tests/unit/test_system_load.cpp
  * @brief CPU delta, GPU engine counter parsing and aggregation, and the JSON shape of the system load route.
  */
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -258,8 +260,8 @@ TEST(SystemLoadJson, PartialSnapshotKeepsNullsForMissingValues) {
 }
 
 TEST(SystemLoadSample, UnsupportedPlatformsReportNothing) {
-#ifdef _WIN32
-  GTEST_SKIP() << "Windows backend is not exercised by the unit tests";
+#if defined(_WIN32) || defined(__linux__)
+  GTEST_SKIP() << "this platform has a real backend (see the backend test below)";
 #else
   const auto snapshot = system_load::sample();
   EXPECT_FALSE(snapshot.supported);
@@ -267,3 +269,22 @@ TEST(SystemLoadSample, UnsupportedPlatformsReportNothing) {
   EXPECT_FALSE(snapshot.gpu_name.has_value());
 #endif
 }
+
+#ifdef __linux__
+TEST(SystemLoadSample, LinuxBackendReportsRealFacts) {
+  const auto first = system_load::sample();
+  EXPECT_TRUE(first.supported);
+  // Memory figures come from /proc/meminfo and are always readable on Linux.
+  ASSERT_TRUE(first.memory_total.has_value());
+  EXPECT_GT(*first.memory_total, 0u);
+  ASSERT_TRUE(first.memory_available.has_value());
+  EXPECT_LE(*first.memory_available, *first.memory_total);
+
+  // CPU is rate-based: the first call only primes the counter.
+  std::this_thread::sleep_for(std::chrono::milliseconds { 300 });
+  const auto second = system_load::sample();
+  ASSERT_TRUE(second.cpu_percent.has_value());
+  EXPECT_GE(*second.cpu_percent, 0.0);
+  EXPECT_LE(*second.cpu_percent, 100.0);
+}
+#endif

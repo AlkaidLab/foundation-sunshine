@@ -1210,8 +1210,14 @@ endif ()
 
 add_executable(system_load_unit_tests
         ${CMAKE_SOURCE_DIR}/src/system_load.cpp
-        ${CMAKE_SOURCE_DIR}/src/system_load_stub.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_system_load.cpp)
+if (UNIX AND NOT APPLE)
+    # The Linux backend is the only one on this platform; the stub covers the rest.
+    target_sources(system_load_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/linux/system_load_linux.cpp)
+    target_link_libraries(system_load_unit_tests PRIVATE ${CMAKE_DL_LIBS})
+else ()
+    target_sources(system_load_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/system_load_stub.cpp)
+endif ()
 target_include_directories(system_load_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(system_load_unit_tests PRIVATE gtest_main nlohmann_json::nlohmann_json
         sunshine_project_options sunshine_coverage)

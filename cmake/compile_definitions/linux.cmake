@@ -315,6 +315,7 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/vdd_instances.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/vdd_instances.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/vdd_primary_plan.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/system_load_linux.cpp"
         "${CMAKE_SOURCE_DIR}/third-party/glad/src/egl.c"
         "${CMAKE_SOURCE_DIR}/third-party/glad/src/gl.c"
         "${CMAKE_SOURCE_DIR}/third-party/glad/include/EGL/eglplatform.h"

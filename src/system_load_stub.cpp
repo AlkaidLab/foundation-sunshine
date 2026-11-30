@@ -1,8 +1,8 @@
 /**
  * @file src/system_load_stub.cpp
- * @brief System load sampling for platforms without a backend: reports nothing.
+ * @brief System load sampling for platforms without a backend: reports nothing (Linux and Windows have real backends).
  */
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
 
   #include "system_load.h"
 
