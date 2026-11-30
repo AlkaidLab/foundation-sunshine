@@ -286,6 +286,12 @@ apply/revert 编排对齐 Windows `settings.cpp`。后端有**五个**生产者�
   `host_streaming`）。`getMicrophoneStatus` 与 doctor 的音频组在 Linux 上改用这份数据，面板不再看到
   "unsupported"。字段是 Windows 结构的子集（没有 USB 代数/端点对象，故 `generation=0`、
   `underruns/submit_errors` 恒 0、`input_peak` 不可得填 0）。
+- **无头实测（2026-11-30）**：临时配置 + `--creds` 起一个 49000 段实例（避开用户正在跑的 47984–48010），
+  `GET /api/microphone/status` 返回 `{"state":"absent","configured_backend":"auto","success":true,...}`
+  （沙箱里 PulseAudio 不可达，absent 是正确答案，不是旧的 unsupported）；同实例
+  `GET /api/runtime/system` 返回 `{"supported":true,"gpu_name":"NVIDIA GeForce RTX 3050 Laptop GPU",
+  "memory_total":25033801728,...}`（首次采样的 `cpu_percent` 为 null 属预期）；`GET /api/hdr-enhanced/config`
+  返回 `{"status":true,"supported":false,...}`——真实路由是 `/api/hdr-enhanced/*`。
 
 ### 6.40 NVENC 直连可行性 spike（2026-11-30）
 

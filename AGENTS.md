@@ -195,8 +195,9 @@ User installs packages themselves (sudo needs a password).
 - `src/ds5/tuning_runtime.h:native_path_compiled()` is false off Windows by design, so the
   tuning page reports the native keys as UNAVAILABLE on Linux; only the analysis keys
   (`src/haptics/authored_ir.cpp`) have a Linux consumer.
-- "API returned 200" proves nothing for Windows-backed features: `/api/image-enhancement/*`
-  answers with an empty catalog (no backend compiled), `pre_encode_filter` stores and reads but
+- "API returned 200" proves nothing for Windows-backed features: `/api/hdr-enhanced/config`
+  answers `supported:false` with an empty catalog (route registered in
+  `src/confighttp/integrations.cpp:98`; there is no `/api/image-enhancement/*` route), `pre_encode_filter` stores and reads but
   `strip_unusable_pre_encode_filter()` (`src/video.cpp:4531-4544`) drops it with a warning at
   stream time, and PyroWave's advertisement/dispatch blocks are compiled out (`#ifdef _WIN32` at
   `src/rtsp.cpp:1374` and `src/video.cpp:3215-3224`), so a client selecting it gets 415.
