@@ -9,4 +9,6 @@
 
 namespace config {
   sunshine_t sunshine;
+  // The platform encode device reads the negotiated NVENC settings from the global config.
+  video_t video;
 }

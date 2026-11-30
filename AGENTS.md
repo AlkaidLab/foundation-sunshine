@@ -192,16 +192,22 @@ User installs packages themselves (sudo needs a password).
   `DS5_TUNING_TEST_NATIVE_PATH`, which only its own `ds5_tuning_unit_tests` target defines,
   and the button-map suite needs the vendored ds5 core that only the WIN32 link line adds.
   Both run as their own ctest entries — do not "fix" them by defining the macro globally.
-- The native NVENC encoder (`src/nvenc/linux/nvenc_cuda.*`, a `nvenc_base` subclass) only builds into
-  `sunshine` on Linux and is not wired into `video.cpp` yet, so `encoder_t nvenc` there is still the
-  avcodec `hevc_nvenc` path. Its probe (`nvenc_encoder_probe`, ctest `nvenc_encoder_integration`)
-  links the encoder sources standalone and therefore needs the `log_severity_stub.cpp` /
-  `config_globals_stub.cpp` stand-ins, `-no-pie` (BOOST_LOG emits PC32 relocations) and the ffmpeg
-  libraries (the HDR10+ metadata code calls `av_dynamic_hdr_plus_to_t35`). Its
-  `use_external_context()` lets a caller own the CUDA context (that is how a future CUDA capture
-  backend will share FFmpeg's `AVCUDADeviceContext::cuda_ctx`); the owner must keep it alive until
-  the encoder is destructed, because the destructor pushes it again to unregister the surface — the
-  probe covers both orders.
+- The native NVENC encoder is wired in on Linux: `src/nvenc/linux/nvenc_cuda.*` (the `nvenc_base`
+  subclass talking to the driver) plus `src/nvenc/linux/nvenc_device.*` (`nvenc_device_t`, the
+  `platf::nvenc_encode_device_t` that takes **host-memory** frames, converts with swscale to
+  NV12/P010/YUV444P/YUV444P16 and uploads planes with `cuMemcpy2D`). `video.cpp`'s Linux
+  `encoder_t nvenc` therefore uses `encoder_platform_formats_nvenc(mem_type_e::system, nv12, p010,
+  ayuv, yuv444p16)`, not the avcodec `hevc_nvenc` path; every Linux display backend
+  (`kmsgrab.cpp` twice, `wlgrab.cpp` twice, `x11grab.cpp`, `portal_display.cpp`) overrides
+  `make_nvenc_encode_device()`. `dev_type` must stay `system` until the CUDA texture (`cuda::img_t`
+  `tex_t`) path exists — it is also what `reset_display`/`platf::display()` select the capture
+  backend with. Probe (`nvenc_encoder_probe`, ctest `nvenc_encoder_integration`) links the sources
+  standalone, so it needs the `log_severity_stub.cpp` / `config_globals_stub.cpp` stand-ins,
+  `-no-pie` (BOOST_LOG emits PC32 relocations) and the ffmpeg libraries (the HDR10+ metadata code
+  calls `av_dynamic_hdr_plus_to_t35`). `use_external_context()` lets a caller own the CUDA context
+  (that is how a future CUDA capture backend will share FFmpeg's `AVCUDADeviceContext::cuda_ctx`);
+  the owner must keep it alive until the encoder is destructed, because the destructor pushes it
+  again to unregister the surface — the probe covers both orders.
 - `src/ds5/tuning_runtime.h:native_path_compiled()` is false off Windows by design, so the
   tuning page reports the native keys as UNAVAILABLE on Linux; only the analysis keys
   (`src/haptics/authored_ir.cpp`) have a Linux consumer.

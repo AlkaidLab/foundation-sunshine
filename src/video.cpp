@@ -1598,24 +1598,23 @@ namespace video {
 #elif !defined(__APPLE__)
   encoder_t nvenc {
     "nvenc"sv,
-    std::make_unique<encoder_platform_formats_avcodec>(
   #ifdef _WIN32
+    std::make_unique<encoder_platform_formats_avcodec>(
       AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_NONE,
       AV_PIX_FMT_D3D11,
-  #else
-      AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_NONE,
-      AV_PIX_FMT_CUDA,
-  #endif
       AV_PIX_FMT_NV12, AV_PIX_FMT_P010,
       // YUV 4:4:4 (probe-gated on hardware): planar input, with 10-bit carried
       // in the 16-bit shifted container (NV_ENC_BUFFER_FORMAT_YUV444_10BIT)
       AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV444P16,
-  #ifdef _WIN32
-      dxgi_init_avcodec_hardware_input_buffer
+      dxgi_init_avcodec_hardware_input_buffer),
   #else
-      cuda_init_avcodec_hardware_input_buffer
+    // The native NVENC encoder talks to the driver directly and takes host-memory frames, so the
+    // capture backends stay on plain system-memory displays (no CUDA/EGL dependency).
+    std::make_unique<encoder_platform_formats_nvenc>(
+      platf::mem_type_e::system,
+      platf::pix_fmt_e::nv12, platf::pix_fmt_e::p010,
+      platf::pix_fmt_e::ayuv, platf::pix_fmt_e::yuv444p16),
   #endif
-      ),
     {
       // Common options
       {

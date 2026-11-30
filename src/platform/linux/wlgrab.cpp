@@ -16,6 +16,7 @@
 #include "drm_hdr_probe.h"
 #include "vaapi.h"
 #include "wayland.h"
+#include "../../nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
 namespace wl {
@@ -245,7 +246,17 @@ namespace wl {
       return 0;
     }
 
+    std::unique_ptr<platf::nvenc_encode_device_t>
+
+    make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+      return nvenc::make_nvenc_device(pix_fmt);
+
+    }
+
+
     std::unique_ptr<platf::avcodec_encode_device_t>
+
     make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {
@@ -371,7 +382,17 @@ namespace wl {
       return img;
     }
 
+    std::unique_ptr<platf::nvenc_encode_device_t>
+
+    make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+      return nvenc::make_nvenc_device(pix_fmt);
+
+    }
+
+
     std::unique_ptr<platf::avcodec_encode_device_t>
+
     make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {

@@ -34,6 +34,7 @@
 #include "misc.h"
 #include "vaapi.h"
 #include "x11grab.h"
+#include "../../nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
 
@@ -709,7 +710,17 @@ namespace platf {
       return std::make_shared<x11_img_t>();
     }
 
+    std::unique_ptr<platf::nvenc_encode_device_t>
+
+    make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+      return nvenc::make_nvenc_device(pix_fmt);
+
+    }
+
+
     std::unique_ptr<avcodec_encode_device_t>
+
     make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == mem_type_e::vaapi) {

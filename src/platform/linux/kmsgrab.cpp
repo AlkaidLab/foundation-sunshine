@@ -35,6 +35,7 @@
 #include "graphics.h"
 #include "vaapi.h"
 #include "wayland.h"
+#include "src/nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
 namespace fs = std::filesystem;
@@ -1463,7 +1464,17 @@ namespace platf {
         return capture_e::ok;
       }
 
+      std::unique_ptr<platf::nvenc_encode_device_t>
+
+      make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+        return nvenc::make_nvenc_device(pix_fmt);
+
+      }
+
+
       std::unique_ptr<avcodec_encode_device_t>
+
       make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
@@ -1600,7 +1611,17 @@ namespace platf {
       display_vram_t(mem_type_e mem_type):
           display_t(mem_type) {}
 
+      std::unique_ptr<platf::nvenc_encode_device_t>
+
+      make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+        return nvenc::make_nvenc_device(pix_fmt);
+
+      }
+
+
       std::unique_ptr<avcodec_encode_device_t>
+
       make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {

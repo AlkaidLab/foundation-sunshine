@@ -20,6 +20,7 @@
 #include "src/platform/linux/frame_pacing.h"
 #include "src/platform/linux/portal_capture.h"
 #include "src/platform/linux/portal_screencast.h"
+#include "../../nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
 
@@ -189,6 +190,11 @@ namespace platf {
 
       // Nothing tells us whether the compositor's output runs in HDR, and the portal does not
       // forward it; claiming HDR here would produce tone-mapped frames labelled PQ.
+      std::unique_ptr<platf::nvenc_encode_device_t>
+      make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+        return nvenc::make_nvenc_device(pix_fmt);
+      }
+
       bool
       is_hdr() override {
         return false;

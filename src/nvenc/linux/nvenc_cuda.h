@@ -30,6 +30,7 @@ namespace nvenc {
     tcuCtxPopCurrent_v2 *cuCtxPopCurrent = nullptr;
     tcuMemAllocPitch_v2 *cuMemAllocPitch = nullptr;
     tcuMemFree_v2 *cuMemFree = nullptr;
+    tcuMemcpy2D_v2 *cuMemcpy2D = nullptr;
     int device = 0;
   };
 
@@ -76,6 +77,20 @@ namespace nvenc {
     input_row_bytes() const {
       return input_row_bytes_;
     }
+
+    /**
+     * @brief Upload one plane of a host frame into the registered surface.
+     *
+     * @param src          Host pointer to the first byte of the plane.
+     * @param src_pitch    Host row stride in bytes.
+     * @param dst_offset   Byte offset of the plane inside the surface.
+     * @param row_bytes    Bytes copied per row (must fit inside the surface pitch).
+     * @param rows         Rows to copy.
+     * @return `false` when the surface is not allocated or the context could not be pushed.
+     */
+    bool
+    upload_host_plane(const std::uint8_t *src, std::size_t src_pitch, std::size_t dst_offset,
+      std::size_t row_bytes, std::size_t rows);
 
     void
     use_external_context(CUcontext context) {

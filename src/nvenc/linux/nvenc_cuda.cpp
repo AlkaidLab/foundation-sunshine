@@ -111,7 +111,8 @@ namespace nvenc {
         !bind_symbol(cuda_library, "cuCtxPushCurrent_v2", cuda.cuCtxPushCurrent) ||
         !bind_symbol(cuda_library, "cuCtxPopCurrent_v2", cuda.cuCtxPopCurrent) ||
         !bind_symbol(cuda_library, "cuMemAllocPitch_v2", cuda.cuMemAllocPitch) ||
-        !bind_symbol(cuda_library, "cuMemFree_v2", cuda.cuMemFree)) {
+        !bind_symbol(cuda_library, "cuMemFree_v2", cuda.cuMemFree) ||
+        !bind_symbol(cuda_library, "cuMemcpy2D_v2", cuda.cuMemcpy2D)) {
       BOOST_LOG(error) << "NvEnc: libcuda.so is missing a required entry point";
       return false;
     }
@@ -176,6 +177,38 @@ namespace nvenc {
         format = NV_ENC_BUFFER_FORMAT_UNDEFINED;
         break;
     }
+  }
+
+  bool
+  nvenc_cuda::upload_host_plane(const std::uint8_t *src, std::size_t src_pitch, std::size_t dst_offset,
+    std::size_t row_bytes, std::size_t rows) {
+    if (!cuda_surface || !cuda.cuMemcpy2D) {
+      return false;
+    }
+    if (row_bytes > cuda_surface_pitch || dst_offset + (rows - 1) * cuda_surface_pitch + row_bytes >
+                                            static_cast<std::size_t>(input_rows_) * cuda_surface_pitch) {
+      BOOST_LOG(error) << "NvEnc: plane upload out of bounds";
+      return false;
+    }
+
+    bool copied = false;
+    // The destination pitch is the surface stride, so a narrow plane stays inside its rows.
+    with_context([&] {
+      CUDA_MEMCPY2D copy = {};
+      copy.srcMemoryType = CU_MEMORYTYPE_HOST;
+      copy.srcHost = src;
+      copy.srcPitch = src_pitch;
+      copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+      copy.dstDevice = cuda_surface + dst_offset;
+      copy.dstPitch = cuda_surface_pitch;
+      copy.WidthInBytes = row_bytes;
+      copy.Height = rows;
+      copied = cuda.cuMemcpy2D(&copy) == CUDA_SUCCESS;
+    });
+    if (!copied) {
+      BOOST_LOG(error) << "NvEnc: cuMemcpy2D() failed to upload the input plane";
+    }
+    return copied;
   }
 
   bool

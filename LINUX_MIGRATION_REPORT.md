@@ -465,10 +465,26 @@ severity logger 全局）、`tests/nvenc/config_globals_stub.cpp`（`config::sun
 log/format/process 与 `${FFMPEG_LIBRARIES}`；必须 `-no-pie`，否则 `BOOST_LOG` 的 PC32 重定位在
 PIE 链接时报 `recompile with -fPIE`）。
 
-**状态**：编码器本体与"真编码"闭环完成（驱动、函数表、CUDA 上下文、注册面、编码、码率调整、
-RFI 全部实机通过）。**仍缺**：平台 encode device（把 CUDA/系统内存帧拷进 `input_surface()` 并做
-BT.709/BT.2020 转换）与 `video.cpp` 的接线（当前 `encoder_t nvenc` 在 Linux 仍是 avcodec 的
-`hevc_nvenc` 路径），以及颜色/HDR 参数与 Windows 侧逐项对齐。
+**状态（2026-11-30 晚更新）**：编码器本体、平台 encode device 与 `video.cpp` 接线均已完成并入库。
+
+- **平台 encode device**：`src/nvenc/linux/nvenc_device.{h,cpp}` 的 `nvenc_device_t`（`platf::nvenc_encode_device_t`
+  子类）把捕获帧当**主机内存**处理——按 `img.pixel_pitch` 判定 BGRA/BGR24，用 swscale 转成编码器的 staging
+  格式（NV12 / P010 / YUV444P / YUV444P16），`sws_setColorspaceDetails` 按 `colorspace.colorspace`
+  选 BT.601/709/2020 矩阵与 range，再在 `nvenc_cuda::with_context` 内按平面 `cuMemcpy2D` 上传到注册面
+  （NV12/P010 两平面、444 三平面，chroma 偏移 `pitch*height`）。`init_encoder()` 复用 `nvenc_cuda::create_encoder`。
+- **`video.cpp` 接线**：Linux 的 `encoder_t nvenc` 平台格式从 `encoder_platform_formats_avcodec(...)` 改为
+  `encoder_platform_formats_nvenc(platf::mem_type_e::system, nv12, p010, ayuv, yuv444p16)`，于是
+  `make_encode_device()` 走 `make_nvenc_encode_device()`，`make_encode_session()` 走 `nvenc_encode_session_t`
+  而不是 avcodec；flags 保持 `PARALLEL_ENCODING | YUV444_SUPPORT`。`dev_type` 选 `system` 是有意的：设备
+  只接受主机内存帧，采集后端因此留在普通 system-memory 显示（kmsgrab/wlgrab/x11grab/portal），不绑定
+  CUDA/EGL 构建；`encoder_platform_formats->dev_type` 同时决定 `reset_display`/`platf::display()` 的采集后端。
+- **显示后端**：`kmsgrab.cpp`（`display_t`、`display_vram_t`）、`wlgrab.cpp`（两个）、`x11grab.cpp`、
+  `portal_display.cpp` 都 override `make_nvenc_encode_device()` 返回 `nvenc::make_nvenc_device(pix_fmt)`。
+- **实测**：扩展后的 `nvenc_encoder_probe` 用 `nvenc_device_t` 真转换并编码——NV12/H.264 帧 7515/5275 字节、
+  P010/HEVC 帧 6489/1307 字节（RTX 3050 的 H.264 不支持 10-bit 4:2:0，所以 10-bit 用例走 HEVC），
+  `platform device ok=1`；ctest `nvenc_encoder_integration` 通过。
+- **仍缺**：CUDA 纹理帧（`cuda::img_t` 的 `tex_t`）的零拷贝路径需 `SUNSHINE_ENABLE_CUDA=ON` 的构建与
+  真实 CUDA 采集复验；颜色/HDR 参数仍需与 Windows 逐项比对。
 
 **接线尝试与发现**：按 Windows `nvenc_d3d11_on_cuda` 的思路，平台设备应复用捕获帧所在的 CUDA
 上下文——ffmpeg 的 CUDA hwframes 在 `AVCUDADeviceContext::cuda_ctx` 里，设备指针不能跨上下文共享。

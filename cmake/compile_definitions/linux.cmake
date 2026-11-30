@@ -126,7 +126,9 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.h"
         "${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.h"
-        "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.cpp")
+        "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.cpp"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_device.h"
+        "${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_device.cpp")
 
 # drm
 if(${SUNSHINE_ENABLE_DRM})

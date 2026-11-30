@@ -335,6 +335,7 @@ if (UNIX AND NOT APPLE)
             ${CMAKE_SOURCE_DIR}/tools/nvenc_encoder_probe.cpp
             ${CMAKE_SOURCE_DIR}/tests/nvenc/log_severity_stub.cpp
             ${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_device.cpp
             ${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_base.cpp
             ${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.cpp
             ${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.cpp

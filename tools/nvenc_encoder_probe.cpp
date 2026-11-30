@@ -8,6 +8,9 @@
  * NVENC-capable hardware) it reports the reason and exits 0, like the other hardware probes.
  */
 #include "src/nvenc/linux/nvenc_cuda.h"
+#include "src/nvenc/linux/nvenc_device.h"
+
+#include <vector>
 
 extern "C" {
   #include <libavutil/hwcontext.h>
@@ -175,7 +178,8 @@ main() {
         detached.use_external_context(external);
         video::config_t cfg {};
         cfg.width = 640; cfg.height = 480; cfg.framerate = 60; cfg.bitrate = 4000;
-        cfg.videoFormat = 0; cfg.chromaSamplingType = 0; cfg.numRefFrames = 1; cfg.slicesPerFrame = 1;
+        // H.264 on this GPU has no 10-bit 4:2:0 support, so the 10-bit case goes through HEVC.
+    cfg.videoFormat = 0;
         video::sunshine_colorspace_t cs { video::colorspace_e::rec709, true, 8 };
         nvenc::nvenc_config ncfg;
         bool ok = detached.create_encoder(ncfg, cfg, cs, platf::pix_fmt_e::nv12, true);
@@ -222,7 +226,8 @@ main() {
                   detached.use_external_context(ffmpeg_context);
                   video::config_t cfg {};
                   cfg.width = 640; cfg.height = 480; cfg.framerate = 60; cfg.bitrate = 4000;
-                  cfg.videoFormat = 0; cfg.chromaSamplingType = 0; cfg.numRefFrames = 1; cfg.slicesPerFrame = 1;
+                  // H.264 on this GPU has no 10-bit 4:2:0 support, so the 10-bit case goes through HEVC.
+    cfg.videoFormat = 0;
                   video::sunshine_colorspace_t cs { video::colorspace_e::rec709, true, 8 };
                   nvenc::nvenc_config ncfg;
                   bool ok = detached.create_encoder(ncfg, cfg, cs, platf::pix_fmt_e::nv12, true);
@@ -242,5 +247,52 @@ main() {
     }
   }
 
-  return 0;
+  // The Linux platform encode device: a host BGRA frame goes through sws into the registered
+  // CUDA surface and then through the encoder. This is what `video.cpp` will call per frame.
+  struct probe_img_t: platf::img_t {};
+  auto check_device = [&](platf::pix_fmt_e format, const video::sunshine_colorspace_t &cs, bool ten_bit) -> bool {
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(640) * 480 * 4);
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+      pixels[i + 0] = static_cast<std::uint8_t>((i / 4) & 0xff);
+      pixels[i + 1] = static_cast<std::uint8_t>(((i / 4) / 640 * 5) & 0xff);
+      pixels[i + 2] = 0x40;
+      pixels[i + 3] = 0xff;
+    }
+    probe_img_t image;
+    image.data = pixels.data();
+    image.width = 640;
+    image.height = 480;
+    image.pixel_pitch = 4;
+    image.row_pitch = 640 * 4;
+
+    nvenc::nvenc_device_t device(format);
+    video::config_t cfg {};
+    cfg.width = 640; cfg.height = 480; cfg.framerate = 60; cfg.bitrate = 4000;
+    // H.264 on this GPU has no 10-bit 4:2:0 support, so the 10-bit case goes through HEVC.
+    cfg.videoFormat = ten_bit ? 1 : 0;
+    cfg.chromaSamplingType = ten_bit ? 2 : 0;
+    cfg.numRefFrames = 1; cfg.slicesPerFrame = 1;
+    if (!device.init_encoder(cfg, cs, true)) {
+      std::printf("nvenc probe: device(%s) encoder init failed\n", ten_bit ? "p010" : "nv12");
+      return false;
+    }
+    if (device.convert(image) < 0) {
+      std::printf("nvenc probe: device(%s) convert failed\n", ten_bit ? "p010" : "nv12");
+      return false;
+    }
+    auto encoded = device.nvenc->encode_frame(0, true);
+    std::printf("nvenc probe: device(%s) -> %zu bytes\n", ten_bit ? "p010" : "nv12", encoded.data.size());
+    if (encoded.data.empty()) {
+      return false;
+    }
+    auto again = device.nvenc->encode_frame(1, false);
+    std::printf("nvenc probe: device(%s) frame 2 -> %zu bytes\n", ten_bit ? "p010" : "nv12", again.data.size());
+    return !again.data.empty();
+  };
+
+  bool device_ok = check_device(platf::pix_fmt_e::nv12, { video::colorspace_e::rec709, false, 8 }, false);
+  device_ok = device_ok && check_device(platf::pix_fmt_e::p010, { video::colorspace_e::bt2020, false, 10 }, true);
+  std::printf("nvenc probe: platform device ok=%d\n", device_ok ? 1 : 0);
+
+  return device_ok ? 0 : 1;
 }
