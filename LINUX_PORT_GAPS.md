@@ -374,6 +374,11 @@ registry 里 `zwlr_foreign_toplevel_manager_v1` 与 `ext_foreign_toplevel_list_v
   HDR10+/DV/Vivid 已在 §6.10、§6.20 那几节有实测记录；直连的剩余增益是 fork 的细粒度码控、
   lookahead、多硬件实例。而 fork 的 Vivid T.35 手写序列化器对直连反而是负资产。
 - **重启判据**：出现实测的画质/延迟瓶颈，或需要多编码实例（`nvenc_max_sessions`）时再评估。
+- **2026-11-30 复核（spike 已做）**：`tools/nvenc_probe.cpp` 用 dlopen 直接验证了直连可行性——本机
+  `libnvidia-encode.so.1` 报 API 13.1，`NvEncodeAPICreateInstance` 成功，以 `NV_ENC_DEVICE_TYPE_CUDA`
+  （cuDevicePrimaryCtxRetain 的主上下文）开 session 成功；RTX 3050 上 H.264/HEVC 均支持 YUV 4:4:4 与
+  lookahead，HEVC 支持 10bit，**AV1 无编码器**（Ampere 预期）。结论不变：技术上通，收益仍是精细码控；
+  但"技术上通"从此有实测证据，重新评估时不需要再猜。
 
 
 ### 2.9 ⏸ Tauri 控制面板选择性移植——已评估，搁置（2026-10-22）
@@ -1327,7 +1332,7 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 | 优先级 | 缺口 | 方案与成本 |
 |---|---|---|
 | 1 | 窗口级采集（WGC 对应物） | **X11 已落地**（`capture_target=window` + `window_title`，按标题匹配 `_NET_CLIENT_LIST`，裁剪 root 区域，窗口移动/关闭触发 reinit；标题打分在 `src/platform/linux/window_title_match.h`）。Wayland 剩余：ScreenCast portal + PipeWire + libspa 帧循环。Spike：portal 可用性 + dmabuf 帧率。约 2–3 周 |
-| 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周 |
+| 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，
 只有其行为等价物 |

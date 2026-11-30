@@ -287,6 +287,21 @@ apply/revert 编排对齐 Windows `settings.cpp`。后端有**五个**生产者�
   "unsupported"。字段是 Windows 结构的子集（没有 USB 代数/端点对象，故 `generation=0`、
   `underruns/submit_errors` 恒 0、`input_peak` 不可得填 0）。
 
+### 6.40 NVENC 直连可行性 spike（2026-11-30）
+
+`tools/nvenc_probe.cpp`（不进构建，手工编译：见文件头注释）dlopen `libnvidia-encode.so.1` +
+`libcuda.so.1`，用 `cuDevicePrimaryCtxRetain` 的主上下文以 `NV_ENC_DEVICE_TYPE_CUDA` 开会话，再按
+codec 查 `nvEncGetEncodeCaps`。本机（RTX 3050, driver API 13.1）结果：
+
+| codec | presets | profiles | YUV 4:4:4 | lookahead | multi-ref | 10bit |
+|---|---|---|---|---|---|---|
+| h264 | 7 | 6 | 1 | 1 | 1 | 0 |
+| hevc | 7 | 4 | 1 | 1 | 1 | 1 |
+| av1  | 无 preset（Ampere 无编码器） | | | | | |
+
+这说明 §2.8 的移植在 API 层面没有隐藏门槛：会话建立、caps 查询、4:4:4 与 10bit 都由驱动直接回答，
+真正的工作量仍是 RFI/异步 teardown/码控接线（1–2 周），不再是可行性未知。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。
