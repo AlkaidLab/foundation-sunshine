@@ -1116,6 +1116,25 @@ PNG 往返解码、解码失败诊断、残缺 WebP、自身进程识别、根�
 `Logging/*` 偶发失败是共享日志伪冲突，单跑必过。仍未收束：P2 结构性缺口、pre_encode_filter、
 mat_live、触屏键盘、DS5 原生键、barrelRoll（inputtino 无 twist 轴）、ICC（归合成器）。
 
+### 6.39 P2 第一块：X11 窗口级采集（2026-11-30）
+
+Windows 的 WGC 能按窗口建帧池；Linux 三个后端此前都只能整屏。X11 不需要 portal，因此先落地
+这一半：`capture_target=window` + `window_title` 时，`x11_attr_t::init()` 调 `resolve_window()`
+按标题找窗口（EWMH `_NET_CLIENT_LIST`，退化到 root 子窗口；`_NET_WM_NAME` 优先、`WM_NAME`
+兜底），把窗口的 root 相对几何作为裁剪区，`snapshot()` 照旧抓 root 的该区域。窗口移动、缩放
+或关闭时 `window_area_changed()` 返回 true，会话按既有 `capture_e::reinit` 重新解析；20×250ms
+重试后找不到则回退整屏（与 `display_wgc.cpp` 的重试/回退一致）。标题打分在
+`src/platform/linux/window_title_match.h`（精确 > 前缀 > 子串 > 全词），配
+`tests/unit/test_window_title_match.cpp` 7 例。
+
+`misc.cpp` 在 `capture_target=window` 且非 Wayland 会话时直接选 X11 后端（KMS/NvFBC 只能整屏）；
+Wayland 会话由 `wlgrab` 打一条警告后仍抓整屏——单窗口在 Wayland 下只能走 ScreenCast portal，
+仍是 §14.4 的 2–3 周工程，未开工。
+
+验证：构建通过；`window_title_match_unit_tests` 7/7；`ctest` 110 套件 109 通过（同一组已知环境
+失败）。窗口裁剪的实机行为未在本沙箱验证（X 会话无授权 cookie，`xprobe` 无法连接 `:0`/`:1`），
+需要在用户会话里用 `capture_target=window` 跑一次确认。
+
 ## 七、功能可用性矩阵
 
 > 2026-11-30 复核后重写。口径：✅ 只收"Linux 端到端有实现"；Windows 有而 Linux 收窄或代价高的进
@@ -1127,7 +1146,7 @@ mat_live、触屏键盘、DS5 原生键、barrelRoll（inputtino 无 twist 轴�
 | 功能 | 说明 |
 |---|---|
 | 核心串流 / Moonlight 配对 / WebUI | 上游成熟代码，全平台 |
-| 捕获：KMS / Wayland(wlr) / X11（整屏） | 三路都抓整屏；窗口级采集见 ❌。合成器限制见 §五第 4 条 |
+| 捕获：KMS / Wayland(wlr) / X11 | KMS 与 Wayland 抓整屏；X11 另有 `capture_target=window` 按标题裁剪单窗口（§6.39），Wayland 单窗口仍需 portal（❌）。合成器限制见 §五第 4 条 |
 | 编码：NVENC / VAAPI / Vulkan / 软件 | Linux 注册四个编码器；NVENC 走 FFmpeg avcodec + CUDA hwdevice；YUV 4:4:4 已解禁（§6.10） |
 | 输入注入 + 手柄振动 | inputtino（libevdev/uinput），含 rumble 回放 |
 | 触摸 / 多点触控 + 笔 | 每客户端独立触摸屏与笔设备；语义按 Windows 对齐（§6.28），KWin 输出归属见 §6.29 |

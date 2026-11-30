@@ -202,6 +202,9 @@ User installs packages themselves (sudo needs a password).
   `src/rtsp.cpp:1374` and `src/video.cpp:3215-3224`), so a client selecting it gets 415.
   `/api/system-load` (src/system_load_stub.cpp), the four empty doctor fields
   (src/doctor/doctor_os.cpp:477-494) and the touch-keyboard settings belong to the same bucket.
+- Window capture (`capture_target=window` + `window_title`) is an X11-only crop: `misc.cpp` routes it
+  to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
+  moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so.
 - `is_hdr()` is implemented by kmsgrab and by `drm_hdr_probe` for wlgrab/x11grab (output name →
   DRM connector → `HDR_OUTPUT_METADATA`). The remaining hole is the **X11 HDR switch**
   (`display_device.cpp:1819-1836` refuses) and "default whole-screen" X11 sessions, which never

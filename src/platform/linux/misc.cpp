@@ -980,6 +980,29 @@ namespace platf {
 
   std::shared_ptr<display_t>
   display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    // Window-level capture on Linux is an X11 crop: KMS, NvFBC and Wayland only
+    // hand out whole outputs. Keep the Wayland preference when a Wayland session
+    // is running; wlgrab warns and streams the display instead.
+    if (config::video.capture_target == "window") {
+#ifdef SUNSHINE_BUILD_WAYLAND
+      const bool wayland_session = sources[source::WAYLAND];
+#else
+      const bool wayland_session = false;
+#endif
+      if (!wayland_session) {
+#ifdef SUNSHINE_BUILD_X11
+        if (sources[source::X11]) {
+          BOOST_LOG(info) << "Screencasting with X11 (window capture)"sv;
+          return x11_display(hwdevice_type, display_name, config);
+        }
+#endif
+        BOOST_LOG(warning) << "Window capture needs an X11 session on Linux; streaming the whole display"sv;
+      }
+      else {
+        BOOST_LOG(warning) << "Window capture is not available on Wayland sessions; streaming the whole display"sv;
+      }
+    }
+
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;

@@ -227,6 +227,14 @@ if (UNIX AND NOT APPLE)
     target_link_libraries(frame_pacing_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
     set_target_properties(frame_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
     add_test(NAME frame_pacing_unit_tests COMMAND frame_pacing_unit_tests)
+
+    # The X11 window picker's title scorer, also Linux-only.
+    add_executable(window_title_match_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_window_title_match.cpp)
+    target_include_directories(window_title_match_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(window_title_match_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(window_title_match_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME window_title_match_unit_tests COMMAND window_title_match_unit_tests)
 endif ()
 
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)

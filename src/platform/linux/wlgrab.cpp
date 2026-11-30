@@ -6,6 +6,7 @@
 
 #include "src/platform/common.h"
 
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/video.h"
 
@@ -34,6 +35,10 @@ namespace wl {
     int
     init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       delay = std::chrono::nanoseconds { 1s } / config.framerate;
+
+      if (config::video.capture_target == "window") {
+        BOOST_LOG(warning) << "Window capture is not implemented for Wayland sessions; streaming the whole display"sv;
+      }
       mem_type = hwdevice_type;
 
       if (display.init()) {

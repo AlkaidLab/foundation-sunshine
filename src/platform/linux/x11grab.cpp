@@ -5,6 +5,7 @@
 #include "src/platform/common.h"
 
 #include <fstream>
+#include <optional>
 #include <thread>
 
 #include <X11/X.h>
@@ -28,6 +29,7 @@
 #include "cuda.h"
 #include "drm_hdr_probe.h"
 #include "graphics.h"
+#include "window_title_match.h"
 #include "misc.h"
 #include "vaapi.h"
 #include "x11grab.h"
@@ -60,6 +62,40 @@ namespace platf {
         Display * display,
         Window w,
         XWindowAttributes *window_attributes_return));
+
+    _FN(InternAtom, Atom, (Display * display, const char *name, Bool only_if_exists));
+    _FN(GetWindowProperty, int,
+      (
+        Display * display,
+        Window w,
+        Atom property,
+        long long_offset,
+        long long_length,
+        Bool delete_property,
+        Atom req_type,
+        Atom *actual_type_return,
+        int *actual_format_return,
+        unsigned long *nitems_return,
+        unsigned long *bytes_after_return,
+        unsigned char **prop_return));
+    _FN(QueryTree, Status,
+      (
+        Display * display,
+        Window w,
+        Window *root_return,
+        Window *parent_return,
+        Window **children_return,
+        unsigned int *nchildren_return));
+    _FN(TranslateCoordinates, Bool,
+      (
+        Display * display,
+        Window src_w,
+        Window dest_w,
+        int src_x,
+        int src_y,
+        int *dest_x_return,
+        int *dest_y_return,
+        Window *child_return));
 
     _FN(CloseDisplay, int, (Display * display));
     _FN(Free, int, (void *data));
@@ -153,6 +189,10 @@ namespace platf {
         { (dyn::apiproc *) &GetImage, "XGetImage" },
         { (dyn::apiproc *) &OpenDisplay, "XOpenDisplay" },
         { (dyn::apiproc *) &GetWindowAttributes, "XGetWindowAttributes" },
+        { (dyn::apiproc *) &InternAtom, "XInternAtom" },
+        { (dyn::apiproc *) &GetWindowProperty, "XGetWindowProperty" },
+        { (dyn::apiproc *) &QueryTree, "XQueryTree" },
+        { (dyn::apiproc *) &TranslateCoordinates, "XTranslateCoordinates" },
         { (dyn::apiproc *) &Free, "XFree" },
         { (dyn::apiproc *) &CloseDisplay, "XCloseDisplay" },
         { (dyn::apiproc *) &InitThreads, "XInitThreads" },
@@ -385,6 +425,129 @@ namespace platf {
     }
   }
 
+
+  /** The root-relative capture area of a window. */
+  struct window_rect_t {
+    Window id {};
+    int x {};
+    int y {};
+    int width {};
+    int height {};
+  };
+
+  namespace {
+    std::string
+    window_title(Display *dpy, Window window) {
+      Atom net_name = x11::InternAtom(dpy, "_NET_WM_NAME", True);
+      Atom utf8 = x11::InternAtom(dpy, "UTF8_STRING", False);
+
+      Atom type {};
+      int format {};
+      unsigned long count {};
+      unsigned long remaining {};
+      unsigned char *data {};
+
+      if (net_name != None &&
+          x11::GetWindowProperty(dpy, window, net_name, 0, 1024, False, utf8, &type, &format, &count, &remaining, &data) == Success &&
+          data != nullptr) {
+        std::string title { reinterpret_cast<const char *>(data), count };
+        x11::Free(data);
+        if (!title.empty()) {
+          return title;
+        }
+      }
+
+      Atom wm_name = x11::InternAtom(dpy, "WM_NAME", True);
+      if (wm_name != None &&
+          x11::GetWindowProperty(dpy, window, wm_name, 0, 1024, False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
+          data != nullptr) {
+        std::string title { reinterpret_cast<const char *>(data), count };
+        x11::Free(data);
+        return title;
+      }
+
+      return {};
+    }
+
+    std::optional<window_rect_t>
+    window_rect(Display *dpy, Window window) {
+      XWindowAttributes attr {};
+      if (!x11::GetWindowAttributes(dpy, window, &attr) || attr.map_state != IsViewable) {
+        return std::nullopt;
+      }
+
+      int root_x = 0;
+      int root_y = 0;
+      Window child {};
+      if (!x11::TranslateCoordinates(dpy, window, DefaultRootWindow(dpy), 0, 0, &root_x, &root_y, &child)) {
+        return std::nullopt;
+      }
+
+      if (attr.width <= 0 || attr.height <= 0) {
+        return std::nullopt;
+      }
+
+      return window_rect_t { window, root_x, root_y, attr.width, attr.height };
+    }
+
+    /**
+     * @brief Find the visible window whose title best matches @p want.
+     *
+     * The X11 counterpart of display_wgc.cpp's find_window_by_title(): the
+     * EWMH client list first, then the root's children when the list is absent.
+     */
+    std::optional<window_rect_t>
+    find_window_by_title(Display *dpy, const std::string &want) {
+      std::vector<Window> candidates;
+
+      Atom client_list = x11::InternAtom(dpy, "_NET_CLIENT_LIST", True);
+      if (client_list != None) {
+        Atom type {};
+        int format {};
+        unsigned long count {};
+        unsigned long remaining {};
+        unsigned char *data {};
+        if (x11::GetWindowProperty(dpy, DefaultRootWindow(dpy), client_list, 0, 4096, False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
+            data != nullptr) {
+          auto windows = reinterpret_cast<Window *>(data);
+          candidates.assign(windows, windows + count);
+          x11::Free(data);
+        }
+      }
+
+      if (candidates.empty()) {
+        Window root {};
+        Window parent {};
+        Window *children {};
+        unsigned int count {};
+        if (x11::QueryTree(dpy, DefaultRootWindow(dpy), &root, &parent, &children, &count) && children) {
+          candidates.assign(children, children + count);
+          x11::Free(children);
+        }
+      }
+
+      std::optional<window_rect_t> best;
+      int best_score = 0;
+      for (const auto window : candidates) {
+        if (window == DefaultRootWindow(dpy)) {
+          continue;
+        }
+        const auto score = window_match::title_score(want, window_title(dpy, window));
+        if (score <= best_score) {
+          continue;
+        }
+        const auto rect = window_rect(dpy, window);
+        if (!rect) {
+          continue;
+        }
+        best = rect;
+        best_score = score;
+      }
+
+      return best;
+    }
+  }  // namespace
+
   struct x11_attr_t: public display_t {
     std::chrono::nanoseconds delay;
     std::string streamed_output_name;
@@ -394,6 +557,10 @@ namespace platf {
     XWindowAttributes xattr;
 
     mem_type_e mem_type;
+
+    /** Non-zero when capture_target=window crops this window instead of a display. */
+    Window captured_window {};
+    window_rect_t captured_window_rect {};
 
     /**
      * Last X (NOT the streamed monitor!) size.
@@ -418,6 +585,12 @@ namespace platf {
       xwindow = DefaultRootWindow(xdisplay.get());
 
       refresh();
+
+      if (config::video.capture_target == "window" && resolve_window(display_name)) {
+        env_width = xattr.width;
+        env_height = xattr.height;
+        return 0;
+      }
 
       int streamedMonitor = -1;
       if (!display_name.empty()) {
@@ -482,6 +655,76 @@ namespace platf {
       x11::GetWindowAttributes(xdisplay.get(), xwindow, &xattr);  // Update xattr's
     }
 
+    /**
+     * @brief Resolve capture_target=window to a root-relative crop area.
+     *
+     * Retries like display_wgc.cpp's initializer (20 x 250 ms) because the user
+     * often starts the app and the stream at nearly the same time.
+     *
+     * @return true when a window was found and the capture area is set.
+     */
+    bool
+    resolve_window(const std::string &display_name) {
+      std::string want = config::video.window_title;
+      if (want.empty() && display_name.rfind("window:", 0) == 0) {
+        want = display_name.substr(7);
+      }
+
+      if (want.empty()) {
+        BOOST_LOG(warning) << "capture_target=window but window_title is empty; streaming the whole display"sv;
+        return false;
+      }
+
+      constexpr int kAttempts = 20;
+      for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        if (const auto rect = find_window_by_title(xdisplay.get(), want)) {
+          captured_window = rect->id;
+          captured_window_rect = *rect;
+          offset_x = rect->x;
+          offset_y = rect->y;
+          width = rect->width;
+          height = rect->height;
+          BOOST_LOG(info)
+            << "Streaming window: "sv << window_title(xdisplay.get(), rect->id)
+            << " ("sv << width << 'x' << height << " at "sv << offset_x << 'x' << offset_y
+            << ", searched for "sv << want << ')';
+          return true;
+        }
+        if (attempt + 1 < kAttempts) {
+          std::this_thread::sleep_for(250ms);
+        }
+      }
+
+      BOOST_LOG(warning)
+        << "Window not found after "sv << kAttempts << " attempts: "sv << want
+        << ". Falling back to display capture."sv;
+      captured_window = 0;
+      return false;
+    }
+
+    /**
+     * @brief True when the tracked window vanished, moved or resized.
+     *
+     * The session then returns capture_e::reinit so the crop area is resolved
+     * again, the same way a display size change is handled.
+     */
+    bool
+    window_area_changed() {
+      if (!captured_window) {
+        return false;
+      }
+
+      const auto rect = window_rect(xdisplay.get(), captured_window);
+      if (!rect) {
+        return true;
+      }
+
+      return rect->x != captured_window_rect.x ||
+             rect->y != captured_window_rect.y ||
+             rect->width != captured_window_rect.width ||
+             rect->height != captured_window_rect.height;
+    }
+
     capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
       frame_pacing::pacer_t pacer { delay };
@@ -494,6 +737,11 @@ namespace platf {
           std::this_thread::sleep_for(*target - now);
           sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
+        }
+
+        if (window_area_changed()) {
+          BOOST_LOG(info) << "Captured window moved or closed; reinitializing the capture area"sv;
+          return capture_e::reinit;
         }
 
         std::shared_ptr<platf::img_t> img_out;
@@ -647,6 +895,11 @@ namespace platf {
           std::this_thread::sleep_for(*target - now);
           sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
+        }
+
+        if (window_area_changed()) {
+          BOOST_LOG(info) << "Captured window moved or closed; reinitializing the capture area"sv;
+          return capture_e::reinit;
         }
 
         std::shared_ptr<platf::img_t> img_out;

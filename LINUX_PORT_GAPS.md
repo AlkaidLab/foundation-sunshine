@@ -459,7 +459,7 @@ Windows 证据、不可移植原因与 Linux 现状——**能用替代路径覆
 | # | Windows 功能 | Windows 证据 | 不可移植原因 | Linux 现状 |
 |---|---|---|---|---|
 | 1 | Zako Direct 零拷贝借帧 | D3D11 共享纹理跨进程传帧 | 无 Linux 对等机制 | KMS 捕获直读 DRM plane，功能面已覆盖 |
-| 2 | **WGC 窗口级捕获** | `src/platform/windows/display_wgc.cpp:447`（`Direct3D11CaptureFramePool` 可按窗口建帧池） | Windows Graphics Capture API | ❌ 只有整屏：kmsgrab、XShm（`src/platform/linux/x11grab.cpp:414` 抓 root）、`zwlr_export_dmabuf`（`src/platform/linux/wayland.h:53` 导出输出）；仓库里**没有** portal/PipeWire 采集，Wayland 下拿不到单窗口 |
+| 2 | **WGC 窗口级捕获** | `src/platform/windows/display_wgc.cpp:447`（`Direct3D11CaptureFramePool` 可按窗口建帧池）→ X11 侧 `src/platform/linux/x11grab.cpp`（`resolve_window()` 按标题解析窗口并裁剪 root 区域，窗口移动/关闭返回 reinit） | Windows Graphics Capture API / EWMH `_NET_CLIENT_LIST` + `_NET_WM_NAME` | ⚠️ 部分：X11 会话可按 `capture_target=window` + `window_title` 裁剪单窗口；Wayland（KDE/niri）仍只能整屏，单窗口要 ScreenCast portal + PipeWire（未做） |
 | 3 | **ZakoVDD 驱动直供/密封通道** | `src/platform/windows/display_vdd.cpp:494`（共享纹理 + 密封通道，SYSTEM/登录前/HDR 下可采） | 驱动私有 IPC + 会话 0 模型 | VDD 只是真实 DRM connector（`src/display_device/vdd_utils.cpp:2915`），画面仍靠 kmsgrab，必须有用户会话 |
 | 4 | RTX HDR / TrueHDR / DLSS NR | `cmake/compile_definitions/windows.cmake:204-219` + `src/platform/windows/image_enhancement/**` | RTX Video SDK + D3D11 计算着色器 | ❌ 未编译；Linux 采集设备 `supports_pre_encode_filter()` 恒 false（`src/platform/common.h:859`），配置项在串流时被剥离（`src/video.cpp:4531-4544`） |
 | 5 | AMF 硬件编码 | `src/video.cpp:1339` | AMD Windows 运行时 | VAAPI（上游已有；N 卡不适用） |
@@ -1326,7 +1326,7 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 
 | 优先级 | 缺口 | 方案与成本 |
 |---|---|---|
-| 1 | 窗口级采集（WGC 对应物） | ScreenCast portal + PipeWire + libspa 帧循环；Wayland 下唯一合法路径，X11 可保留 XShm 直接抓窗口。Spike：portal 可用性 + dmabuf 帧率。约 2–3 周 |
+| 1 | 窗口级采集（WGC 对应物） | **X11 已落地**（`capture_target=window` + `window_title`，按标题匹配 `_NET_CLIENT_LIST`，裁剪 root 区域，窗口移动/关闭触发 reinit；标题打分在 `src/platform/linux/window_title_match.h`）。Wayland 剩余：ScreenCast portal + PipeWire + libspa 帧循环。Spike：portal 可用性 + dmabuf 帧率。约 2–3 周 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周 |
 | 3 | 虚拟麦克风 | UAC1 设备语义不可移植；等价物是 PipeWire 虚拟源 + 客户端麦克风回传。约 1 周 |
 | — | RTX HDR / TrueHDR / DLSS NR、DS5 音频面、MAT、minidump、GUI Panel/launch splash、触摸键盘、nvprefs、虚拟鼠标、VDD 驱动直供 | 判定为 Windows 专属或不可移植（§三），不做 |
