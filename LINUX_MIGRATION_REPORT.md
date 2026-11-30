@@ -1156,8 +1156,13 @@ Wayland 会话由 `wlgrab` 打一条警告后仍抓整屏——单窗口在 Wayl
 仍是 §14.4 的 2–3 周工程，未开工。
 
 验证：构建通过；`window_title_match_unit_tests` 7/7；`ctest` 110 套件 109 通过（同一组已知环境
-失败）。窗口裁剪的实机行为未在本沙箱验证（X 会话无授权 cookie，`xprobe` 无法连接 `:0`/`:1`），
-需要在用户会话里用 `capture_target=window` 跑一次确认。
+失败）。窗口解析这一半已用无头 X 服务器实测：`tools/test-x11-window-capture.sh` 起 `Xvfb :99`、
+用 `xmessage -geometry 300x200+120+80 -title "Probe Target"` 映射一个窗口，再跑
+`tools/x11_lookup_probe.cpp`（链接 `src/platform/linux/x11_window_lookup.{h,cpp}`）——返回
+`id=0x200020 geometry=300x200+121+81`（xmessage 自带 1px 边框）、`"probe"` 大小写不敏感命中、
+不存在的标题返回 not found。落点与 rose 几何一致。**尚未验证**的是"真的把该窗口画面编进流"：
+本沙箱没有带 cookie 的 X 会话，需要用户在自己的 X11 桌面上用 `capture_target=window` 跑一次；
+Wayland 单窗口仍需 portal（❌，§14.4）。
 
 ## 七、功能可用性矩阵
 

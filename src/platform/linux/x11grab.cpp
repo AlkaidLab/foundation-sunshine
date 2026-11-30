@@ -29,7 +29,7 @@
 #include "cuda.h"
 #include "drm_hdr_probe.h"
 #include "graphics.h"
-#include "window_title_match.h"
+#include "x11_window_lookup.h"
 #include "misc.h"
 #include "vaapi.h"
 #include "x11grab.h"
@@ -426,127 +426,8 @@ namespace platf {
   }
 
 
-  /** The root-relative capture area of a window. */
-  struct window_rect_t {
-    Window id {};
-    int x {};
-    int y {};
-    int width {};
-    int height {};
-  };
-
-  namespace {
-    std::string
-    window_title(Display *dpy, Window window) {
-      Atom net_name = x11::InternAtom(dpy, "_NET_WM_NAME", True);
-      Atom utf8 = x11::InternAtom(dpy, "UTF8_STRING", False);
-
-      Atom type {};
-      int format {};
-      unsigned long count {};
-      unsigned long remaining {};
-      unsigned char *data {};
-
-      if (net_name != None &&
-          x11::GetWindowProperty(dpy, window, net_name, 0, 1024, False, utf8, &type, &format, &count, &remaining, &data) == Success &&
-          data != nullptr) {
-        std::string title { reinterpret_cast<const char *>(data), count };
-        x11::Free(data);
-        if (!title.empty()) {
-          return title;
-        }
-      }
-
-      Atom wm_name = x11::InternAtom(dpy, "WM_NAME", True);
-      if (wm_name != None &&
-          x11::GetWindowProperty(dpy, window, wm_name, 0, 1024, False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
-          data != nullptr) {
-        std::string title { reinterpret_cast<const char *>(data), count };
-        x11::Free(data);
-        return title;
-      }
-
-      return {};
-    }
-
-    std::optional<window_rect_t>
-    window_rect(Display *dpy, Window window) {
-      XWindowAttributes attr {};
-      if (!x11::GetWindowAttributes(dpy, window, &attr) || attr.map_state != IsViewable) {
-        return std::nullopt;
-      }
-
-      int root_x = 0;
-      int root_y = 0;
-      Window child {};
-      if (!x11::TranslateCoordinates(dpy, window, DefaultRootWindow(dpy), 0, 0, &root_x, &root_y, &child)) {
-        return std::nullopt;
-      }
-
-      if (attr.width <= 0 || attr.height <= 0) {
-        return std::nullopt;
-      }
-
-      return window_rect_t { window, root_x, root_y, attr.width, attr.height };
-    }
-
-    /**
-     * @brief Find the visible window whose title best matches @p want.
-     *
-     * The X11 counterpart of display_wgc.cpp's find_window_by_title(): the
-     * EWMH client list first, then the root's children when the list is absent.
-     */
-    std::optional<window_rect_t>
-    find_window_by_title(Display *dpy, const std::string &want) {
-      std::vector<Window> candidates;
-
-      Atom client_list = x11::InternAtom(dpy, "_NET_CLIENT_LIST", True);
-      if (client_list != None) {
-        Atom type {};
-        int format {};
-        unsigned long count {};
-        unsigned long remaining {};
-        unsigned char *data {};
-        if (x11::GetWindowProperty(dpy, DefaultRootWindow(dpy), client_list, 0, 4096, False, AnyPropertyType, &type, &format, &count, &remaining, &data) == Success &&
-            data != nullptr) {
-          auto windows = reinterpret_cast<Window *>(data);
-          candidates.assign(windows, windows + count);
-          x11::Free(data);
-        }
-      }
-
-      if (candidates.empty()) {
-        Window root {};
-        Window parent {};
-        Window *children {};
-        unsigned int count {};
-        if (x11::QueryTree(dpy, DefaultRootWindow(dpy), &root, &parent, &children, &count) && children) {
-          candidates.assign(children, children + count);
-          x11::Free(children);
-        }
-      }
-
-      std::optional<window_rect_t> best;
-      int best_score = 0;
-      for (const auto window : candidates) {
-        if (window == DefaultRootWindow(dpy)) {
-          continue;
-        }
-        const auto score = window_match::title_score(want, window_title(dpy, window));
-        if (score <= best_score) {
-          continue;
-        }
-        const auto rect = window_rect(dpy, window);
-        if (!rect) {
-          continue;
-        }
-        best = rect;
-        best_score = score;
-      }
-
-      return best;
-    }
-  }  // namespace
+  // Window lookup lives in x11_window_lookup.{h,cpp} so tools/x11_lookup_probe.cpp
+  // can exercise it against a real X server.
 
   struct x11_attr_t: public display_t {
     std::chrono::nanoseconds delay;
@@ -560,7 +441,7 @@ namespace platf {
 
     /** Non-zero when capture_target=window crops this window instead of a display. */
     Window captured_window {};
-    window_rect_t captured_window_rect {};
+    linux_x11::window_rect_t captured_window_rect {};
 
     /**
      * Last X (NOT the streamed monitor!) size.
@@ -677,7 +558,7 @@ namespace platf {
 
       constexpr int kAttempts = 20;
       for (int attempt = 0; attempt < kAttempts; ++attempt) {
-        if (const auto rect = find_window_by_title(xdisplay.get(), want)) {
+        if (const auto rect = linux_x11::find_window_by_title(xdisplay.get(), want)) {
           captured_window = rect->id;
           captured_window_rect = *rect;
           offset_x = rect->x;
@@ -685,7 +566,7 @@ namespace platf {
           width = rect->width;
           height = rect->height;
           BOOST_LOG(info)
-            << "Streaming window: "sv << window_title(xdisplay.get(), rect->id)
+            << "Streaming window: "sv << linux_x11::window_title(xdisplay.get(), rect->id)
             << " ("sv << width << 'x' << height << " at "sv << offset_x << 'x' << offset_y
             << ", searched for "sv << want << ')';
           return true;
@@ -714,7 +595,7 @@ namespace platf {
         return false;
       }
 
-      const auto rect = window_rect(xdisplay.get(), captured_window);
+      const auto rect = linux_x11::window_rect(xdisplay.get(), captured_window);
       if (!rect) {
         return true;
       }

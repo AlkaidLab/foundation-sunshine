@@ -205,7 +205,9 @@ if(X11_FOUND)
     list(APPEND PLATFORM_LIBRARIES ${X11_LIBRARIES})
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.cpp")
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11_window_lookup.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11_window_lookup.cpp")
 
     # RandR lives in its own library: capture needs only core X11, while display
     # configuration needs the extension. Absent RandR, Sunshine keeps capturing

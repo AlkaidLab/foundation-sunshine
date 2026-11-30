@@ -205,6 +205,9 @@ User installs packages themselves (sudo needs a password).
 - Window capture (`capture_target=window` + `window_title`) is an X11-only crop: `misc.cpp` routes it
   to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
   moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so.
+  The lookup itself lives in `src/platform/linux/x11_window_lookup.{h,cpp}` and is verified headlessly
+  by `tools/test-x11-window-capture.sh` (Xvfb + xmessage + `tools/x11_lookup_probe.cpp`) — run it
+  after touching the lookup; it needs no desktop, only Xvfb/xmessage/libX11.
 - `is_hdr()` is implemented by kmsgrab and by `drm_hdr_probe` for wlgrab/x11grab (output name →
   DRM connector → `HDR_OUTPUT_METADATA`). The remaining hole is the **X11 HDR switch**
   (`display_device.cpp:1819-1836` refuses) and "default whole-screen" X11 sessions, which never
