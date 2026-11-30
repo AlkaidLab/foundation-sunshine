@@ -15,7 +15,7 @@
 
 </div>
 
-Foundation Sunshine 是基于 [Sunshine](https://github.com/LizardByte/Sunshine) 的免费开源远程控制软件，主要面向 Windows 特别优化，配合 Moonlight VPlus 与 Enhanced 客户端远程使用电脑桌面、应用和游戏。
+Foundation Sunshine 是基于 [Sunshine](https://github.com/SunshineStream/Sunshine) 的免费开源远程控制软件，主要面向 Windows 特别优化，配合 Moonlight VPlus 与 Enhanced 客户端远程使用电脑桌面、应用和游戏。
 
 从动态 HDR、屏幕校准到低延迟捕获与硬件编码，Foundation 让远程画面和操作更贴近本地体验。环绕声与麦克风透传、DualSense 原生反馈、剪贴板和文件共享也能随连接使用；独立桌面 GUI 提供更优质的用户体验，将这些原本繁琐的设置、设备组件和游戏库集中管理。
 
@@ -94,12 +94,17 @@ Foundation Sunshine 是基于 [Sunshine](https://github.com/LizardByte/Sunshine)
 <a href="docs/zh-CN/features.md#dualsense-与虚拟手柄"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/strip-5-dark.webp"><img src="assets/readme/strip-5.webp" width="380" alt="输入与手柄：触控板、手写笔与原生 DualSense"></picture></a>&nbsp;
 <a href="docs/zh-CN/features.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/strip-6-dark.webp"><img src="assets/readme/strip-6.webp" width="380" alt="桌面协作：剪贴板、文件共享与会话控制"></picture></a></p>
 
-- **画面与显示：** 场景自适应 HDR、HDR10+ / HDR Vivid 与 Dolby Vision 扩展，按屏幕亮度校准；[ZakoDisplay](https://github.com/qiin2333/zako-vdd) 无需物理显示器即可提供 HDR 虚拟屏与多种屏幕组合。
-- **捕获与编码：** 支持 NVIDIA NVENC、AMD AMF、Intel Quick Sync 等编码器，并针对捕获和编码链路优化延迟与流畅度；Zako Direct 直接取得虚拟屏画面，减少捕获环节的拷贝。
-- **音频与麦克风透传：** 最高 7.1.4 环绕声、PCM / AC3 / E-AC3，支持麦克风回传、静音保活与音频丢包恢复。
-- **独立桌面控制面板：** 集中管理游戏库、显示器、设备组件、运行状态和更新，提供日志诊断与可选 AI 辅助。
-- **输入与原生手柄：** 精确式触控板、手写笔和客户端光标；内置原生 DualSense 支持，自适应扳机、触觉等反馈随连接使用。
-- **桌面协作与连接管理：** 双向剪贴板、文件夹共享、USB 转发、连接中调画质、自适应码率，以及远端命令和会话控制。
+- **零延迟硬件鼠标：** 精准移动、快速转向、瞄准更接近本地体验，专为远程游戏输入打造；支持按游戏选择鼠标模式。
+- **全格式 HDR 画面：** 场景自适应 HDR 逐帧分析画面亮度；HDR10+、HDR Vivid 动态元数据与 Dolby Vision（Profile 8.1 / 8.4）全链路支持，按屏幕实际亮度校准，SDR 游戏也能通过 RTX HDR 转为 HDR 输出；[ZakoDisplay](https://github.com/qiin2333/zako-vdd) 无需物理显示器即可提供 HDR 虚拟屏与多种屏幕组合。
+- **原生 DualSense 专业体验：** 在被控电脑上呈现原生 PS5 手柄，自适应扳机、触觉反馈、陀螺仪、触控板和灯光完整可用，支持按游戏和设备保存调校方案，让远程游戏享受完整手柄体验。
+- **iPad USB 有线串流：** iPad 通过 USB 线连接电脑完成发现、配对和串流，不依赖 Wi-Fi；支持 USB 外设转发和客户端麦克风回传，适合追求稳定连接的用户。
+- **键盘、触控与手写笔全输入：** 键盘、鼠标、多指触控、精密触控板、手写笔与高精度滚轮完整可用，处理文档、表格这类办公操作也像在本地一样自然。
+- **无显示器远程游戏：** 不接实体显示器也能使用电脑，支持 HDR 虚拟屏、自定义分辨率与刷新率，远程使用时可一键关闭实体屏幕，结束后自动恢复显示状态。
+- **全景声与麦克风透传：** 最高 7.1.4 环绕声，支持 PCM / AC3 / E-AC3、MAT 空间音频（实验）与静音保活、音频丢包恢复；麦克风回传让游戏语音和通话随连接可用。
+- **智能网络与连接：** 自动检查网络连接问题，帮助判断外网无法连接的原因；自适应码率与自动 FEC 在网络波动时动态调整，连接中还能随时手动调整画质，减少卡顿和画面中断。
+- **多客户端同时串流：** 多台设备可同时连接同一台电脑，各自保留显示与画质配置，家人朋友可以各用各的（共用同一个 Windows 桌面）。
+- **捕获与编码全能力：** NVIDIA NVENC、AMD AMF、Intel Quick Sync 硬件编码，Zako Direct 直取虚拟屏画面减少捕获拷贝；NVIDIA 画质增强（RTX HDR、DLSS NR）与 PyroWave、AMD VPE 实验路径持续扩充。
+- **办公与游戏都完整：** 游戏启动时显示名称和加载进度；远程休眠、Away Mode 关屏即时唤醒、远端命令与会话控制；双向剪贴板、文件与文件夹共享、USB 转发覆盖远程办公；独立桌面控制面板集中管理游戏库、显示器、设备组件与更新，提供日志诊断与可选 AI 辅助。
 
 具体支持条件和启用步骤见[功能与设置](docs/zh-CN/features.md)，开发者们还藏了很多小巧思等着你们来发现~
 
@@ -258,7 +263,7 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
 - [官网](https://www.alkaidlab.com/) · [国内官网](https://www.alkaidlab.cn/) · [QQ 交流群](https://qm.qq.com/q/vIVhpjDMic)。
 - [提交问题](https://github.com/AlkaidLab/foundation-sunshine/issues) · [讨论与建议](https://github.com/AlkaidLab/foundation-sunshine/discussions) · [贡献指南](docs/contributing.md)。
 
-感谢 [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine)、[Moonlight](https://moonlight-stream.org/)、[ZakoDisplay](https://github.com/qiin2333/zako-vdd)，以及开发、测试和翻译贡献者。项目遵循 [GPL-3.0 许可证](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE)。
+感谢 [SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine)、[Moonlight](https://moonlight-stream.org/)、[ZakoDisplay](https://github.com/qiin2333/zako-vdd)，以及开发、测试和翻译贡献者。项目遵循 [GPL-3.0 许可证](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE)。
 
 觉得好用就点个 Star。才不是为了这个继续修 bug 的呢。
 
@@ -309,6 +314,7 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
   <a href="https://github.com/nowrep"><img src="https://avatars.githubusercontent.com/u/522831?v=4&amp;s=80" width="40" height="40" alt="nowrep" title="nowrep"></a>
   <a href="https://github.com/sitiom"><img src="https://avatars.githubusercontent.com/u/56180050?v=4&amp;s=80" width="40" height="40" alt="sitiom" title="sitiom"></a>
   <a href="https://github.com/luk1337"><img src="https://avatars.githubusercontent.com/u/6830979?v=4&amp;s=80" width="40" height="40" alt="luk1337" title="luk1337"></a>
+  <a href="https://github.com/WatchKitty"><img src="https://avatars.githubusercontent.com/u/63351588?v=4&amp;s=80" width="40" height="40" alt="WatchKitty" title="WatchKitty"></a>
   <a href="https://github.com/JacekJagosz"><img src="https://avatars.githubusercontent.com/u/28653965?v=4&amp;s=80" width="40" height="40" alt="JacekJagosz" title="JacekJagosz"></a>
   <a href="https://github.com/jorys-paulin"><img src="https://avatars.githubusercontent.com/u/5084309?v=4&amp;s=80" width="40" height="40" alt="jorys-paulin" title="jorys-paulin"></a>
   <a href="https://github.com/tez011"><img src="https://avatars.githubusercontent.com/u/22161268?v=4&amp;s=80" width="40" height="40" alt="tez011" title="tez011"></a>
@@ -318,6 +324,8 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
   <a href="https://github.com/WisdomCode"><img src="https://avatars.githubusercontent.com/u/26511487?v=4&amp;s=80" width="40" height="40" alt="WisdomCode" title="WisdomCode"></a>
   <a href="https://github.com/safijari"><img src="https://avatars.githubusercontent.com/u/5191844?v=4&amp;s=80" width="40" height="40" alt="safijari" title="safijari"></a>
   <a href="https://github.com/korverdev"><img src="https://avatars.githubusercontent.com/u/84342833?v=4&amp;s=80" width="40" height="40" alt="korverdev" title="korverdev"></a>
+  <a href="https://github.com/johnjheejin"><img src="https://avatars.githubusercontent.com/u/11205554?v=4&amp;s=80" width="40" height="40" alt="johnjheejin" title="johnjheejin"></a>
+  <a href="https://github.com/mariotaku"><img src="https://avatars.githubusercontent.com/u/830358?v=4&amp;s=80" width="40" height="40" alt="mariotaku" title="mariotaku"></a>
   <a href="https://github.com/tgurr"><img src="https://avatars.githubusercontent.com/u/414984?v=4&amp;s=80" width="40" height="40" alt="tgurr" title="tgurr"></a>
   <a href="https://github.com/exetico"><img src="https://avatars.githubusercontent.com/u/3549445?v=4&amp;s=80" width="40" height="40" alt="exetico" title="exetico"></a>
   <a href="https://github.com/BigBrainAFK"><img src="https://avatars.githubusercontent.com/u/7173033?v=4&amp;s=80" width="40" height="40" alt="BigBrainAFK" title="BigBrainAFK"></a>
@@ -340,6 +348,7 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
   <a href="https://github.com/abusse"><img src="https://avatars.githubusercontent.com/u/1366888?v=4&amp;s=80" width="40" height="40" alt="abusse" title="abusse"></a>
   <a href="https://github.com/perroboc"><img src="https://avatars.githubusercontent.com/u/2722773?v=4&amp;s=80" width="40" height="40" alt="perroboc" title="perroboc"></a>
   <a href="https://github.com/andygrundman"><img src="https://avatars.githubusercontent.com/u/105828?v=4&amp;s=80" width="40" height="40" alt="andygrundman" title="andygrundman"></a>
+  <a href="https://github.com/AsafMah"><img src="https://avatars.githubusercontent.com/u/6424271?v=4&amp;s=80" width="40" height="40" alt="AsafMah" title="AsafMah"></a>
   <a href="https://github.com/CrazyStevenz"><img src="https://avatars.githubusercontent.com/u/40207026?v=4&amp;s=80" width="40" height="40" alt="CrazyStevenz" title="CrazyStevenz"></a>
   <a href="https://github.com/TrueZhuangJia"><img src="https://avatars.githubusercontent.com/u/78474576?v=4&amp;s=80" width="40" height="40" alt="TrueZhuangJia" title="TrueZhuangJia"></a>
   <a href="https://github.com/xanderfrangos"><img src="https://avatars.githubusercontent.com/u/33106561?v=4&amp;s=80" width="40" height="40" alt="xanderfrangos" title="xanderfrangos"></a>
@@ -407,6 +416,13 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
   <a href="https://github.com/e-dong"><img src="https://avatars.githubusercontent.com/u/16567905?v=4&amp;s=80" width="40" height="40" alt="e-dong" title="e-dong"></a>
   <a href="https://github.com/Gara-Dorta"><img src="https://avatars.githubusercontent.com/u/1507774?v=4&amp;s=80" width="40" height="40" alt="Gara-Dorta" title="Gara-Dorta"></a>
   <a href="https://github.com/ehabajmal"><img src="https://avatars.githubusercontent.com/u/33014707?v=4&amp;s=80" width="40" height="40" alt="ehabajmal" title="ehabajmal"></a>
+  <a href="https://github.com/Ainierheokami"><img src="https://avatars.githubusercontent.com/u/43627519?v=4&amp;s=80" width="40" height="40" alt="Ainierheokami" title="Ainierheokami"></a>
+  <a href="https://github.com/toriyoni"><img src="https://avatars.githubusercontent.com/u/65063470?v=4&amp;s=80" width="40" height="40" alt="toriyoni" title="toriyoni"></a>
+  <a href="https://github.com/wwwhuibei"><img src="https://avatars.githubusercontent.com/u/157893169?v=4&amp;s=80" width="40" height="40" alt="wwwhuibei" title="wwwhuibei"></a>
+  <a href="https://github.com/miku3390"><img src="https://avatars.githubusercontent.com/u/255127430?v=4&amp;s=80" width="40" height="40" alt="miku3390" title="miku3390"></a>
+  <a href="https://github.com/JahsehXL"><img src="https://avatars.githubusercontent.com/u/173983124?v=4&amp;s=80" width="40" height="40" alt="JahsehXL" title="JahsehXL"></a>
+  <a href="https://github.com/carfeii"><img src="https://avatars.githubusercontent.com/u/277509339?v=4&amp;s=80" width="40" height="40" alt="carfeii" title="carfeii"></a>
+  <a href="https://github.com/asdf-qwert"><img src="https://avatars.githubusercontent.com/u/1550507?v=4&amp;s=80" width="40" height="40" alt="asdf-qwert" title="asdf-qwert"></a>
 </p>
 <!-- CONTRIBUTORS:END -->
 

@@ -15,7 +15,7 @@
 
 </div>
 
-Foundation Sunshine is a free, open-source remote-control and game-streaming host for Windows, built as an enhanced fork of [Sunshine](https://github.com/LizardByte/Sunshine). With a Moonlight client, you can use your PC desktop, run applications, and play PC games from a phone, tablet, TV, Mac, or another computer.
+Foundation Sunshine is a free, open-source remote-control and game-streaming host for Windows, built as an enhanced fork of [Sunshine](https://github.com/SunshineStream/Sunshine). With a Moonlight client, you can use your PC desktop, run applications, and play PC games from a phone, tablet, TV, Mac, or another computer.
 
 From dynamic HDR and display calibration to low-latency capture and hardware encoding, Foundation keeps remote video and input close to local. Surround sound and microphone forwarding, native DualSense feedback, clipboard sync, and shared folders work alongside the session, and an independent desktop GUI offers a better experience by bringing the previously scattered settings, device components, and game libraries into one place.
 
@@ -94,12 +94,17 @@ From dynamic HDR and display calibration to low-latency capture and hardware enc
 <a href="../en/features.md#dualsense-and-virtual-controllers"><picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/strip-5-dark.en.webp"><img src="../../assets/readme/strip-5.en.webp" width="380" alt="Input and controllers: Touchpad, pen and native DualSense"></picture></a>&nbsp;
 <a href="../en/features.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/strip-6-dark.en.webp"><img src="../../assets/readme/strip-6.en.webp" width="380" alt="Desktop integration: Clipboard, file sharing, session control"></picture></a></p>
 
-- **Video and displays:** Scene-adaptive HDR, HDR10+ / HDR Vivid and Dolby Vision extensions, with brightness calibration. [ZakoDisplay](https://github.com/qiin2333/zako-vdd) provides HDR virtual displays and multiple display layouts without a physical monitor.
-- **Capture and encoding:** NVIDIA NVENC, AMD AMF, and Intel Quick Sync, with capture and encoding optimizations for lower latency and smoother sessions. Zako Direct takes virtual display frames directly to reduce capture-stage copies.
-- **Audio and microphone forwarding:** Up to 7.1.4 surround, PCM / AC3 / E-AC3, microphone forwarding, continuous audio during silence, and audio packet-loss recovery.
-- **Independent desktop control panel:** Manage game libraries, displays, device components, runtime status, and updates, with log diagnostics and optional AI assistance.
-- **Input and native controllers:** Precision touchpads, pen input, and client-side cursors. Built-in native DualSense support brings adaptive triggers, haptics, and other feedback into remote sessions.
-- **Desktop integration and session control:** Bidirectional clipboard, shared folders, USB forwarding, live video adjustments, adaptive bitrate, host commands, and session controls.
+- **Low-latency hardware mouse:** Precise movement, quick turns, and aiming that feels closer to local play, built for remote game input. Pick a mouse mode per game.
+- **Full-format HDR:** Scene-adaptive HDR analyzes frame brightness every frame. HDR10+, HDR Vivid, and Dolby Vision (Profile 8.1 / 8.4) are supported end to end and calibrated to each screen's real brightness, and RTX HDR can turn SDR games into HDR output. [ZakoDisplay](https://github.com/qiin2333/zako-vdd) provides HDR virtual displays and multiple layouts without a physical monitor.
+- **Native DualSense experience:** Expose a native PS5 controller on the PC — adaptive triggers, haptics, motion, touchpad, and lighting work in full, with per-game and per-device tuning profiles for a complete controller experience.
+- **USB streaming from iPad:** Discover, pair, and stream over a USB cable with Wi-Fi off. USB peripheral forwarding and client microphone return are supported — a good fit when connection stability matters most.
+- **Complete keyboard, touch, and pen input:** Keyboard, mouse, multi-finger touch, precision touchpad, pen, and high-resolution scrolling all work in full, so office work like documents and spreadsheets feels local.
+- **Remote gaming without a monitor:** Use the PC with no physical display attached — HDR virtual displays, custom resolution and refresh rate, one-click screen-off while streaming, and automatic display restore afterwards.
+- **Full surround audio and microphone:** Up to 7.1.4 channels with PCM / AC3 / E-AC3, MAT spatial audio (experimental), silence keep-alive, and packet-loss recovery. Microphone return keeps game voice and calls working over the session.
+- **Smarter connections:** Automatic network checks help explain why an internet connection fails. Adaptive bitrate and automatic FEC adjust on the fly, and quality can be changed manually mid-session, cutting stutter and interruptions.
+- **Multiple clients at once:** Several devices can stream the same PC simultaneously, each keeping its own display and quality settings, so family and friends can share one host (one shared Windows desktop).
+- **The full capture and encoding stack:** NVIDIA NVENC, AMD AMF, and Intel Quick Sync, with Zako Direct taking virtual display frames straight from the GPU; NVIDIA enhancements (RTX HDR, DLSS NR) plus experimental PyroWave and AMD VPE paths keep expanding.
+- **Complete office and gaming sessions:** A launch splash shows the game name and progress while it starts; sleep and Away Mode turn the screen off and wake instantly, with remote commands and session control; bidirectional clipboard, file and folder sharing, and USB forwarding cover remote office work; a desktop control panel manages the game library, displays, components, and updates, with log diagnostics and optional AI assistance.
 
 See [features and setup](../en/features.md) for requirements and activation steps — the developers also hid plenty of small touches to discover.
 
@@ -260,7 +265,7 @@ Each topic brings capabilities, requirements, and setup instructions together:
 - [Website](https://www.alkaidlab.com/) · [Website (China)](https://www.alkaidlab.cn/) · [QQ community (Chinese)](https://qm.qq.com/q/vIVhpjDMic).
 - [Report a problem](https://github.com/AlkaidLab/foundation-sunshine/issues) · [Discussions](https://github.com/AlkaidLab/foundation-sunshine/discussions) · [Contributing](../contributing.en.md).
 
-Thanks to [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/), [ZakoDisplay](https://github.com/qiin2333/zako-vdd), and all code, testing, and translation contributors. Licensed under [GPL-3.0](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE).
+Thanks to [SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine), [Moonlight](https://moonlight-stream.org/), [ZakoDisplay](https://github.com/qiin2333/zako-vdd), and all code, testing, and translation contributors. Licensed under [GPL-3.0](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE).
 
 Enjoying it? Leave a Star. Not that we were checking or anything.
 
