@@ -37,23 +37,23 @@ namespace file_mapping_ws {
       acceptor_(io) {
   }
 
-  validation_result_t
+  server_t::start_result_t
   server_t::start() {
     if (state_.load() != transport_state_e::stopped) {
-      return fail("file mapping websocket server is already started");
+      return { false, "file mapping websocket server is already started" };
     }
     if (weak_from_this().expired()) {
-      return fail("file mapping websocket server must be owned by std::shared_ptr before start");
+      return { false, "file mapping websocket server must be owned by std::shared_ptr before start" };
     }
 
     state_.store(transport_state_e::starting);
     if (auto config_result = validate_config(config_); !config_result.ok) {
       state_.store(transport_state_e::stopped);
-      return config_result;
+      return { false, std::move(config_result.error) };
     }
     if (auto ssl_result = configure_ssl(); !ssl_result.ok) {
       state_.store(transport_state_e::stopped);
-      return ssl_result;
+      return { false, std::move(ssl_result.error) };
     }
     if (auto acceptor_result = open_acceptor(); !acceptor_result.ok) {
       state_.store(transport_state_e::stopped);
@@ -125,18 +125,18 @@ namespace file_mapping_ws {
     return { true, {} };
   }
 
-  validation_result_t
+  server_t::start_result_t
   server_t::open_acceptor() {
     boost::system::error_code ec;
-    const auto fail_and_close = [this](const boost::system::error_code &error) {
+    const auto fail_and_close = [this](const boost::system::error_code &error, bool retryable = false) -> start_result_t {
       boost::system::error_code ignored;
       acceptor_.close(ignored);
-      return fail(error.message());
+      return { false, error.message(), retryable };
     };
 
     const auto address = boost::asio::ip::make_address(config_.bind_address, ec);
     if (ec) {
-      return fail(ec.message());
+      return { false, ec.message() };
     }
 
     tcp::endpoint endpoint { address, config_.port };
@@ -170,7 +170,12 @@ namespace file_mapping_ws {
 
     acceptor_.bind(endpoint, ec);
     if (ec) {
-      return fail_and_close(ec);
+      bool port_in_use = ec == asio::error::address_in_use;
+#ifdef _WIN32
+      // Winsock can also report access_denied when an exclusive bind conflicts.
+      port_in_use = port_in_use || ec == asio::error::access_denied;
+#endif
+      return fail_and_close(ec, config_.port != 0 && port_in_use);
     }
 
     acceptor_.listen(boost::asio::socket_base::max_listen_connections, ec);

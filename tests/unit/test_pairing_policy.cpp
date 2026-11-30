@@ -64,9 +64,13 @@ namespace {
 TEST_F(PairingPolicy, DisabledCertificateIsDeniedInBothVerificationModesAndAfterReload) {
   auto certificate = crypto::x509(first.x509);
   auto other = crypto::x509(second.x509);
+  const auto authorization = nvhttp::pairing::session_authorization(certificate.get());
+  ASSERT_FALSE(authorization.expired());
   ASSERT_TRUE(nvhttp::is_client_enabled("first"));
   ASSERT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
   ASSERT_TRUE(nvhttp::set_client_enabled("first", false));
+  EXPECT_TRUE(authorization.expired());
+  EXPECT_TRUE(nvhttp::pairing::session_authorization(certificate.get()).expired());
   EXPECT_NE(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
   EXPECT_NE(nvhttp::pairing::verify_client_certificate(certificate.get(), true), nullptr);
   EXPECT_TRUE(nvhttp::pairing::client_uuid_for_cert(certificate.get()).empty());
@@ -77,6 +81,8 @@ TEST_F(PairingPolicy, DisabledCertificateIsDeniedInBothVerificationModesAndAfter
   EXPECT_TRUE(nvhttp::is_client_enabled("second"));
   EXPECT_NE(nvhttp::pairing::verify_client_certificate(certificate.get(), true), nullptr);
   ASSERT_TRUE(nvhttp::set_client_enabled("first", true));
+  EXPECT_TRUE(authorization.expired());
+  EXPECT_FALSE(nvhttp::pairing::session_authorization(certificate.get()).expired());
   EXPECT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
   EXPECT_EQ(nvhttp::pairing::client_uuid_for_cert(certificate.get()), "first");
   std::ifstream file(config::nvhttp.file_state);
@@ -85,11 +91,88 @@ TEST_F(PairingPolicy, DisabledCertificateIsDeniedInBothVerificationModesAndAfter
 
 TEST_F(PairingPolicy, FailedPersistenceDoesNotReportSuccessOrChangeTrust) {
   auto certificate = crypto::x509(first.x509);
+  const auto authorization = nvhttp::pairing::session_authorization("first");
+  ASSERT_FALSE(authorization.expired());
   config::nvhttp.file_state = directory.string();
   EXPECT_FALSE(nvhttp::set_client_enabled("first", false));
+  EXPECT_FALSE(authorization.expired());
   EXPECT_TRUE(nvhttp::is_client_enabled("first"));
   EXPECT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
   EXPECT_FALSE(nvhttp::set_client_enabled("unknown", false));
+}
+
+TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
+  const auto first_session = nvhttp::pairing::session_authorization("first");
+  const auto second_session = nvhttp::pairing::session_authorization("second");
+  ASSERT_FALSE(first_session.expired());
+  ASSERT_FALSE(second_session.expired());
+
+  ASSERT_EQ(nvhttp::unpair_client("first"), 1);
+  EXPECT_TRUE(first_session.expired());
+  EXPECT_FALSE(second_session.expired());
+
+  nvhttp::erase_all_clients();
+  EXPECT_TRUE(second_session.expired());
+}
+
+TEST_F(PairingPolicy, CorruptStateDuringUnpairExpiresEveryClearedSession) {
+  const auto other_session = nvhttp::pairing::session_authorization("second");
+  ASSERT_FALSE(other_session.expired());
+
+  std::ofstream(config::nvhttp.file_state) << "{";
+  ASSERT_EQ(nvhttp::unpair_client("first"), 1);
+  EXPECT_TRUE(other_session.expired());
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+}
+
+TEST_F(PairingPolicy, MissingStateExpiresSessionsWithoutRecreatingTheFile) {
+  const auto session = nvhttp::pairing::session_authorization("first");
+  ASSERT_FALSE(session.expired());
+
+  ASSERT_TRUE(std::filesystem::remove(config::nvhttp.file_state));
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(session.expired());
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+  EXPECT_FALSE(std::filesystem::exists(config::nvhttp.file_state));
+}
+
+TEST_F(PairingPolicy, ReloadExpiresRemovedAndDisabledClients) {
+  const auto first_session = nvhttp::pairing::session_authorization("first");
+  const auto second_session = nvhttp::pairing::session_authorization("second");
+  ASSERT_FALSE(first_session.expired());
+  ASSERT_FALSE(second_session.expired());
+
+  auto state = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state));
+  auto &devices = state.at("root").at("named_devices");
+  devices.erase(devices.begin());
+  devices.at(0)["enabled"] = false;
+  std::ofstream(config::nvhttp.file_state) << state;
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(first_session.expired());
+  EXPECT_TRUE(second_session.expired());
+  EXPECT_TRUE(nvhttp::pairing::session_authorization("second").expired());
+}
+
+TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
+  const auto old_cert = crypto::x509(first.x509);
+  const auto old_session = nvhttp::pairing::session_authorization(old_cert.get());
+  const auto unaffected_session = nvhttp::pairing::session_authorization("second");
+  ASSERT_FALSE(old_session.expired());
+  ASSERT_FALSE(unaffected_session.expired());
+
+  auto state = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state));
+  auto &devices = state.at("root").at("named_devices");
+  const auto replacement = crypto::gen_creds("policy-replacement", 2048);
+  devices.at(0)["cert"] = replacement.x509;
+  devices.at(1)["cert"] = second.x509 + "\n";
+  std::ofstream(config::nvhttp.file_state) << state;
+  nvhttp::pairing::load_state();
+
+  EXPECT_TRUE(old_session.expired());
+  EXPECT_TRUE(nvhttp::pairing::session_authorization(old_cert.get()).expired());
+  EXPECT_FALSE(unaffected_session.expired());
+  const auto new_cert = crypto::x509(replacement.x509);
+  EXPECT_FALSE(nvhttp::pairing::session_authorization(new_cert.get()).expired());
 }
 
 TEST_F(PairingPolicy, DisablingRevokesAnAlreadyEstablishedTlsConnection) {

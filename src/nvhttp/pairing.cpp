@@ -83,6 +83,8 @@ namespace nvhttp {
       bool enabled { true };
       client_family::record_t family;
       std::int64_t last_session_ended { 0 };
+      // The pairing owns the authorization. Existing sessions only hold weak references.
+      std::shared_ptr<const client_session::authorization_t> session_authorization;
     };
 
     struct client_t {
@@ -469,36 +471,36 @@ namespace nvhttp {
       std::lock_guard mutation_lock { client_mutation_mutex };
       const auto state_path = state_file_path();
       pt::ptree tree;
+      bool repair_state_file = false;
       try {
-        if (!fs::exists(state_path)) {
+        if (fs::exists(state_path)) {
+          std::ifstream state_file { state_path };
+          if (!state_file.is_open()) {
+            throw std::runtime_error("unable to open state file for reading");
+          }
+          pt::read_json(state_file, tree);
+        }
+        else {
           BOOST_LOG(debug) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
-          http::unique_id = uuid_util::uuid_t::generate().string();
-          return;
         }
-        std::ifstream state_file { state_path };
-        if (!state_file.is_open()) {
-          throw std::runtime_error("unable to open state file for reading");
-        }
-        pt::read_json(state_file, tree);
       }
-      catch (std::exception &e) {
+      catch (const std::exception &e) {
         BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        http::unique_id = uuid_util::uuid_t::generate().string();
-        {
-          std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-          cert_chain.clear();
-          client_root = client_t {};
-        }
-        save_state(false);
-        return;
+        tree.clear();
+        repair_state_file = true;
       }
 
       auto unique_id_p = tree.get_optional<std::string>("root.uniqueid");
       if (!unique_id_p) {
         http::unique_id = uuid_util::uuid_t::generate().string();
+        {
+          std::unique_lock lock { client_state_mutex };
+          cert_chain.clear();
+          client_root.named_devices.clear();
+        }
+        if (repair_state_file) save_state(false);
         return;
       }
-      http::unique_id = std::move(*unique_id_p);
 
       auto root = tree.get_child("root");
       client_t client;
@@ -512,7 +514,7 @@ namespace nvhttp {
               named_cert.name = ""s;
               named_cert.cert = el.get_value<std::string>();
               named_cert.uuid = uuid_util::uuid_t::generate().string();
-              client.named_devices.emplace_back(named_cert);
+              client.named_devices.emplace_back(std::move(named_cert));
             }
           }
         }
@@ -532,18 +534,28 @@ namespace nvhttp {
           named_cert.family.source = el.get<std::string>("family_source", "");
           named_cert.family.last_seen = el.get<std::int64_t>("family_last_seen", 0);
           named_cert.family.rank = el.get<std::uint8_t>("family_rank", 0);
-          client.named_devices.emplace_back(named_cert);
+          client.named_devices.emplace_back(std::move(named_cert));
         }
       }
 
-      {
-        std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-        cert_chain.clear();
-        for (auto &named_cert : client.named_devices) {
-          if (named_cert.enabled) cert_chain.add(crypto::x509(named_cert.cert));
-        }
-        client_root = std::move(client);
+      crypto::cert_chain_t loaded_chain;
+      for (const auto &named_cert : client.named_devices) {
+        if (named_cert.enabled) loaded_chain.add(crypto::x509(named_cert.cert));
       }
+
+      std::unique_lock lock { client_state_mutex };
+      for (auto &previous : client_root.named_devices) {
+        if (!previous.session_authorization) continue;
+        const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
+          return loaded.enabled && loaded.uuid == previous.uuid &&
+                 (loaded.cert == previous.cert ||
+                   crypto::x509_matches_pem(crypto::x509(previous.cert).get(), loaded.cert));
+        });
+        if (match != client.named_devices.end()) match->session_authorization = std::move(previous.session_authorization);
+      }
+      http::unique_id = std::move(*unique_id_p);
+      cert_chain = std::move(loaded_chain);
+      client_root = std::move(client);
     }
 
     std::string
@@ -559,6 +571,21 @@ namespace nvhttp {
         }
       }
       return {};
+    }
+
+    client_session::authorization_ref_t
+    session_authorization(std::variant<std::string_view, const X509 *> peer) {
+      const auto *uuid = std::get_if<std::string_view>(&peer);
+      std::unique_lock lock { client_state_mutex };
+      const auto found = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(), [&](const auto &client) {
+        return client.enabled && !client.uuid.empty() &&
+               (uuid ? client.uuid == *uuid : crypto::x509_matches_pem(std::get<const X509 *>(peer), client.cert));
+      });
+      if (found == client_root.named_devices.end()) return {};
+      if (!found->session_authorization) {
+        found->session_authorization = std::make_shared<const client_session::authorization_t>();
+      }
+      return found->session_authorization;
     }
 
     const char *
@@ -997,6 +1024,7 @@ namespace nvhttp {
     for (const auto &client : client_root.named_devices) {
       if (client.enabled) cert_chain.add(crypto::x509(client.cert));
     }
+    if (!enabled) found->session_authorization.reset();
     return true;
   }
 

@@ -52,6 +52,7 @@
 #include "file_handler.h"
 #include "file_mapping/file_mapping_http.h"
 #include "file_mapping/service.h"
+#include "file_transfer/file_transfer_http.h"
 #include "globals.h"
 #include "hdr/session_target.h"
 #include "http_util.h"
@@ -1176,7 +1177,7 @@ namespace nvhttp {
       return false;
     };
 
-    file_mapping::service_t file_mapping_service;
+    auto &file_mapping_service = file_mapping::host_service();
     file_mapping::service_t::config_t file_mapping_config;
     file_mapping_config.bind_address = bind_address.empty() ? "0.0.0.0" : bind_address;
     file_mapping_config.port = config::nvhttp.file_mapping_port;
@@ -1184,6 +1185,7 @@ namespace nvhttp {
     file_mapping_config.private_key_file = config::nvhttp.pkey;
     file_mapping_config.mappings_json = config::nvhttp.file_mappings;
     file_mapping_config.authorize_client = is_client_paired;
+    file_mapping_config.authorization_for_client = pairing::session_authorization;
     file_mapping_service.start(std::move(file_mapping_config));
 
 #ifdef _WIN32
@@ -1352,6 +1354,8 @@ namespace nvhttp {
     // use the confighttp /api/v1/clipboard/* endpoints on loopback.
     https_server.resource["^/api/v1/clipboard/blob$"]["POST"] = clipboard_api::upload_blob;
     https_server.resource["^/api/v1/clipboard/blob/([A-Za-z0-9_\\-]{1,128})$"]["GET"] = clipboard_api::get_blob;
+    // Files copied with clipboard sync: downloads and chunk answers (src/file_transfer).
+    file_transfer_http::register_paired_routes(https_server);
 
     https_server.resource["^/api/v1/file-mapping/capability$"]["GET"] =
       [&](resp_https_t resp, req_https_t req) {

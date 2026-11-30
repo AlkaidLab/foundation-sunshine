@@ -924,6 +924,15 @@ namespace platf {
       return false;
     }
 
+    /**
+     * @brief Snapshot the current default playback roles right before a display change may remove
+     *        the device they belong to. The next set_sink() uses the snapshot as the original
+     *        roles, since the platform moves the default away before a live capture would run.
+     *        No-op by default; platforms with a default-sink switch implement it.
+     */
+    virtual void
+    capture_original_defaults() {}
+
     virtual std::unique_ptr<mic_t>
     microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous) = 0;
 

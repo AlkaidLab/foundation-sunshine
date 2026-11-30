@@ -94,6 +94,43 @@ npm run i18n:format:check
 - Consistent formatting makes code review easier
 - Makes it easy to spot missing translations by comparing files side-by-side
 
+### 4. Keep-English whitelist (scripts/i18n-keep-english.json)
+
+Some keys are intentionally identical to English in certain locales: product
+and project names, technical identifiers, platform names, and loanwords that
+target languages keep as-is (for example "Menu" in French). These entries are
+excluded from the "values match English" review report so that real gaps stay
+visible.
+
+The whitelist is a JSON object keyed by locale code:
+
+```json
+{
+  "de": ["config.upnp", "home.t.cpu"],
+  "fr": ["apps.tag_menu", "config.upnp"]
+}
+```
+
+Rules:
+
+- Keys are full dotted paths from `en.json`.
+- A key only needs to be listed for the locales where staying English is
+  intended; another locale may still translate it.
+- Listed keys must exist in `en.json`; stale entries fail validation.
+
+**Usage:**
+
+```bash
+# Regenerate the whitelist from the current locale state: every key whose
+# value still matches English and is not already covered by the built-in
+# heuristics is recorded per locale. Review the diff before committing -
+# genuinely untranslated keys must not be whitelisted blindly.
+npm run i18n:update-keep-english
+```
+
+After a normal translation pass, run this once, prune anything that should
+have been translated, and commit the file together with the locale changes.
+
 ## Workflow for Adding New Translations
 
 ### Standard Workflow (Adding to en.json first)
