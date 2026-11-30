@@ -192,7 +192,8 @@ def main():
             assert json.loads(line(client))["op"] == "ready"
             assert receive(client, 8) == b"\0IMPORT\n"
             client.sendall(b"REPLY\0\r\n")
-            wait_for(lambda: "IMPORT_EXCHANGED" in log.read_text())
+            # The service installs the binding after the USB/IP reply is exchanged.
+            wait_for(lambda: "attached busid" in log.read_text())
             log.with_suffix(".stop.revoke").touch()
             try:
                 assert client.recv(1) == b"", "revoked USB tunnel stayed connected"
