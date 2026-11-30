@@ -1187,6 +1187,8 @@
     "sleep_mode_suspend": "Режим очікування (S3)",
     "stop_on_last_video_session": "Завершувати трансляцію після відключення всіх клієнтів",
     "stop_on_last_video_session_desc": "Після збереження та застосування цього параметра Sunshine завершить програму й відновить дисплей, коли всі клієнти відключаться. Якщо параметр вимкнено, зберігається поточна поведінка Resume.",
+    "stop_and_terminate_on_last_video_session": "Also end the app on disconnect",
+    "stop_and_terminate_on_last_video_session_desc": "Together with auto-end, the running app is terminated as well when the last client disconnects. This restores the previous behavior where a disconnect could close the app.",
     "launch_splash": "Екран запуску",
     "launch_splash_desc": "Поки гра запускається, на дисплеї, що транслюється, показуються її назва та перебіг запуску — до появи вікна гри.",
     "stream_audio": "Увімкнути трансляцію аудіо",

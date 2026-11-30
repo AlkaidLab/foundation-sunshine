@@ -37,6 +37,7 @@ const DEFAULT_TABS = [
       notify_pre_releases: 'disabled',
       pin_prompt: 'fullscreen',
       stop_on_last_video_session: 'disabled',
+      stop_and_terminate_on_last_video_session: 'disabled',
       launch_splash: 'enabled',
     },
   },

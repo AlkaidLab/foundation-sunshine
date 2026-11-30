@@ -182,7 +182,7 @@ namespace stream {
      * @param require_no_video_session 是否要求任务执行时仍没有视频会话和待处理的 RTSP 票据。
      */
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session = false);
+    request_global_cancel(std::string_view source, bool require_no_video_session = false, bool terminate_app = true);
 
     /**
      * @brief Send dynamic parameter change event to a specific client session.

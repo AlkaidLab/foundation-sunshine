@@ -1187,6 +1187,8 @@
     "sleep_mode_suspend": "Suspension (S3)",
     "stop_on_last_video_session": "Arrêter le streaming lorsque tous les clients se déconnectent",
     "stop_on_last_video_session_desc": "Après avoir enregistré et appliqué ce réglage, Sunshine ferme l’application et restaure l’affichage lorsque tous les clients se déconnectent. Lorsqu’il est désactivé, le comportement actuel de Resume est conservé.",
+    "stop_and_terminate_on_last_video_session": "Also end the app on disconnect",
+    "stop_and_terminate_on_last_video_session_desc": "Together with auto-end, the running app is terminated as well when the last client disconnects. This restores the previous behavior where a disconnect could close the app.",
     "launch_splash": "Écran de lancement",
     "launch_splash_desc": "Au lancement d'un jeu, l'écran diffusé affiche son nom et sa progression jusqu'à l'apparition de la fenêtre du jeu.",
     "stream_audio": "Activer la diffusion audio",

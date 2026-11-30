@@ -1187,6 +1187,8 @@
     "sleep_mode_suspend": "Strömsparläge (S3)",
     "stop_on_last_video_session": "Avsluta strömningen när alla klienter kopplar från",
     "stop_on_last_video_session_desc": "När du sparar och tillämpar den här inställningen avslutar Sunshine programmet och återställer skärmen när alla klienter har kopplat från. När den är avstängd behålls det befintliga Resume-beteendet.",
+    "stop_and_terminate_on_last_video_session": "Also end the app on disconnect",
+    "stop_and_terminate_on_last_video_session_desc": "Together with auto-end, the running app is terminated as well when the last client disconnects. This restores the previous behavior where a disconnect could close the app.",
     "launch_splash": "Startskärm",
     "launch_splash_desc": "Medan ett spel startar visar den strömmade skärmen spelets namn och förlopp tills spelfönstret visas.",
     "stream_audio": "Aktivera ljudströmning",
