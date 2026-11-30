@@ -168,9 +168,6 @@ refresh_environment() {
       set(S.window, 20, &dark, sizeof(dark));
       const COLORREF caption = RGB(S.pal.page.GetR(), S.pal.page.GetG(), S.pal.page.GetB());
       set(S.window, 35, &caption, sizeof(caption));
-      // Authority: installer-ms-dwm-window-attributes-20261107 and installer-ms-custom-frame-20261107.
-      const DWORD corners = 2;  // DWMWCP_ROUND, retained as a value for older SDK headers.
-      set(S.window, 33, &corners, sizeof(corners));
     }
   }
 }
