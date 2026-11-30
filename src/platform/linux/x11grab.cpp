@@ -23,7 +23,10 @@
 #include "src/task_pool.h"
 #include "src/video.h"
 
+#include "frame_pacing.h"
+
 #include "cuda.h"
+#include "drm_hdr_probe.h"
 #include "graphics.h"
 #include "misc.h"
 #include "vaapi.h"
@@ -384,6 +387,7 @@ namespace platf {
 
   struct x11_attr_t: public display_t {
     std::chrono::nanoseconds delay;
+    std::string streamed_output_name;
 
     x11::xdisplay_t xdisplay;
     Window xwindow;
@@ -444,6 +448,7 @@ namespace platf {
 
         if (result->crtc) {
           crtc_info_t crt_info { x11::rr::GetCrtcInfo(xdisplay.get(), screenr.get(), result->crtc) };
+          streamed_output_name = result->name;
           BOOST_LOG(info)
             << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
@@ -479,26 +484,29 @@ namespace platf {
 
     capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto next_frame = std::chrono::steady_clock::now();
+      frame_pacing::pacer_t pacer { delay };
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         auto now = std::chrono::steady_clock::now();
-
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
+        if (const auto target = pacer.wait_target(now)) {
+          std::this_thread::sleep_for(*target - now);
+          sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay;
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
         }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        // Group pacing: anchor the next slot to this frame's presentation time
+        // so a late frame starts a new group instead of shifting the cadence.
+        if (status == platf::capture_e::ok && img_out) {
+          pacer.observe(img_out->frame_timestamp);
+        }
+        else {
+          pacer.reset();
+        }
+
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
@@ -577,6 +585,11 @@ namespace platf {
       return std::make_unique<avcodec_encode_device_t>();
     }
 
+    bool
+    is_hdr() override {
+      return drm_hdr::connector_hdr_enabled(streamed_output_name);
+    }
+
     int
     dummy_img(img_t *img) override {
       // TODO: stop cheating and give black image
@@ -624,26 +637,29 @@ namespace platf {
 
     capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto next_frame = std::chrono::steady_clock::now();
+      frame_pacing::pacer_t pacer { delay };
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         auto now = std::chrono::steady_clock::now();
-
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
+        if (const auto target = pacer.wait_target(now)) {
+          std::this_thread::sleep_for(*target - now);
+          sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay;
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
         }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        // Group pacing: anchor the next slot to this frame's presentation time
+        // so a late frame starts a new group instead of shifting the cadence.
+        if (status == platf::capture_e::ok && img_out) {
+          pacer.observe(img_out->frame_timestamp);
+        }
+        else {
+          pacer.reset();
+        }
+
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:

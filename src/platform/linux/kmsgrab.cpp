@@ -28,7 +28,10 @@
 #include "src/utility.h"
 #include "src/video.h"
 
+#include "frame_pacing.h"
+
 #include "cuda.h"
+#include "drm_hdr_probe.h"
 #include "graphics.h"
 #include "vaapi.h"
 #include "wayland.h"
@@ -1029,49 +1032,7 @@ namespace platf {
 
       bool
       is_hdr() {
-        if (!hdr_metadata_blob_id || *hdr_metadata_blob_id == 0) {
-          return false;
-        }
-
-        prop_blob_t hdr_metadata_blob = drmModeGetPropertyBlob(card.fd.el, *hdr_metadata_blob_id);
-        if (hdr_metadata_blob == nullptr) {
-          BOOST_LOG(error) << "Unable to get HDR metadata blob: "sv << strerror(errno);
-          return false;
-        }
-
-        if (hdr_metadata_blob->length < sizeof(uint32_t) + sizeof(hdr_metadata_infoframe)) {
-          BOOST_LOG(error) << "HDR metadata blob is too small: "sv << hdr_metadata_blob->length;
-          return false;
-        }
-
-        auto raw_metadata = (hdr_output_metadata *) hdr_metadata_blob->data;
-        if (raw_metadata->metadata_type != 0) {  // HDMI_STATIC_METADATA_TYPE1
-          BOOST_LOG(error) << "Unknown HDMI_STATIC_METADATA_TYPE value: "sv << raw_metadata->metadata_type;
-          return false;
-        }
-
-        if (raw_metadata->hdmi_metadata_type1.metadata_type != 0) {  // Static Metadata Type 1
-          BOOST_LOG(error) << "Unknown secondary metadata type value: "sv << raw_metadata->hdmi_metadata_type1.metadata_type;
-          return false;
-        }
-
-        // We only support Traditional Gamma SDR or SMPTE 2084 PQ HDR EOTFs.
-        // Print a warning if we encounter any others.
-        switch (raw_metadata->hdmi_metadata_type1.eotf) {
-          case 0:  // HDMI_EOTF_TRADITIONAL_GAMMA_SDR
-            return false;
-          case 1:  // HDMI_EOTF_TRADITIONAL_GAMMA_HDR
-            BOOST_LOG(warning) << "Unsupported HDR EOTF: Traditional Gamma"sv;
-            return true;
-          case 2:  // HDMI_EOTF_SMPTE_ST2084
-            return true;
-          case 3:  // HDMI_EOTF_BT_2100_HLG
-            BOOST_LOG(warning) << "Unsupported HDR EOTF: HLG"sv;
-            return true;
-          default:
-            BOOST_LOG(warning) << "Unsupported HDR EOTF: "sv << raw_metadata->hdmi_metadata_type1.eotf;
-            return true;
-        }
+        return hdr_metadata_blob_id ? drm_hdr::blob_is_hdr(card.fd.el, *hdr_metadata_blob_id) : false;
       }
 
       bool
@@ -1455,26 +1416,29 @@ namespace platf {
 
       capture_e
       capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        auto next_frame = std::chrono::steady_clock::now();
+        frame_pacing::pacer_t pacer { delay };
 
         sleep_overshoot_logger.reset();
 
         while (true) {
           auto now = std::chrono::steady_clock::now();
-
-          if (next_frame > now) {
-            std::this_thread::sleep_for(next_frame - now);
-            sleep_overshoot_logger.first_point(next_frame);
+          if (const auto target = pacer.wait_target(now)) {
+            std::this_thread::sleep_for(*target - now);
+            sleep_overshoot_logger.first_point(*target);
             sleep_overshoot_logger.second_point_now_and_log();
-          }
-
-          next_frame += delay;
-          if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-            next_frame = now + delay;
           }
 
           std::shared_ptr<platf::img_t> img_out;
           auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+          // Group pacing: anchor the next slot to this frame's presentation time
+          // so a late frame starts a new group instead of shifting the cadence.
+          if (status == platf::capture_e::ok && img_out) {
+            pacer.observe(img_out->frame_timestamp);
+          }
+          else {
+            pacer.reset();
+          }
+
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::error:
@@ -1678,26 +1642,29 @@ namespace platf {
 
       capture_e
       capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {
-        auto next_frame = std::chrono::steady_clock::now();
+        frame_pacing::pacer_t pacer { delay };
 
         sleep_overshoot_logger.reset();
 
         while (true) {
           auto now = std::chrono::steady_clock::now();
-
-          if (next_frame > now) {
-            std::this_thread::sleep_for(next_frame - now);
-            sleep_overshoot_logger.first_point(next_frame);
+          if (const auto target = pacer.wait_target(now)) {
+            std::this_thread::sleep_for(*target - now);
+            sleep_overshoot_logger.first_point(*target);
             sleep_overshoot_logger.second_point_now_and_log();
-          }
-
-          next_frame += delay;
-          if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-            next_frame = now + delay;
           }
 
           std::shared_ptr<platf::img_t> img_out;
           auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+          // Group pacing: anchor the next slot to this frame's presentation time
+          // so a late frame starts a new group instead of shifting the cadence.
+          if (status == platf::capture_e::ok && img_out) {
+            pacer.observe(img_out->frame_timestamp);
+          }
+          else {
+            pacer.reset();
+          }
+
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::error:
