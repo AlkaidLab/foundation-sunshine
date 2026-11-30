@@ -2850,6 +2850,28 @@ namespace video {
     // the statistics. Inert unless the session enabled the path.
     session.analyze_hw_frame_if_due();
 
+    // Dolby Vision startup gate, mirroring the NVENC/AMF sessions (#1498): hold
+    // submissions until the analyzer has produced metadata an RPU can be built
+    // from, and ask for an IDR while waiting. Without it the first access units
+    // — an IDR on every FFmpeg backend — ship without an RPU, so the client
+    // falls back to static HDR10 mapping and never recovers the Dolby layer.
+    // The gate must not consume frames: hold means "drop this submission", while
+    // both idr and timed_out mean "submit, but as an IDR" for the transition.
+    if (session.dolby_vision_.enabled()) {
+      using dv_action_e = dolby_vision::rpu_injector_t::startup_action_e;
+      const auto dv_action = session.dolby_vision_.prepare_frame(
+        session.device->hdr_luminance_stats, std::chrono::steady_clock::now());
+      if (dv_action == dv_action_e::hold) {
+        return 0;
+      }
+      if (dv_action == dv_action_e::idr || dv_action == dv_action_e::timed_out) {
+        // The stream's metadata content changes with this frame; a P frame must
+        // not reference pictures from before the transition.
+        frame->pict_type = AV_PICTURE_TYPE_I;
+        frame->flags |= AV_FRAME_FLAG_KEY;
+      }
+    }
+
     // Update per-frame dynamic metadata. HDR10+ and HDR Vivid intentionally use
     // their own temporal models because their standards define different fields.
     std::vector<std::uint8_t> vivid_units;
@@ -2951,7 +2973,17 @@ namespace video {
         // since AVPacket owns a fixed allocation API.
         std::vector<uint8_t> bitstream(av_packet->data, av_packet->data + av_packet->size);
         if (session.dolby_vision_.enabled()) {
-          session.dolby_vision_.inject(av_packet->pts, bitstream);
+          const bool dv_startup = session.dolby_vision_.startup_pending();
+          const bool dv_injected = session.dolby_vision_.inject(av_packet->pts, bitstream);
+          // The native sessions require the startup output to be an IDR that
+          // carries the RPU. An FFmpeg backend that ignored the IDR request
+          // cannot start a Dolby layer, so drop to the HDR10 base layer instead
+          // of shipping an RPU-less stream the client would mis-handle.
+          if (dv_startup && !(av_packet->flags & AV_PKT_FLAG_KEY)) {
+            BOOST_LOG(warning) << "AVCodec: Dolby Vision startup output is not an IDR; using the base layer for this encoder session"sv;
+            session.dolby_vision_.disable();
+          }
+          session.device->report_dolby_vision_output(dv_injected, session.dolby_vision_.enabled());
         }
         if (!vivid_units.empty()) {
           // copy_with_metadata() takes the units separately: the output buffer must
