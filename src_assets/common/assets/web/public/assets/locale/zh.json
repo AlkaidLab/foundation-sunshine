@@ -1302,12 +1302,9 @@
       "log_path": "主机写入的日志文件。",
       "pkey": "主机证书的私钥；客户端据此配对。",
       "cert": "主机向客户端出示的证书；更换后所有客户端都要重新配对。",
-      "input_activity_boost": "输入动态加速",
-      "input_activity_boost_desc": "检测到键鼠操作后短时提高串流帧率，让画面即时跟手。",
-      "input_activity_boost_fps": "加速帧率目标",
-      "input_activity_boost_fps_desc": "加速窗口内串流瞄准的帧率。",
-      "input_activity_boost_window_ms": "加速窗口时长（毫秒）",
-      "input_activity_boost_window_ms_desc": "最后一次操作后保持加速帧率的时长。"
+      "input_activity_boost": "检测到键鼠操作后短时提高串流帧率，让画面即时跟手。",
+      "input_activity_boost_fps": "加速窗口内串流瞄准的帧率。",
+      "input_activity_boost_window_ms": "最后一次操作后保持加速帧率的时长。"
     },
     "route_display_auto": "主显示器",
     "route_up_to": "最高 {size}",

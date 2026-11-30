@@ -406,7 +406,7 @@ function findWebhookLanguageMismatches(baseContent, localeContent, localeFile) {
 /**
  * Main validation function
  */
-function validateLocales(localeDir) {
+function validateLocales(localeDir, checkKeepEnglishStale = false) {
   console.log('🔍 Validating i18n translations...\n')
   
   // Read base locale
@@ -430,6 +430,18 @@ function validateLocales(localeDir) {
   let hasParseErrors = false
   const results = []
   const keepEnglishDiffering = new Set()
+  if (checkKeepEnglishStale) {
+    const keepEnglishAll = Object.values(keepEnglishList).flat()
+    const staleKeepEnglish = keepEnglishAll.filter((key) => !baseKeys.includes(key))
+    if (staleKeepEnglish.length > 0) {
+      hasErrors = true
+      console.log('❌ scripts/i18n-keep-english.json lists ' + staleKeepEnglish.length + ' key(s) that en.json no longer has:')
+      staleKeepEnglish.slice(0, 5).forEach((key) => console.log('     - ' + key))
+      if (staleKeepEnglish.length > 5) {
+        console.log('     ... and ' + (staleKeepEnglish.length - 5) + ' more')
+      }
+    }
+  }
   
   for (const localeFile of localeFiles) {
     const localePath = path.join(localeDir, localeFile)
@@ -764,5 +776,5 @@ if (updateKeepEnglish) {
   updateKeepEnglishList(localeDir)
   process.exit(0)
 }
-if (!args.includes('--downloads-only')) validateLocales(localeDir)
+if (!args.includes('--downloads-only')) validateLocales(localeDir, true)
 validateLocales(downloadsLocaleDir)
