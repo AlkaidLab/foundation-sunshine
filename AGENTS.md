@@ -210,9 +210,11 @@ User installs packages themselves (sudo needs a password).
   registers it as `x11_window_lookup_integration` on machines that have Xvfb and xmessage, so run
   the full suite after touching the lookup. Streaming the crop still needs a real session.
 - `is_hdr()` is implemented by kmsgrab and by `drm_hdr_probe` for wlgrab/x11grab (output name →
-  DRM connector → `HDR_OUTPUT_METADATA`). The remaining hole is the **X11 HDR switch**
-  (`display_device.cpp:1819-1836` refuses) and "default whole-screen" X11 sessions, which never
-  learn the output name — do not claim HDR for them.
+  DRM connector → `HDR_OUTPUT_METADATA`). "Default whole-screen" X11 sessions resolve the RandR
+  output whose CRTC covers the root origin (`src/platform/linux/x11_output_lookup.{h,cpp}`), so
+  they have a name to probe too. The remaining hole is the **X11 HDR switch**
+  (`display_device.cpp:1819-1836` refuses; XRandR has no HDR property to write) — never claim
+  the Linux side can turn HDR on for X11.
 - Capture loops pace with `frame_pacing::pacer_t` (`src/platform/linux/frame_pacing.h`): the group
   is anchored to the first frame's `frame_timestamp`, keeps the absolute phase `start + n*period`,
   and is dropped on a missed slot. Do not reintroduce `next_frame = now + delay` re-anchoring.

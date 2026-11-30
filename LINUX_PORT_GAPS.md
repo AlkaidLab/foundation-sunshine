@@ -1260,7 +1260,7 @@ NVML）、doctor（usbip 真探测、音频端点带理由）、`usb_wired/pin_p
 
 | # | 差异 | 证据 | 影响 |
 | --- | --- | --- | --- |
-| 1 | X11 无 HDR 开关、默认整屏会话无法判定输出 | `src/platform/linux/display_device.cpp:1819-1836` 明确拒绝 + 一次性 warning；`x11_attr_t` 只有显式选显示器时才拿到输出名 | 显式选显示器的 X11 会话现在能判 HDR，但切不了；"默认整屏"仍按 SDR |
+| 1 | X11 无 HDR 开关 | `src/platform/linux/display_device.cpp:1819-1836` 明确拒绝 + 一次性 warning；XRandR 本身没有 HDR 属性可写 | 显式选显示器的 X11 会话能判 HDR（`x11_attr_t::is_hdr()`），"默认整屏"会话现在用 `x11_output_lookup` 取 root 原点所在 CRTC 的输出名再判（2026-11-30），但整条链都切不了 HDR |
 | 2 | HDR 亮度分析仅 PQ | `src/video.cpp:2883` 注释 "the analyzer is PQ-only" | HLG 会话没有 HDR Vivid / DV P8.4 动态元数据 |
 | 3 | DS5 体感上报率 | `src/ds5/src/ds5/tuning_runtime.h:39-46`：Windows 250 Hz / Linux 100 Hz | 体感差异 |
 | 4 | VDD HDR 恒 true | `src/display_device/vdd_utils.cpp:3353` | EDID 静态声明，无运行时开关 |

@@ -1203,7 +1203,7 @@ Wayland 单窗口仍需 portal（❌，§14.4）。
 
 | 功能 | Linux 状态 |
 |---|---|
-| HDR 采集 | `is_hdr()` 现在覆盖 KMS、wlr Wayland（按输出名解析 DRM connector）与 X11（显式输出名）；仍缺的是 **X11 侧 HDR 开关**（`display_device.cpp:1819-1836` 拒绝并只警告一次）与「默认整屏」X11 会话无法判定输出 |
+| HDR 采集 | `is_hdr()` 现在覆盖 KMS、wlr Wayland（按输出名解析 DRM connector）与 X11（显式输出名；"默认整屏"由 `x11_output_lookup` 取 root 原点所在 CRTC 的输出名，2026-11-30）；仍缺的是 **X11 侧 HDR 开关**（`display_device.cpp:1819-1836` 拒绝并只警告一次） |
 | HLG 编码与 DV P8.4 | 内核 UAPI 不接受 HLG EOTF（`kmsgrab.cpp:951-952`），属内核限制；P8.1 覆盖主流 |
 | 预编码滤镜 / 图像增强 | 共享策略层在（`src/video.cpp:4531-4544`），但 Linux 无 `supports_pre_encode_filter()` override：串流时剥离并 warning；`/api/image-enhancement/*` 现返回 `supported=false` 的诚实应答 |
 | DS5 体感上报率 | 100 Hz（Windows 250 Hz，`src/ds5/src/ds5/tuning_runtime.h:39-46`） |

@@ -241,9 +241,10 @@ if (UNIX AND NOT APPLE)
     if (X11_FOUND)
         add_executable(x11_lookup_probe
                 ${CMAKE_SOURCE_DIR}/tools/x11_lookup_probe.cpp
-                ${CMAKE_SOURCE_DIR}/src/platform/linux/x11_window_lookup.cpp)
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/x11_window_lookup.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/x11_output_lookup.cpp)
         target_include_directories(x11_lookup_probe PRIVATE "${CMAKE_SOURCE_DIR}/src/platform/linux")
-        target_link_libraries(x11_lookup_probe PRIVATE X11::X11)
+        target_link_libraries(x11_lookup_probe PRIVATE X11::X11 ${CMAKE_DL_LIBS})
         set_target_properties(x11_lookup_probe PROPERTIES CXX_STANDARD 23)
 
         find_program(XVFB_EXECUTABLE Xvfb)

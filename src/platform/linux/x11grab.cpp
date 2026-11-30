@@ -29,6 +29,7 @@
 #include "cuda.h"
 #include "drm_hdr_probe.h"
 #include "graphics.h"
+#include "x11_output_lookup.h"
 #include "x11_window_lookup.h"
 #include "misc.h"
 #include "vaapi.h"
@@ -524,6 +525,17 @@ namespace platf {
 
       env_width = xattr.width;
       env_height = xattr.height;
+
+      // Whole-desktop capture never learns which monitor it is streaming, so HDR
+      // had no output name to probe. Resolve the RandR output at the root origin;
+      // multi-head desktops report the primary one, which is the honest answer for
+      // a capture area that spans outputs.
+      if (streamed_output_name.empty()) {
+        if (const auto name = linux_x11::output_name_at(xdisplay.get(), 0, 0)) {
+          streamed_output_name = *name;
+          BOOST_LOG(info) << "Capturing the desktop; probing HDR on output "sv << streamed_output_name;
+        }
+      }
 
       return 0;
     }

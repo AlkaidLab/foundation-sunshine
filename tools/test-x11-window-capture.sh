@@ -26,7 +26,8 @@ if [[ -z "$probe" ]]; then
   probe="$work/x11_probe"
   g++ -std=c++23 -O2 -I "$root/src/platform/linux" \
     "$root/tools/x11_lookup_probe.cpp" "$root/src/platform/linux/x11_window_lookup.cpp" \
-    -o "$probe" -lX11
+    "$root/src/platform/linux/x11_output_lookup.cpp" \
+    -o "$probe" -lX11 -ldl
 fi
 
 # Pick a display number whose lock file is free.
@@ -57,6 +58,11 @@ grep -Eq 'geometry=300x200\+12[01]\+8[01]' <<<"$out"
 
 # Case-insensitive substring matching, as display_wgc.cpp's scorer does.
 DISPLAY="$display" "$probe" "probe" >/dev/null
+
+# Whole-desktop capture resolves the RandR output at the root origin for HDR.
+out="$(DISPLAY="$display" "$probe" --output)"
+echo "$out"
+grep -Eq '^output=screen$' <<<"$out"
 
 if DISPLAY="$display" "$probe" "No Such Window" >/dev/null; then
   echo "unexpected match for a nonexistent title" >&2
