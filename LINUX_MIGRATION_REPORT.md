@@ -308,6 +308,27 @@ codec 查 `nvEncGetEncodeCaps`。本机（RTX 3050, driver API 13.1）结果：
 这说明 §2.8 的移植在 API 层面没有隐藏门槛：会话建立、caps 查询、4:4:4 与 10bit 都由驱动直接回答，
 真正的工作量仍是 RFI/异步 teardown/码控接线（1–2 周），不再是可行性未知。
 
+### 6.41 portal ScreenCast 会话生命周期实测（2026-11-30）
+
+`tools/portal_session_probe.cpp`（不进构建，见文件头注释的编译命令）走完会话建立这一半：
+监听 `org.freedesktop.portal.Request.Response` → `CreateSession`（`handle_token` 与
+`session_handle_token` 都给）→ 等响应 → 打印 `session_handle` → `Session.Close`。本机
+（xdg-desktop-portal 1.22.1-2.1）实测：
+
+```
+request=/org/freedesktop/portal/desktop/request/1_539/sunshine_portal_probe
+response=received code=0 session=/org/freedesktop/portal/desktop/session/1_539/sunshine_portal_probe_session
+close=ok
+```
+
+往返 <100 ms，portal 保持 active。**上一版文档里"portal 对本机非沙箱客户端不即时响应"的结论是错的**，
+根因是我们自己的 marshalling：把 `a{sv}` 拆成 `append("s", key)` + `append("v", "s", value)`
+两步时第二步返回 `-ENXIO`，字典变空，portal 在 `xdp-session.c:296` 因找不到 `session_handle_token`
+直接 abort。用 `dbus-daemon` 起独立总线、再挂一个桩服务接收 `CreateSession` 即可离线复现/验证
+参数编码（桩会打印收到的 key 与 variant 类型），不必拿真 portal 试错。
+
+仍未验证：`SelectSources` / `Start` / `OpenPipeWireRemote`（`Start` 可能弹选择器，无头测试要避开）。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。

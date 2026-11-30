@@ -207,12 +207,13 @@ User installs packages themselves (sudo needs a password).
   to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
   moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so —
   `tools/portal_probe.cpp` reports the session's ScreenCast capabilities (version 6, monitor/window/
-  virtual, three cursor modes on this box); a hand-written CreateSession that omits
-  `session_handle_token` aborts xdg-desktop-portal 1.20 (`xdp-session.c:296`), so pass both tokens,
-  give CreateSession a multi-second timeout (a non-sandboxed client is not answered instantly on
-  this box) and treat a portal disconnect/timeout as a recoverable fallback to whole-display
-  capture. The portal's `Request.Response` is a **unicast** signal to the caller's unique name, so
-  `dbus-monitor` cannot observe it — watch it from the same connection.
+  virtual, three cursor modes on this box). The session lifecycle is now proven on this box by
+  `tools/portal_session_probe.cpp` (CreateSession code=0, session handle, Session.Close, <100 ms).
+  The one trap that cost three portal crashes: build `a{sv}` entries in a single
+  `sd_bus_message_append (m, "{sv}", key, "s", value)`; splitting it into `append("s")` +
+  `append("v","s")` fails with -ENXIO, sends an empty dict, and the portal then aborts at
+  `xdp-session.c:296` because it has no `session_handle_token`. Pass both tokens, and remember
+  `Request.Response` is **unicast** to the caller, so only the calling connection sees it.
   The lookup itself lives in `src/platform/linux/x11_window_lookup.{h,cpp}` and is verified headlessly
   by `tools/test-x11-window-capture.sh` (Xvfb + xmessage + `tools/x11_lookup_probe.cpp`); ctest
   registers it as `x11_window_lookup_integration` on machines that have Xvfb and xmessage, so run
