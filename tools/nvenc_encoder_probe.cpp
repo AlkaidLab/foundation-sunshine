@@ -9,6 +9,12 @@
  */
 #include "src/nvenc/linux/nvenc_cuda.h"
 
+extern "C" {
+  #include <libavutil/hwcontext.h>
+  #include <libavutil/hwcontext_cuda.h>
+  #include <libavutil/imgutils.h>
+}
+
 #include <dlfcn.h>
 
 #include <cstdio>
@@ -17,11 +23,19 @@ namespace {
 
   using cu_memset_d8_v2_fn = CUresult (*)(CUdeviceptr, unsigned char, size_t);
   using cu_memcpy2d_v2_fn = CUresult (*)(const CUDA_MEMCPY2D *);
+  using cu_init_fn = CUresult (*)(unsigned int);
+  using cu_device_get_fn = CUresult (*)(int *, int);
+  using cu_ctx_create_fn = CUresult (*)(CUcontext *, unsigned int, int);
+  using cu_ctx_destroy_fn = CUresult (*)(CUcontext);
 
   struct cuda_copy_api_t {
     void *library = nullptr;
     cu_memset_d8_v2_fn memset_d8 = nullptr;
     cu_memcpy2d_v2_fn memcpy2d = nullptr;
+    cu_init_fn init = nullptr;
+    cu_device_get_fn device_get = nullptr;
+    cu_ctx_create_fn ctx_create = nullptr;
+    cu_ctx_destroy_fn ctx_destroy = nullptr;
 
     bool
     load() {
@@ -34,7 +48,11 @@ namespace {
       }
       memset_d8 = reinterpret_cast<cu_memset_d8_v2_fn>(dlsym(library, "cuMemsetD8_v2"));
       memcpy2d = reinterpret_cast<cu_memcpy2d_v2_fn>(dlsym(library, "cuMemcpy2D_v2"));
-      return memset_d8 && memcpy2d;
+      init = reinterpret_cast<cu_init_fn>(dlsym(library, "cuInit"));
+      device_get = reinterpret_cast<cu_device_get_fn>(dlsym(library, "cuDeviceGet"));
+      ctx_create = reinterpret_cast<cu_ctx_create_fn>(dlsym(library, "cuCtxCreate_v2"));
+      ctx_destroy = reinterpret_cast<cu_ctx_destroy_fn>(dlsym(library, "cuCtxDestroy_v2"));
+      return memset_d8 && memcpy2d && init && device_get && ctx_create && ctx_destroy;
     }
 
     ~cuda_copy_api_t() {
@@ -144,5 +162,85 @@ main() {
 
   encoder.destroy_encoder();
   std::printf("nvenc probe: ok, %zu frames encoded, last %zu bytes\n", encoded_frames, last_size);
+
+  // A caller-owned context must outlive the encoder: the destructor pushes it again to free the
+  // surface, so destroying the context first corrupts the heap. With that ordering it is usable.
+  // This is what a CUDA capture backend needs: the encoder shares the capture context.
+  if (copy.init(0) == CUDA_SUCCESS) {
+    int device = 0;
+    CUcontext external = nullptr;
+    if (copy.device_get(&device, 0) == CUDA_SUCCESS && copy.ctx_create(&external, 0, device) == CUDA_SUCCESS) {
+      {
+        nvenc::nvenc_cuda detached;
+        detached.use_external_context(external);
+        video::config_t cfg {};
+        cfg.width = 640; cfg.height = 480; cfg.framerate = 60; cfg.bitrate = 4000;
+        cfg.videoFormat = 0; cfg.chromaSamplingType = 0; cfg.numRefFrames = 1; cfg.slicesPerFrame = 1;
+        video::sunshine_colorspace_t cs { video::colorspace_e::rec709, true, 8 };
+        nvenc::nvenc_config ncfg;
+        bool ok = detached.create_encoder(ncfg, cfg, cs, platf::pix_fmt_e::nv12, true);
+        std::printf("nvenc probe: external own context create=%d\n", ok);
+        detached.destroy_encoder();
+      }
+      copy.ctx_destroy(external);
+      std::printf("nvenc probe: external context destroyed after the encoder\n");
+    }
+  }
+  // The same with an FFmpeg hwframe pool's context, which is where Linux capture frames live:
+  // encode on the context that owns the pool, then release the pool after the encoder is gone.
+  {
+    AVBufferRef *device = nullptr;
+    if (av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_CUDA, nullptr, nullptr, 0) == 0) {
+      auto *hw_device = reinterpret_cast<AVHWDeviceContext*>(device->data);
+      auto *cuda_device = reinterpret_cast<AVCUDADeviceContext*>(hw_device->hwctx);
+      CUcontext ffmpeg_context = cuda_device->cuda_ctx;
+      std::printf("nvenc probe: ffmpeg cuda context=%p\n", static_cast<void*>(ffmpeg_context));
+
+      AVBufferRef *frames = nullptr;
+      if (ffmpeg_context && (frames = av_hwframe_ctx_alloc(device))) {
+        auto *hw_frames = reinterpret_cast<AVHWFramesContext*>(frames->data);
+        hw_frames->format = AV_PIX_FMT_CUDA;
+        hw_frames->sw_format = AV_PIX_FMT_NV12;
+        hw_frames->width = 640;
+        hw_frames->height = 480;
+        if (av_hwframe_ctx_init(frames) == 0) {
+          AVFrame *sw_frame = av_frame_alloc();
+          AVFrame *hw_frame = av_frame_alloc();
+          if (sw_frame && hw_frame && av_hwframe_get_buffer(frames, hw_frame, 0) == 0) {
+            sw_frame->format = AV_PIX_FMT_NV12;
+            sw_frame->width = 640;
+            sw_frame->height = 480;
+            if (av_frame_get_buffer(sw_frame, 0) == 0) {
+              for (int y = 0; y < 480; ++y) {
+                std::memset(sw_frame->data[0] + y * sw_frame->linesize[0], (y * 3) & 0xff, 640);
+              }
+              std::memset(sw_frame->data[1], 128, sw_frame->linesize[1] * 240);
+
+              if (av_hwframe_transfer_data(hw_frame, sw_frame, 0) == 0) {
+                {
+                  nvenc::nvenc_cuda detached;
+                  detached.use_external_context(ffmpeg_context);
+                  video::config_t cfg {};
+                  cfg.width = 640; cfg.height = 480; cfg.framerate = 60; cfg.bitrate = 4000;
+                  cfg.videoFormat = 0; cfg.chromaSamplingType = 0; cfg.numRefFrames = 1; cfg.slicesPerFrame = 1;
+                  video::sunshine_colorspace_t cs { video::colorspace_e::rec709, true, 8 };
+                  nvenc::nvenc_config ncfg;
+                  bool ok = detached.create_encoder(ncfg, cfg, cs, platf::pix_fmt_e::nv12, true);
+                  std::printf("nvenc probe: ffmpeg context create=%d pitch=%u rows=%u\n", ok, detached.input_pitch(), detached.input_rows());
+                  detached.destroy_encoder();
+                }
+                std::printf("nvenc probe: ffmpeg context experiment done\n");
+              }
+            }
+          }
+          av_frame_free(&sw_frame);
+          av_frame_free(&hw_frame);
+        }
+        av_buffer_unref(&frames);
+      }
+      av_buffer_unref(&device);
+    }
+  }
+
   return 0;
 }

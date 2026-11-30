@@ -50,7 +50,7 @@ namespace nvenc {
       cuda_surface = 0;
     }
 
-    if (cuda_context && cuda.cuCtxDestroy) {
+    if (owns_context && cuda_context && cuda.cuCtxDestroy) {
       cuda.cuCtxDestroy(cuda_context);
     }
 
@@ -124,12 +124,19 @@ namespace nvenc {
       BOOST_LOG(error) << "NvEnc: no CUDA device: " << static_cast<int>(status);
       return false;
     }
+    if (external_context) {
+      cuda_context = external_context;
+      device = cuda_context;
+      return true;
+    }
+
     CUcontext context = nullptr;
     if (auto status = cuda.cuCtxCreate(&context, 0, cuda.device); status != CUDA_SUCCESS) {
       BOOST_LOG(error) << "NvEnc: cuCtxCreate() failed: " << static_cast<int>(status);
       return false;
     }
     cuda_context = context;
+    owns_context = true;
 
     device = cuda_context;
     return true;

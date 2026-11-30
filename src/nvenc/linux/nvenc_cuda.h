@@ -77,6 +77,11 @@ namespace nvenc {
       return input_row_bytes_;
     }
 
+    void
+    use_external_context(CUcontext context) {
+      external_context = context;
+    }
+
     /**
      * @brief Push the encoder's CUDA context, run `body`, pop it again.
      * @return `false` when the context could not be pushed.
@@ -109,6 +114,8 @@ namespace nvenc {
     void *cuda_library = nullptr;
     void *encode_library = nullptr;
     CUcontext cuda_context = nullptr;
+    CUcontext external_context = nullptr;
+    bool owns_context = false;
 
     CUdeviceptr cuda_surface = 0;
     std::size_t cuda_surface_pitch = 0;
