@@ -1846,6 +1846,23 @@ namespace config {
     }
   }
 
+#if !defined(_WIN32)
+  // Options whose only implementation lives under src/platform/windows. Their keys
+  // stay valid so an existing config file loads unchanged, but accepting a value
+  // without saying it is ignored would look like a working feature.
+  void
+  warn_unsupported_platform_options() {
+    const auto warn = [](const char *option, const char *reason) {
+      BOOST_LOG(warning) << "Option ["sv << option << "] has no Linux implementation ("sv << reason << "); the value is kept but ignored"sv;
+    };
+    if (config::audio.keep_sink_default) warn("keep_sink_default", "the previous default sink is not restored after streaming");
+    if (config::audio.mat_live) warn("mat_live", "there is no MAT capture helper");
+    if (config::nvhttp.usb_wired_streaming_enabled) warn("usb_wired_streaming_enabled", "USB over usbmux is a Windows client transport");
+    if (config::video.wgc_disable_secure_desktop) warn("wgc_disable_secure_desktop", "there is no Desktop Duplication/WGC capture");
+    if (config::sunshine.pin_prompt != "fullscreen") warn("pin_prompt", "the control panel is a Windows tray app");
+  }
+#endif
+
   int
   parse(int argc, char *argv[]) {
     std::unordered_map<std::string, std::string> cmd_vars;
@@ -2002,6 +2019,10 @@ namespace config {
       // Always return 1 to ensure Sunshine doesn't start normally
       return 1;
     }
+#endif
+
+#if !defined(_WIN32)
+    warn_unsupported_platform_options();
 #endif
 
     return 0;
