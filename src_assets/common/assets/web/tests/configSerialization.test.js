@@ -70,7 +70,7 @@ test('boolean-like config values normalize to enabled and disabled select values
   assert.equal(normalizeEnabledDisabledValue(undefined), undefined)
 })
 
-test('VPE and PyroWave switches load defaults and preserve explicit choices across saves', async (t) => {
+test('VPE defaults off, loads boolean values, and survives settings save and reload', async (t) => {
   const previousWindow = globalThis.window
   globalThis.window = { dispatchEvent() {} }
   t.after(() => {
@@ -91,20 +91,15 @@ test('VPE and PyroWave switches load defaults and preserve explicit choices acro
   state.initTabs()
   await state.loadConfig()
   assert.equal(state.config.value.amd_vpe, 'disabled')
-  assert.equal(state.config.value.pyrowave_progressive, 'enabled')
   savedConfig.amd_vpe = true
-  savedConfig.pyrowave_progressive = false
   resetBootstrapDataCache()
   await state.loadConfig()
   assert.equal(state.config.value.amd_vpe, 'enabled')
-  assert.equal(state.config.value.pyrowave_progressive, 'disabled')
   assert.equal(await state.save(), true)
   assert.equal(savedConfig.amd_vpe, 'enabled')
-  assert.equal(savedConfig.pyrowave_progressive, 'disabled')
   state.config.value.amd_vpe = 'disabled'
   assert.equal(await state.save(), true)
   resetBootstrapDataCache()
   await state.loadConfig()
   assert.equal(state.config.value.amd_vpe, 'disabled')
-  assert.equal(state.config.value.pyrowave_progressive, 'disabled')
 })

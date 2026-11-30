@@ -26,8 +26,8 @@ namespace platf::pyrowave_windows {
   // Owned by the stream's encode thread and retained across encoder rebuilds.
   class gpu_output_policy_t {
   public:
-    gpu_output_policy_t(bool allow_progressive, int dynamic_hdr_format):
-        progressive_ {allow_progressive && dynamic_hdr_format == 0} {}
+    explicit gpu_output_policy_t(int dynamic_hdr_format):
+        progressive_ {dynamic_hdr_format == 0} {}
 
     bool progressive() const noexcept { return progressive_; }
     bool fall_back_to_whole_frame() noexcept { return std::exchange(progressive_, false); }

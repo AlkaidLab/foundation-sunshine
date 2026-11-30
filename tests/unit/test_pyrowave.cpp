@@ -145,8 +145,8 @@ TEST(PyrowaveApi, UsesTheForkVersionNamespace) {
 
 TEST(PyrowaveGpuOutputPolicyTest, FallsBackOncePerEligibleStream) {
   using platf::pyrowave_windows::gpu_output_policy_t;
-  gpu_output_policy_t first {true, 0};
-  gpu_output_policy_t other {true, 0};
+  gpu_output_policy_t first {DYNAMIC_HDR_FORMAT_NONE};
+  gpu_output_policy_t other {DYNAMIC_HDR_FORMAT_NONE};
   EXPECT_TRUE(first.progressive());
   EXPECT_TRUE(first.fall_back_to_whole_frame());
   EXPECT_FALSE(first.progressive());
@@ -154,9 +154,10 @@ TEST(PyrowaveGpuOutputPolicyTest, FallsBackOncePerEligibleStream) {
   EXPECT_TRUE(other.progressive());
 }
 
-TEST(PyrowaveGpuOutputPolicyTest, OptOutAndDynamicHdrStartWithWholeFrames) {
+TEST(PyrowaveGpuOutputPolicyTest, DynamicHdrStartsWithWholeFrames) {
   using platf::pyrowave_windows::gpu_output_policy_t;
-  for (auto mode : {gpu_output_policy_t {false, 0}, gpu_output_policy_t {true, DYNAMIC_HDR_FORMAT_VIVID_PQ}}) {
+  for (const auto &fixture : PyrowaveDynamicHdrFixtures) {
+    gpu_output_policy_t mode {fixture.format};
     EXPECT_FALSE(mode.progressive());
     EXPECT_FALSE(mode.fall_back_to_whole_frame());
   }

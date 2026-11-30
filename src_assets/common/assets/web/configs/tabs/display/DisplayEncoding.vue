@@ -5,7 +5,6 @@ import { MBanner, MButton, MChoiceCards, MExpander, MFooter, MGroup, MIcon, MInf
 import { lazyPane } from '../../../utils/lazyPane.js'
 import BitrateControl from '../audiovideo/BitrateControl.vue'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
-import CfgSwitch from '../../../components/cfg/CfgSwitch.vue'
 import EncoderMatrix from '../encoders/EncoderMatrix.vue'
 import { useSettingsLive } from '../../../composables/useSettingsLive.js'
 import { useCodecFormat } from '../../../composables/useCodecFormat.js'
@@ -77,9 +76,6 @@ const vendorName = computed(() => (shown.value ? NAME[shown.value] || encoderLab
     </MChoiceCards>
     <span class="cfg-anchor" data-cfg="hevc_mode" :label="$t('config.hevc_mode')" />
     <span class="cfg-anchor" data-cfg="av1_mode" :label="$t('config.av1_mode')" />
-    <MGroup v-if="platform === 'windows'">
-      <CfgSwitch :config="config" k="pyrowave_progressive" def="enabled" />
-    </MGroup>
   </MSection>
 
   <MSection :title="x.sections.encoders.encoder">

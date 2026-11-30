@@ -2049,15 +2049,6 @@ provide the desktop of a separate RDP session.
     </tr>
 </table>
 
-### pyrowave_progressive
-
-Windows GPU sessions using SDR or static HDR send low-frequency PyroWave blocks as soon as they are ready.
-If progressive output fails, Sunshine switches that stream to whole-frame GPU output.
-CPU encoding and dynamic HDR use whole frames. To force whole frames, turn off **PyroWave progressive output**
-under **Display & Video → Encoding & bitrate**, or set `pyrowave_progressive = disabled` in the host configuration file.
-Restart Sunshine and start a new stream after changing the setting.
-The session's `pyrowave.prefixes_submitted` performance counter counts prefixes submitted to UDP or Direct USB.
-
 ### [hevc_mode](https://localhost:47990/config/#hevc_mode)
 
 <table>

@@ -4558,7 +4558,7 @@ namespace video {
     const bool is_pyrowave = config.videoFormat == static_cast<int>(LI_PYROWAVE_VIDEO_FORMAT);
 #ifdef _WIN32
     bool pyrowave_gpu_disabled = false;
-    platf::pyrowave_windows::gpu_output_policy_t pyrowave_output {config::video.pyrowave_progressive, config.dynamic_hdr_format};
+    platf::pyrowave_windows::gpu_output_policy_t pyrowave_output {config.dynamic_hdr_format};
     bool pyrowave_session_is_gpu = false;
     bool pyrowave_fallback_reinit_pending = false;
     bool pyrowave_terminal_failure_pending = false;

@@ -143,7 +143,6 @@ const DEFAULT_TABS = [
       window_title: '',
       hevc_mode: 0,
       av1_mode: 0,
-      pyrowave_progressive: 'enabled',
       capture: '',
       encoder: '',
     },
@@ -458,7 +457,6 @@ export function useConfig() {
     configData.amd_vpe = normalizeEnabledDisabledValue(configData.amd_vpe)
     configData.amd_hevc_gop_size = parseHevcGopSize(configData.amd_hevc_gop_size) ?? -1
     configData.fec_auto = normalizeEnabledDisabledValue(configData.fec_auto)
-    configData.pyrowave_progressive = normalizeEnabledDisabledValue(configData.pyrowave_progressive)
     configData.mat_live = normalizeEnabledDisabledValue(configData.mat_live)
     configData.nvenc_manage_driver_settings = normalizeEnabledDisabledValue(configData.nvenc_manage_driver_settings)
     configData.nvenc_spatial_aq = normalizeEnabledDisabledValue(configData.nvenc_spatial_aq)

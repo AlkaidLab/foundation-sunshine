@@ -82,7 +82,6 @@ const HOST_DEFAULTS = Object.freeze({
   ping_timeout: 10000, close_verify_safe: false, file_apps: 'apps.json', credentials_file: 'sunshine_state.json',
   file_state: 'sunshine_state.json', log_path: 'sunshine.log', pkey: null, cert: null, adapter_name: null, capture: null,
   encoder: null, hevc_mode: 0, av1_mode: 0, capture_target: 'display', window_title: null, wgc_disable_secure_desktop: false,
-  pyrowave_progressive: true,
   capture_compute_shader: 'auto', nvenc_preset: 4, nvenc_frame_budget_guard: true, nvenc_twopass: 'quarter_res',
   nvenc_spatial_aq: true, nvenc_rate_control: 'cbr', nvenc_target_quality: 0, nvenc_vbv_increase: 0,
   nvenc_realtime_hags: true, nvenc_split_encode: 'driver_decides', nvenc_manage_driver_settings: true,
@@ -136,7 +135,6 @@ test('host-default table is anchored to the current C++ defaults', () => {
   assert.match(NVENC_HEADER, /int quality_preset = 4;/)
   assert.match(NVENC_HEADER, /bool adaptive_quantization = true;/)
   assert.match(CONFIG_CPP, /true,\s*\/\/ dynamic_resolution_follow_display/)
-  assert.match(CONFIG_CPP, /true,\s*\/\/ pyrowave_progressive/)
   assert.match(CONFIG_CPP, /"fullscreen",\s*\/\/ pin_prompt/)
   assert.match(CONFIG_CPP, /qsv::medium,\s*\/\/ preset/)
   assert.match(CONFIG_CPP, /"superfast"s,\s*\/\/ preset/)

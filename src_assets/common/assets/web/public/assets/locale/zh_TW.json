@@ -1039,8 +1039,6 @@
     "port_web_ui_proxy_warning": "如需反向代理 Web UI，請將上游位址設定為 Sunshine 主機的實際網路介面 IP。請勿使用 localhost、127.0.0.0/8 或 IPv6 回送位址 ::1 作為代理目標。",
     "preset_better": "畫質更好",
     "preset_faster": "更快",
-    "pyrowave_progressive": "PyroWave 漸進輸出",
-    "pyrowave_progressive_desc": "GPU 編碼其餘畫面時先傳送低頻區塊。漸進輸出失敗時，本次串流會自動切換為整幀傳送。適用於 SDR 和靜態 HDR。",
     "qp": "量化參數",
     "qp_desc": "某些裝置可能不支援 Constant Bit Rate。對於這些裝置，會使用 QP 來取代。值越高表示壓縮越多，但品質越低。",
     "qsv_coder": "QuickSync 編碼器（H264）",

@@ -1039,8 +1039,6 @@
     "port_web_ui_proxy_warning": "Om du använder en omvänd proxy för Web UI ska Sunshine-värdens faktiska IP-adress för ett nätverksgränssnitt användas som upstream-adress. Använd inte localhost, 127.0.0.0/8 eller IPv6-loopbackadressen ::1 som proxymål.",
     "preset_better": "Bättre bild",
     "preset_faster": "Snabbare",
-    "pyrowave_progressive": "Progressiv utmatning med PyroWave",
-    "pyrowave_progressive_desc": "Skickar lågfrekventa block medan grafikprocessorn kodar resten av bildrutan. Vid fel växlar strömmen till hela bildrutor. Gäller SDR och statisk HDR.",
     "qp": "Kvantifieringsparameter",
     "qp_desc": "Vissa enheter kanske inte stöder konstant Bit Rate. För dessa enheter, QP används istället. Högre värde innebär mer komprimering, men mindre kvalitet.",
     "qsv_coder": "QuickSync kodare (H264)",
