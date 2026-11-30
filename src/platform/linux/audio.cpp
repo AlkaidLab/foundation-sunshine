@@ -1000,18 +1000,10 @@ namespace platf {
       result.host_streaming = result.input_active_ms <= 2000;
     }
 
-    if (!result.error_code.empty()) {
-      result.state = "error";
-    }
-    else if (result.configured_backend == "disabled") {
-      result.state = "disabled";
-    }
-    else if (result.device_created) {
-      result.state = "active";
-    }
-    else {
-      result.state = "absent";
-    }
+    result.state = linux_mic_state_word(
+      result.configured_backend == "disabled",
+      result.device_created,
+      !result.error_code.empty());
 
     return result;
   }

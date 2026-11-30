@@ -228,6 +228,22 @@ if (UNIX AND NOT APPLE)
     set_target_properties(frame_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
     add_test(NAME frame_pacing_unit_tests COMMAND frame_pacing_unit_tests)
 
+    # HDR EOTF mapping and the microphone state word: both header-only, so the
+    # suites link nothing beyond gtest.
+    add_executable(hdr_eotf_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_eotf.cpp)
+    target_include_directories(hdr_eotf_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(hdr_eotf_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(hdr_eotf_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME hdr_eotf_unit_tests COMMAND hdr_eotf_unit_tests)
+
+    add_executable(mic_status_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_mic_status.cpp)
+    target_include_directories(mic_status_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(mic_status_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(mic_status_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME mic_status_unit_tests COMMAND mic_status_unit_tests)
+
     # The X11 window picker's title scorer, also Linux-only.
     add_executable(window_title_match_unit_tests
             ${CMAKE_SOURCE_DIR}/tests/unit/test_window_title_match.cpp)

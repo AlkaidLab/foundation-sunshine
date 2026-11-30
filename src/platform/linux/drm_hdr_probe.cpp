@@ -89,21 +89,21 @@ namespace drm_hdr {
     else {
       // Same rule as kmsgrab: SDR is off, PQ and HLG are on, anything else is
       // treated as HDR with a warning.
-      switch (raw->hdmi_metadata_type1.eotf) {
-        case 0:  // HDMI_EOTF_TRADITIONAL_GAMMA_SDR
+      switch (eotf_of(raw->hdmi_metadata_type1.eotf)) {
+        case eotf_t::sdr:
           break;
-        case 1:  // HDMI_EOTF_TRADITIONAL_GAMMA_HDR
+        case eotf_t::traditional_hdr:
           BOOST_LOG(warning) << "Unsupported HDR EOTF: Traditional Gamma"sv;
           hdr = true;
           break;
-        case 2:  // HDMI_EOTF_SMPTE_ST2084
+        case eotf_t::pq:
           hdr = true;
           break;
-        case 3:  // HDMI_EOTF_BT_2100_HLG
+        case eotf_t::hlg:
           BOOST_LOG(warning) << "Unsupported HDR EOTF: HLG"sv;
           hdr = true;
           break;
-        default:
+        case eotf_t::unsupported:
           BOOST_LOG(warning) << "Unsupported HDR EOTF: "sv << raw->hdmi_metadata_type1.eotf;
           hdr = true;
           break;

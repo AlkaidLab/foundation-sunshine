@@ -34,6 +34,26 @@ namespace platf {
   };
 
   /**
+   * @brief Session word for the panel and the doctor.
+   *
+   * error wins over everything (a broken backend must not look merely absent),
+   * then the explicit "disabled" configuration, then a created device.
+   */
+  inline const char *
+  linux_mic_state_word(bool configured_disabled, bool device_created, bool has_error) {
+    if (has_error) {
+      return "error";
+    }
+    if (configured_disabled) {
+      return "disabled";
+    }
+    if (device_created) {
+      return "active";
+    }
+    return "absent";
+  }
+
+  /**
    * @brief Snapshot of the current redirect session.
    *
    * Safe to call from request threads: it copies the backend's published state
