@@ -1187,6 +1187,7 @@ namespace nvhttp {
     file_mapping_config.private_key_file = config::nvhttp.pkey;
     file_mapping_config.mappings_json = config::nvhttp.file_mappings;
     file_mapping_config.authorize_client = is_client_paired;
+    file_mapping_config.authorization_for_client = pairing::session_authorization;
     file_mapping_service.start(std::move(file_mapping_config));
 
 #ifdef _WIN32

@@ -148,6 +148,7 @@ namespace file_mapping {
     transport_config.port = config_.port;
     transport_config.certificate_file = config_.certificate_file;
     transport_config.private_key_file = config_.private_key_file;
+    transport_config.authorization_for_client = config_.authorization_for_client;
     // The capability endpoint is served by nvhttp HTTPS after paired-client
     // certificate verification. The Beast data port is additionally gated by
     // a short-lived token bound to the certificate-derived client UUID.

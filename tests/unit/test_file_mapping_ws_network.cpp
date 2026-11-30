@@ -173,7 +173,7 @@ namespace {
   };
 }  // namespace
 
-TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
+TEST(FileMappingWsNetwork, LoopbackHelloListReadAndRevoke) {
   temp_ws_smoke_t temp;
 
   file_mapping::mapping_t mapping;
@@ -196,6 +196,8 @@ TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
   config.certificate_file = temp.cert.string();
   config.private_key_file = temp.key.string();
   config.require_client_certificate = false;
+  auto authorization = std::make_shared<const client_session::authorization_t>();
+  config.authorization_for_client = [ref = client_session::authorization_ref_t { authorization }](std::string_view) { return ref; };
 
   auto server = std::make_shared<file_mapping_ws::server_t>(
     server_io,
@@ -249,8 +251,15 @@ TEST(FileMappingWsNetwork, LoopbackHelloListRead) {
         return testing::AssertionFailure() << "unexpected read reply: " << read.dump();
       }
 
-      beast::error_code ignored;
-      ws.close(websocket::close_code::normal, ignored);
+      // Idle connections must close even when the client sends nothing else.
+      authorization.reset();
+      beast::flat_buffer buffer;
+      bool disconnected = false;
+      ws.async_read(buffer, [&](beast::error_code ec, std::size_t) {
+        disconnected = ec == asio::error::eof || ec == asio::error::connection_reset || ec == ssl::error::stream_truncated;
+      });
+      client_io.run_for(std::chrono::seconds(4));
+      if (!disconnected) return testing::AssertionFailure() << "revoked file mapping transport stayed connected";
       return testing::AssertionSuccess();
     }
     catch (const std::exception &e) {
