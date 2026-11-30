@@ -243,6 +243,13 @@ if (UNIX AND NOT APPLE)
     target_link_libraries(mic_status_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
     set_target_properties(mic_status_unit_tests PROPERTIES CXX_STANDARD 23)
     add_test(NAME mic_status_unit_tests COMMAND mic_status_unit_tests)
+    # Rows copied out of a portal frame into an image buffer (header-only, no pipewire needed).
+    add_executable(portal_frame_copy_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_portal_frame_copy.cpp)
+    target_include_directories(portal_frame_copy_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(portal_frame_copy_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(portal_frame_copy_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME portal_frame_copy_unit_tests COMMAND portal_frame_copy_unit_tests)
 
     # The X11 window picker's title scorer, also Linux-only.
     add_executable(window_title_match_unit_tests

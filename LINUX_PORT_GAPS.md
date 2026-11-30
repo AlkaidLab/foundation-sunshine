@@ -464,7 +464,7 @@ Windows 证据、不可移植原因与 Linux 现状——**能用替代路径覆
 | # | Windows 功能 | Windows 证据 | 不可移植原因 | Linux 现状 |
 |---|---|---|---|---|
 | 1 | Zako Direct 零拷贝借帧 | D3D11 共享纹理跨进程传帧 | 无 Linux 对等机制 | KMS 捕获直读 DRM plane，功能面已覆盖 |
-| 2 | **WGC 窗口级捕获** | `src/platform/windows/display_wgc.cpp:447`（`Direct3D11CaptureFramePool` 可按窗口建帧池）→ X11 侧 `src/platform/linux/x11grab.cpp`（`resolve_window()` 按标题解析窗口并裁剪 root 区域，窗口移动/关闭返回 reinit） | Windows Graphics Capture API / EWMH `_NET_CLIENT_LIST` + `_NET_WM_NAME` | ⚠️ 部分：X11 会话可按 `capture_target=window` + `window_title` 裁剪单窗口；Wayland（KDE/niri）仍只能整屏，单窗口要 ScreenCast portal + PipeWire（未做） |
+| 2 | **WGC 窗口级捕获** | `src/platform/windows/display_wgc.cpp:447`（`Direct3D11CaptureFramePool` 可按窗口建帧池）→ X11 侧 `src/platform/linux/x11grab.cpp`（`resolve_window()` 按标题解析窗口并裁剪 root 区域，窗口移动/关闭返回 reinit）；Wayland 侧 `src/platform/linux/portal_display.cpp`（portal + PipeWire，源类型按 `capture_target` 选） | Windows Graphics Capture API / EWMH `_NET_CLIENT_LIST` + `_NET_WM_NAME` / ScreenCast portal | ⚠️ 部分：X11 可裁剪单窗口且已无头实测；Wayland 的 portal 链路各段已入库且有单测/集成测试，但 `Start` 需用户在 portal 选择框里手动选源，真实会话端到端仍待确认 |
 | 3 | **ZakoVDD 驱动直供/密封通道** | `src/platform/windows/display_vdd.cpp:494`（共享纹理 + 密封通道，SYSTEM/登录前/HDR 下可采） | 驱动私有 IPC + 会话 0 模型 | VDD 只是真实 DRM connector（`src/display_device/vdd_utils.cpp:2915`），画面仍靠 kmsgrab，必须有用户会话 |
 | 4 | RTX HDR / TrueHDR / DLSS NR | `cmake/compile_definitions/windows.cmake:204-219` + `src/platform/windows/image_enhancement/**` | RTX Video SDK + D3D11 计算着色器 | ❌ 未编译；Linux 采集设备 `supports_pre_encode_filter()` 恒 false（`src/platform/common.h:859`），配置项在串流时被剥离（`src/video.cpp:4531-4544`） |
 | 5 | AMF 硬件编码 | `src/video.cpp:1339` | AMD Windows 运行时 | VAAPI（上游已有；N 卡不适用） |
@@ -1347,8 +1347,11 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 `start()`/`open_pipewire_remote()`（桩验证节点 42、1920×1080、fd 跨总线可读），
 `portal_capture.{h,cpp}` 用 `pw_context_connect_fd` 消费帧（`SUNSHINE_HAVE_PIPEWIRE` 保护），
 `tools/test-pipewire-capture.sh` + `pipewire_capture_integration` 在私有 pipewire+wireplumber 上
-实测取到帧。**仍缺**：把 `capture_t` 接进捕获后端、`Start` 的源选择 UI、以及真实 KWin/niri
-会话上的端到端复测（`Start` 会弹选择器，不能自动化）。 |
+实测取到帧。**2026-11-30 同轮接线**：`src/platform/linux/portal_display.{h,cpp}` 做成
+`platf::display_t`，Wayland 会话下 `capture_target=window` 时 `misc.cpp` 优先走 portal（失败回落整屏），
+帧搬运规则是 `portal_capture.h:copy_frame_rows()` + 6 例单测。**仍缺**：`Start` 的选择框只能用户手动
+点（源选择由 portal UI 决定），以及真实 KWin/niri 会话上的端到端复测——无头环境只能覆盖到"链路各段
+单独通过"。 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，

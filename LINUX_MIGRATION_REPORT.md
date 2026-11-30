@@ -400,6 +400,20 @@ ok frame 320x6 stride=1280 bytes=7680 first=0x11
 `tests/portal/stub_portal.cpp` 无头验证（节点 42、1920×1080、fd 用管道读端、写入一个标记字节再
 交给调用者），probe 输出 `ok start node=42 1920x1080` / `ok open_pipewire_remote fd=6`。
 
+后端接线（同轮完成）：`src/platform/linux/portal_display.{h,cpp}` 把上面前三步拼成一个
+`platf::display_t`——`capture_target=window` 且当前是 Wayland 会话时，`misc.cpp` 的
+`display()` 先走 `portal_display()`，成功就用 portal 串流（源类型按 `capture_target` 选
+`window`/`monitor`，光标模式 `embedded`，失败则 warning 后回落到整屏）。`Start` 会弹 portal 自己的
+源选择框，所以选哪块屏/哪个窗口由用户在那里决定，代码不猜；`is_hdr()` 返回 `false`（portal 不转发
+输出 HDR 状态，声明 HDR 会让 PQ 帧被打上错误的标记），`mem_type` 只接受 `system`（帧在系统内存）。
+帧的搬运规则抽成 `portal_capture.h` 的 `copy_frame_rows()`（纯函数，`inline`）：源行有 padding 时只
+拷有效字节、帧被截断时按行补零、源 stride 缺省时按目标行宽当稠密行处理；配
+`tests/unit/test_portal_frame_copy.cpp` 6 例（`portal_frame_copy_unit_tests`）。
+
+**状态**：链路各段都有无头证据（portal 会话、Start/fd 桩、PipeWire 取帧、帧搬运纯函数、工厂接线
+编译通过），但**没有在真实 KWin/niri 会话上端到端跑过**——`Start` 的选择框无法自动化，需要用户手动
+点一次；这一步写进 §七 的矩阵里作为"待实机确认"。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。
@@ -1602,6 +1616,7 @@ test_sunshine: 680 用例，672 通过，8 跳过，0 失败
 | 2026-11-30 第 7 轮：portal 会话探测 + 路径纯函数 | `tools/portal_session_probe.cpp`、`src/platform/linux/portal_paths.h` + 7 例 | 1617 / 1603（12 跳过；失败仍是上面两项环境依赖） |
 | 2026-11-30 第 8 轮：ScreenCast 客户端 + 桩 portal 集成 | `src/platform/linux/portal_screencast.{h,cpp}`、`tests/portal/*` + `portal_client_integration` | 114 套件 / 113 通过（`test_sunshine` 1617 例不变，12 跳过；失败仍是上面两项环境依赖） |
 | 2026-11-30 第 9 轮：Start / OpenPipeWireRemote + PipeWire 帧消费 | `src/platform/linux/portal_capture.{h,cpp}`、`tests/portal/pipewire_capture_probe.cpp` + `pipewire_capture_integration` | 115 套件 / 114 通过（`test_sunshine` 1617 例不变，12 跳过；失败仍是上面两项环境依赖） |
+| 2026-11-30 第 10 轮：portal 后端接线 + 帧搬运纯函数 | `src/platform/linux/portal_display.{h,cpp}`、`portal_capture.h:copy_frame_rows`、`tests/unit/test_portal_frame_copy.cpp` | 116 套件 / 115 通过（`test_sunshine` 1617 例不变，12 跳过；失败仍是上面两项环境依赖） |
 
 从 843 降到 650 是上游 `c211d711`（#1176 测试清理）删掉重复、空跑与外网用例
 所致——`tests/unit/test_audio.cpp`、`test_mouse.cpp`、`test_entry_handler.cpp`、

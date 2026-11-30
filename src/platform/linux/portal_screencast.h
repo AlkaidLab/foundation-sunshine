@@ -5,7 +5,7 @@
  * Wayland has no way to read a window or output buffer directly; the portal hands the client a
  * PipeWire node instead. This class owns everything up to that point: the session, the source
  * selection and the request/response bookkeeping of the portal's asynchronous API. Consuming the
- * PipeWire stream is a separate step (a frame loop is not implemented yet).
+ * frames is `portal_capture.h`; the display backend built on both is `portal_display.h`.
  *
  * The portal answers most methods with an object path and then delivers the result as a unicast
  * `org.freedesktop.portal.Request.Response` signal, so every call here has to subscribe to the

@@ -25,7 +25,7 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline 2026-11-30: 114 suites, 113 pass. Inside test_sunshine the
+cd build && ctest          # baseline 2026-11-30: 116 suites, 115 pass. Inside test_sunshine the
                            # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
                            # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
                            # -j or the shared Logging tests also lose a race.
@@ -224,8 +224,14 @@ User installs packages themselves (sudo needs a password).
   `pw_thread_loop_stop` before destroying the stream). `tests/portal/pipewire_capture_probe.cpp` +
   `tools/test-pipewire-capture.sh` run it as ctest `pipewire_capture_integration` on a private
   `dbus-daemon` + `pipewire` **and** `wireplumber` (without the session manager the two streams
-  never link). Wiring `capture_t` into the capture backend and the `Start` source picker are still
-  missing.
+  never link). The capture backend is `src/platform/linux/portal_display.{h,cpp}`: on a Wayland
+  session `misc.cpp`'s `display()` tries it first for `capture_target=window` (source type follows
+  `capture_target`, cursor mode `embedded`, `mem_type` must be `system`, `is_hdr()` is false because
+  the portal does not forward the output's HDR state) and falls back to whole-display capture with a
+  warning. `Start` shows the portal's own picker, so which monitor/window is streamed is the user's
+  click, not something code can choose — never claim portal capture is end-to-end verified without
+  a real session. Frame copying is `copy_frame_rows()` in `portal_capture.h` (padding trimmed,
+  truncated rows zero-filled) with `portal_frame_copy_unit_tests`.
   The one trap that cost three portal crashes: build `a{sv}` entries in a single
   `sd_bus_message_append (m, "{sv}", key, "s", value)`; splitting it into `append("s")` +
   `append("v","s")` fails with -ENXIO, sends an empty dict, and the portal then aborts at

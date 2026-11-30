@@ -33,6 +33,7 @@
 #include "src/config.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
+#include "src/platform/linux/portal_display.h"
 #include "src/platform/common.h"
 #include "src/platform/run_command.h"
 #include "vaapi.h"
@@ -998,8 +999,16 @@ namespace platf {
 #endif
         BOOST_LOG(warning) << "Window capture needs an X11 session on Linux; streaming the whole display"sv;
       }
+      else if (platf::portal_display_available()) {
+        BOOST_LOG(info) << "Screencasting with the ScreenCast portal (window capture)"sv;
+        auto portal = portal_display(hwdevice_type, display_name, config);
+        if (portal) {
+          return portal;
+        }
+        BOOST_LOG(warning) << "The ScreenCast portal could not start; streaming the whole display"sv;
+      }
       else {
-        BOOST_LOG(warning) << "Window capture is not available on Wayland sessions; streaming the whole display"sv;
+        BOOST_LOG(warning) << "Window capture is not available on Wayland sessions without a ScreenCast portal; streaming the whole display"sv;
       }
     }
 
