@@ -101,6 +101,25 @@ TEST_F(PairingPolicy, FailedPersistenceDoesNotReportSuccessOrChangeTrust) {
   EXPECT_FALSE(nvhttp::set_client_enabled("unknown", false));
 }
 
+TEST_F(PairingPolicy, FailedUnpairPersistencePutsTheClientBackAndReportsFailure) {
+  auto certificate = crypto::x509(first.x509);
+  const auto session = nvhttp::pairing::session_authorization("first");
+  const auto other_session = nvhttp::pairing::session_authorization("second");
+  ASSERT_FALSE(session.expired());
+  ASSERT_FALSE(other_session.expired());
+  // The parent directory of the state file is missing, so every save fails in
+  // the write phase while the existing file still holds the client.
+  config::nvhttp.file_state = (directory / "missing" / "state.json").string();
+  EXPECT_EQ(nvhttp::unpair_client("first"), -1);
+  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_FALSE(session.expired());
+  EXPECT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
+  EXPECT_FALSE(other_session.expired());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
+  // An unknown client still reports "not found".
+  EXPECT_EQ(nvhttp::unpair_client("unknown"), 0);
+}
+
 TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
   const auto first_session = nvhttp::pairing::session_authorization("first");
   const auto second_session = nvhttp::pairing::session_authorization("second");
