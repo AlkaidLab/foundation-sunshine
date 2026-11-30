@@ -414,19 +414,24 @@ namespace platf::pyrowave_windows {
           std::size_t ready = 0, total = 0;
           const auto read = pyrowave_encoder_read_prefix(encoder_.get(), bitstream_.data(), bitstream_.size(), &ready, &total);
           transport_publish_result_t published;
+          std::optional<int> release_result;
           bool detail_failed = false;
           if (read == PYROWAVE_SUCCESS) {
             const progressive_input_t input {ready, [&] {
               std::size_t written = 0;
               detail_failed = pyrowave_encoder_read_detail(encoder_.get(), bitstream_.data() + ready, total - ready, &written) != PYROWAVE_SUCCESS ||
                               written != total - ready;
-              return !detail_failed;
+              if (detail_failed) return false;
+              // A release failure must cancel the prefix before publishing the complete frame.
+              release_result = wait_for_release(frame_number, release_value);
+              return *release_result == 0;
             }};
             published = publish_transport_frame(frame_number, std::span(bitstream_).first(total), packet_boundary_,
               rtp_timestamp(frame_number), packets, channel_data, frame_timestamp, std::move(pipeline_trace), nullptr, &input);
           }
-          // Always return ownership to D3D11, even if the frame exceeded a wire limit.
-          if (const auto err = wait_for_release(frame_number, release_value)) return err;
+          // An early read or packetization failure may have skipped the detail callback.
+          if (!release_result) release_result = wait_for_release(frame_number, release_value);
+          if (*release_result != 0) return *release_result;
           if (read != PYROWAVE_SUCCESS || detail_failed) {
             // The interop fence succeeded. Drop this independent frame and keep
             // the GPU session on the ordinary path if progressive readback failed.

@@ -4,6 +4,7 @@
 #include "src/pyrowave/dynamic_hdr.h"
 #include "src/streaming/fec.h"
 #include "src/logging.h"
+#include "src/utility.h"
 
 extern "C" {
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
@@ -158,6 +159,9 @@ namespace platf::pyrowave_windows {
       }
 
       std::shared_ptr<video::pyrowave_prefix_t> prefix;
+      auto cancel_on_failure = util::fail_guard([&] {
+        if (prefix) prefix->cancelled.store(true, std::memory_order_relaxed);
+      });
       std::optional<pyrowave::packetization_feed_t> feed;
       if (progressive) {
         feed.emplace(progressive->ready_bytes, [&](std::span<const std::uint8_t> wire) {
@@ -243,6 +247,7 @@ namespace platf::pyrowave_windows {
       }
       result.status = queue_status == queue_result::replaced && !replaced_own_prefix
         ? transport_publish_status_e::replaced : transport_publish_status_e::queued;
+      cancel_on_failure.disable();
       return result;
     }
     catch (const std::exception &) {

@@ -3742,6 +3742,8 @@ namespace stream {
 
       frame_network_latency_logger.first_point_now();
 
+      const auto &prefix = packet->pyrowave_prefix;
+      if (prefix && prefix->cancelled.load(std::memory_order_relaxed)) continue;
       auto session = live_sessions.snapshot(packet->channel_data);
       if (!session || session->lifecycle.state() != session::state_e::RUNNING) {
         BOOST_LOG(debug) << "Dropping a video packet of a session that has ended"sv;
@@ -3817,7 +3819,6 @@ namespace stream {
         }
       }
 
-      const auto &prefix = packet->pyrowave_prefix;
       const bool prefix_only = prefix && payload.size() == prefix->bytes;
       const auto encoded_bytes = prefix ? prefix->frame_bytes : payload.size();
       const std::size_t already_sent = prefix && !prefix_only && prefix->sent ? prefix->bytes : 0;
@@ -4089,6 +4090,11 @@ namespace stream {
               }
 
               if (session->lifecycle.state() != session::state_e::RUNNING) return;
+              if (prefix_only && prefix->cancelled.load(std::memory_order_relaxed)) {
+                // Keep the RTP sequence numbers already consumed by earlier batches.
+                lowseq += next_shard_to_send;
+                return;
+              }
               size_t current_batch_size = x - next_shard_to_send + 1;
               batch_info.block_offset = next_shard_to_send;
               batch_info.block_count = current_batch_size;

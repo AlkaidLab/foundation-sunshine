@@ -1113,6 +1113,7 @@ TEST(PyrowaveTransportTest, ProgressivePrefixAndSuffixRecoverWithTheOriginalRece
     ASSERT_TRUE(whole->pyrowave_prefix);
     ASSERT_EQ(whole->pyrowave_prefix->frame_bytes, whole->data_size());
     ASSERT_EQ(whole->pyrowave_prefix->bytes, 20 * wire);
+    EXPECT_FALSE(whole->pyrowave_prefix->cancelled.load());
     EXPECT_FALSE(whole->pyrowave_prefix->sent);
     ASSERT_EQ(static_cast<bool>(early), take_prefix);
     ASSERT_FALSE(packets->peek());
@@ -1144,18 +1145,24 @@ TEST(PyrowaveTransportTest, ProgressivePrefixAndSuffixRecoverWithTheOriginalRece
   }
 }
 
-TEST(PyrowaveTransportTest, ProgressiveReadFailureNeverQueuesACompleteFrame) {
+TEST(PyrowaveTransportTest, ProgressiveReadFailureCancelsPendingAndDequeuedPrefixes) {
   auto mail = std::make_shared<safe::mail_raw_t>();
   auto packets = mail->queue<video::packet_t>("pyrowave-progressive-failure");
   std::vector<std::uint8_t> image(9000, 0x35);
-  for (std::size_t ready : {8u, 3500u}) {
-    const platf::pyrowave_windows::progressive_input_t feed {ready, [] { return false; }};
+  for (const auto &[ready, take_prefix] : {std::pair {8u, false}, {3500u, false}, {3500u, true}}) {
+    video::packet_t prefix;
+    const platf::pyrowave_windows::progressive_input_t feed {ready, [&] {
+      if (take_prefix) prefix = packets->pop(std::chrono::milliseconds(0));
+      return false;
+    }};
     const auto result = platf::pyrowave_windows::publish_transport_frame(9, image, 1312, 0, packets, 0,
       std::nullopt, std::nullopt, nullptr, &feed);
     EXPECT_EQ(result.status, transport_status::failure);
-    auto prefix = packets->pop(std::chrono::milliseconds(0));
+    if (!take_prefix) prefix = packets->pop(std::chrono::milliseconds(0));
     EXPECT_EQ(static_cast<bool>(prefix), ready > 8);
     if (prefix) {
+      ASSERT_TRUE(prefix->pyrowave_prefix);
+      EXPECT_TRUE(prefix->pyrowave_prefix->cancelled.load());
       EXPECT_LT(prefix->data_size(), prefix->pyrowave_prefix->frame_bytes);
     }
     EXPECT_FALSE(packets->peek());

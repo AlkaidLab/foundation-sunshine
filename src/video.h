@@ -11,6 +11,7 @@
 
 #include <boost/smart_ptr/shared_ptr.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -515,6 +516,7 @@ namespace video {
   struct pyrowave_prefix_t {
     std::size_t bytes;
     std::size_t frame_bytes;
+    std::atomic_bool cancelled {false};
     bool sent = false;
     std::optional<std::chrono::steady_clock::time_point> presentation_time;
   };
