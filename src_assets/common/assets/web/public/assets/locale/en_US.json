@@ -1244,7 +1244,7 @@
     "upnp_desc": "Automatically configure port forwarding for streaming over the Internet",
     "usb_forwarding_description": "Allow paired clients to forward explicitly selected USB devices. Requires the Windows USB/IP driver. Save and restart Sunshine; clients obtain connection credentials automatically. Do not enable for untrusted clients.",
     "usb_forwarding_enabled": "USB forwarding (experimental)",
-    "usb_forwarding_enabled_desc": "Lets a client use USB devices plugged into this computer. Needs the USB/IP driver; use it on a trusted network only.",
+    "usb_forwarding_enabled_desc": "Allows clients to forward USB devices connected to their own computer to this host. Requires the USB/IP driver; use only on a trusted network.",
     "usb_forwarding_port": "USB forwarding TCP port",
     "usb_forwarding_port_hint": "0: automatic (main port + 7; normally 47996). Set 1024–65535 to override. Clients discover the actual port from the host.",
     "vaapi_strict_rc_buffer": "Strict VAAPI rate-control buffer",

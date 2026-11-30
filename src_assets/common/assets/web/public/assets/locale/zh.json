@@ -1093,7 +1093,7 @@
     "upnp_desc": "为公网串流自动配置端口转发",
     "usb_forwarding_description": "允许已配对客户端转发其明确选择的 USB 设备。需要 Windows USB/IP 驱动。保存并重启 Sunshine 后，客户端自动获取连接凭据。请勿对不可信客户端启用。",
     "usb_forwarding_enabled": "USB 设备转发（实验性）",
-    "usb_forwarding_enabled_desc": "让客户端使用插在这台电脑上的 USB 设备。需要 USB/IP 驱动；只在可信网络中使用。",
+    "usb_forwarding_enabled_desc": "让客户端把自己电脑上连接的 USB 设备转发给这台主机。需要 USB/IP 驱动；只在可信网络中使用。",
     "usb_forwarding_port": "USB 转发 TCP 端口",
     "usb_forwarding_port_hint": "0：自动（主端口 +7，通常为 47996）。填写 1024–65535 可覆盖；客户端从主机获取实际端口。",
     "usb_wired_get_voidlink": "下载 VoidLink",
@@ -1301,7 +1301,10 @@
       "file_state": "保存配对和设备状态的位置，重启后沿用。",
       "log_path": "主机写入的日志文件。",
       "pkey": "主机证书的私钥；客户端据此配对。",
-      "cert": "主机向客户端出示的证书；更换后所有客户端都要重新配对。"
+      "cert": "主机向客户端出示的证书；更换后所有客户端都要重新配对。",
+      "input_activity_boost": "检测到键鼠操作后短时提高串流帧率，让画面即时跟手。",
+      "input_activity_boost_fps": "加速窗口内串流瞄准的帧率。",
+      "input_activity_boost_window_ms": "最后一次操作后保持加速帧率的时长。"
     },
     "route_display_auto": "主显示器",
     "route_up_to": "最高 {size}",
