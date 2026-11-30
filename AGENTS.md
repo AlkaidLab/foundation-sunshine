@@ -205,7 +205,8 @@ User installs packages themselves (sudo needs a password).
   (src/doctor/doctor_os.cpp:477-494) and the touch-keyboard settings belong to the same bucket.
 - Window capture (`capture_target=window` + `window_title`) is an X11-only crop: `misc.cpp` routes it
   to the X11 backend, `x11grab.cpp` resolves the window by EWMH title and returns `reinit` when it
-  moves/closes. Wayland only streams whole displays (portal is still unimplemented) and says so —
+  moves/closes. Wayland still streams whole displays through the ScreenCast portal (libpipewire
+  consumer landed; wiring and the source picker are pending) and says so —
   `tools/portal_probe.cpp` reports the session's ScreenCast capabilities (version 6, monitor/window/
   virtual, three cursor modes on this box). The session lifecycle is now proven on this box by
   `tools/portal_session_probe.cpp` (CreateSession code=0, session handle, Session.Close, <100 ms).
@@ -214,8 +215,17 @@ User installs packages themselves (sudo needs a password).
   `tests/portal/stub_portal.cpp` + `tools/test-portal-client.sh` (ctest `portal_client_integration`):
   it starts a private `dbus-daemon` and **must** export `DBUS_SESSION_BUS_ADDRESS` at it, because
   `sd_bus_open_user()` prefers that variable over `XDG_RUNTIME_DIR/bus` and the stub otherwise
-  lands on the user's real bus and loses the name with `-EEXIST`. `Start`/`OpenPipeWireRemote`/
-  PipeWire frame consumption are still missing.
+  lands on the user's real bus and loses the name with `-EEXIST`. `Start`/`OpenPipeWireRemote` are
+  implemented (`screencast_t::start`/`open_pipewire_remote`, the fd dup'd because sd-bus owns the
+  message's copy). The frame consumer is `src/platform/linux/portal_capture.{h,cpp}`
+  (`pw_context_connect_fd`, `SPA_MEDIA_SUBTYPE_raw` + fixed `SPA_VIDEO_FORMAT_size`, **no**
+  framerate property — a framerate or `SPA_POD_CHOICE_RANGE_Rectangle` in that pod makes both ends
+  fail with `no more input/output formats`; clamp writes to `spa_data.maxsize` and always
+  `pw_thread_loop_stop` before destroying the stream). `tests/portal/pipewire_capture_probe.cpp` +
+  `tools/test-pipewire-capture.sh` run it as ctest `pipewire_capture_integration` on a private
+  `dbus-daemon` + `pipewire` **and** `wireplumber` (without the session manager the two streams
+  never link). Wiring `capture_t` into the capture backend and the `Start` source picker are still
+  missing.
   The one trap that cost three portal crashes: build `a{sv}` entries in a single
   `sd_bus_message_append (m, "{sv}", key, "s", value)`; splitting it into `append("s")` +
   `append("v","s")` fails with -ENXIO, sends an empty dict, and the portal then aborts at

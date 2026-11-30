@@ -355,8 +355,50 @@ ctest 里注册为 `portal_client_integration`，实测 0.12 s 通过、输出
 `ok select_sources` / `ok close`。桩的坑：`sd_bus_open_user()` 优先读 `DBUS_SESSION_BUS_ADDRESS`，
 脚本必须把它指向私有总线，否则桩会去抢真 portal 的名字（`-EEXIST`）。
 
-仍未实现：`Start` / `OpenPipeWireRemote` / PipeWire 帧消费（也就是真正的 Wayland 窗口取流；
-`Start` 会弹选择器，集成测试里需要桩继续扩展）。
+`Start` / `OpenPipeWireRemote` 与 PipeWire 帧消费在 §6.42 补齐；剩下的是把消费者接进捕获后端
+并在 UI 里让用户选源。
+
+### 6.42 portal 取流链路的最后一段：Start、OpenPipeWireRemote 与 PipeWire 帧消费（2026-11-30）
+
+`screencast_t` 增加了 `start(multiple, error) -> optional<vector<stream_info_t>>`（每个 stream 带
+`pipewire_node`/`source_type`/`width`/`height`，从 `a(ua{sv})` 里解 `size` 与 `source_type`）和
+`open_pipewire_remote(error) -> int`（`OpenPipeWireRemote` 拿到的 fd 立即 `fcntl(F_DUPFD_CLOEXEC)`
+dup 一份，因为 sd-bus 把 fds 挂在 message 上、response 对象活得比会话久）。
+
+`src/platform/linux/portal_capture.{h,cpp}` 是同一条链路的消费端：`capture_t::open(node_id,
+remote_fd, width, height)` 用 `pw_context_connect_fd` 复用 portal 给的 fd（`remote_fd < 0` 时退回
+`pw_context_connect`），`SPA_PARAM_EnumFormat` 只声明 `SPA_MEDIA_SUBTYPE_raw` + `SPA_VIDEO_FORMAT_BGRA`
++ 固定 `SPA_FORMAT_VIDEO_size`，连到合成器给的节点后由后台线程把每一帧按 `chunk->stride` 拷成紧凑
+BGRA（队列上限 2 帧，慢消费者拿最新帧）。整块由 `SUNSHINE_HAVE_PIPEWIRE` 保护，缺 libpipewire
+时退化为 `built without libpipewire`，构建与其它后端都不受影响。
+
+协商阶段踩到的坑（都在 `tests/portal/pipewire_capture_probe.cpp` 里复现过，改实现时别退回去）：
+
+- 捕获流的 EnumFormat 里**不能带 `SPA_FORMAT_VIDEO_framerate`**（即使 `0/1`），尺寸也不能用
+  `SPA_POD_CHOICE_RANGE_Rectangle`：合成端与消费端都会以 `no more input formats` /
+  `no more output formats` 失败（`res:-32 Broken pipe`），去掉这两项、尺寸给固定值后就正常协商。
+- 自己当 driver（`PW_STREAM_FLAG_DRIVER`）会立刻撞上同一个错误；消费端只声明自己想要的格式即可。
+- 探针里自建 producer 时，`on_process` 必须用 `spa_data.maxsize` 夹紧写入长度，否则 `memset`
+  越界直接 SIGSEGV（这也是移植到 `capture_t` 之外任何写帧代码时的规则）。
+- 两条流要在私有 daemon 里真正连上，必须有 session manager：只起 `pipewire` 没有 `wireplumber` 时
+  双方都停在协商态。
+
+无头集成测试：`tests/portal/pipewire_capture_probe.cpp`（同一进程自建 driver 流，再用
+`capture_t` 消费自己的节点）+ `tools/test-pipewire-capture.sh`（临时 `XDG_RUNTIME_DIR`、私有
+`dbus-daemon`、`pipewire`、`wireplumber`）。ctest 里注册为 `pipewire_capture_integration`，
+实测 1.33 s 通过：
+
+```
+ok producer node=0 320x240
+ok node id=59
+ok consumer open
+ok frame 320x6 stride=1280 bytes=7680 first=0x11
+```
+
+帧只有 6 行是合成 producer 的缓冲上限（`maxsize`）决定的，断言只校验 `0 < height <= 请求高度`；
+真实合成器会按格式给出全帧。portal 侧的 `Start`/`OpenPipeWireRemote` 由
+`tests/portal/stub_portal.cpp` 无头验证（节点 42、1920×1080、fd 用管道读端、写入一个标记字节再
+交给调用者），probe 输出 `ok start node=42 1920x1080` / `ok open_pipewire_remote fd=6`。
 
 ### 6.6 ABR 前台应用检测
 
@@ -1559,6 +1601,7 @@ test_sunshine: 680 用例，672 通过，8 跳过，0 失败
 | 并入上游 `ceef0a27`（80 提交）+ P0/P1 收束 | 2 冲突（`vdd_capability.cpp`、控制面板指针）+ 16 个功能提交 | 1589 / 1575（13 跳过；`NvhttpApps` 缺 assets、`EncoderVariants` 无 `cap_sys_admin`） |
 | 2026-11-30 第 7 轮：portal 会话探测 + 路径纯函数 | `tools/portal_session_probe.cpp`、`src/platform/linux/portal_paths.h` + 7 例 | 1617 / 1603（12 跳过；失败仍是上面两项环境依赖） |
 | 2026-11-30 第 8 轮：ScreenCast 客户端 + 桩 portal 集成 | `src/platform/linux/portal_screencast.{h,cpp}`、`tests/portal/*` + `portal_client_integration` | 114 套件 / 113 通过（`test_sunshine` 1617 例不变，12 跳过；失败仍是上面两项环境依赖） |
+| 2026-11-30 第 9 轮：Start / OpenPipeWireRemote + PipeWire 帧消费 | `src/platform/linux/portal_capture.{h,cpp}`、`tests/portal/pipewire_capture_probe.cpp` + `pipewire_capture_integration` | 115 套件 / 114 通过（`test_sunshine` 1617 例不变，12 跳过；失败仍是上面两项环境依赖） |
 
 从 843 降到 650 是上游 `c211d711`（#1176 测试清理）删掉重复、空跑与外网用例
 所致——`tests/unit/test_audio.cpp`、`test_mouse.cpp`、`test_entry_handler.cpp`、

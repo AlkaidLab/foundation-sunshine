@@ -327,6 +327,8 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_paths.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_screencast.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_screencast.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_capture.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_capture.cpp"
         "${CMAKE_SOURCE_DIR}/third-party/glad/src/egl.c"
         "${CMAKE_SOURCE_DIR}/third-party/glad/src/gl.c"
         "${CMAKE_SOURCE_DIR}/third-party/glad/include/EGL/eglplatform.h"
@@ -339,6 +341,16 @@ list(APPEND PLATFORM_TARGET_FILES
 #   - the host-side clipboard provider (klipper text, and images over Wayland)
 #   - GNOME's display configuration (org.gnome.Mutter.DisplayConfig)
 #   - the KDE/Wayland foreground-window producers in foreground_app.cpp
+# PipeWire consumes the portal's ScreenCast stream; without it the Wayland window path stays off.
+pkg_check_modules(PIPEWIRE libpipewire-0.3)
+if(PIPEWIRE_FOUND)
+    list(APPEND PLATFORM_LIBRARIES ${PIPEWIRE_LIBRARIES})
+    include_directories(SYSTEM ${PIPEWIRE_INCLUDE_DIRS})
+    add_compile_definitions(SUNSHINE_HAVE_PIPEWIRE)
+else()
+    message(STATUS "libpipewire not found - portal ScreenCast frame consumption disabled")
+endif()
+
 pkg_check_modules(LIBSYSTEMD libsystemd)
 if(LIBSYSTEMD_FOUND)
     list(APPEND PLATFORM_LIBRARIES ${LIBSYSTEMD_LIBRARIES})

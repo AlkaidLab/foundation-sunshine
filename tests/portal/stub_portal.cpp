@@ -11,10 +11,13 @@
  *     XDG_RUNTIME_DIR=$dir stub_portal &
  */
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include <systemd/sd-bus.h>
@@ -59,13 +62,15 @@ namespace {
           if (sd_bus_message_read(message, "s", &value) >= 0 && value) {
             if (std::strcmp(key, "handle_token") == 0) {
               *handle_token = value;
-            } else {
+            }
+            else {
               *session_token = value;
             }
           }
           sd_bus_message_exit_container(message);
         }
-      } else {
+      }
+      else {
         sd_bus_message_skip(message, "v");
       }
 
@@ -84,6 +89,129 @@ namespace {
 
     return sd_bus_emit_signal(bus, request_path.c_str(), k_request_interface, "Response",
       "ua{sv}", static_cast<unsigned>(0), 1u, "session_handle", "s", session_handle.c_str());
+  }
+
+  // Start answers with `streams`, a(ua{sv}); one synthetic stream is enough for the client test.
+  int
+  emit_start_response(sd_bus *bus, const std::string &request_path) {
+    sd_bus_message *message = nullptr;
+    int result = sd_bus_message_new_signal(bus, &message, request_path.c_str(), k_request_interface, "Response");
+    if (result < 0) {
+      return result;
+    }
+
+    result = sd_bus_message_append(message, "u", static_cast<unsigned>(0));
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'a', "{sv}");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'e', "sv");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "s", "streams");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'v', "a(ua{sv})");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'a', "(ua{sv})");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'r', "ua{sv}");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "u", static_cast<std::uint32_t>(42));
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'a', "{sv}");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "{sv}", "size", "(ii)", 1920, 1080);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "{sv}", "source_type", "u", static_cast<std::uint32_t>(1));
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result < 0) {
+      sd_bus_message_unref(message);
+      return result;
+    }
+
+    result = sd_bus_send(bus, message, nullptr);
+    sd_bus_message_unref(message);
+    return result;
+  }
+
+  // OpenPipeWireRemote answers with a single fd named `fd`; a pipe's read end is enough.
+  int
+  emit_fd_response(sd_bus *bus, const std::string &request_path) {
+    int pipe_fds[2] = { -1, -1 };
+    if (pipe2(pipe_fds, O_CLOEXEC) < 0) {
+      return -errno;
+    }
+
+    // A byte already in the pipe lets the client prove the descriptor it got is the same one.
+    const char marker = 'x';
+    if (write(pipe_fds[1], &marker, 1) != 1) {
+      close(pipe_fds[0]);
+      close(pipe_fds[1]);
+      return -errno;
+    }
+
+    sd_bus_message *message = nullptr;
+    int result = sd_bus_message_new_signal(bus, &message, request_path.c_str(), k_request_interface, "Response");
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "u", static_cast<unsigned>(0));
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'a', "{sv}");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_open_container(message, 'e', "sv");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "s", "fd");
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "v", "h", pipe_fds[0]);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_close_container(message);
+    }
+    if (result < 0) {
+      sd_bus_message_unref(message);
+      close(pipe_fds[0]);
+      close(pipe_fds[1]);
+      return result;
+    }
+
+    result = sd_bus_send(bus, message, nullptr);
+    sd_bus_message_unref(message);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+
+    // The client keeps the write end: writing a byte proves the descriptor crossed the bus alive.
+    return result;
   }
 
   int
@@ -169,6 +297,67 @@ namespace {
     return emit_response(sd_bus_message_get_bus(message), request_path, {});
   }
 
+  int
+  on_start(sd_bus_message *message, void *, sd_bus_error *error) {
+    const char *session = nullptr;
+    if (sd_bus_message_read(message, "o", &session) < 0) {
+      return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "no session handle");
+    }
+
+    std::string handle_token;
+    std::string unused_session_token;
+    if (!read_options(message, &handle_token, &unused_session_token)) {
+      return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "options are not an a{sv}");
+    }
+
+    const char *sender = sd_bus_message_get_sender(message);
+    const auto request_path = platf::linux_portal::request_path(sender ? sender : "", handle_token);
+    if (request_path.empty()) {
+      return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "no handle token");
+    }
+
+    std::printf("stub: Start session=%s request=%s\n", session ? session : "(null)", request_path.c_str());
+    std::fflush(stdout);
+
+    const int replied = sd_bus_reply_method_return(message, "o", request_path.c_str());
+    if (replied < 0) {
+      return replied;
+    }
+
+    return emit_start_response(sd_bus_message_get_bus(message), request_path);
+  }
+
+  int
+  on_open_pipewire_remote(sd_bus_message *message, void *, sd_bus_error *error) {
+    const char *session = nullptr;
+    if (sd_bus_message_read(message, "o", &session) < 0) {
+      return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "no session handle");
+    }
+
+    std::string handle_token;
+    std::string unused_session_token;
+    if (!read_options(message, &handle_token, &unused_session_token)) {
+      return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "options are not an a{sv}");
+    }
+
+    const char *sender = sd_bus_message_get_sender(message);
+    const auto request_path = platf::linux_portal::request_path(sender ? sender : "", handle_token);
+    if (request_path.empty()) {
+      return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "no handle token");
+    }
+
+    std::printf("stub: OpenPipeWireRemote session=%s request=%s\n", session ? session : "(null)",
+      request_path.c_str());
+    std::fflush(stdout);
+
+    const int replied = sd_bus_reply_method_return(message, "o", request_path.c_str());
+    if (replied < 0) {
+      return replied;
+    }
+
+    return emit_fd_response(sd_bus_message_get_bus(message), request_path);
+  }
+
   const sd_bus_vtable screencast_vtable[] = {
     SD_BUS_VTABLE_START(0),
     SD_BUS_PROPERTY("version", "u", nullptr, offsetof(caps_t, version), SD_BUS_VTABLE_PROPERTY_CONST),
@@ -176,6 +365,8 @@ namespace {
     SD_BUS_PROPERTY("AvailableCursorModes", "u", nullptr, offsetof(caps_t, cursor_modes), SD_BUS_VTABLE_PROPERTY_CONST),
     SD_BUS_METHOD("CreateSession", "a{sv}", "o", on_create_session, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("SelectSources", "oa{sv}", "o", on_select_sources, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("Start", "oa{sv}", "o", on_start, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("OpenPipeWireRemote", "oa{sv}", "o", on_open_pipewire_remote, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END
   };
 

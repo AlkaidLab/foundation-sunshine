@@ -1343,8 +1343,12 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 先算 Request 路径再订阅、`Response` 等 10 s 超时；无 libsystemd 时退化为不可用）。本机真 portal
 实测 `caps version=6 sources=7 cursors=7`、`CreateSession` + `Session.Close` 通过；
 `SelectSources` 由 `tests/portal/stub_portal.cpp`（私有总线上按调用者 sender 回 `Response` 的桩）
-在 ctest `portal_client_integration` 里无头验证。仍未实现：`Start` / `OpenPipeWireRemote` /
-PipeWire 帧消费——`Start` 会弹选择器，桩需要继续扩展后再测。 |
+在 ctest `portal_client_integration` 里无头验证。**2026-11-30 再进一步**：`screencast_t` 增加
+`start()`/`open_pipewire_remote()`（桩验证节点 42、1920×1080、fd 跨总线可读），
+`portal_capture.{h,cpp}` 用 `pw_context_connect_fd` 消费帧（`SUNSHINE_HAVE_PIPEWIRE` 保护），
+`tools/test-pipewire-capture.sh` + `pipewire_capture_integration` 在私有 pipewire+wireplumber 上
+实测取到帧。**仍缺**：把 `capture_t` 接进捕获后端、`Start` 的源选择 UI、以及真实 KWin/niri
+会话上的端到端复测（`Start` 会弹选择器，不能自动化）。 |
 | 2 | NVENC SDK 直连 | dlopen `libnvidia-encode.so`，vendor `nvEncodeAPI.h`，接 RFI/async teardown/YUV444，`src/nvenc/linux`。约 1–2 周。**2026-11-30**：`tools/nvenc_probe.cpp` 已证实 13.1 API + CUDA 上下文 + H.264/HEVC 4:4:4 在本机可用（AV1 不支持），可行性 spike 完成 |
 | 3 | 虚拟麦克风 | **等价物已存在**（§6.5：PulseAudio null-sink + 默认录音设备接管/还原）；2026-11-30 补齐
 状态上报（`mic_status.h`），面板/doctor 不再回 unsupported。UAC1 设备语义与 USB identity 仍不可移植，

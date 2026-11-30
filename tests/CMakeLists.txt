@@ -299,6 +299,28 @@ if (UNIX AND NOT APPLE)
             set_tests_properties(portal_client_integration PROPERTIES TIMEOUT 60)
         endif ()
     endif ()
+
+    # The PipeWire frame consumer against a private daemon; needs libpipewire at build time and
+    # pipewire + wireplumber at run time (a session manager is what links the two streams).
+    if (PIPEWIRE_FOUND)
+        add_executable(pipewire_capture_probe
+                ${CMAKE_SOURCE_DIR}/tests/portal/pipewire_capture_probe.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/portal_capture.cpp)
+        target_include_directories(pipewire_capture_probe PRIVATE "${CMAKE_SOURCE_DIR}"
+                ${PIPEWIRE_INCLUDE_DIRS})
+        target_compile_definitions(pipewire_capture_probe PRIVATE SUNSHINE_HAVE_PIPEWIRE)
+        target_link_libraries(pipewire_capture_probe PRIVATE ${PIPEWIRE_LIBRARIES})
+        set_target_properties(pipewire_capture_probe PROPERTIES CXX_STANDARD 23)
+
+        find_program(PIPEWIRE_EXECUTABLE pipewire)
+        find_program(WIREPLUMBER_EXECUTABLE wireplumber)
+        if (PIPEWIRE_EXECUTABLE AND WIREPLUMBER_EXECUTABLE)
+            add_test(NAME pipewire_capture_integration
+                    COMMAND ${CMAKE_SOURCE_DIR}/tools/test-pipewire-capture.sh
+                            $<TARGET_FILE:pipewire_capture_probe>)
+            set_tests_properties(pipewire_capture_integration PROPERTIES TIMEOUT 90)
+        endif ()
+    endif ()
 endif ()
 
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)

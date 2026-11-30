@@ -5,8 +5,10 @@
 #include "src/platform/linux/portal_screencast.h"
 
 #include <chrono>
+#include <fcntl.h>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "src/platform/linux/portal_paths.h"
 #include "src/platform/linux/sdbus_session.h"
@@ -31,7 +33,68 @@ namespace platf::linux_portal {
       bool received { false };
       unsigned code { 2 };  // 2 == cancelled per the portal spec
       std::string session_handle;
+      std::vector<stream_info_t> streams;
+      int fd { -1 };
     };
+
+    // sd-bus hands the received descriptor over to the message; the response object outlives the
+    // message, so the fd has to be dup'ed (and closed) by us.
+    int
+    dup_fd(int fd) {
+      if (fd < 0) {
+        return -1;
+      }
+      const int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+      return copy >= 0 ? copy : -1;
+    }
+
+    void
+    read_streams(sd_bus_message *message, std::vector<stream_info_t> *streams) {
+      if (sd_bus_message_enter_container(message, 'a', "(ua{sv})") < 0) {
+        return;
+      }
+
+      while (sd_bus_message_enter_container(message, 'r', "ua{sv}") > 0) {
+        stream_info_t stream;
+        if (sd_bus_message_read(message, "u", &stream.pipewire_node) < 0) {
+          break;
+        }
+
+        if (sd_bus_message_enter_container(message, 'a', "{sv}") < 0) {
+          break;
+        }
+        while (sd_bus_message_enter_container(message, 'e', "sv") > 0) {
+          const char *key = nullptr;
+          if (sd_bus_message_read(message, "s", &key) < 0) {
+            break;
+          }
+
+          if (key && std::string_view { key } == "size") {
+            if (sd_bus_message_enter_container(message, 'v', "(ii)") > 0) {
+              sd_bus_message_read(message, "(ii)", &stream.width, &stream.height);
+              sd_bus_message_exit_container(message);
+            }
+          }
+          else if (key && std::string_view { key } == "source_type") {
+            if (sd_bus_message_enter_container(message, 'v', "u") > 0) {
+              sd_bus_message_read(message, "u", &stream.source_type);
+              sd_bus_message_exit_container(message);
+            }
+          }
+          else {
+            sd_bus_message_skip(message, "v");
+          }
+
+          sd_bus_message_exit_container(message);
+        }
+        sd_bus_message_exit_container(message);
+        sd_bus_message_exit_container(message);
+
+        streams->push_back(stream);
+      }
+
+      sd_bus_message_exit_container(message);
+    }
 
     int
     on_response(sd_bus_message *message, void *userdata, sd_bus_error *) {
@@ -63,6 +126,21 @@ namespace platf::linux_portal {
           if (sd_bus_message_enter_container(message, 'v', "s") > 0) {
             if (sd_bus_message_read(message, "s", &value) >= 0 && value) {
               response->session_handle = value;
+            }
+            sd_bus_message_exit_container(message);
+          }
+        }
+        else if (key && std::string_view { key } == "streams") {
+          if (sd_bus_message_enter_container(message, 'v', "a(ua{sv})") > 0) {
+            read_streams(message, &response->streams);
+            sd_bus_message_exit_container(message);
+          }
+        }
+        else if (key && std::string_view { key } == "fd") {
+          int fd = -1;
+          if (sd_bus_message_enter_container(message, 'v', "h") > 0) {
+            if (sd_bus_message_read(message, "h", &fd) >= 0) {
+              response->fd = dup_fd(fd);
             }
             sd_bus_message_exit_container(message);
           }
@@ -342,6 +420,58 @@ namespace platf::linux_portal {
     return impl->call("SelectSources", prefix, options, &response, error);
   }
 
+  std::optional<std::vector<stream_info_t>>
+  screencast_t::start(bool multiple, std::string *error) {
+    if (impl->session_handle.empty()) {
+      set_error(error, "start called without a session");
+      return std::nullopt;
+    }
+
+    response_t response;
+    const auto prefix = [this](sd_bus_message *message) {
+      return sd_bus_message_append(message, "o", impl->session_handle.c_str());
+    };
+    const auto options = [multiple](sd_bus_message *message) {
+      return append_bool(message, "multiple", multiple);
+    };
+
+    if (!impl->call("Start", prefix, options, &response, error)) {
+      return std::nullopt;
+    }
+
+    if (response.streams.empty()) {
+      set_error(error, "the portal started the stream but returned no PipeWire node");
+      return std::nullopt;
+    }
+
+    return response.streams;
+  }
+
+  int
+  screencast_t::open_pipewire_remote(std::string *error) {
+    if (impl->session_handle.empty()) {
+      set_error(error, "open_pipewire_remote called without a session");
+      return -1;
+    }
+
+    response_t response;
+    const auto prefix = [this](sd_bus_message *message) {
+      return sd_bus_message_append(message, "o", impl->session_handle.c_str());
+    };
+    const auto options = [](sd_bus_message *) { return 0; };
+
+    if (!impl->call("OpenPipeWireRemote", prefix, options, &response, error)) {
+      return -1;
+    }
+
+    if (response.fd < 0) {
+      set_error(error, "the portal answered OpenPipeWireRemote without a descriptor");
+      return -1;
+    }
+
+    return response.fd;
+  }
+
   const std::string &
   screencast_t::session_handle() const {
     return impl->session_handle;
@@ -405,6 +535,22 @@ namespace platf::linux_portal {
       *error = "built without libsystemd";
     }
     return false;
+  }
+
+  std::optional<std::vector<stream_info_t>>
+  screencast_t::start(bool, std::string *error) {
+    if (error) {
+      *error = "built without libsystemd";
+    }
+    return std::nullopt;
+  }
+
+  int
+  screencast_t::open_pipewire_remote(std::string *error) {
+    if (error) {
+      *error = "built without libsystemd";
+    }
+    return -1;
   }
 
   const std::string &

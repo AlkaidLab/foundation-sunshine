@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace platf::linux_portal {
 
@@ -39,6 +40,14 @@ namespace platf::linux_portal {
     constexpr std::uint32_t embedded = 2;
     constexpr std::uint32_t metadata = 4;
   }  // namespace cursor
+
+  // One entry of the `streams` result of Start.
+  struct stream_info_t {
+    std::uint32_t pipewire_node { 0 };
+    std::uint32_t source_type { 0 };
+    int width { 0 };
+    int height { 0 };
+  };
 
   /**
    * @brief One open ScreenCast session on the user session bus.
@@ -86,6 +95,22 @@ namespace platf::linux_portal {
      */
     bool
     select_sources(std::uint32_t types, std::uint32_t cursor_modes, bool multiple, std::string *error);
+
+    /**
+     * @brief Start the stream and return the PipeWire node(s) the portal created.
+     *
+     * This is the call that can show the picker; a client that must not interrupt the user has to
+     * accept that the portal may answer with `code = 1` (cancelled by the user).
+     */
+    std::optional<std::vector<stream_info_t>>
+    start(bool multiple, std::string *error);
+
+    /**
+     * @brief Ask for a PipeWire remote fd the client can connect with.
+     * @return A freshly dup'ed fd (caller closes), or -1.
+     */
+    int
+    open_pipewire_remote(std::string *error);
 
     // Object path of the session, empty until create_session() succeeded.
     const std::string &
