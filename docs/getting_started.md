@@ -3,7 +3,7 @@
 The recommended method for running Sunshine is to use the [binaries](#binaries) included in the
 [latest release][latest-release], unless otherwise specified.
 
-[Pre-releases](https://github.com/LizardByte/Sunshine/releases) are also available. These should be considered beta,
+[Pre-releases](https://github.com/SunshineStream/Sunshine/releases) are also available. These should be considered beta,
 and release artifacts may be missing when merging changes on a faster cadence.
 
 ## Binaries
@@ -87,11 +87,11 @@ According to AppImageLint the supported distro matrix of the AppImage is below.
 - ✖ CentOS 7
 
 ##### Install
-1. Download [sunshine.AppImage](https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine.AppImage)
+1. Download [sunshine.AppImage](https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine.AppImage)
    into your home directory.
    ```bash
    cd ~
-   wget https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine.AppImage
+   wget https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine.AppImage
    ```
 2. Open terminal and run the following command.
    ```bash
@@ -121,7 +121,7 @@ pacman -S sunshine
 ##### Install PKGBUILD Archive
 Open terminal and run the following command.
 ```bash
-wget https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine.pkg.tar.gz
+wget https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine.pkg.tar.gz
 tar -xvf sunshine.pkg.tar.gz
 cd sunshine
 
@@ -276,7 +276,7 @@ This package requires that you have [MacPorts](https://www.macports.org/install.
    ```bash
    mkdir -p ~/ports/multimedia/sunshine
    cd ~/ports/multimedia/sunshine
-   curl -OL https://github.com/LizardByte/Sunshine/releases/latest/download/Portfile
+   curl -OL https://github.com/SunshineStream/Sunshine/releases/latest/download/Portfile
    cd ~/ports
    portindex
    sudo port install sunshine
@@ -297,7 +297,7 @@ sudo port uninstall sunshine
 #### Installer (recommended)
 
 1. Download and install
-   [sunshine-windows-installer.exe](https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine-windows-installer.exe)
+   [sunshine-windows-installer.exe](https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine-windows-installer.exe)
 
 @attention{You should carefully select or unselect the options you want to install. Do not blindly install or
 enable features.}
@@ -311,7 +311,7 @@ overflow menu. Different versions of Windows may provide slightly different step
 recommended for most users. No support will be provided!}
 
 1. Download and extract
-   [sunshine-windows-portable.zip](https://github.com/LizardByte/Sunshine/releases/latest/download/sunshine-windows-portable.zip)
+   [sunshine-windows-portable.zip](https://github.com/SunshineStream/Sunshine/releases/latest/download/sunshine-windows-portable.zip)
 2. Open command prompt as administrator
 3. Firewall rules
 
@@ -563,4 +563,4 @@ Tutorials and Guides are community generated. Want to contribute? Reach out to u
 
 </div>
 
-[latest-release]: https://github.com/LizardByte/Sunshine/releases/latest
+[latest-release]: https://github.com/SunshineStream/Sunshine/releases/latest
