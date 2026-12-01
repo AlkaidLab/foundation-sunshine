@@ -165,6 +165,16 @@ endif()
 
 configure_file("${CMAKE_SOURCE_DIR}/src/platform/windows/windows.rc.in" windows.rc @ONLY)
 
+# windres converts the .rc bytes with the system ANSI code page and ignores -c/--codepage for that
+# conversion, so a non-ASCII version suffix arrived in the VERSIONINFO as the misread characters of
+# the build machine's locale. Rewrite the non-ASCII characters as wide-char escapes (windres parses
+# \xNNNN inside L"..." strings) to keep the compiled resource identical on every build machine.
+find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/escape_rc_non_ascii.py"
+        "${PROJECT_BINARY_DIR}/windows.rc"
+        COMMAND_ERROR_IS_FATAL ANY)
+
 if(SUNSHINE_ENABLE_TRAY AND SUNSHINE_ENABLE_LEGACY_TRAY)
     set(SUNSHINE_TRAY 1)
     set(SUNSHINE_GUI_TRAY 0)
