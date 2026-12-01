@@ -309,7 +309,16 @@ namespace confighttp::sessions {
   void
   store_t::purge_grace_locked(const time_point_t at) {
     for (auto it = rotation_grace_.begin(); it != rotation_grace_.end();) {
-      if (at - it->second.rotated_at > rotation_grace) {
+      auto &entry = it->second;
+      for (auto legacy = entry.legacy.begin(); legacy != entry.legacy.end();) {
+        if (at - legacy->rotated_at > rotation_grace) {
+          legacy = entry.legacy.erase(legacy);
+        }
+        else {
+          ++legacy;
+        }
+      }
+      if (at - entry.rotated_at > rotation_grace) {
         it = rotation_grace_.erase(it);
       }
       else {
@@ -322,8 +331,8 @@ namespace confighttp::sessions {
   store_t::lookup_legacy_locked(const std::string_view token_hash, const std::string_view credential_fingerprint, const time_point_t at) {
     purge_grace_locked(at);
     for (const auto &[current_hash, entry] : rotation_grace_) {
-      const auto legacy = std::find_if(entry.legacy.begin(), entry.legacy.end(), [&token_hash](const legacy_identifier_t &identifier) {
-        return identifier.token_hash == token_hash;
+      const auto legacy = std::find_if(entry.legacy.begin(), entry.legacy.end(), [&token_hash, at](const legacy_identifier_t &identifier) {
+        return identifier.token_hash == token_hash && at - identifier.rotated_at <= rotation_grace;
       });
       if (legacy == entry.legacy.end()) {
         continue;
@@ -356,6 +365,9 @@ namespace confighttp::sessions {
         continue;
       }
       for (const auto &identifier : entry.legacy) {
+        if (at - identifier.rotated_at > rotation_grace) {
+          continue;
+        }
         if (identifier.token_hash == token_hash && constant_time_equal(identifier.csrf_hash, header_hash)) {
           return true;
         }
@@ -419,23 +431,6 @@ namespace confighttp::sessions {
     const auto old_csrf_hash = record.csrf_hash;
     const auto old_idle_expires_at = record.idle_expires_at;
     records_.erase(found);
-    // Requests that left the browser before this rotation still carry the old
-    // identifier; keep it valid briefly so they do not turn into 401s. A
-    // second rotation inside the window extends the same chain instead of
-    // dropping the identifiers rotated away earlier.
-    auto previous = rotation_grace_.find(old_hash);
-    std::vector<legacy_identifier_t> legacy;
-    if (previous != rotation_grace_.end()) {
-      legacy = std::move(previous->second.legacy);
-      rotation_grace_.erase(previous);
-    }
-    legacy.push_back({ old_hash, old_csrf_hash });
-    auto &grace = rotation_grace_[new_hash];
-    grace.legacy = std::move(legacy);
-    grace.credential_hash = record.credential_hash;
-    grace.absolute_expires_at = record.absolute_expires_at;
-    grace.idle_expires_at = at + policy_.remember_idle;
-    grace.rotated_at = at;
     record.token_hash = new_hash;
     record.csrf_hash = hash_hex(new_csrf);
     record.last_seen = at;
@@ -443,13 +438,31 @@ namespace confighttp::sessions {
     records_.emplace(new_hash, record);
     if (!persist_locked()) {
       records_.erase(new_hash);
-      rotation_grace_.erase(new_hash);
       record.token_hash = old_hash;
       record.csrf_hash = old_csrf_hash;
       record.idle_expires_at = old_idle_expires_at;
       records_.emplace(old_hash, std::move(record));
       return std::nullopt;
     }
+
+    // The rotation persisted; extend the grace chain only now, so a failed
+    // persist above leaves the previous chain untouched. Requests that left
+    // the browser before a rotation still carry the old identifier and stay
+    // valid briefly; each identifier keeps its own rotation time, so moving
+    // the chain to the new key never extends an earlier identifier's window.
+    auto previous = rotation_grace_.find(old_hash);
+    std::vector<legacy_identifier_t> legacy;
+    if (previous != rotation_grace_.end()) {
+      legacy = std::move(previous->second.legacy);
+      rotation_grace_.erase(previous);
+    }
+    legacy.push_back({ old_hash, old_csrf_hash, at });
+    auto &grace = rotation_grace_[new_hash];
+    grace.legacy = std::move(legacy);
+    grace.credential_hash = record.credential_hash;
+    grace.absolute_expires_at = record.absolute_expires_at;
+    grace.idle_expires_at = at + policy_.remember_idle;
+    grace.rotated_at = at;
 
     resumed_session_t resumed;
     resumed.token = new_token;
@@ -507,7 +520,6 @@ namespace confighttp::sessions {
   store_t::revoke(const std::string_view token) {
     std::lock_guard lock(mutex_);
     const auto token_hash = hash_hex(token);
-    rotation_grace_.erase(token_hash);
     const auto found = records_.find(token_hash);
     if (found == records_.end()) return false;
     auto record = std::move(found->second);
@@ -516,6 +528,9 @@ namespace confighttp::sessions {
       records_.emplace(token_hash, std::move(record));
       return false;
     }
+    // The persisted removal retires the whole chain; keep grace intact until
+    // the removal can no longer be rolled back.
+    rotation_grace_.erase(token_hash);
     return true;
   }
 
@@ -531,6 +546,7 @@ namespace confighttp::sessions {
         records_ = std::move(previous);
         return 0;
       }
+      rotation_grace_.clear();
       return count;
     }
 
@@ -548,6 +564,15 @@ namespace confighttp::sessions {
     if (revoked && !persist_locked()) {
       records_ = std::move(previous);
       return 0;
+    }
+    // Only revoked sessions lose their grace chains; the kept session keeps
+    // identifiers rotated away earlier while their windows are still open.
+    for (auto it = rotation_grace_.begin(); it != rotation_grace_.end();) {
+      if (it->first == keep_hash) {
+        ++it;
+        continue;
+      }
+      it = rotation_grace_.erase(it);
     }
     return revoked;
   }
@@ -634,17 +659,19 @@ namespace confighttp::sessions {
   void
   store_t::clear(const bool persist) {
     std::lock_guard lock(mutex_);
-    rotation_grace_.clear();
     auto previous = std::move(records_);
     records_.clear();
     if (persist) {
-      if (!persist_locked()) records_ = std::move(previous);
+      if (!persist_locked()) {
+        records_ = std::move(previous);
+        return;
+      }
+      rotation_grace_.clear();
+      return;
     }
-    else {
-      // The next configure call reloads the durable records, modelling a
-      // process restart without deleting the test or production file.
-      persistence_loaded_ = false;
-    }
+    // The next configure call reloads the durable records, modelling a
+    // process restart without deleting the test or production file.
+    persistence_loaded_ = false;
   }
 
   std::size_t

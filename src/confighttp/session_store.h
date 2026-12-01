@@ -202,12 +202,15 @@ namespace confighttp::sessions {
     std::unordered_map<std::string, record_t> records_;
 
     // Identifiers that were rotated away seconds ago, honored only while
-    // requests that left the browser before the rotation are still arriving.
+    // requests that left the browser before the rotation are still arriving;
+    // each identifier carries its own rotation time and expires shortly after
+    // it, so later rotations never extend an earlier identifier's window.
     // Keyed by the session's current token hash: retiring the current token
     // retires the whole chain, including identifiers from earlier rotations.
     struct legacy_identifier_t {
       std::string token_hash;
       std::string csrf_hash;
+      time_point_t rotated_at;
     };
     struct rotation_grace_t {
       std::vector<legacy_identifier_t> legacy;

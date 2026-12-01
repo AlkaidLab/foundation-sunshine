@@ -164,6 +164,89 @@ TEST(SessionStore, RevokingTheCurrentIdentifierRetiresTheWholeRotationChain) {
   EXPECT_FALSE(store.lookup(third->token, std::string(64, 'a')));
 }
 
+TEST(SessionStore, ChainRotationDoesNotExtendEarlierIdentifiers) {
+  fake_clock_t clock;
+  confighttp::sessions::store_t store { short_policy(), [&clock] { return clock(); } };
+  const auto first = store.create("alice", true, { "127.0.0.1", "browser" }, std::string(64, 'a'));
+  ASSERT_TRUE(first);
+  const auto second = store.resume(first->token, std::string(64, 'a'));
+  ASSERT_TRUE(second);
+  clock.advance(9s);
+  const auto third = store.resume(second->token, std::string(64, 'a'));
+  ASSERT_TRUE(third);
+  clock.advance(2s);
+
+  // The first identifier's own window ended at t=10; the rotation at t=9 must
+  // not extend it, while the identifier rotated at t=9 is still inside its own.
+  EXPECT_FALSE(store.lookup(first->token, std::string(64, 'a')));
+  EXPECT_TRUE(store.lookup(second->token, std::string(64, 'a')));
+  EXPECT_TRUE(store.lookup(third->token, std::string(64, 'a')));
+}
+
+TEST(SessionStore, FailedResumePersistenceKeepsTheExistingGraceChain) {
+  fake_clock_t clock;
+  const auto path = std::filesystem::temp_directory_path() / "sunshine-session-resume-fail-test.json";
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+  int persist_calls = 0;
+  const auto writer = [&persist_calls](const std::filesystem::path &, const std::string_view) {
+    return ++persist_calls != 3;
+  };
+
+  confighttp::sessions::store_t store { short_policy(), [&clock] { return clock(); } };
+  store.configure(short_policy(), path, writer);
+  const auto first = store.create("alice", true, { "127.0.0.1", "browser" }, std::string(64, 'a'));
+  ASSERT_TRUE(first);
+  const auto second = store.resume(first->token, std::string(64, 'a'));
+  ASSERT_TRUE(second);
+  const auto failed = store.resume(second->token, std::string(64, 'a'));
+  EXPECT_FALSE(failed);
+
+  // The A→B chain stays alive across the failed B→C attempt.
+  EXPECT_TRUE(store.lookup(first->token, std::string(64, 'a')));
+  EXPECT_TRUE(store.lookup(second->token, std::string(64, 'a')));
+
+  std::filesystem::remove(path, ignored);
+}
+
+TEST(SessionStore, FailedRevokePersistenceKeepsTheGraceChain) {
+  fake_clock_t clock;
+  const auto path = std::filesystem::temp_directory_path() / "sunshine-session-revoke-fail-test.json";
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+  int persist_calls = 0;
+  const auto writer = [&persist_calls](const std::filesystem::path &, const std::string_view) {
+    return ++persist_calls != 3;
+  };
+
+  confighttp::sessions::store_t store { short_policy(), [&clock] { return clock(); } };
+  store.configure(short_policy(), path, writer);
+  const auto first = store.create("alice", true, { "127.0.0.1", "browser" }, std::string(64, 'a'));
+  ASSERT_TRUE(first);
+  const auto second = store.resume(first->token, std::string(64, 'a'));
+  ASSERT_TRUE(second);
+
+  EXPECT_FALSE(store.revoke(second->token));
+  EXPECT_TRUE(store.lookup(first->token, std::string(64, 'a')));
+
+  std::filesystem::remove(path, ignored);
+}
+
+TEST(SessionStore, RevokeAllKeepsTheKeptSessionsGraceChain) {
+  fake_clock_t clock;
+  confighttp::sessions::store_t store { short_policy(), [&clock] { return clock(); } };
+  const auto first = store.create("alice", true, { "127.0.0.1", "browser" }, std::string(64, 'a'));
+  ASSERT_TRUE(first);
+  const auto second = store.resume(first->token, std::string(64, 'a'));
+  ASSERT_TRUE(second);
+  const auto other = store.create("bob", false, { "127.0.0.1", "browser" }, "fingerprint");
+  ASSERT_TRUE(other);
+
+  EXPECT_EQ(store.revoke_all(second->token), 1);
+  EXPECT_TRUE(store.lookup(first->token, std::string(64, 'a')));
+  EXPECT_FALSE(store.lookup(other->token, "fingerprint"));
+}
+
 TEST(SessionStore, BrowserSessionsAreNotWrittenToTheDurableStore) {
   fake_clock_t clock;
   const auto path = std::filesystem::temp_directory_path() / "sunshine-browser-session-test.json";
