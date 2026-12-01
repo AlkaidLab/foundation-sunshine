@@ -1803,8 +1803,13 @@ shell_main() {
   window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   window_class.lpszClassName = kWindowClass;
   RegisterClassW(&window_class);
+  // No WS_SYSMENU/WS_MINIMIZEBOX: the system forces WS_CAPTION onto a window that
+  // asks for them, and that caption is what paints the ghost title bar when the
+  // window is deactivated (WM_NCCALCSIZE already returns the full client area,
+  // and the composed title below draws its own minimize and close controls, which
+  // use ShowWindow/SendMessage directly and do not need the system menu).
   HWND window = CreateWindowExW(WS_EX_APPWINDOW, kWindowClass, kWindowTitle,
-    WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600,
+    WS_OVERLAPPED, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600,
     nullptr, nullptr, window_class.hInstance, nullptr);
   if (!window) return 1;
   S.scale = fitting_scale(window_scale(window));
