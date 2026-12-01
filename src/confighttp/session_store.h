@@ -107,7 +107,9 @@ namespace confighttp::sessions {
     /**
      * Resume a remember-me session after the browser presents its cookie.
      * The token and CSRF verifier are rotated and the new cookie values are
-     * returned. Browser-session records return nullopt.
+     * returned. The previous identifier keeps authenticating for a short
+     * grace window, so requests that were already in flight when the rotation
+     * landed survive it. Browser-session records return nullopt.
      */
     std::optional<resumed_session_t>
     resume(std::string_view token, std::string_view credential_fingerprint);
@@ -172,6 +174,12 @@ namespace confighttp::sessions {
     record_t *
     find_locked(std::string_view token_hash, std::string_view credential_fingerprint, time_point_t at);
 
+    record_t *
+    find_grace_locked(std::string_view token_hash, std::string_view credential_fingerprint, time_point_t at);
+
+    void
+    purge_grace_locked(time_point_t at);
+
     void
     enforce_capacity_locked();
 
@@ -188,5 +196,14 @@ namespace confighttp::sessions {
     bool persistence_loaded_ = false;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, record_t> records_;
+
+    // Identifiers that were rotated away seconds ago, honored only while
+    // requests that left the browser before the rotation are still arriving.
+    struct grace_t {
+      record_t record;
+      time_point_t rotated_at;
+    };
+    static constexpr std::chrono::seconds rotation_grace { std::chrono::seconds { 10 } };
+    std::unordered_map<std::string, grace_t> grace_;
   };
 }  // namespace confighttp::sessions

@@ -294,7 +294,7 @@ namespace confighttp::sessions {
   store_t::find_locked(const std::string_view token_hash, const std::string_view credential_fingerprint, const time_point_t at) {
     const auto found = records_.find(std::string { token_hash });
     if (found == records_.end()) {
-      return nullptr;
+      return find_grace_locked(token_hash, credential_fingerprint, at);
     }
 
     auto &record = found->second;
@@ -304,6 +304,46 @@ namespace confighttp::sessions {
       return nullptr;
     }
     return &record;
+  }
+
+  // The grace table holds identifiers that resume() rotated away seconds ago.
+  // It answers lookups for at most rotation_grace, then the entry is gone.
+  constexpr std::chrono::seconds session_rotation_grace { std::chrono::seconds { 10 } };
+
+  store_t::record_t *
+  store_t::find_grace_locked(const std::string_view token_hash, const std::string_view credential_fingerprint, const time_point_t at) {
+    for (auto it = grace_.begin(); it != grace_.end();) {
+      if (at - it->second.rotated_at > session_rotation_grace) {
+        it = grace_.erase(it);
+      }
+      else {
+        ++it;
+      }
+    }
+
+    const auto found = grace_.find(std::string { token_hash });
+    if (found == grace_.end()) {
+      return nullptr;
+    }
+
+    auto &entry = found->second;
+    if (at >= entry.record.absolute_expires_at || at >= entry.record.idle_expires_at ||
+        !constant_time_equal(entry.record.credential_hash, credential_fingerprint)) {
+      return nullptr;
+    }
+    return &entry.record;
+  }
+
+  void
+  store_t::purge_grace_locked(const time_point_t at) {
+    for (auto it = grace_.begin(); it != grace_.end();) {
+      if (at - it->second.rotated_at > session_rotation_grace) {
+        it = grace_.erase(it);
+      }
+      else {
+        ++it;
+      }
+    }
   }
 
   std::optional<session_t>
@@ -361,6 +401,9 @@ namespace confighttp::sessions {
     const auto old_csrf_hash = record.csrf_hash;
     const auto old_idle_expires_at = record.idle_expires_at;
     records_.erase(found);
+    // Requests that left the browser before this rotation still carry the old
+    // identifier; keep it valid briefly so they do not turn into 401s.
+    grace_.insert_or_assign(old_hash, grace_t { record, at });
     record.token_hash = new_hash;
     record.csrf_hash = hash_hex(new_csrf);
     record.last_seen = at;
@@ -368,6 +411,7 @@ namespace confighttp::sessions {
     records_.emplace(new_hash, record);
     if (!persist_locked()) {
       records_.erase(new_hash);
+      grace_.erase(old_hash);
       record.token_hash = old_hash;
       record.csrf_hash = old_csrf_hash;
       record.idle_expires_at = old_idle_expires_at;
@@ -428,6 +472,7 @@ namespace confighttp::sessions {
   store_t::revoke(const std::string_view token) {
     std::lock_guard lock(mutex_);
     const auto token_hash = hash_hex(token);
+    grace_.erase(token_hash);
     const auto found = records_.find(token_hash);
     if (found == records_.end()) return false;
     auto record = std::move(found->second);
@@ -442,6 +487,7 @@ namespace confighttp::sessions {
   std::size_t
   store_t::revoke_all(const std::optional<std::string_view> keep) {
     std::lock_guard lock(mutex_);
+    grace_.clear();
     if (!keep) {
       const auto count = records_.size();
       auto previous = std::move(records_);
@@ -551,6 +597,7 @@ namespace confighttp::sessions {
   void
   store_t::clear(const bool persist) {
     std::lock_guard lock(mutex_);
+    grace_.clear();
     auto previous = std::move(records_);
     records_.clear();
     if (persist) {
