@@ -132,8 +132,14 @@ TEST(SessionStore, RememberMeSurvivesReloadWithOnlyVerifierHashesAndRotatesOnRes
   ASSERT_TRUE(resumed);
   EXPECT_NE(resumed->token, created->token);
   EXPECT_NE(resumed->csrf_token, created->csrf_token);
+  // The previous identifier keeps authenticating for the rotation grace
+  // window; a stale credential fingerprint is still rejected.
+  EXPECT_TRUE(second.lookup(created->token, std::string(64, 'a')));
   EXPECT_FALSE(second.lookup(created->token, "fingerprint"));
   EXPECT_TRUE(second.lookup(resumed->token, std::string(64, 'a')));
+
+  clock.advance(11s);
+  EXPECT_FALSE(second.lookup(created->token, std::string(64, 'a')));
 
   std::filesystem::remove(path, ignored);
 }

@@ -969,6 +969,27 @@ TEST_F(SessionAuthRoutes, CookieAuthenticatedStateChangeRequiresCsrfHeader) {
   EXPECT_EQ(listed->status_code, "401 Unauthorized");
 }
 
+TEST_F(SessionAuthRoutes, InFlightWriteAfterARotationKeepsItsCsrfVerifier) {
+  // A write that left the browser just before a rotation carries both the
+  // previous cookie and the previous CSRF token; the grace window must honor
+  // both, otherwise writes start failing while the page still authenticates.
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password", true);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  const auto session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(session->status_code, "200 OK");
+
+  const auto rejected = client->request("POST", "/api/auth/logout", "",
+    { { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", std::string(64, 'b') } });
+  EXPECT_EQ(rejected->status_code, "403 Forbidden");
+
+  const auto accepted = client->request("POST", "/api/auth/logout", "",
+    { { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  EXPECT_EQ(accepted->status_code, "200 OK") << accepted->content.string();
+}
+
 TEST_F(SessionAuthRoutes, FiveFailuresThenRateLimit) {
   auto client = connect();
   for (int attempt = 0; attempt != 5; ++attempt) {
