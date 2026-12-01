@@ -21,7 +21,7 @@ namespace streaming {
       double tx_ms, rx_ms;
     };
     struct stats_t {
-      std::uint64_t sent {}, covered {}, received {}, ce {}, parity_received {}, complete {};
+      std::uint64_t sent {}, covered {}, received {}, ce {}, parity_received {}, all_shards_timed_frames {};
       std::optional<span_t> peak_regular, peak_idr;
     };
 
@@ -36,7 +36,7 @@ namespace streaming {
       }
       for (std::size_t i = 0; i < count; ++i) {
         auto number = seq + i;
-        packets_[number % packets_.size()] = { number + 1, frame, number >= parity_begin };
+        packets_[number % packets_.size()] = { number + 1, frame, last_rts_, number >= parity_begin };
       }
       newest_ = seq + count - 1;
     }
@@ -81,21 +81,19 @@ namespace streaming {
       // Older (reordered) reports unwrap relative to the last report rather
       // than a sender which could already be in the next sequence epoch.
       const bool older = last_rts_ && std::int32_t(rts - *last_rts_) < 0;
-      // Ignore obsolete feedback after a stall rather than matching delayed
-      // 16-bit sequence numbers against a potentially recycled send window.
-      if (older && *last_rts_ - rts > 16384u) return {};
       const auto reference = older ? last_report_seq_ : newest_;
       const auto begin = static_cast<std::int64_t>(reference) + std::int16_t(wire - std::uint16_t(reference));
       if (!count || begin + count <= 0 || begin > static_cast<std::int64_t>(newest_)) return {};
-      if (!older) {
-        last_rts_ = rts;
-        last_report_seq_ = std::min<std::uint64_t>(begin + count - 1, newest_);
-      }
+      bool matched = false;
       for (int i = 0; i < count; ++i) {
         const auto seq = begin + i;
         if (seq < 0) continue;
         auto &pkt = packets_[seq % packets_.size()];
         if (pkt.tag != static_cast<std::uint64_t>(seq) + 1) continue;
+        // A report already seen before this shard was prepared establishes a
+        // lower bound on its feedback timestamp, even after the wire ID repeats.
+        if (pkt.earliest_rts && std::int32_t(rts - *pkt.earliest_rts) < 0) continue;
+        matched = true;
         if (!pkt.covered && pkt.sent) ++stats_.covered;
         pkt.covered = true;
         const auto word = ccfbRead16(p + 16 + 2 * i);
@@ -116,6 +114,11 @@ namespace streaming {
         pkt.arrival = rts - ato * 64u;
         if (pkt.sent) record_time(f, pkt.arrival);
       }
+      if (!matched) return {};
+      if (!older) {
+        last_rts_ = rts;
+        last_report_seq_ = std::max(last_report_seq_, std::min<std::uint64_t>(begin + count - 1, newest_));
+      }
       if (now < next_log_) return {};
       next_log_ = now + std::chrono::seconds(5);
       auto window = stats_;
@@ -127,6 +130,7 @@ namespace streaming {
   private:
     struct packet_t {
       std::uint64_t tag, frame;
+      std::optional<std::uint32_t> earliest_rts;
       bool parity, covered {}, received {}, ce {}, timed {}, sent {};
       std::uint32_t arrival {};
     };
@@ -151,7 +155,7 @@ namespace streaming {
     complete(frame_t &f) {
       if (!f.finished || f.published || f.timed != f.sent) return;
       f.published = true;
-      ++stats_.complete;
+      ++stats_.all_shards_timed_frames;
       const auto tx = std::chrono::duration<double, std::milli>(f.last_tx - f.first_tx).count();
       span_t span { f.frame, tx, (std::int64_t(f.max_rx) - f.min_rx) * (1000.0 / 65536) };
       auto &peak = f.idr ? stats_.peak_idr : stats_.peak_regular;

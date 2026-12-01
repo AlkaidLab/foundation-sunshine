@@ -146,7 +146,7 @@ TEST(VideoCcfb, MatchesWrappedReportsAndKeepsMissingSeparateFromUnknown) {
   EXPECT_EQ(stats->received, 3u);
   EXPECT_EQ(stats->ce, 1u);
   EXPECT_EQ(stats->parity_received, 1u);
-  EXPECT_EQ(stats->complete, 1u);
+  EXPECT_EQ(stats->all_shards_timed_frames, 1u);
   EXPECT_DOUBLE_EQ(stats->peak_idr->tx_ms, 2.0);
   EXPECT_DOUBLE_EQ(stats->peak_idr->rx_ms, 192 * 1000.0 / 65536);
   report[11] = 1;  // another media SSRC
@@ -169,7 +169,7 @@ TEST(VideoCcfb, FeedbackRacingSubmissionOnlyCountsAcceptedPackets) {
   EXPECT_EQ(stats->sent, 1u);
   EXPECT_EQ(stats->received, 1u);
   EXPECT_EQ(stats->ce, 1u);
-  EXPECT_EQ(stats->complete, 1u);
+  EXPECT_EQ(stats->all_shards_timed_frames, 1u);
 }
 
 TEST(BroadcastSend, ResumesAfterKernelAcceptedPrefix) {
@@ -189,7 +189,7 @@ TEST(VideoCcfb, ClientReportsCrossMtuAndReorderedFeedbackRepairsCoverage) {
   host->submitted(65500, packet_count, now);
   host->finish(3);
   for (unsigned i = 0; i < packet_count; ++i) {
-    ccfbRecord(client.get(), std::uint16_t(65500 + i), 10000 + i * 100, i == 4 ? 3 : 2);
+    ccfbRecord(client.get(), std::uint16_t(65500 + i), 3, 10000 + i * 100, i == 4 ? 3 : 2);
   }
   std::int64_t begin, end;
   ASSERT_TRUE(ccfbTakeRange(client.get(), &begin, &end));
@@ -200,16 +200,26 @@ TEST(VideoCcfb, ClientReportsCrossMtuAndReorderedFeedbackRepairsCoverage) {
   };
   const auto limit = ccfbMetricLimit(900, 60);
   auto first = report(begin, limit, 80000);
-  auto last = report(begin + limit, end - begin - limit, 81000);
+  auto last = report(begin + limit, end - begin - limit, 400000);
   auto stats = host->feedback(last, now);
   ASSERT_TRUE(stats);
   EXPECT_EQ(stats->covered, packet_count - limit);
-  EXPECT_EQ(stats->complete, 0u);
+  EXPECT_EQ(stats->all_shards_timed_frames, 0u);
   stats = host->feedback(first, now + 5s);
   ASSERT_TRUE(stats && stats->peak_idr);
   EXPECT_EQ(stats->received, packet_count);
   EXPECT_EQ(stats->parity_received, 100u);
   EXPECT_EQ(stats->ce, 1u);
-  EXPECT_EQ(stats->complete, 1u);
+  EXPECT_EQ(stats->all_shards_timed_frames, 1u);
   EXPECT_NEAR(stats->peak_idr->rx_ms, 59.9, 1.0);
+
+  // Recycle the wire IDs, then receive the old report again after new feedback.
+  auto next = begin + 65536;
+  host->prepare(65500 + 65536, packet_count, 4, false, 66000 + 65536);
+  host->submitted(65500 + 65536, packet_count, now + 6s);
+  auto latest = report(next + limit, packet_count - limit, 600000);
+  stats = host->feedback(latest, now + 10s);
+  ASSERT_TRUE(stats);
+  EXPECT_EQ(stats->covered, 2 * packet_count - limit);
+  EXPECT_FALSE(host->feedback(first, now + 15s));
 }

@@ -2281,7 +2281,7 @@ namespace stream {
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
                        << " covered=" << stats->covered << " received=" << stats->received
                        << " parity_received=" << stats->parity_received << " CE=" << stats->ce
-                       << " complete_frames=" << stats->complete;
+                       << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
       const auto log_span = [&](const char *kind, const auto &span) {
         if (span) BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
                                    << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
