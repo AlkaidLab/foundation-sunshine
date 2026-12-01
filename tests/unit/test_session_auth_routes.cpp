@@ -399,8 +399,35 @@ TEST_F(SessionAuthRoutes, RememberMeSurvivesRestartAndRotatesThePersistentCookie
   EXPECT_NE(resumed_body["session_id"], old_body["session_id"]);
   EXPECT_EQ(resumed->header.count("Set-Cookie"), 2u);
 
+  // The previous identifier keeps authenticating for a short grace window so
+  // requests that were already in flight when the rotation landed survive it.
   const auto old_session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
-  EXPECT_FALSE(json::parse(old_session->content.string())["authenticated"]);
+  EXPECT_TRUE(json::parse(old_session->content.string())["authenticated"]);
+}
+
+TEST_F(SessionAuthRoutes, RequestsInFlightAcrossARotationKeepAuthenticating) {
+  // The Web UI fires a batch of API calls around the session check. A rotation
+  // that lands in the middle of that batch must not turn the calls that still
+  // carry the previous cookie into 401s, or the shell bounces between the home
+  // page and /login forever (issue #1561).
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password", true);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  const auto session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(session->status_code, "200 OK");
+  const auto rotated = cookies_from(*session);
+  EXPECT_NE(rotated.session, cookies.session);
+
+  // A call that left the browser before the rotation landed still carries the
+  // previous cookie and is honored for the grace window.
+  const auto in_flight = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(in_flight->status_code, "200 OK") << in_flight->content.string();
+
+  // The replacement cookie authenticates as well.
+  const auto with_new = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(rotated) } });
+  EXPECT_EQ(with_new->status_code, "200 OK") << with_new->content.string();
 }
 
 TEST_F(SessionAuthRoutes, CookieNamesAreScopedToTheServicePort) {
@@ -940,6 +967,27 @@ TEST_F(SessionAuthRoutes, CookieAuthenticatedStateChangeRequiresCsrfHeader) {
 
   const auto listed = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(cookies) } });
   EXPECT_EQ(listed->status_code, "401 Unauthorized");
+}
+
+TEST_F(SessionAuthRoutes, InFlightWriteAfterARotationKeepsItsCsrfVerifier) {
+  // A write that left the browser just before a rotation carries both the
+  // previous cookie and the previous CSRF token; the grace window must honor
+  // both, otherwise writes start failing while the page still authenticates.
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password", true);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  const auto session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(session->status_code, "200 OK");
+
+  const auto rejected = client->request("POST", "/api/auth/logout", "",
+    { { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", std::string(64, 'b') } });
+  EXPECT_EQ(rejected->status_code, "403 Forbidden");
+
+  const auto accepted = client->request("POST", "/api/auth/logout", "",
+    { { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  EXPECT_EQ(accepted->status_code, "200 OK") << accepted->content.string();
 }
 
 TEST_F(SessionAuthRoutes, FiveFailuresThenRateLimit) {
