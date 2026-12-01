@@ -837,7 +837,7 @@ namespace display_device {
   settings_t::~settings_t() = default;
 
   bool
-  settings_t::save_privacy_baseline() {
+  settings_t::save_privacy_baseline(device_info_map_t *artwork_devices) {
     if (filepath.empty()) return false;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
@@ -864,6 +864,7 @@ namespace display_device {
     // a working-layout primary during apply_config would make the launch fail.
     snapshot.original_primary_display.clear();
     if (!save_settings(filepath, snapshot)) return false;
+    if (artwork_devices) *artwork_devices = snapshot.artwork_devices(*devices);
     persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
     return true;
   }
@@ -1291,32 +1292,7 @@ namespace display_device {
       return;
     }
 
-    // Replace in initial topology
-    for (auto &group : persistent_data->topology.initial) {
-      std::replace(group.begin(), group.end(), old_id, new_id);
-    }
-
-    // Replace in modified topology
-    for (auto &group : persistent_data->topology.modified) {
-      std::replace(group.begin(), group.end(), old_id, new_id);
-    }
-
-    // Replace VDD ID in HDR states map
-    if (auto it = persistent_data->original_hdr_states.find(old_id); it != persistent_data->original_hdr_states.end()) {
-      auto hdr_value = it->second;
-      persistent_data->original_hdr_states.erase(it);
-      persistent_data->original_hdr_states[new_id] = hdr_value;
-      BOOST_LOG(debug) << "Replaced VDD ID in original_hdr_states: " << old_id << " -> " << new_id;
-    }
-
-    // Replace VDD ID in display modes map
-    if (auto it = persistent_data->original_modes.find(old_id); it != persistent_data->original_modes.end()) {
-      auto mode_value = it->second;
-      persistent_data->original_modes.erase(it);
-      persistent_data->original_modes[new_id] = mode_value;
-      BOOST_LOG(debug) << "Replaced VDD ID in original_modes: " << old_id << " -> " << new_id;
-    }
-
+    persistent_data->replace_vdd_id(old_id, new_id);
     // Save updated persistent data
     save_settings(filepath, *persistent_data);
   }

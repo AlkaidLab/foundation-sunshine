@@ -230,7 +230,7 @@ namespace display_device {
 
 #ifdef _WIN32
     // Persist before Windows can move the primary or reassign outputs during VDD creation.
-    bool save_privacy_baseline();
+    bool save_privacy_baseline(device_info_map_t *artwork_devices);
     bool load_privacy_baseline();
 #endif
 

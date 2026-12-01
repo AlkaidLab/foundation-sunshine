@@ -200,6 +200,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen_input.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen_layout.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ds5/ds5_attach_policy.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ds5/ds5_native_client.h"

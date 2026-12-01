@@ -1,9 +1,31 @@
 #include <gtest/gtest.h>
 
 #include "src/platform/windows/privacy_screen_layout.h"
+#ifdef _WIN32
+  #include "src/platform/windows/privacy_screen_input.h"
+#endif
 
 namespace platf::privacy_screen::detail {
   namespace {
+#ifdef _WIN32
+    TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {
+      held_inputs_t held;
+      held.snapshot([](unsigned vk) { return vk == VK_LSHIFT || vk == VK_LBUTTON || vk == VK_XBUTTON2; });
+      EXPECT_FALSE(held.allow(VK_LSHIFT, false, false));
+      EXPECT_TRUE(held.allow(VK_LSHIFT, true, false));
+      EXPECT_FALSE(held.allow(VK_LSHIFT, true, false));
+      EXPECT_TRUE(held.allow_mouse(WM_LBUTTONUP, 0, false));
+      EXPECT_FALSE(held.allow_mouse(WM_LBUTTONUP, 0, false));
+      EXPECT_FALSE(held.allow_mouse(WM_XBUTTONUP, MAKELONG(0, XBUTTON1), false));
+      EXPECT_TRUE(held.allow_mouse(WM_XBUTTONUP, MAKELONG(0, XBUTTON2), true));
+      EXPECT_FALSE(held.allow_mouse(WM_XBUTTONUP, MAKELONG(0, XBUTTON2), false));
+      EXPECT_FALSE(held.allow_mouse(WM_MOUSEMOVE, 0, false));
+      EXPECT_TRUE(held.allow_mouse(WM_MOUSEMOVE, 0, true));
+      EXPECT_TRUE(held.allow(VK_SPACE, false, true));
+    }
+
+#endif
+
     constexpr bounds_t vdd { 0, 0, 2560, 1440 };
     constexpr bounds_t left { -1920, 0, 0, 1080 };
     constexpr bounds_t above { 0, -1920, 1080, 0 };

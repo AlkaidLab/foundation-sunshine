@@ -1,5 +1,6 @@
 #include "privacy_screen.h"
 #include "privacy_screen_layout.h"
+#include "privacy_screen_input.h"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -224,15 +225,23 @@ namespace platf::privacy_screen {
       return DefWindowProcW(window, message, wparam, lparam);
     }
 
+    thread_local detail::held_inputs_t held_inputs;
+
     LRESULT CALLBACK
     local_keyboard(int code, WPARAM wparam, LPARAM lparam) {
-      if (code == HC_ACTION && !(reinterpret_cast<const KBDLLHOOKSTRUCT *>(lparam)->flags & LLKHF_INJECTED)) return 1;
+      if (code == HC_ACTION) {
+        const auto &key = *reinterpret_cast<const KBDLLHOOKSTRUCT *>(lparam);
+        if (!held_inputs.allow(key.vkCode, key.flags & LLKHF_UP, key.flags & LLKHF_INJECTED)) return 1;
+      }
       return CallNextHookEx(nullptr, code, wparam, lparam);
     }
 
     LRESULT CALLBACK
     local_mouse(int code, WPARAM wparam, LPARAM lparam) {
-      if (code == HC_ACTION && !(reinterpret_cast<const MSLLHOOKSTRUCT *>(lparam)->flags & LLMHF_INJECTED)) return 1;
+      if (code == HC_ACTION) {
+        const auto &mouse = *reinterpret_cast<const MSLLHOOKSTRUCT *>(lparam);
+        if (!held_inputs.allow_mouse(wparam, mouse.mouseData, mouse.flags & LLMHF_INJECTED)) return 1;
+      }
       return CallNextHookEx(nullptr, code, wparam, lparam);
     }
 
@@ -245,6 +254,9 @@ namespace platf::privacy_screen {
       const HHOOK mouse = SetWindowsHookExW(WH_MOUSE_LL, local_mouse, module, 0);
       const bool installed = keyboard && mouse;
       if (!installed) BOOST_LOG(warning) << "Could not install the privacy screen keyboard and mouse hooks";
+      // Windows already delivered these presses. Let their matching releases
+      // through once, so the stream does not inherit a stuck modifier or drag.
+      if (installed) held_inputs.snapshot([](unsigned vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; });
       filtering.store(installed);
       ready.set_value(installed);
       if (installed) {

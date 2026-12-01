@@ -510,8 +510,9 @@ namespace display_device {
     boost::optional<active_topology_t> pre_saved_initial_topology = pending_vdd_.initial_topology;
     if (should_prepare_vdd) {
 #ifdef _WIN32
+      device_info_map_t artwork_devices;
       if (protect_topology) {
-        if (!settings.save_privacy_baseline()) {
+        if (!settings.save_privacy_baseline(privacy_requested ? &artwork_devices : nullptr)) {
           return { configure_result_t::result_e::privacy_screen_fail,
             "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
         }
@@ -541,6 +542,11 @@ namespace display_device {
 
       boost::optional<device_info_map_t> captured_pre_vdd_devices;
       const auto prepare_result = prepare_vdd(*parsed_config, session, captured_pre_vdd_devices);
+      // Use the connected outputs from before VDD preparation, including those
+      // in the saved physical layout when resuming from an exclusive stream.
+#ifdef _WIN32
+      if (privacy_requested) captured_pre_vdd_devices = std::move(artwork_devices);
+#endif
       if (captured_pre_vdd_devices) {
         pending_vdd_.pre_vdd_devices = std::move(*captured_pre_vdd_devices);
       }
