@@ -6,6 +6,7 @@
 #include "src/config.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/local_auth_token.h"
+#include "src/confighttp/ui_layout.h"
 #include "src/crypto.h"
 #include "src/file_handler.h"
 #include "src/http/client.h"
@@ -239,6 +240,7 @@ namespace {
       std::ofstream(directory / "key.pem") << credentials.pkey;
       server = std::make_unique<confighttp::https_server_t>((directory / "cert.pem").string(), (directory / "key.pem").string());
       confighttp::auth::register_routes(*server);
+      confighttp::ui_layout::register_routes(*server);
 
       server->resource["^/api/test-auth-required$"]["GET"] = [](auto response, auto request) {
         request->remote.address(boost::asio::ip::make_address("192.0.2.1"));
@@ -428,6 +430,41 @@ TEST_F(SessionAuthRoutes, RequestsInFlightAcrossARotationKeepAuthenticating) {
   // The replacement cookie authenticates as well.
   const auto with_new = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(rotated) } });
   EXPECT_EQ(with_new->status_code, "200 OK") << with_new->content.string();
+}
+
+TEST_F(SessionAuthRoutes, HomeLayoutDocumentRoundTrip) {
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  // Nothing saved yet: the contract's answer is 204 and the client keeps its local copy.
+  const auto empty = client->request("GET", "/api/ui/home-layout", "", { { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(empty->status_code, "204 No Content");
+
+  const std::string document = R"({"v":1,"at":42,"layout":{"tiles":[{"key":"host","size":"M"}]},"stacks":{"members":[]}})";
+  const auto saved = client->request("PUT", "/api/ui/home-layout", document,
+    { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  ASSERT_EQ(saved->status_code, "200 OK");
+
+  const auto read = client->request("GET", "/api/ui/home-layout", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(read->status_code, "200 OK");
+  EXPECT_EQ(json::parse(read->content.string()), json::parse(document));
+
+  // A document outside the contract is refused instead of stored.
+  const auto invalid = client->request("PUT", "/api/ui/home-layout", R"({"v":2,"at":42,"layout":{}})",
+    { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  EXPECT_EQ(invalid->status_code, "400 Bad Request");
+
+  // A state change without the CSRF header is refused like every other write.
+  const auto without_csrf = client->request("PUT", "/api/ui/home-layout", document,
+    { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(without_csrf->status_code, "403 Forbidden");
+
+  // A request without a session sees 401, never the document.
+  auto anonymous = connect();
+  const auto denied = anonymous->request("GET", "/api/ui/home-layout", "", {});
+  EXPECT_EQ(denied->status_code, "401 Unauthorized");
 }
 
 TEST_F(SessionAuthRoutes, CookieNamesAreScopedToTheServicePort) {
