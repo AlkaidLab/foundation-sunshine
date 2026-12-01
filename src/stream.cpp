@@ -86,6 +86,7 @@ extern "C" {
 #include "streaming/perf_recorder.h"
 #include "streaming/session_join_stage.h"
 #include "streaming/video_pacing.h"
+#include "streaming/video_ccfb.h"
 #include "sync.h"
 #include "thread_safe.h"
 #include "tray/system_tray.h"
@@ -684,7 +685,8 @@ namespace stream {
       std::atomic_bool direct_usb_waiting_idr { false };
 #endif
 
-      int lowseq;
+      std::uint64_t lowseq;
+      std::unique_ptr<streaming::video_ccfb_t> ccfb;
       udp::endpoint peer;
 
       std::optional<crypto::cipher::gcm_t> cipher;
@@ -2270,6 +2272,23 @@ namespace stream {
                        << util::hex(status->valid_mask).to_string_view();
       input::ds5_input_status(session->input, status->controller, status->valid_mask, status->headset_present,
         status->microphone_present, status->microphone_muted);
+    });
+
+    server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
+      if (!session->video.ccfb) return;
+      const auto stats = session->video.ccfb->feedback(payload, std::chrono::steady_clock::now());
+      if (!stats) return;
+      BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
+                       << " covered=" << stats->covered << " received=" << stats->received
+                       << " parity_received=" << stats->parity_received << " CE=" << stats->ce
+                       << " complete_frames=" << stats->complete;
+      const auto log_span = [&](const char *kind, const auto &span) {
+        if (span) BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
+                                   << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
+                                   << " spread_ms=" << span->rx_ms - span->tx_ms;
+      };
+      log_span("peak_regular_frame", stats->peak_regular);
+      log_span("peak_IDR", stats->peak_idr);
     });
 
     server->map(0x5510, [](session_t *session, const std::string_view &payload) {
@@ -4139,7 +4158,12 @@ namespace stream {
               else
 #endif
               {
-                const auto result = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send);
+                auto *ccfb = session->video.ccfb.get();
+                if (ccfb) ccfb->prepare(lowseq + next_shard_to_send, current_batch_size, packet->frame_index(), packet->is_idr(), lowseq + packets);
+                const auto submitted = [&](std::size_t first, std::size_t count) {
+                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now());
+                };
+                const auto result = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send, submitted);
                 sent_packets = result.sent;
                 dropped_packets = result.dropped_for_backpressure;
               }
@@ -4184,6 +4208,7 @@ namespace stream {
         }
 
         // stream health: the time this frame took to send, and how long after its packet was ready the last byte left
+        if (session->video.ccfb) session->video.ccfb->finish(packet->frame_index());
         {
           const auto frame_send_end = std::chrono::steady_clock::now();
           const auto ms_between = [](const auto &a, const auto &b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
@@ -5356,6 +5381,10 @@ namespace stream {
         config.audio.flags[audio::config_t::HOST_AUDIO]);
       config.audio.host_audio_enabled = session->host_audio_enabled;
       session->config = config;
+      if (config.video_ccfb) {
+        session->video.ccfb.reset(new (std::nothrow) streaming::video_ccfb_t());
+        if (session->video.ccfb) BOOST_LOG(info) << "RFC 8888 video feedback negotiated for session " << launch_session.id;
+      }
       session->config.monitor.capture_target = std::make_shared<streaming::capture_target_t>();
 
       session->control.connect_data = launch_session.control_connect_data;

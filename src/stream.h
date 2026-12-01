@@ -65,6 +65,7 @@ namespace stream {
     int minRequiredFecPackets;
     std::shared_ptr<video_fec::controller_t> fec_control;
     bool fec_feedback = false;
+    bool video_ccfb = false;  ///< Negotiated RFC 8888 feedback on the encrypted control channel.
     bool endpoint_auto_refresh = false;
     int mlFeatureFlags;
     /// ds5::control_extension::mask_* directions the client offered in x-ml-general.ds5Extensions.

@@ -48,6 +48,7 @@ namespace platf {
     uint16_t target_port;
     const boost::asio::ip::address &source_address;
     bool would_block = false;  ///< Output for a send rejected by local socket backpressure.
+    std::size_t submitted_prefix = 0;  ///< Leading blocks accepted before a partial batch failure.
 
     /**
      * @brief Returns a payload buffer descriptor for the given payload offset.

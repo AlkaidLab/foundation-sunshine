@@ -1,8 +1,10 @@
 #include "src/streaming/broadcast_send.h"
+#include "src/streaming/video_ccfb.h"
 
 #include <array>
 #include <chrono>
 #include <future>
+#include <vector>
 
 #include <boost/asio/ip/address.hpp>
 #include <gtest/gtest.h>
@@ -103,4 +105,111 @@ TEST(BroadcastSend, StopDuringFallbackPreventsFurtherSends) {
 
   EXPECT_EQ(result.sent, 1u);
   EXPECT_EQ(result.dropped_for_backpressure, 0u);
+}
+
+TEST(BroadcastSend, RecordsExactSubmittedRangeOnPartialFallback) {
+  batch_fixture_t f;
+  std::vector<std::size_t> recorded;
+  unsigned calls = 0;
+  streaming::submit_video_batch(f.batch, [] { return true; }, [](auto &) { return false; }, [&](auto &) { return ++calls != 2; }, [&](auto offset, auto count) {
+      EXPECT_EQ(count, 1u);
+      recorded.push_back(offset); });
+  EXPECT_EQ(recorded, (std::vector<std::size_t> { f.batch.block_offset, f.batch.block_offset + 2, f.batch.block_offset + 3 }));
+}
+
+TEST(VideoCcfb, MatchesWrappedReportsAndKeepsMissingSeparateFromUnknown) {
+  auto host = std::make_unique<streaming::video_ccfb_t>();
+  auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
+  host->prepare(65534, 3, 17, true, 65536);
+  host->submitted(65534, 2, now);
+  host->submitted(65536, 1, now + 2ms);
+  host->finish(17);
+  // Independent wire fixture with a covered hole and an unseen packet.
+  std::array<std::uint8_t, 24> report { 0x8b, 205, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0xff, 0xfe, 0, 2, 0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xc0 };
+  auto send = [&](auto when) {
+    return host->feedback({ reinterpret_cast<const char *>(report.data()), report.size() }, when);
+  };
+  auto stats = send(now);
+  ASSERT_TRUE(stats);
+  EXPECT_EQ(stats->sent, 3u);
+  EXPECT_EQ(stats->covered, 2u);
+  EXPECT_EQ(stats->received, 1u);
+  EXPECT_FALSE(stats->peak_idr);
+  report[13] = 0xff;
+  ccfbPut32(report.data() + 20, 128);
+  ccfbPut16(report.data() + 16, 0xe002);
+  ccfbPut16(report.data() + 18, 0x8000);
+  send(now + 1s);
+  stats = send(now + 5s);
+  ASSERT_TRUE(stats && stats->peak_idr);
+  EXPECT_EQ(stats->covered, 3u);
+  EXPECT_EQ(stats->received, 3u);
+  EXPECT_EQ(stats->ce, 1u);
+  EXPECT_EQ(stats->parity_received, 1u);
+  EXPECT_EQ(stats->complete, 1u);
+  EXPECT_DOUBLE_EQ(stats->peak_idr->tx_ms, 2.0);
+  EXPECT_DOUBLE_EQ(stats->peak_idr->rx_ms, 192 * 1000.0 / 65536);
+  report[11] = 1;  // another media SSRC
+  EXPECT_FALSE(send(now + 10s));
+}
+
+TEST(VideoCcfb, FeedbackRacingSubmissionOnlyCountsAcceptedPackets) {
+  auto host = std::make_unique<streaming::video_ccfb_t>();
+  auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
+  host->prepare(0, 2, 0, false, 2);
+  std::array<std::uint8_t, 24> report { 0x8b, 205, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0xe0, 0, 0xe0, 0, 0, 0, 0, 0 };
+  std::string_view wire { reinterpret_cast<const char *>(report.data()), report.size() };
+  auto stats = host->feedback(wire, now);
+  ASSERT_TRUE(stats);
+  EXPECT_EQ(stats->received, 0u);
+  host->submitted(1, 1, now);
+  host->finish(0);
+  stats = host->feedback(wire, now + 5s);
+  ASSERT_TRUE(stats);
+  EXPECT_EQ(stats->sent, 1u);
+  EXPECT_EQ(stats->received, 1u);
+  EXPECT_EQ(stats->ce, 1u);
+  EXPECT_EQ(stats->complete, 1u);
+}
+
+TEST(BroadcastSend, ResumesAfterKernelAcceptedPrefix) {
+  batch_fixture_t f;
+  std::vector<std::size_t> offsets;
+  auto result = streaming::submit_video_batch(f.batch, [] { return true; }, [](auto &batch) { batch.submitted_prefix = 2; return false; }, [](auto &) { return true; }, [&](auto offset, auto) { offsets.push_back(offset); });
+  EXPECT_EQ(result.sent, 4u);
+  EXPECT_EQ(offsets, (std::vector<std::size_t> { f.batch.block_offset, f.batch.block_offset + 2, f.batch.block_offset + 3 }));
+}
+
+TEST(VideoCcfb, ClientReportsCrossMtuAndReorderedFeedbackRepairsCoverage) {
+  auto host = std::make_unique<streaming::video_ccfb_t>();
+  auto client = std::make_unique<CCFB_RECEIVER>();
+  constexpr unsigned packet_count = 600;
+  const auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
+  host->prepare(65500, packet_count, 3, true, 66000);
+  host->submitted(65500, packet_count, now);
+  host->finish(3);
+  for (unsigned i = 0; i < packet_count; ++i) {
+    ccfbRecord(client.get(), std::uint16_t(65500 + i), 10000 + i * 100, i == 4 ? 3 : 2);
+  }
+  std::int64_t begin, end;
+  ASSERT_TRUE(ccfbTakeRange(client.get(), &begin, &end));
+  auto report = [&](std::int64_t from, unsigned count, unsigned time_us) {
+    std::array<std::uint8_t, CCFB_MAX_BYTES> buf;
+    const auto size = ccfbEncode(client.get(), from, count, time_us, ccfbCompactNtp(time_us), buf.data());
+    return std::string(reinterpret_cast<const char *>(buf.data()), size);
+  };
+  const auto limit = ccfbMetricLimit(900, 60);
+  auto first = report(begin, limit, 80000);
+  auto last = report(begin + limit, end - begin - limit, 81000);
+  auto stats = host->feedback(last, now);
+  ASSERT_TRUE(stats);
+  EXPECT_EQ(stats->covered, packet_count - limit);
+  EXPECT_EQ(stats->complete, 0u);
+  stats = host->feedback(first, now + 5s);
+  ASSERT_TRUE(stats && stats->peak_idr);
+  EXPECT_EQ(stats->received, packet_count);
+  EXPECT_EQ(stats->parity_received, 100u);
+  EXPECT_EQ(stats->ce, 1u);
+  EXPECT_EQ(stats->complete, 1u);
+  EXPECT_NEAR(stats->peak_idr->rx_ms, 59.9, 1.0);
 }
