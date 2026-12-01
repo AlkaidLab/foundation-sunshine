@@ -52,7 +52,8 @@ namespace confighttp::ui_layout {
       // forever. Answer 204 instead, which is the contract's "nothing saved yet".
       return document.is_object() && document.contains("v") && document["v"] == 1 &&
              document.contains("layout") && document["layout"].is_object() && document.contains("at") &&
-             document["at"].is_number() && std::isfinite(document["at"].get<double>());
+             document["at"].is_number() && std::isfinite(document["at"].get<double>()) &&
+             (!document.contains("stacks") || document["stacks"].is_object());
     }
 
     void
@@ -103,14 +104,28 @@ namespace confighttp::ui_layout {
       }
 
       std::lock_guard lock(document_mutex);
-      std::ofstream out(document_path(), std::ios::binary | std::ios::trunc);
-      if (!out) {
-        write_json_error(response, web::StatusCode::internal_server_error, "cannot store the layout document");
-        return;
+      // Stage next to the document and publish with a rename: a write that fails halfway (disk full)
+      // leaves the last saved layout intact instead of a truncated file that reads as "nothing saved".
+      const auto path = document_path();
+      auto staging = path;
+      staging += ".tmp";
+      {
+        std::ofstream out(staging, std::ios::binary | std::ios::trunc);
+        if (!out) {
+          write_json_error(response, web::StatusCode::internal_server_error, "cannot store the layout document");
+          return;
+        }
+        out << body.dump();
+        out.close();
+        if (!out.good()) {
+          write_json_error(response, web::StatusCode::internal_server_error, "cannot store the layout document");
+          return;
+        }
       }
-      out << body.dump();
-      out.close();
-      if (!out.good()) {
+      std::error_code ec;
+      std::filesystem::rename(staging, path, ec);
+      if (ec) {
+        std::filesystem::remove(staging, ec);
         write_json_error(response, web::StatusCode::internal_server_error, "cannot store the layout document");
         return;
       }

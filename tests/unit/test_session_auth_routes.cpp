@@ -461,9 +461,16 @@ TEST_F(SessionAuthRoutes, HomeLayoutDocumentRoundTrip) {
     { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) } });
   EXPECT_EQ(without_csrf->status_code, "403 Forbidden");
 
+  // A stored document whose stacks is not an object is outside the contract: 204, not 200.
+  {
+    std::ofstream stored(directory / "ui-home-layout.json", std::ios::binary | std::ios::trunc);
+    stored << R"({"v":1,"at":42,"layout":{},"stacks":[]})";
+  }
+  const auto mismatched = client->request("GET", "/api/ui/home-layout", "", { { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(mismatched->status_code, "204 No Content");
+
   // A request without a session sees 401, never the document.
-  auto anonymous = connect();
-  const auto denied = anonymous->request("GET", "/api/ui/home-layout", "", {});
+  const auto denied = client->request("GET", "/api/ui/home-layout", "", {});
   EXPECT_EQ(denied->status_code, "401 Unauthorized");
 }
 
