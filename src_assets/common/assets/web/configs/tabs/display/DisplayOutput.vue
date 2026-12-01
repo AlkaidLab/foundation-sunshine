@@ -116,7 +116,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
       <CfgSwitch v-if="String(config?.stop_on_last_video_session ?? 'false') === 'true'" :config="config" k="stop_and_terminate_on_last_video_session" :on="true" :off="false" def="false" />
     </MGroup>
     <MGroup>
-      <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="privacy_tip" />
+      <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="visibility_off" />
       <MChoiceItem :model-value="posterPath" data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :options="posterOptions" :cancel-label="$t('_common.cancel')" @update:model-value="selectPoster" />
       <MValueDialog v-model="customPath" v-model:open="pathDialog" redact="path" :title="$t('config.vdd_privacy_custom')" :help="$t('config.vdd_privacy_path_help')" placeholder="C:\Pictures\poster.jpg" :browse="browsePoster" :browse-label="$t('_common.browse')" :ok-label="$t('_common.ok')" :cancel-label="$t('_common.cancel')" />
     </MGroup>
