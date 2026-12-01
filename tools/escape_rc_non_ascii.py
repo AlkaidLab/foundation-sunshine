@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite the non-ASCII characters of a .rc file as wide-char escapes.
+r"""Rewrite the non-ASCII characters of a .rc file as wide-char escapes.
 
 windres (GNU binutils) converts the .rc bytes with the system ANSI code page and ignores
 -c/--codepage for that conversion, so a non-ASCII version suffix in a UTF-8 .rc is stored as the
