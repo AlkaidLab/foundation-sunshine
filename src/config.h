@@ -54,6 +54,8 @@ namespace config {
     bool vdd_reuse;
     /** Automatically validate and expose Vulkan HDR colorspaces for HDR VDD sessions. */
     bool vdd_vulkan_hdr_bridge;
+    bool vdd_privacy_screen;
+    std::string vdd_privacy_image;
 
     struct {
       int preset;

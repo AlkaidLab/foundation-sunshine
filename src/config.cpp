@@ -479,6 +479,8 @@ namespace config {
     false,  // vdd_headless_create_enabled
     false,  // vdd_reuse (default: recreate VDD for each client)
     true,  // vdd_vulkan_hdr_bridge (automatic for HDR VDD sessions)
+    false,  // vdd_privacy_screen
+    "privacy-screen/sunrise.jpg",  // vdd_privacy_image, relative to bundled assets
     {},  // nv_legacy
 
     {
@@ -1489,6 +1491,8 @@ namespace config {
     bool_f(vars, "vdd_headless_create", video.vdd_headless_create_enabled);
     bool_f(vars, "vdd_reuse", video.vdd_reuse);
     bool_f(vars, "vdd_vulkan_hdr_bridge", video.vdd_vulkan_hdr_bridge);
+    bool_f(vars, "vdd_privacy_screen", video.vdd_privacy_screen);
+    string_f(vars, "vdd_privacy_image", video.vdd_privacy_image);
 
     // Whether to composite the host mouse cursor into the captured frames.
     // The runtime toggle Ctrl+Alt+Shift+N (handled in input.cpp) overrides this at runtime.

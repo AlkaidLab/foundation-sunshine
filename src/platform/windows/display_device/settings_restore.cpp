@@ -49,9 +49,15 @@ namespace display_device {
 
   display_restore_result_t
   restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified) {
+    if (!data.privacy_primary.empty() && !data.original_primary_display.empty()) {
+      // Earlier privacy snapshots also stored this in the working topology.
+      // It can only be made primary after re-enabling its physical output.
+      data.original_primary_display.clear();
+      data_modified = true;
+    }
     const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
     const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
-    if (!topology_changed && !restore_settings) {
+    if (!topology_changed && !restore_settings && data.privacy_primary.empty()) {
       return {};
     }
 
@@ -117,22 +123,26 @@ namespace display_device {
       }
     }
 
-    if (!topology_changed) {
-      return result;
-    }
-
-    if (is_topology_valid(restore_topology.initial)) {
-      BOOST_LOG(info) << "Changing display topology back to: " << to_string(restore_topology.initial);
-      if (switch_topology(restore_topology.initial)) {
-        data_modified = true;
+    if (topology_changed) {
+      if (is_topology_valid(restore_topology.initial)) {
+        BOOST_LOG(info) << "Changing display topology back to: " << to_string(restore_topology.initial);
+        if (switch_topology(restore_topology.initial)) {
+          data_modified = true;
+        }
+        else {
+          BOOST_LOG(error) << "Failed to switch back to the initial topology!";
+          result.success = false;
+        }
       }
       else {
-        BOOST_LOG(error) << "Failed to switch back to the initial topology!";
-        result.success = false;
+        BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
       }
     }
-    else {
-      BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
+    // SetDisplayConfig can choose a different primary when reinstating the group.
+    if (result.success && !data.privacy_primary.empty() &&
+        get_device_ids_from_topology(restore_topology.initial).contains(data.privacy_primary) &&
+        !is_primary_device(data.privacy_primary)) {
+      result.success = set_as_primary_device(data.privacy_primary);
     }
 
     return result;

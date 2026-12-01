@@ -1910,6 +1910,20 @@ namespace video {
     return encoder ? std::string { encoder->name } : std::string {};
   }
 
+  std::string
+  resolve_capture_display(const config_t &config) {
+#ifdef _WIN32
+    if (config.pin_display) {
+      // Inactive CCD paths can retain a GDI name since reassigned to a physical monitor.
+      const auto paths = display_device::w_utils::query_display_config(display_device::w_utils::ACTIVE_ONLY_DEVICES);
+      if (!paths) return {};
+      const auto path = display_device::w_utils::get_active_path(config.display_name, paths->paths);
+      return path ? display_device::w_utils::get_display_name(*path) : std::string {};
+    }
+#endif
+    return display_device::get_display_name(config.display_name);
+  }
+
   void
   reset_display(std::shared_ptr<platf::display_t> &disp, const platf::mem_type_e &type, const std::string &display_name, const config_t &config) {
 #ifdef _WIN32
@@ -1924,6 +1938,11 @@ namespace video {
     for (int x = 0; x < 2; ++x) {
       disp.reset();
       disp = platf::display(type, display_name, config);
+      if (disp && config.pin_display &&
+          (display_name.empty() || disp->captured_display_name() != display_name || resolve_capture_display(config) != display_name)) {
+        BOOST_LOG(error) << "Privacy screen capture did not open the prepared virtual display";
+        disp.reset();
+      }
       if (disp) {
         BOOST_LOG(debug) << "[reset_display] 成功重置显示器: " << display_name;
         break;
@@ -2084,9 +2103,9 @@ namespace video {
     while (capture_ctx_queue->running() && capture_ctxs.front().images->running()) {
       bool require_target = false;
 #ifdef _WIN32
-      require_target = config.display_name == VDD_NAME;
+      require_target = config.pin_display || config.display_name == VDD_NAME;
 #endif
-      auto resolved = display_device::get_display_name(config.display_name);
+      auto resolved = resolve_capture_display(config);
       if (resolved.empty() && !require_target) resolved = config.display_name;
       auto selected = streaming::select_recovery_display(display_names, resolved, display_names[display_p], require_target);
       if (selected) {
@@ -2343,17 +2362,16 @@ namespace video {
             refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
             bool user_switched = false;
+            auto &config = capture_ctxs.front().config;
             if (switch_display_event->peek()) {
-              display_p = std::clamp(*switch_display_event->pop(), 0, (int) display_names.size() - 1);
-              user_switched = true;
+              user_switched = streaming::apply_display_switch(*switch_display_event->pop(), display_names.size(), config.pin_display, display_p);
             }
 
-            auto &config = capture_ctxs.front().config;
             bool require_target = false;
 #ifdef _WIN32
-            require_target = !user_switched && config.display_name == VDD_NAME;
+            require_target = config.pin_display || (!user_switched && config.display_name == VDD_NAME);
 #endif
-            auto resolved = user_switched ? std::string {} : display_device::get_display_name(config.display_name);
+            auto resolved = user_switched ? std::string {} : resolve_capture_display(config);
             if (resolved.empty() && !require_target && !user_switched) resolved = config.display_name;
             const auto selected = streaming::select_recovery_display(display_names, resolved, display_names[display_p], require_target);
             if (!selected) {
@@ -4286,17 +4304,16 @@ namespace video {
 
       // Process any pending display switch with the new list of displays
       bool user_switched = false;
+      auto &config = synced_session_ctxs.front()->config;
       if (switch_display_event->peek()) {
-        display_p = std::clamp(*switch_display_event->pop(), 0, (int) display_names.size() - 1);
-        user_switched = true;
+        user_switched = streaming::apply_display_switch(*switch_display_event->pop(), display_names.size(), config.pin_display, display_p);
       }
 
-      auto &config = synced_session_ctxs.front()->config;
       bool require_target = false;
 #ifdef _WIN32
-      require_target = !user_switched && config.display_name == VDD_NAME;
+      require_target = config.pin_display || (!user_switched && config.display_name == VDD_NAME);
 #endif
-      auto resolved = user_switched ? std::string {} : display_device::get_display_name(config.display_name);
+      auto resolved = user_switched ? std::string {} : resolve_capture_display(config);
       if (resolved.empty() && !require_target && !user_switched) resolved = config.display_name;
       const auto selected = streaming::select_recovery_display(display_names, resolved, display_names[display_p], require_target);
       if (!selected) {

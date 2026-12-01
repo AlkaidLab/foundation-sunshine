@@ -218,6 +218,7 @@ namespace video {
     bool pyrowave_dynamic_hdr_mapping = false;
     std::shared_ptr<streaming::bitrate_budget_t> bitrate_budget;
     std::shared_ptr<streaming::capture_target_t> capture_target;
+    bool pin_display = false;  // Require the prepared monitor identity for every capture and recovery.
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {

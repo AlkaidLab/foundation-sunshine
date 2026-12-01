@@ -9,6 +9,7 @@ namespace display_device {
     std::string original_primary_display;
     device_display_mode_map_t original_modes;
     hdr_state_map_t original_hdr_states;
+    std::string privacy_primary;  // Restore after the original physical outputs are active again.
   };
 
   struct display_restore_result_t {

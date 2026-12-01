@@ -771,6 +771,7 @@ namespace stream {
     std::uint64_t broadcast_session_id = 0;
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
+    std::shared_ptr<std::atomic_bool> privacy_lease;
 
     // 保存 launch_session 的关键字段，用于动态参数更新
     bool enable_sops { false };
@@ -4690,7 +4691,7 @@ namespace stream {
     auto video_config = session->config.monitor;
 #ifdef _WIN32
     // ms-wts-query-session-20261121, Remarks: retain the console/RDP distinction.
-    if ((is_running_as_system_user || !display_device::w_utils::is_current_session_rdp()) &&
+    if (!session->privacy_lease && (is_running_as_system_user || !display_device::w_utils::is_current_session_rdp()) &&
         (session->use_vdd || video_config.display_name == VDD_NAME || display_device::get_display_friendly_name(video_config.display_name) == ZAKO_NAME)) video_config.display_name = VDD_NAME;
 #endif
     video_config.perf_session_id = session->launch_session_id;
@@ -4817,9 +4818,12 @@ namespace stream {
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
           [require_no_video_session]() {
-            return !require_no_video_session ||
-                   (video_session_count() == 0 &&
-                     rtsp_stream::pending_session_count() == 0);
+            const bool cancel = !require_no_video_session ||
+                                (video_session_count() == 0 && rtsp_stream::pending_session_count() == 0);
+#ifdef _WIN32
+            if (cancel) display_device::session_t::get().revoke_privacy_tickets();
+#endif
+            return cancel;
           },
           [](bool termination_started) {
             if (!termination_started) {
@@ -5077,6 +5081,7 @@ namespace stream {
       enter(streaming::join_stage_e::bookkeeping);
       session.nvidia_vsync_lease.reset();
       session.touch_keyboard_lease.reset();
+      session.privacy_lease.reset();
       perf::end_session(session.launch_session_id);
       {
         // what the clipboard did in this session, as fixed words (counts and the offer decision only; never content)
@@ -5357,6 +5362,7 @@ namespace stream {
       session->launch_session_id = launch_session.id;
       session->nvidia_vsync_lease = launch_session.nvidia_vsync_lease;
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;
+      if (!launch_session.control_only) session->privacy_lease = launch_session.privacy_lease;
       session->created_at_ms = steady_now_ms();
 
       session->client_name = launch_session.client_name;
@@ -5386,6 +5392,7 @@ namespace stream {
         if (session->video.ccfb) BOOST_LOG(info) << "RFC 8888 video feedback negotiated for session " << launch_session.id;
       }
       session->config.monitor.capture_target = std::make_shared<streaming::capture_target_t>();
+      session->config.monitor.pin_display = static_cast<bool>(session->privacy_lease);
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);

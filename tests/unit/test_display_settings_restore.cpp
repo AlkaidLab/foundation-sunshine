@@ -93,9 +93,24 @@ namespace display_device {
   }
 
   bool
+  is_primary_device(const std::string &device_id) {
+    return !display_api.primary_writes.empty() && display_api.primary_writes.back() == device_id;
+  }
+
+  bool
   set_as_primary_device(const std::string &device_id) {
     display_api.primary_writes.push_back(device_id);
-    return true;
+    return get_device_ids_from_topology(display_api.current_topology).contains(device_id);
+  }
+
+  TEST_F(DisplaySettingsRestore, ExclusiveStreamReenablesThePhysicalOutputBeforeRestoringItsPrimary) {
+    display_api.current_topology = dummy_only;
+    display_restore_state_t saved { { monitor_only, dummy_only }, "monitor", {}, {}, "monitor" };
+    bool data_modified = false;
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
+    EXPECT_EQ(display_api.topology_writes, (std::vector<active_topology_t> { monitor_only }));
+    EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_EQ(display_api.current_topology, monitor_only);
   }
 
   // googletest-primer-d72f9c8-20261121, Simple Tests and Test Fixtures.
