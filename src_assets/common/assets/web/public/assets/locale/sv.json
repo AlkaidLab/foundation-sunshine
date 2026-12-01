@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Visa en bild på fysiska skärmar",
-    "vdd_privacy_screen_desc": "Vid strömning enbart från den virtuella skärmen håller det här valet de fysiska skärmarna tända med den valda bilden och blockerar värdens tangentbord och mus. När valet är avstängt släcks de fysiska skärmarna.",
+    "vdd_privacy_screen_desc": "Vid strömning av enbart den virtuella skärmen gäller värdens inställning om klienten inte anger något läge. När den är på visas den valda bilden på de fysiska skärmarna och vanliga lokala tangentbords- och musinmatningar filtreras. När den är av släcks skärmarna. Tryck på Ctrl+Alt+Del på värden för att ta över.",
     "vdd_privacy_image": "Bild för integritetsläget",
     "vdd_privacy_sunrise": "Soluppgång över havet",
     "vdd_privacy_night_shift": "Midnattsradio",

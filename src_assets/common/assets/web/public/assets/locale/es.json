@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Mostrar una imagen en las pantallas físicas",
-    "vdd_privacy_screen_desc": "Al transmitir solo desde la pantalla virtual, activa esta opción para mantener encendidas las pantallas físicas con la imagen elegida y bloquear el teclado y el ratón locales. Si la desactivas, las pantallas físicas se apagan.",
+    "vdd_privacy_screen_desc": "Al transmitir solo la pantalla virtual, se usa este ajuste del host si el cliente no especifica un modo. Si se activa, las pantallas físicas muestran la imagen elegida y se filtran las entradas locales habituales del teclado y del ratón. Si se desactiva, las pantallas se apagan. Pulsa Ctrl+Alt+Del en el host para tomar el control.",
     "vdd_privacy_image": "Imagen de la pantalla de privacidad",
     "vdd_privacy_sunrise": "Amanecer en el mar",
     "vdd_privacy_night_shift": "Radio de medianoche",

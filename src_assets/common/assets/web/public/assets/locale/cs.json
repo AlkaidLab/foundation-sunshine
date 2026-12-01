@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Zobrazit obrázek na fyzických obrazovkách",
-    "vdd_privacy_screen_desc": "Při streamování pouze z virtuální obrazovky tato volba ponechá fyzické obrazovky rozsvícené se zvoleným obrázkem a zablokuje místní klávesnici a myš. Je-li vypnutá, fyzické obrazovky zhasnou.",
+    "vdd_privacy_screen_desc": "Při streamování pouze virtuální obrazovky platí toto nastavení hostitele, pokud klient neurčí režim. Po zapnutí fyzické obrazovky zobrazí vybraný obrázek a běžné místní vstupy z klávesnice a myši se filtrují. Po vypnutí fyzické obrazovky zhasnou. Stisknutím Ctrl+Alt+Del na hostiteli převezmete ovládání.",
     "vdd_privacy_image": "Obrázek pro soukromý režim",
     "vdd_privacy_sunrise": "Východ slunce nad mořem",
     "vdd_privacy_night_shift": "Půlnoční rádio",

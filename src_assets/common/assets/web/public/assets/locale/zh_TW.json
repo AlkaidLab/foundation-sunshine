@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "在實體螢幕顯示廣告圖",
-    "vdd_privacy_screen_desc": "虛擬螢幕獨佔串流時，開啟後實體螢幕會保持亮起、顯示所選廣告圖，並封鎖本機的一般鍵盤與滑鼠輸入。關閉後沿用原來的息屏模式。",
+    "vdd_privacy_screen_desc": "獨佔虛擬螢幕串流時，若用戶端選擇跟隨主機設定或未指定模式，便會使用此預設值。開啟後實體螢幕顯示所選圖片，並過濾本機的一般鍵盤與滑鼠輸入。關閉後實體螢幕會熄滅。在主機上按 Ctrl+Alt+Del 即可接手。",
     "vdd_privacy_image": "隱私螢幕廣告圖",
     "vdd_privacy_sunrise": "海上日出",
     "vdd_privacy_night_shift": "深夜電臺",

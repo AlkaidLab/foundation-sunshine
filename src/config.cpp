@@ -802,6 +802,15 @@ namespace config {
       return std::make_pair(endl, std::nullopt);
     }
 
+    // UI saves hash-containing artwork paths as JSON strings so '#' survives
+    // inline-comment parsing and the settings API still returns the literal path.
+    if (std::string_view(begin, end_name) == "vdd_privacy_image" && *begin_val == '"') {
+      const auto path = nlohmann::json::parse(begin_val, endc, nullptr, false);
+      if (path.is_string()) {
+        return std::make_pair(endl, std::make_pair(std::string(begin, end_name), path.get<std::string>()));
+      }
+    }
+
     // Lists might contain newlines
     if (*begin_val == '[') {
       endl = skip_list(begin_val + 1, end);
@@ -819,6 +828,17 @@ namespace config {
     return std::make_pair(
       endl,
       std::make_pair(to_string(begin, end_name), to_string(begin_val, endl)));
+  }
+
+  static void
+  write_config_option(std::ostream &out, const std::string &key, const std::string &value) {
+    out << key << " = ";
+    if (key == "vdd_privacy_image" && value.find('#') != std::string::npos) {
+      out << nlohmann::json(value).dump();
+    } else {
+      out << value;
+    }
+    out << '\n';
   }
 
   std::unordered_map<std::string, std::string>
@@ -2080,7 +2100,7 @@ namespace config {
       std::stringstream configStream;
       for (const auto &[key, value] : configMap) {
         if (!value.empty() && value != "null") {
-          configStream << key << " = " << value << std::endl;
+          write_config_option(configStream, key, value);
         }
       }
 
@@ -2242,7 +2262,7 @@ namespace config {
         // 按字母顺序写入配置文件
         std::stringstream configStream;
         for (const auto &[key, value] : resultMap) {
-          configStream << key << " = " << value << std::endl;
+          write_config_option(configStream, key, value);
         }
         if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
           BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
@@ -2328,7 +2348,7 @@ namespace config {
         std::stringstream config_stream;
         for (const auto &[key, value] : config_map) {
           if (!value.empty() && value != "null") {
-            config_stream << key << " = " << value << std::endl;
+            write_config_option(config_stream, key, value);
           }
         }
 

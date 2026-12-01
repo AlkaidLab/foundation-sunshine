@@ -74,6 +74,19 @@ namespace {
   };
 }  // namespace
 
+TEST(ConfigRuntime, ArtworkPathSurvivesFullAndPartialSavesAndClientUpdates) {
+  temporary_clients_config_t file;
+  const std::string path = R"(C:\Pictures\poster #1.jpg)";
+  ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path } }));
+  EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
+  ASSERT_TRUE(config::update_config({ { "sunshine_name", "edited" } }));
+  EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
+  ASSERT_TRUE(config::save_clients_config("[]"));
+  EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
+  ASSERT_TRUE(config::update_config({ { "vdd_privacy_image", "privacy-screen/sunrise.jpg" } }));
+  EXPECT_NE(file.read().find("vdd_privacy_image = privacy-screen/sunrise.jpg"), std::string::npos);
+}
+
 TEST(ConfigRuntime, FullSettingsSaveDropsReadOnlyStatusAndKeepsWidgetToken) {
   temporary_clients_config_t temporary_config;
   ASSERT_TRUE(config::update_config({ { "widget_token", "local-token" } }));

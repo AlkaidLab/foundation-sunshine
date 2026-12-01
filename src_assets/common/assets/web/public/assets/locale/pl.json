@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Pokaż grafikę na fizycznych ekranach",
-    "vdd_privacy_screen_desc": "Przy strumieniowaniu wyłącznie ekranu wirtualnego włącz tę opcję, aby fizyczne ekrany pozostały włączone i pokazywały wybraną grafikę, a lokalna klawiatura i mysz były zablokowane. Po wyłączeniu opcji ekrany fizyczne gasną.",
+    "vdd_privacy_screen_desc": "Podczas strumieniowania wyłącznie ekranu wirtualnego to ustawienie hosta obowiązuje, jeśli klient nie określi trybu. Po włączeniu ekrany fizyczne pokazują wybrany obraz, a zwykłe lokalne sygnały z klawiatury i myszy są filtrowane. Po wyłączeniu ekrany gasną. Naciśnij Ctrl+Alt+Del na hoście, aby przejąć sterowanie.",
     "vdd_privacy_image": "Grafika ekranu prywatności",
     "vdd_privacy_sunrise": "Wschód słońca nad morzem",
     "vdd_privacy_night_shift": "Nocne radio",

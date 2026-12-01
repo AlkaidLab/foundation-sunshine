@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Fiziksel ekranlarda resim göster",
-    "vdd_privacy_screen_desc": "Yalnızca sanal ekrandan yayın yaparken bu seçeneği açarsanız fiziksel ekranlar açık kalıp seçilen resmi gösterir ve yerel klavye ile fare engellenir. Seçenek kapalıyken fiziksel ekranlar söner.",
+    "vdd_privacy_screen_desc": "Yalnızca sanal ekran aktarılırken istemci bir mod belirtmezse ana bilgisayarın bu ayarı kullanılır. Açıkken fiziksel ekranlar seçilen resmi gösterir ve normal yerel klavye ve fare girişleri filtrelenir. Kapalıyken fiziksel ekranlar kapanır. Denetimi devralmak için ana bilgisayarda Ctrl+Alt+Del tuşlarına basın.",
     "vdd_privacy_image": "Gizlilik ekranı resmi",
     "vdd_privacy_sunrise": "Denizde gün doğumu",
     "vdd_privacy_night_shift": "Gece yarısı radyosu",

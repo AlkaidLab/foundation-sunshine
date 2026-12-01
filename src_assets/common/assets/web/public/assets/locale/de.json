@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Motiv auf physischen Bildschirmen zeigen",
-    "vdd_privacy_screen_desc": "Beim Streaming nur über den virtuellen Bildschirm bleiben die physischen Bildschirme mit dieser Option eingeschaltet und zeigen das gewählte Motiv. Lokale Tastatur und Maus sind gesperrt. Ohne diese Option bleiben die Bildschirme dunkel.",
+    "vdd_privacy_screen_desc": "Wird nur der virtuelle Bildschirm gestreamt, gilt diese Host-Einstellung, sofern der Client keinen Modus vorgibt. Aktiviert zeigen die physischen Bildschirme das gewählte Bild und normale lokale Tastatur- und Mauseingaben werden gefiltert. Deaktiviert schalten sich die Bildschirme aus. Mit Ctrl+Alt+Del am Host lässt sich die Steuerung übernehmen.",
     "vdd_privacy_image": "Motiv für den Sichtschutz",
     "vdd_privacy_sunrise": "Sonnenaufgang am Meer",
     "vdd_privacy_night_shift": "Mitternachtsradio",
