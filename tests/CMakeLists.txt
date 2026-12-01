@@ -876,6 +876,7 @@ add_executable(session_auth_routes_unit_tests
         ${CMAKE_SOURCE_DIR}/src/confighttp/common.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/session_store.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/login_throttle.cpp
+        ${CMAKE_SOURCE_DIR}/src/confighttp/ui_layout.cpp
         ${CMAKE_SOURCE_DIR}/src/http/server.cpp
         ${CMAKE_SOURCE_DIR}/src/http/client.cpp
         ${CMAKE_SOURCE_DIR}/src/http/types.cpp

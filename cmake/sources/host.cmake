@@ -303,6 +303,7 @@ set(SUNSHINE_HOST_SOURCES
     third-party/puff/puff.c third-party/puff/puff.h
     src/confighttp/sparxie.cpp src/confighttp/sparxie.h
     src/confighttp/telemetry.cpp src/confighttp/telemetry.h
+    src/confighttp/ui_layout.cpp src/confighttp/ui_layout.h
 )
 if(WIN32)
     list(APPEND SUNSHINE_HOST_SOURCES
