@@ -1980,6 +1980,7 @@ begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('Stale NSIS uninstall entries remain: automatic registry cleanup failed. Delete the stale entries under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
       end
       else if WizardSilent then
@@ -1998,6 +1999,12 @@ begin
   // Do not silently run an older uninstaller that could remove user data.
   if InstallerMessageBox(CustomMessage('MsgOldNSISDetected'), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
   begin
+    // A silent run answers the prompt with its default (No); an interactive run
+    // may genuinely decline. Log the reason that actually applies.
+    if WizardSilent then
+      Log('Old NSIS Sunshine detected (its uninstaller is present): a silent run cannot confirm its removal, so the install is blocked. Uninstall the old Sunshine first, or run the installer interactively and confirm.')
+    else
+      Log('Old NSIS Sunshine detected (its uninstaller is present): the install was declined interactively, so the old installation is kept. Run the installer again and confirm its removal, or uninstall the old Sunshine first.');
     Result := False;
     Exit;
   end;
@@ -2036,6 +2043,7 @@ begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('The old uninstaller left stale NSIS registry entries behind and the cleanup failed: delete them under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
       end;
       Exit;
