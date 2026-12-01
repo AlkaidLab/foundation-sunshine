@@ -1112,6 +1112,10 @@ finish_run(const std::string &result_json, DWORD fallback_code) {
   }
   else {
     S.v.failure = fail_kind::generic;
+    // The silent engine writes why it refused to initialize into its log: surface a known
+    // blocker (the old NSIS Sunshine refusal) as its own failure kind.
+    const std::string inno_log = read_file(g_run.directory + L"\\inno.log");
+    if (inno_log.find("Old NSIS Sunshine detected") != std::string::npos) S.v.failure = fail_kind::old_nsis;
     go(pg::failed);
   }
 }
