@@ -585,6 +585,7 @@ namespace platf {
 
       // If we sent something, return the status and don't fall back to the non-GSO path.
       if (seg_index != 0) {
+        send_info.submitted_prefix = seg_index;
         return seg_index >= send_info.block_count;
       }
     }
@@ -637,13 +638,15 @@ namespace platf {
           }
 
           BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
-          return false;
+          break;
         }
 
+        if (msgs_sent == 0) break;
         blocks_sent += msgs_sent;
       }
 
-      return true;
+      send_info.submitted_prefix = blocks_sent;
+      return blocks_sent == send_info.block_count;
     }
   }
 
