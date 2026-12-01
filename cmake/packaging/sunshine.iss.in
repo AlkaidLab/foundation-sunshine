@@ -1998,6 +1998,7 @@ begin
   // Do not silently run an older uninstaller that could remove user data.
   if InstallerMessageBox(CustomMessage('MsgOldNSISDetected'), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
   begin
+    Log('Old NSIS Sunshine detected (its uninstaller is present): a silent run cannot confirm its removal, so the install is blocked. Uninstall the old Sunshine first, or run the installer interactively and confirm.');
     Result := False;
     Exit;
   end;
@@ -2036,6 +2037,7 @@ begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('The silent run could not confirm the removal and the stale NSIS registry cleanup failed: the install is blocked.');
         Result := False;
       end;
       Exit;
