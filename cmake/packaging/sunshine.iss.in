@@ -2042,19 +2042,22 @@ begin
   if not DetectOldNSISInstall() then
     Exit;
 
-  // Still detected. If the install directory is empty/gone, the uninstaller
-  // succeeded at removing files but failed to delete its own registry key
-  // (a known NSIS issue when launched with _?=). Offer to clean it up so
-  // the user is not stuck in an unrecoverable state.
-  if (InstallDir = '') or (not DirExists(InstallDir)) or
-     (not FileExists(UninstallExe)) then
+  // Still detected. If the install directory is empty/gone and no live uninstaller remains
+  // anywhere, the uninstaller succeeded at removing files but failed to delete its own registry
+  // key (a known NSIS issue when launched with _?=). Offer to clean it up so the user is not
+  // stuck in an unrecoverable state. A second live entry (a registry view or an install the
+  // migration has not run yet) keeps its entry: cleaning it would unregister an uninstaller
+  // that can still run, so the run blocks and the next one migrates the remaining entry.
+  if (GetLiveOldNSISUninstallString() = '') and
+     ((InstallDir = '') or (not DirExists(InstallDir)) or
+      (not FileExists(UninstallExe))) then
   begin
     if NsisConsent or (InstallerMessageBox(CustomMessage('MsgOldNSISStaleRegistry'), mbConfirmation, MB_YESNO, IDNO) = IDYES) then
     begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
-        Log('The old uninstaller left stale NSIS registry entries behind and the cleanup failed: delete them under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
+        Log('Old NSIS Sunshine detected (its stale registry entries could not be cleaned up): the install is blocked. Delete them under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
       end
       else if NsisConsent then
