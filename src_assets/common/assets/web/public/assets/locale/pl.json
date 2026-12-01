@@ -205,7 +205,7 @@
     "image": "Obraz",
     "image_app_name_required": "Najpierw wpisz nazwę aplikacji.",
     "image_clear": "Wyczyść",
-    "image_desc": "Ścieżka ikony / obrazu/ścieżki aplikacji, która zostanie wysłany do klienta. Obraz musi być plikiem PNG. Jeśli nie zostanie ustawiony, Sunshine wyśle domyślny obraz pudełka.",
+    "image_desc": "Ścieżka ikony / obrazu / ścieżki aplikacji, która zostanie wysłany do klienta. Obraz musi być plikiem PNG. Jeśli nie zostanie ustawiony, Sunshine wyśle domyślny obraz pudełka.",
     "image_drop_empty": "Upuść tutaj plik obrazu.",
     "image_drop_hint": "Upuść obraz tutaj~",
     "image_load_failed": "Nie udało się wczytać obrazu. Sprawdź ścieżkę pliku.",

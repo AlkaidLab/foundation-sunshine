@@ -205,7 +205,7 @@
     "image": "Resim",
     "image_app_name_required": "Önce bir uygulama adı girin.",
     "image_clear": "Temizle",
-    "image_desc": "İstemciye gönderilecek uygulama simgesi / resmi/görüntü yolu. Görüntü bir PNG dosyası olmalıdır. Ayarlanmazsa, Sunshine varsayılan kutu görüntüsünü gönderir.",
+    "image_desc": "İstemciye gönderilecek uygulama simgesi / resmi / görüntü yolu. Görüntü bir PNG dosyası olmalıdır. Ayarlanmazsa, Sunshine varsayılan kutu görüntüsünü gönderir.",
     "image_drop_empty": "Buraya bir görüntü dosyası bırakın.",
     "image_drop_hint": "Görüntüyü buraya bırakın~",
     "image_load_failed": "Görüntü yüklenemedi. Dosya yolunu kontrol edin.",

@@ -205,7 +205,7 @@
     "image": "Imagen",
     "image_app_name_required": "Introduzca primero un nombre para la aplicación.",
     "image_clear": "Borrar",
-    "image_desc": "Ruta de la aplicación / dibujo/imagen que se enviará al cliente. La imagen debe ser un archivo PNG. Si no se establece, Sunshine enviará la imagen predeterminada de la caja.",
+    "image_desc": "Ruta de la aplicación / dibujo / imagen que se enviará al cliente. La imagen debe ser un archivo PNG. Si no se establece, Sunshine enviará la imagen predeterminada de la caja.",
     "image_drop_empty": "Suelte aquí un archivo de imagen.",
     "image_drop_hint": "Suelte la imagen aquí~",
     "image_load_failed": "No se pudo cargar la imagen. Compruebe la ruta del archivo.",

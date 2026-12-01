@@ -205,7 +205,7 @@
     "image": "Immagine",
     "image_app_name_required": "Inserisci prima un nome per l'applicazione.",
     "image_clear": "Cancella",
-    "image_desc": "Percorso dell'immagine / icona/foto che verrà inviata al client. L'immagine deve essere un file PNG. Se non impostata, Sunshine invierà l'immagine predefinita.",
+    "image_desc": "Percorso dell'immagine / icona / foto che verrà inviata al client. L'immagine deve essere un file PNG. Se non impostata, Sunshine invierà l'immagine predefinita.",
     "image_drop_empty": "Rilascia qui un file immagine.",
     "image_drop_hint": "Rilascia l'immagine qui~",
     "image_load_failed": "Impossibile caricare l'immagine. Controlla il percorso del file.",

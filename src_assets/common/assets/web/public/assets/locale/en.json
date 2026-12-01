@@ -213,7 +213,7 @@
     "grid_view": "Grid view",
     "image": "Image",
     "image_app_name_required": "Enter an application name first.",
-    "image_desc": "Application icon / picture/image path that will be sent to client. Image must be a PNG file. If not set, Sunshine will send default box image.",
+    "image_desc": "Application icon / picture / image path that will be sent to client. Image must be a PNG file. If not set, Sunshine will send default box image.",
     "image_drop_empty": "Drop an image file here.",
     "image_drop_hint": "Drop the image here~",
     "image_load_failed": "Could not load the image. Check the file path.",

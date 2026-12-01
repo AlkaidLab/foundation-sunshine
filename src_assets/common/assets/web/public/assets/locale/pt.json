@@ -205,7 +205,7 @@
     "image": "Imagem:",
     "image_app_name_required": "Introduza primeiro um nome para a aplicação.",
     "image_clear": "Limpar",
-    "image_desc": "Caminho da aplicação icon / imagem/imagem que será enviado para o cliente. Imagem deve ser um arquivo PNG. Se não estiver definido, Sunshine irá enviar a imagem da caixa padrão.",
+    "image_desc": "Caminho da aplicação icon / imagem / imagem que será enviado para o cliente. Imagem deve ser um arquivo PNG. Se não estiver definido, Sunshine irá enviar a imagem da caixa padrão.",
     "image_drop_empty": "Largue aqui um ficheiro de imagem.",
     "image_drop_hint": "Largue a imagem aqui~",
     "image_load_failed": "Não foi possível carregar a imagem. Verifique o caminho do ficheiro.",

@@ -205,7 +205,7 @@
     "image": "Bild",
     "image_app_name_required": "Ange ett programnamn först.",
     "image_clear": "Rensa",
-    "image_desc": "Applikations ikon / bild/sökväg som kommer att skickas till klienten. Bilden måste vara en PNG-fil. Om den inte är inställd, kommer Sunshine att skicka standardrutans bild.",
+    "image_desc": "Applikations ikon / bild / sökväg som kommer att skickas till klienten. Bilden måste vara en PNG-fil. Om den inte är inställd, kommer Sunshine att skicka standardrutans bild.",
     "image_drop_empty": "Släpp en bildfil här.",
     "image_drop_hint": "Släpp bilden här~",
     "image_load_failed": "Det gick inte att läsa in bilden. Kontrollera sökvägen till filen.",
