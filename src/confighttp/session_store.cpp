@@ -570,6 +570,7 @@ namespace confighttp::sessions {
         records_.emplace(token_hash, std::move(record));
         return false;
       }
+      rotation_grace_.erase(token_hash);
       return true;
     }
     return false;

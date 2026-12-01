@@ -144,6 +144,26 @@ TEST(SessionStore, RememberMeSurvivesReloadWithOnlyVerifierHashesAndRotatesOnRes
   std::filesystem::remove(path, ignored);
 }
 
+TEST(SessionStore, RevokingTheCurrentIdentifierRetiresTheWholeRotationChain) {
+  fake_clock_t clock;
+  confighttp::sessions::store_t store { short_policy(), [&clock] { return clock(); } };
+  const auto first = store.create("alice", true, { "127.0.0.1", "browser" }, std::string(64, 'a'));
+  ASSERT_TRUE(first);
+  const auto second = store.resume(first->token, std::string(64, 'a'));
+  ASSERT_TRUE(second);
+  const auto third = store.resume(second->token, std::string(64, 'a'));
+  ASSERT_TRUE(third);
+
+  // Both earlier identifiers stay valid inside the grace window.
+  EXPECT_TRUE(store.lookup(first->token, std::string(64, 'a')));
+  EXPECT_TRUE(store.lookup(second->token, std::string(64, 'a')));
+
+  ASSERT_TRUE(store.revoke(third->token));
+  EXPECT_FALSE(store.lookup(first->token, std::string(64, 'a')));
+  EXPECT_FALSE(store.lookup(second->token, std::string(64, 'a')));
+  EXPECT_FALSE(store.lookup(third->token, std::string(64, 'a')));
+}
+
 TEST(SessionStore, BrowserSessionsAreNotWrittenToTheDurableStore) {
   fake_clock_t clock;
   const auto path = std::filesystem::temp_directory_path() / "sunshine-browser-session-test.json";
