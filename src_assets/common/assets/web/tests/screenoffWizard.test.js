@@ -19,12 +19,12 @@ test('一键配置不做二次确认，点击直接写入配置', () => {
 
 test('卡片文案与状态随 screenoffReady 切换，已就绪时不再显示配置按钮', () => {
   assert.match(page, /:text="screenoffReady \? t\('config\.screenoff_status_ready'\) : t\('config\.screenoff_status_todo'\)"/)
-  assert.match(page, /<MInfo :text="t\('config\.screenoff_tip'\)" \/>/)
+  assert.match(page, /<MInfo v-else :text="t\('config\.screenoff_tip'\)" \/>/)
   assert.match(page, /<MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">/)
 })
 
 test('切换后弹出轻提示告知保存后生效', () => {
-  assert.match(page, /<MSnackbar v-model="screenoffSnack" :message="t\('config\.screenoff_applied'\)" \/>/)
+  assert.match(page, /:message="privacyEnabled \? t\('config\.vdd_privacy_applied'\) : t\('config\.screenoff_applied'\)"/)
   assert.match(page, /screenoffSnack\.value = true/)
 })
 
@@ -57,4 +57,32 @@ test('模板里的 displayTreeTexts 与计算属性不带多余 .value（模板�
   const template = page.slice(page.indexOf('<template>'))
   assert.doesNotMatch(template, /x\.value\./)
   assert.doesNotMatch(template, /prepModel\.value \}\}/)
+})
+
+test('the host can choose artwork for a Qt override while its own default is off', () => {
+  const group = page.match(/<MGroup>\s*<CfgSwitch :config="config" k="vdd_privacy_screen"[\s\S]*?<\/MGroup>/)?.[0]
+  assert.ok(group)
+  assert.match(group, /k="vdd_privacy_screen" def="disabled"/)
+  assert.match(group, /<MChoiceItem :model-value="posterPath"[^>]+@update:model-value="selectPoster"/)
+  assert.match(group, /<MValueDialog v-model="customPath" v-model:open="pathDialog"/)
+  assert.doesNotMatch(group, /v-if|v-show/)
+})
+
+test('every bundled privacy image selected in settings is shipped with the Windows host', () => {
+  const presets = [...page.matchAll(/\['(privacy-screen\/[^']+\.jpg)', '(vdd_privacy_[^']+)'\]/g)]
+  assert.deepEqual(presets.map(([, path]) => path), [
+    'privacy-screen/sunrise.jpg',
+    'privacy-screen/night-shift.jpg',
+    'privacy-screen/paper-plane.jpg',
+    'privacy-screen/do-not-disturb/door-hanger.jpg',
+    'privacy-screen/do-not-disturb/pixel-den.jpg',
+    'privacy-screen/do-not-disturb/arcade-comic.jpg',
+  ])
+  const en = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/en.json'), 'utf8'))
+  const zh = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/zh.json'), 'utf8'))
+  for (const [, path, key] of presets) {
+    const image = readFileSync(join(WEB, '../../../windows/assets', path))
+    assert.deepEqual([...image.subarray(0, 3)], [0xff, 0xd8, 0xff], path)
+    assert.ok(en.config[key] && zh.config[key], key)
+  }
 })

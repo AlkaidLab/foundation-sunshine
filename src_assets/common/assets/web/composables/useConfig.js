@@ -87,6 +87,8 @@ const DEFAULT_TABS = [
       vdd_vulkan_hdr_bridge: 'enabled',
       nvenc_vdd_force_vsync: 'disabled',
       display_device_prep: 'no_operation',
+      vdd_privacy_screen: 'disabled',
+      vdd_privacy_image: 'privacy-screen/sunrise.jpg',
       vdd_reuse: 'disabled',
       resolution_change: 'automatic',
       manual_resolution: '',
@@ -462,6 +464,7 @@ export function useConfig() {
     configData.nvenc_manage_driver_settings = normalizeEnabledDisabledValue(configData.nvenc_manage_driver_settings)
     configData.nvenc_spatial_aq = normalizeEnabledDisabledValue(configData.nvenc_spatial_aq)
     configData.nvenc_vdd_force_vsync = normalizeEnabledDisabledValue(configData.nvenc_vdd_force_vsync)
+    configData.vdd_privacy_screen = normalizeEnabledDisabledValue(configData.vdd_privacy_screen)
     config.value = configData
 
     fillDefaultValues()

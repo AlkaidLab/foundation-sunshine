@@ -48,6 +48,10 @@ Choose a virtual-only display, keep the physical display with a virtual extensio
 3. Select the Foundation display in the setup wizard or display settings, then configure resolution, refresh rate, and display layout.
 4. Connect from Moonlight, check the image size and Windows layout, and check local display restoration when the session ends.
 
+An exclusive virtual-display stream can turn off the physical monitors or keep them lit to show artwork. For the latter, enable **Show artwork on physical displays** in Sunshine's Windows display settings. Use the one-click setup if the exclusive virtual display and whole-display capture settings are still pending. Under **Privacy screen artwork**, choose a Vivi poster or a local image on the host, then save and connect. Moonlight shows the virtual display while the physical monitors show the artwork. Ordinary local keyboard and mouse input is suppressed. Press **Ctrl + Alt + Del** on the host to reach the Windows security screen.
+
+In Moonlight V+ Qt, right-click the host card and select **Host physical display**. **Use host setting** is the default. Choose **Turn off physical displays** or **Show privacy image** to apply that preference the next time you start or resume a stream on this host. Both choices stream the Foundation virtual display. Choose the artwork on the host.
+
 Supporting clients can also control rotation, Windows scaling, and session resolution. Per-client display settings do not create isolated Windows desktops.
 
 
