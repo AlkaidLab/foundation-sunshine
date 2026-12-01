@@ -537,7 +537,6 @@ namespace confighttp::sessions {
   std::size_t
   store_t::revoke_all(const std::optional<std::string_view> keep) {
     std::lock_guard lock(mutex_);
-    rotation_grace_.clear();
     if (!keep) {
       const auto count = records_.size();
       auto previous = std::move(records_);
