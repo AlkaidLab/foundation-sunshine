@@ -802,8 +802,7 @@ namespace config {
       return std::make_pair(endl, std::nullopt);
     }
 
-    // UI saves hash-containing artwork paths as JSON strings so '#' survives
-    // inline-comment parsing and the settings API still returns the literal path.
+    // Artwork paths that would be parsed as lists or comments are written as JSON strings.
     if (std::string_view(begin, end_name) == "vdd_privacy_image" && *begin_val == '"') {
       const auto path = nlohmann::json::parse(begin_val, endc, nullptr, false);
       if (path.is_string()) {
@@ -833,7 +832,7 @@ namespace config {
   static void
   write_config_option(std::ostream &out, const std::string &key, const std::string &value) {
     out << key << " = ";
-    if (key == "vdd_privacy_image" && value.find('#') != std::string::npos) {
+    if (key == "vdd_privacy_image" && (value.starts_with('[') || value.find('#') != std::string::npos)) {
       out << nlohmann::json(value).dump();
     } else {
       out << value;

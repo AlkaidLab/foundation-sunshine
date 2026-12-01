@@ -87,6 +87,16 @@ TEST(ConfigRuntime, ArtworkPathSurvivesFullAndPartialSavesAndClientUpdates) {
   EXPECT_NE(file.read().find("vdd_privacy_image = privacy-screen/sunrise.jpg"), std::string::npos);
 }
 
+TEST(ConfigRuntime, BracketPrefixedArtworkPathSurvivesConfigReload) {
+  temporary_clients_config_t file;
+  for (const auto *path : { "[poster].jpg", "[poster.jpg" }) {
+    ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path }, { "wan_encryption_mode", "2" } }));
+    const auto parsed = config::parse_config(file.read());
+    EXPECT_EQ(parsed.at("vdd_privacy_image"), path);
+    EXPECT_EQ(parsed.at("wan_encryption_mode"), "2");
+  }
+}
+
 TEST(ConfigRuntime, FullSettingsSaveDropsReadOnlyStatusAndKeepsWidgetToken) {
   temporary_clients_config_t temporary_config;
   ASSERT_TRUE(config::update_config({ { "widget_token", "local-token" } }));

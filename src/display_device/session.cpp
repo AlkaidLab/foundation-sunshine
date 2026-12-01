@@ -1288,52 +1288,34 @@ namespace display_device {
           return;
         }
 
-        if (settings.is_changing_settings_going_to_fail()) {
-          BOOST_LOG(warning) << "CCD API仍不可用，启动轮询机制";
-          this->start_polling_restore(reason);
+        if (!settings.is_changing_settings_going_to_fail() && settings.revert_settings(reason, true)) {
+          stop_timer_and_clear_vdd_state();
           return;
         }
 
-        // 执行恢复
-        auto result = settings.revert_settings(reason, true);
-        BOOST_LOG(info) << "恢复显示设置" << (result ? "成功" : "失败");
-
-        // 恢复完成后清除标志和状态
-        stop_timer_and_clear_vdd_state();
+        BOOST_LOG(warning) << "解锁后显示设置尚未恢复，稍后重试";
+        start_polling_restore(reason);
       });
     }
   }
 
   void
   session_t::start_polling_restore(revert_reason_e reason) {
-    polling_retry_count_.store(0, boost::memory_order_relaxed);  // 重置计数器
-    const int max_retries = 20;
+    timer->setup_timer([this, reason, attempts_left = 20]() mutable {
+      if (!pending_restore_) return true;
 
-    timer->setup_timer([this, reason]() {
-      // 检查是否还需要恢复
-      if (!pending_restore_) {
-        BOOST_LOG(debug) << "恢复操作已取消，跳过";
+      if (!settings.is_changing_settings_going_to_fail() && settings.revert_settings(reason, true)) {
+        pending_restore_ = false;
+        clear_vdd_state();
         return true;
       }
 
-      if (settings.is_changing_settings_going_to_fail()) {
-        const int current_count = polling_retry_count_.fetch_add(1, boost::memory_order_relaxed) + 1;
-        if (current_count >= max_retries) {
-          BOOST_LOG(warning) << "已达到最大重试次数，停止尝试恢复显示设置";
-          pending_restore_ = false;
-          clear_vdd_state();
-          return true;
-        }
-        BOOST_LOG(warning) << "Timer: 仍在等待CCD恢复... (Count: " << current_count << "/" << max_retries << ")";
-        return false;
+      if (--attempts_left == 0) {
+        // Stop polling, but keep the pending layout for the next restore or reconfiguration.
+        BOOST_LOG(warning) << "显示恢复重试已达上限，保留待恢复状态";
+        return true;
       }
-
-      // VDD生命周期已由restore_state_impl决定，跳过revert_settings中的VDD销毁
-      auto result = settings.revert_settings(reason, true);
-      BOOST_LOG(info) << "轮询恢复显示设置" << (result ? "成功" : "失败") << "，不再重试";
-      pending_restore_ = false;
-      clear_vdd_state();
-      return true;
+      return false;
     });
   }
 
