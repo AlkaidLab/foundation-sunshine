@@ -37,7 +37,7 @@ namespace stream {
 
     endpoint_refresh_t(const boost::asio::ip::address &address, uint8_t stream,
       std::string_view session, const crypto::aes_t &ri_key):
-        media_address(address), stream(stream) {
+        address(address), stream(stream) {
       if (session.size() != id.size() || ri_key.size() != LI_ER_RI_KEY_SIZE) {
         return;
       }
@@ -52,7 +52,7 @@ namespace stream {
 
     std::optional<endpoint_t> confirmed_endpoint() const {
       if (const auto confirmed = port()) {
-        return endpoint_t { media_address, confirmed };
+        return endpoint_t { address, confirmed };
       }
       return {};
     }
@@ -78,7 +78,7 @@ namespace stream {
     std::optional<packet_t> receive(const void *data, size_t size, const endpoint_t &peer, clock::time_point now) {
       LI_ER_MESSAGE message {};
       const auto previous_port = port();
-      const bool same_address = peer.address() == media_address;
+      const bool same_address = peer.address() == address;
       if (!valid || !peer.port() || (previous_port && !same_address) ||
           !LiErDecode(data, size, stream, id.data(), key.data(), &message)) {
         invalid_packets.fetch_add(1, std::memory_order_relaxed);
@@ -120,7 +120,7 @@ namespace stream {
           now < pending->expires && message.sequence == pending->sequence &&
           std::memcmp(message.nonce, pending->nonce.data(), pending->nonce.size()) == 0) {
         if (!previous_port) {
-          media_address = peer.address();
+          address = peer.address();
           confirmed_port.store(peer.port(), std::memory_order_release);
         }
         confirmed_nonce = pending->nonce;
@@ -178,7 +178,7 @@ namespace stream {
       return packet;
     }
 
-    boost::asio::ip::address media_address;
+    boost::asio::ip::address address;
     uint8_t stream;
     bool valid { false };
     std::array<unsigned char, LI_ER_SESSION_SIZE> id {};
