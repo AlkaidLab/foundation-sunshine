@@ -5,8 +5,6 @@
 #include <atomic>
 #include <optional>
 #include <string>
-// lib includes
-#include <boost/atomic.hpp>
 // local includes
 #include "settings.h"
 #include "privacy_session.h"

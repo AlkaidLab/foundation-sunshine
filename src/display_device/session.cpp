@@ -507,7 +507,6 @@ namespace display_device {
       parsed_config->vdd_prep == parsed_config_t::vdd_prep_e::display_off;
 
     // 在创建 VDD 可能使 Windows 自动激活显示器、Sunshine 应用目标布局之前保存拓扑。
-    boost::optional<active_topology_t> pre_saved_initial_topology = pending_vdd_.initial_topology;
     if (should_prepare_vdd) {
 #ifdef _WIN32
       device_info_map_t artwork_devices;
@@ -536,8 +535,7 @@ namespace display_device {
       }
       else if (!is_system_rdp_vdd_session) {
         pending_vdd_.initial_topology = get_current_topology();
-        pre_saved_initial_topology = pending_vdd_.initial_topology;
-        BOOST_LOG(debug) << "Pre-saved initial topology before VDD creation: " << to_string(*pre_saved_initial_topology);
+        BOOST_LOG(debug) << "Pre-saved initial topology before VDD creation: " << to_string(*pending_vdd_.initial_topology);
       }
 
       boost::optional<device_info_map_t> captured_pre_vdd_devices;
@@ -569,10 +567,6 @@ namespace display_device {
             "Repair the virtual display driver in Sunshine settings, then try again."
         };
       }
-
-      // NVHTTP 的短间隔重试可能在 VDD 已创建后再次进入 configure_display。
-      // 在 settings_t 持久化状态或会话完成清理前，始终保留第一次创建前的快照。
-      pre_saved_initial_topology = pending_vdd_.initial_topology;
     }
 
     // 保存当前会话的配置模式（可能包含客户端的override）
@@ -608,7 +602,7 @@ namespace display_device {
                            enable_hdr = session.enable_hdr,
                            hdr_target_source = session.hdr_target_source,
                            hdr_capabilities = session.hdr_capabilities,
-                           pre_saved_initial_topology,
+                           initial_topology = pending_vdd_.initial_topology,
                            pre_vdd_devices = pending_vdd_.pre_vdd_devices,
                            should_prepare_vdd,
                            vulkan_hdr_bridge_requested]() {
@@ -655,7 +649,7 @@ namespace display_device {
           }
         }
 
-        if (!settings.apply_config(config_copy, retry_session, pre_saved_initial_topology)) {
+        if (!settings.apply_config(config_copy, retry_session, initial_topology)) {
           BOOST_LOG(warning) << "[Display Deferred Retry] Applying display settings failed; stopping retries while allowing the stream to continue";
           // WARNING! After call to the method below, this lambda function is no longer valid!
           // DO NOT access anything from the capture list!
@@ -710,7 +704,7 @@ namespace display_device {
       }
     }
 
-    const auto apply_result = settings.apply_config(*parsed_config, session, pre_saved_initial_topology);
+    const auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
     if (apply_result) {
       auto result = make_apply_configure_result(apply_result);
       timer->setup_timer(nullptr);
@@ -1266,9 +1260,7 @@ namespace display_device {
     BOOST_LOG(debug) << "Checking if reverting settings will fail: " << settings_will_fail;
 
     // VDD生命周期已在上面的逻辑中决定（销毁或保留），通知revert_settings不要再处理VDD销毁
-    const bool vdd_already_handled = true;
-
-    if (!settings_will_fail && settings.revert_settings(reason, vdd_already_handled)) {
+    if (!settings_will_fail && settings.revert_settings(reason, true)) {
       stop_timer_and_clear_vdd_state();
     }
     else {
