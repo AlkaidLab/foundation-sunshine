@@ -664,6 +664,10 @@ namespace dyn {
 namespace platf {
   std::vector<std::string>
   adapter_names() {
-    return { "Apple Silicon" };
+    // No reliable per-adapter identity on macOS yet (Intel vs Apple Silicon,
+    // discrete GPUs). Return empty rather than a fixed label that misreports
+    // hardware in config/diagnostics. Encoder probe reuse already treats an
+    // empty GPU fingerprint as unknown_gpu (see video.cpp).
+    return {};
   }
 }  // namespace platf
