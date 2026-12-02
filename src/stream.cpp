@@ -657,6 +657,7 @@ namespace stream {
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
 
     boost::asio::ip::address localAddress;
+    std::optional<boost::asio::ip::address> refresh_rtsp_peer;  // Set at session start when endpoint refresh is negotiated.
 
     // 添加客户端名称字段
     std::string client_name;
@@ -3754,7 +3755,7 @@ namespace stream {
 
       auto peer_address = session->video.peer.address();
       const auto peer_port = session->video.peer.port();
-      const auto source_address = session->localAddress;
+      const auto source_address = media_source_address(session->refresh_rtsp_peer, peer_address, session->localAddress);
 
       std::string_view payload { reinterpret_cast<const char *>(packet->data()), packet->data_size() };
       std::vector<uint8_t> payload_with_replacements;
@@ -4225,7 +4226,7 @@ namespace stream {
 
       auto peer_address = session->audio.peer.address();
       const auto peer_port = session->audio.peer.port();
-      const auto source_address = session->localAddress;
+      const auto source_address = media_source_address(session->refresh_rtsp_peer, peer_address, session->localAddress);
 
       auto sequenceNumber = session->audio.sequenceNumber;
       auto timestamp = session->audio.timestamp;
@@ -4492,8 +4493,8 @@ namespace stream {
     const auto rtsp_address = peer.address();
     const auto stream_name = type == socket_e::video ? "video" : "audio";
     endpoint_refresh_ptr refresh;
-    if (session->config.endpoint_auto_refresh) {
-      refresh = std::make_shared<endpoint_refresh_t>(rtsp_address, type == socket_e::video ? LI_ER_VIDEO : LI_ER_AUDIO,
+    if (session->refresh_rtsp_peer) {
+      refresh = std::make_shared<endpoint_refresh_t>(*session->refresh_rtsp_peer, type == socket_e::video ? LI_ER_VIDEO : LI_ER_AUDIO,
         expected_payload, session->control.cipher.key);
       if (!refresh->ready()) {
         return -1;
@@ -4550,11 +4551,10 @@ namespace stream {
       return 0;
     }
 
-    // A valid probe on the RTSP IP would already have published a port.
-    const bool awaiting_response = refresh && !refresh->port() && refresh->stats().valid_probes != 0;
+    const bool unconfirmed_cross_ip_probe = refresh && refresh->has_unconfirmed_cross_ip_probe();
     BOOST_LOG(error) << "Initial Ping Timeout: " << stream_name << ", RTSP peer=" << rtsp_address
                      << ", session=" << session->launch_session_id
-                     << (awaiting_response ? ", still waiting for cross-IP UDP challenge response" : "");
+                     << (unconfirmed_cross_ip_probe ? ", received a cross-IP probe but no UDP endpoint was confirmed" : "");
     return -1;
   }
 
@@ -5099,6 +5099,9 @@ namespace stream {
 
       session.control.expected_peer_address = addr_string;
       auto addr = boost::asio::ip::make_address(addr_string);
+      if (session.config.endpoint_auto_refresh) {
+        session.refresh_rtsp_peer = addr;
+      }
       session.video.peer.address(addr);
       session.video.peer.port(0);
       session.audio.peer.address(addr);

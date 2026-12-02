@@ -268,14 +268,57 @@ TEST_F(EndpointRefresh, RepeatedProbesDoNotExtendExpiryAndSupersededChallengesCa
 }
 
 TEST_F(EndpointRefresh, RtspPeerCanBindImmediatelyWhileAnotherAddressIsPending) {
-  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  media_socket_t video { id, std::make_shared<protocol>(address, LI_ER_VIDEO, id, ri) };
+  auto challenge = video.receive(packet(LI_ER_PROBE, 1), udp_peer, now);
   ASSERT_TRUE(challenge);
   auto message = decode(*challenge);
+  EXPECT_FALSE(video.initial->peek());
   now += 10ms;
-  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), old_peer)); // Optional challenge rate limited.
-  EXPECT_EQ(server.confirmed_endpoint(), old_peer);
+  EXPECT_FALSE(video.receive(packet(LI_ER_PROBE, 2), old_peer, now)); // Optional challenge rate limited.
+  EXPECT_EQ(video.initial->pop(0ms), old_peer);
+  EXPECT_EQ(video.refresh->confirmed_endpoint(), old_peer);
+  EXPECT_FALSE(video.refresh->has_unconfirmed_cross_ip_probe());
+  EXPECT_FALSE(video.receive(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer, now));
+  EXPECT_FALSE(video.initial->peek());
+  EXPECT_EQ(video.refresh->confirmed_endpoint(), old_peer);
+}
+
+TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsReportedEvenWhenNoChallengeIsPending) {
+  auto invalid = packet(LI_ER_PROBE, 1);
+  invalid.back() ^= 1;
+  EXPECT_FALSE(send(invalid, udp_peer));
+  EXPECT_FALSE(server.has_unconfirmed_cross_ip_probe());
+
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(challenge);
+  const auto message = decode(*challenge);
+  now += 100ms;
+  const protocol::endpoint_t replacement { udp_peer.address(), new_peer.port() };
+  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), replacement)); // Superseded, replacement rate limited.
   EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
-  EXPECT_EQ(server.confirmed_endpoint(), old_peer);
+  EXPECT_FALSE(server.confirmed_endpoint());
+  EXPECT_TRUE(server.has_unconfirmed_cross_ip_probe());
+}
+
+TEST_F(EndpointRefresh, OnlyVerifiedCrossIpTrafficUsesTheMediaSocketRoute) {
+  const auto control_source = boost::asio::ip::make_address("192.0.2.1");
+  EXPECT_EQ(stream::media_source_address(std::nullopt, udp_peer.address(), control_source), control_source);
+  EXPECT_EQ(stream::media_source_address(address, old_peer.address(), control_source), control_source);
+
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(challenge);
+  ASSERT_FALSE(server.confirmed_endpoint());
+  const auto message = decode(*challenge);
+  ASSERT_TRUE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
+  ASSERT_EQ(server.confirmed_endpoint(), udp_peer);
+  EXPECT_FALSE(server.has_unconfirmed_cross_ip_probe());
+  EXPECT_TRUE(stream::media_source_address(address, server.confirmed_endpoint()->address(), control_source).is_unspecified());
+
+  now += 500ms;
+  const protocol::endpoint_t rebound { udp_peer.address(), new_peer.port() };
+  ASSERT_TRUE(send(packet(LI_ER_PROBE, 2), rebound));
+  ASSERT_EQ(server.confirmed_endpoint(), rebound);
+  EXPECT_TRUE(stream::media_source_address(address, server.confirmed_endpoint()->address(), control_source).is_unspecified());
 }
 
 TEST_F(EndpointRefresh, AudioAndVideoWakeOnceOnlyAfterTheirOwnReturnPathIsVerified) {

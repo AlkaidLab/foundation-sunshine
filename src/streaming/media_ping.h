@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -17,6 +18,17 @@ namespace stream {
   using av_session_id_t = std::variant<boost::asio::ip::address, std::string>;
   using message_queue_t = std::shared_ptr<safe::queue_t<endpoint_refresh_t::endpoint_t>>;
   using endpoint_refresh_ptr = std::shared_ptr<endpoint_refresh_t>;
+
+  inline boost::asio::ip::address
+  media_source_address(const std::optional<boost::asio::ip::address> &refresh_rtsp_peer,
+      const boost::asio::ip::address &media_peer, const boost::asio::ip::address &control_source) {
+    if (refresh_rtsp_peer && *refresh_rtsp_peer != media_peer) {
+      // The cross-IP challenge used send_to() on this media socket. Let the
+      // same socket and route select the source for RTP and FEC as well.
+      return {};
+    }
+    return control_source;
+  }
 
   // One router per media socket, owned by the receive thread. Only a validated
   // initial endpoint is ever delivered to the waiting capture thread.
