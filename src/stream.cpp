@@ -2,6 +2,7 @@
  * @file src/stream.cpp
  * @brief Definitions for the streaming protocols.
  */
+#include "endpoint_refresh.h"
 #include "process.h"
 #include "spatial_transport/mat_live_session.h"
 
@@ -82,7 +83,6 @@ extern "C" {
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
 #include "streaming/measured_bitrate.h"
-#include "streaming/media_ping.h"
 #include "streaming/perf_recorder.h"
 #include "streaming/session_join_stage.h"
 #include "streaming/video_pacing.h"
@@ -474,6 +474,9 @@ namespace stream {
     }) +
     audio_payload::kHeadroomBytes;
 
+  using av_session_id_t = std::variant<asio::ip::address, std::string>;  // IP address or SS-Ping-Payload from RTSP handshake
+  using message_queue_t = std::shared_ptr<safe::queue_t<udp::endpoint>>;
+  using endpoint_refresh_ptr = std::shared_ptr<endpoint_refresh_t>;
   using message_queue_queue_t = std::shared_ptr<safe::queue_t<std::tuple<socket_e, av_session_id_t, message_queue_t, endpoint_refresh_ptr>>>;
 
   // return bytes written on success
@@ -3517,7 +3520,10 @@ namespace stream {
 
   void
   recvThread(broadcast_ctx_t &ctx) {
-    media_ping_router_t video_pings, audio_pings;
+    std::unordered_map<av_session_id_t, message_queue_t> peer_to_video_session;
+    std::unordered_map<av_session_id_t, message_queue_t> peer_to_audio_session;
+    std::unordered_map<av_session_id_t, endpoint_refresh_ptr> video_refresh;
+    std::unordered_map<av_session_id_t, endpoint_refresh_ptr> audio_refresh;
 
     auto &video_sock = ctx.video_sock;
     auto &audio_sock = ctx.audio_sock;
@@ -3534,19 +3540,100 @@ namespace stream {
     auto receive_buffers = std::make_shared<std::array<receive_buffer_t, 2>>();
     std::array<std::function<void(const boost::system::error_code, size_t)>, 2> recv_funcs;
 
+    // 统一处理PING包逻辑
+    auto handle_ping = [](auto &session_map, auto &refresh_map, auto &sock, auto &peer, auto &buf, size_t bytes, std::string_view type_str) {
+      try {
+        if (bytes >= 4 && std::memcmp(buf.data(), "EAPR", 4) == 0) {
+          BOOST_LOG(verbose) << "Received endpoint auth packet: " << type_str
+                             << ", bytes=" << bytes
+                             << ", from=" << peer.address().to_string() << ':' << peer.port();
+          if (bytes != LI_ER_PACKET_SIZE) {
+            BOOST_LOG(debug) << "Endpoint auth packet ignored: invalid length, expected="
+                             << LI_ER_PACKET_SIZE << ", actual=" << bytes;
+            return;
+          }
+          auto key = std::string { buf.data() + 8, LI_ER_SESSION_SIZE };
+          auto refresh = refresh_map.find(key);
+          if (refresh == refresh_map.end()) {
+            return;
+          }
+          const auto previous = refresh->second->confirmed_endpoint();
+          auto response = refresh->second->receive(buf.data(), bytes, peer, endpoint_refresh_t::clock::now());
+          const auto current = refresh->second->confirmed_endpoint();
+          if (current != previous) {
+            BOOST_LOG(info) << "Endpoint auth packet validated: " << type_str
+                            << ", destination " << *current
+                            << ", from=" << peer.address().to_string() << ':' << peer.port();
+          }
+          if (response) {
+            auto reply = std::make_shared<std::pair<endpoint_refresh_t::packet_t, udp::endpoint>>(*response, peer);
+            sock.async_send_to(asio::buffer(reply->first), reply->second,
+              [reply, refresh_state = refresh->second, type_str](const boost::system::error_code &ec, size_t) {
+                if (ec) {
+                  refresh_state->record_response_send_failure();
+                  BOOST_LOG(debug) << "Endpoint auth response send failed: " << type_str
+                                   << ", error=" << ec.message();
+                }
+              });
+          }
+          // 只有已验证的端点才能唤醒 recv_ping() 中等待的采集线程。
+          if (!previous && current) {
+            if (auto initial = session_map.find(key); initial != session_map.end()) {
+              initial->second->raise(*current);
+            }
+          }
+          return;
+        }
+        if (bytes == 4) {
+          if (auto it = session_map.find(peer.address()); it != std::end(session_map)) {
+            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
+            it->second->raise(peer);
+          }
+        }
+        else if (bytes >= sizeof(SS_PING)) {
+          auto ping = (PSS_PING) buf.data();
+          auto key = std::string { ping->payload, sizeof(ping->payload) };
+          if (refresh_map.contains(key)) {
+            return;  // No plaintext downgrade after negotiation.
+          }
+          if (auto it = session_map.find(key); it != std::end(session_map)) {
+            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
+            it->second->raise(peer);
+          }
+        }
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Error processing packet: " << e.what();
+      }
+    };
+
+    // 更新会话映射
     auto update_session_map = [&]() {
       while (message_queue_queue->peek()) {
         if (auto message_queue_opt = message_queue_queue->pop()) {
           auto &[socket_type, session_id, message_queue, refresh] = *message_queue_opt;
-          auto &router = socket_type == socket_e::video ? video_pings :
-                         socket_type == socket_e::audio ? audio_pings : throw std::runtime_error("Unknown media socket type");
-          router.update(session_id, std::move(message_queue), std::move(refresh));
+          auto &target_map = socket_type == socket_e::video ? peer_to_video_session :
+                                                                (socket_type == socket_e::audio ? peer_to_audio_session : throw std::runtime_error("Unknown socket type"));
+
+          if (message_queue) {
+            target_map.emplace(session_id, message_queue);
+          }
+          else {
+            target_map.erase(session_id);
+          }
+          auto &refresh_map = socket_type == socket_e::video ? video_refresh : audio_refresh;
+          if (refresh) {
+            refresh_map.insert_or_assign(session_id, std::move(refresh));
+          }
+          else {
+            refresh_map.erase(session_id);
+          }
         }
       }
     };
 
     // 初始化接收函数
-    auto init_recv_func = [&](auto &sock, size_t buf_idx, media_ping_router_t &router, std::string_view type_str) {
+    auto init_recv_func = [&](auto &sock, size_t buf_idx, auto &session_map, auto &refresh_map, std::string_view type_str) {
       recv_funcs[buf_idx] = [&, receive_buffers, buf_idx, type_str](const boost::system::error_code &ec, size_t bytes) {
         auto &[peer, buffer] = (*receive_buffers)[buf_idx];
 
@@ -3601,33 +3688,22 @@ namespace stream {
           return;
         }
 
+        BOOST_LOG(verbose) << "Recv: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
+
         update_session_map();
         if (bytes == 0) {
           BOOST_LOG(warning) << "Received empty packet";
-          return;
+          // 即使是空包，也继续接收
         }
-        try {
-          router.receive({ buffer.data(), bytes }, peer, endpoint_refresh_t::clock::now(),
-            [&](const auto &packet, const udp::endpoint &destination, const endpoint_refresh_ptr &refresh) {
-              auto reply = std::make_shared<std::pair<endpoint_refresh_t::packet_t, udp::endpoint>>(packet, destination);
-              sock.async_send_to(asio::buffer(reply->first), reply->second,
-                [reply, refresh, type_str](const boost::system::error_code &ec, size_t) {
-                  if (ec) {
-                    refresh->record_response_send_failure();
-                    BOOST_LOG(debug) << "Endpoint auth response send failed: " << type_str << ", error=" << ec.message();
-                  }
-                });
-            });
-        }
-        catch (const std::exception &e) {
-          BOOST_LOG(error) << "Error processing packet: " << e.what();
+        else {
+          handle_ping(session_map, refresh_map, sock, peer, buffer, bytes, type_str);
         }
       };
     };
 
     try {
-      init_recv_func(video_sock, 0, video_pings, "VIDEO");
-      init_recv_func(audio_sock, 1, audio_pings, "AUDIO");
+      init_recv_func(video_sock, 0, peer_to_video_session, video_refresh, "VIDEO");
+      init_recv_func(audio_sock, 1, peer_to_audio_session, audio_refresh, "AUDIO");
 
       auto &[video_peer, video_buffer] = (*receive_buffers)[0];
       auto &[audio_peer, audio_buffer] = (*receive_buffers)[1];

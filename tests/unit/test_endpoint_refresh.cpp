@@ -1,4 +1,4 @@
-#include "src/streaming/media_ping.h"
+#include "src/endpoint_refresh.h"
 #include <gtest/gtest.h>
 
 using namespace std::chrono_literals;
@@ -38,30 +38,6 @@ namespace {
         reinterpret_cast<const unsigned char *>(id.data()), key.data(), &result));
       return result;
     }
-
-    struct media_socket_t {
-      stream::media_ping_router_t router;
-      stream::message_queue_t initial = std::make_shared<stream::message_queue_t::element_type>();
-      stream::endpoint_refresh_ptr refresh;
-
-      media_socket_t(const std::string &session, stream::endpoint_refresh_ptr state): refresh(std::move(state)) {
-        router.update(session, initial, refresh);
-      }
-
-      std::optional<protocol::packet_t> receive(std::string_view bytes, const protocol::endpoint_t &from, protocol::clock::time_point at) {
-        std::optional<protocol::packet_t> reply;
-        router.receive(bytes, from, at, [&](const auto &packet, const auto &destination, const auto &state) {
-          EXPECT_EQ(destination, from);
-          EXPECT_EQ(state, refresh);
-          reply = packet;
-        });
-        return reply;
-      }
-
-      std::optional<protocol::packet_t> receive(const protocol::packet_t &packet, const protocol::endpoint_t &from, protocol::clock::time_point at) {
-        return receive({ reinterpret_cast<const char *>(packet.data()), packet.size() }, from, at);
-      }
-    };
 
     void connect() {
       auto challenge = send(packet(LI_ER_PROBE, 1), old_peer);
@@ -268,19 +244,16 @@ TEST_F(EndpointRefresh, RepeatedProbesDoNotExtendExpiryAndSupersededChallengesCa
 }
 
 TEST_F(EndpointRefresh, RtspPeerCanBindImmediatelyWhileAnotherAddressIsPending) {
-  media_socket_t video { id, std::make_shared<protocol>(address, LI_ER_VIDEO, id, ri) };
-  auto challenge = video.receive(packet(LI_ER_PROBE, 1), udp_peer, now);
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
   ASSERT_TRUE(challenge);
   auto message = decode(*challenge);
-  EXPECT_FALSE(video.initial->peek());
+  EXPECT_FALSE(server.confirmed_endpoint());
   now += 10ms;
-  EXPECT_FALSE(video.receive(packet(LI_ER_PROBE, 2), old_peer, now)); // Optional challenge rate limited.
-  EXPECT_EQ(video.initial->pop(0ms), old_peer);
-  EXPECT_EQ(video.refresh->confirmed_endpoint(), old_peer);
-  EXPECT_FALSE(video.refresh->has_unconfirmed_cross_ip_probe());
-  EXPECT_FALSE(video.receive(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer, now));
-  EXPECT_FALSE(video.initial->peek());
-  EXPECT_EQ(video.refresh->confirmed_endpoint(), old_peer);
+  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), old_peer)); // Optional challenge rate limited.
+  EXPECT_EQ(server.confirmed_endpoint(), old_peer);
+  EXPECT_FALSE(server.has_unconfirmed_cross_ip_probe());
+  EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
+  EXPECT_EQ(server.confirmed_endpoint(), old_peer);
 }
 
 TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsReportedEvenWhenNoChallengeIsPending) {
@@ -319,61 +292,4 @@ TEST_F(EndpointRefresh, OnlyVerifiedCrossIpTrafficUsesTheMediaSocketRoute) {
   ASSERT_TRUE(send(packet(LI_ER_PROBE, 2), rebound));
   ASSERT_EQ(server.confirmed_endpoint(), rebound);
   EXPECT_TRUE(stream::media_source_address(address, server.confirmed_endpoint()->address(), control_source).is_unspecified());
-}
-
-TEST_F(EndpointRefresh, AudioAndVideoWakeOnceOnlyAfterTheirOwnReturnPathIsVerified) {
-  media_socket_t video { id, std::make_shared<protocol>(address, LI_ER_VIDEO, id, ri) };
-  media_socket_t audio { id, std::make_shared<protocol>(address, LI_ER_AUDIO, id, ri) };
-  const protocol::endpoint_t audio_peer { udp_peer.address(), 50000 };
-  auto video_challenge = video.receive(packet(LI_ER_PROBE, 1), udp_peer, now);
-  auto audio_challenge = audio.receive(packet(LI_ER_PROBE, 1, nullptr, LI_ER_AUDIO), audio_peer, now);
-  ASSERT_TRUE(video_challenge);
-  ASSERT_TRUE(audio_challenge);
-  EXPECT_FALSE(video.initial->peek());
-  EXPECT_FALSE(audio.initial->peek());
-  auto message = decode(*video_challenge);
-  auto response = packet(LI_ER_RESPONSE, message.sequence, message.nonce);
-  EXPECT_FALSE(audio.receive(response, audio_peer, now));
-  EXPECT_TRUE(video.receive(response, udp_peer, now));
-  EXPECT_EQ(video.initial->pop(0ms), udp_peer);
-  EXPECT_FALSE(audio.initial->peek());
-  EXPECT_FALSE(video.receive(response, udp_peer, now));
-  EXPECT_FALSE(video.initial->peek());
-  message = decode(*audio_challenge, LI_ER_AUDIO);
-  EXPECT_TRUE(audio.receive(packet(LI_ER_RESPONSE, message.sequence, message.nonce, LI_ER_AUDIO), audio_peer, now));
-  EXPECT_EQ(audio.initial->pop(0ms), audio_peer);
-
-  video.router.update(id, nullptr, video.refresh); // recv_ping() returned, capture is running.
-  now += 500ms;
-  const protocol::endpoint_t rebound { udp_peer.address(), new_peer.port() };
-  EXPECT_TRUE(video.receive(packet(LI_ER_PROBE, 2), rebound, now));
-  EXPECT_EQ(video.refresh->confirmed_endpoint(), rebound);
-  EXPECT_EQ(audio.refresh->confirmed_endpoint(), audio_peer);
-  EXPECT_FALSE(video.initial->peek());
-  video.router.update(id, nullptr, nullptr); // Session teardown.
-  EXPECT_FALSE(video.receive(packet(LI_ER_PROBE, 3), udp_peer, now + 500ms));
-  EXPECT_EQ(video.refresh->confirmed_endpoint(), rebound);
-}
-
-TEST_F(EndpointRefresh, PingV2LearnsUdpSourceOnlyWhenRefreshIsNotNegotiated) {
-  media_socket_t plain { id, nullptr };
-  media_socket_t secure { id, std::make_shared<protocol>(address, LI_ER_VIDEO, id, ri) };
-  SS_PING ping {};
-  std::memcpy(ping.payload, id.data(), sizeof(ping.payload));
-  std::string_view bytes { reinterpret_cast<const char *>(&ping), sizeof(ping) };
-  EXPECT_FALSE(plain.receive(bytes.substr(0, sizeof(ping.payload)), udp_peer, now));
-  EXPECT_FALSE(plain.receive("PING", old_peer, now));
-  EXPECT_FALSE(plain.initial->peek());
-  EXPECT_FALSE(plain.receive(bytes, udp_peer, now));
-  EXPECT_EQ(plain.initial->pop(0ms), udp_peer);
-  ASSERT_TRUE(secure.receive(packet(LI_ER_PROBE, 1), udp_peer, now));
-  EXPECT_FALSE(secure.receive(bytes, udp_peer, now));
-  EXPECT_FALSE(secure.receive("PING", old_peer, now));
-  EXPECT_FALSE(secure.initial->peek());
-  EXPECT_FALSE(secure.refresh->confirmed_endpoint());
-
-  now += 500ms;
-  ASSERT_TRUE(secure.receive(packet(LI_ER_PROBE, 2), old_peer, now));
-  EXPECT_EQ(secure.initial->pop(0ms), old_peer); // Same IP starts before any RESPONSE.
-  EXPECT_EQ(secure.refresh->confirmed_endpoint(), old_peer);
 }

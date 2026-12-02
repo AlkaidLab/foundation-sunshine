@@ -205,4 +205,15 @@ namespace stream {
     std::optional<clock::time_point> last_challenge;
     clock::time_point last_ack {};
   };
+
+  // A cross-IP endpoint was proven by a CHALLENGE sent from the media socket
+  // itself, so RTP and FEC from that socket let the OS pick the source address.
+  inline boost::asio::ip::address
+  media_source_address(const std::optional<boost::asio::ip::address> &refresh_rtsp_peer,
+      const boost::asio::ip::address &media_peer, const boost::asio::ip::address &control_source) {
+    if (refresh_rtsp_peer && *refresh_rtsp_peer != media_peer) {
+      return {};
+    }
+    return control_source;
+  }
 }
