@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Show artwork on physical displays",
-    "vdd_privacy_screen_desc": "When streaming only the virtual display, this host default applies if the client leaves the mode unspecified. On shows the selected artwork on physical screens and filters ordinary local keyboard and mouse input. Off turns the screens off. Press Ctrl+Alt+Del on the host to take control.",
+    "vdd_privacy_screen_desc": "When streaming only the virtual display, this setting applies if the client follows the host setting or leaves the mode unspecified. On shows the selected artwork on physical screens and filters ordinary local keyboard and mouse input. Off turns the screens off. Press Ctrl+Alt+Del on the host to take control.",
     "vdd_privacy_image": "Privacy screen artwork",
     "vdd_privacy_sunrise": "Sunrise at Sea",
     "vdd_privacy_night_shift": "Midnight Radio",

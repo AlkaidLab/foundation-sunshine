@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "实体屏显示广告图",
-    "vdd_privacy_screen_desc": "独占虚拟屏串流时，客户端选择「跟随主机设置」或未指定模式，才会使用此默认值。开启后实体屏显示所选图片，本机普通键鼠输入会被过滤；关闭后实体屏熄灭。在主机上按 Ctrl+Alt+Del 可接手。",
+    "vdd_privacy_screen_desc": "独占虚拟屏串流期间，若客户端选择「跟随主机设置」或未指定模式，主机将按此设置控制实体屏。开启后实体屏显示所选图片，本机普通键鼠输入会被过滤；关闭后实体屏熄灭。在主机上按 Ctrl+Alt+Del 可接手。",
     "vdd_privacy_image": "隐私屏广告图",
     "vdd_privacy_sunrise": "海上日出",
     "vdd_privacy_night_shift": "深夜电台",
