@@ -790,7 +790,6 @@ namespace display_device {
         std::lock_guard lock { mutex };
         if (!terminated || !privacy_.owns(generation)) return;
         restore_state_impl(reason);
-        if (reason == revert_reason_e::persistence_reset) settings.reset_persistence();
       });
   }
 
@@ -1098,6 +1097,12 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
+      return;
+    }
+    // A previous session may still be waiting for Windows to accept the saved layout.
+    // The restore path removes that baseline only after a successful revert.
+    if (settings.load_privacy_baseline()) {
+      restore_state_impl(revert_reason_e::persistence_reset);
       return;
     }
 #endif
