@@ -27,8 +27,8 @@ namespace stream {
     std::uint64_t port_changes {};
   };
 
-  // Mutable validation state belongs exclusively to the shared receive thread.
-  // Senders only sample the confirmed port; no locks or QoS calls on that path.
+  // The shared receive thread owns all validation state. The first nonzero
+  // port publishes the media address, which is immutable for the rest of the stream.
   class endpoint_refresh_t {
   public:
     using endpoint_t = boost::asio::ip::udp::endpoint;
@@ -37,7 +37,7 @@ namespace stream {
 
     endpoint_refresh_t(const boost::asio::ip::address &address, uint8_t stream,
       std::string_view session, const crypto::aes_t &ri_key):
-        address(address), stream(stream) {
+        media_address(address), stream(stream) {
       if (session.size() != id.size() || ri_key.size() != LI_ER_RI_KEY_SIZE) {
         return;
       }
@@ -49,6 +49,13 @@ namespace stream {
 
     bool ready() const { return valid; }
     uint16_t port() const { return confirmed_port.load(std::memory_order_acquire); }
+
+    std::optional<endpoint_t> confirmed_endpoint() const {
+      if (const auto confirmed = port()) {
+        return endpoint_t { media_address, confirmed };
+      }
+      return {};
+    }
 
     endpoint_refresh_stats_t stats() const noexcept {
       return {
@@ -70,7 +77,9 @@ namespace stream {
 
     std::optional<packet_t> receive(const void *data, size_t size, const endpoint_t &peer, clock::time_point now) {
       LI_ER_MESSAGE message {};
-      if (!valid || peer.address() != address || !peer.port() ||
+      const auto previous_port = port();
+      const bool same_address = peer.address() == media_address;
+      if (!valid || !peer.port() || (previous_port && !same_address) ||
           !LiErDecode(data, size, stream, id.data(), key.data(), &message)) {
         invalid_packets.fetch_add(1, std::memory_order_relaxed);
         return {};
@@ -86,7 +95,11 @@ namespace stream {
         }
         last_probe = message.sequence;
         valid_probes.fetch_add(1, std::memory_order_relaxed);
-        const auto previous_port = port();
+        if (!same_address) {
+          // The RTSP peer may be a proxy. Prove the UDP return path before
+          // publishing any destination or acknowledging a probe from this IP.
+          return challenge(peer, message.sequence, now);
+        }
         if (peer.port() == previous_port) {
           if (now - last_ack < std::chrono::milliseconds(250)) {
             return {};
@@ -95,46 +108,68 @@ namespace stream {
           acknowledgements_generated.fetch_add(1, std::memory_order_relaxed);
           return encode(LI_ER_ACK, message.sequence, confirmed_nonce.data());
         }
-        // A valid probe authenticates the new NAT mapping. Media must not wait
-        // for the optional challenge response, which may be lost on the path.
+        // The RTSP IP (or the pinned UDP IP) keeps the one-way fast path.
         confirmed_port.store(peer.port(), std::memory_order_release);
         if (previous_port != 0) {
           port_changes.fetch_add(1, std::memory_order_relaxed);
         }
-        // Drop the previous port's pending challenge before the rate limit can
-        // return. A delayed response must not move media back to that port.
-        pending_port = 0;
         last_ack = now;
-        if (now - last_challenge < std::chrono::milliseconds(250)) {
-          return {};
-        }
-        if (RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1) {
-          return {};
-        }
-        pending_port = peer.port();
-        pending_sequence = message.sequence;
-        expires = now + std::chrono::seconds(2);
-        confirmed_nonce = nonce;
-        last_challenge = now;
-        challenges_generated.fetch_add(1, std::memory_order_relaxed);
-        return encode(LI_ER_CHALLENGE, pending_sequence, nonce.data());
+        return challenge(peer, message.sequence, now);
       }
-      if (message.type == LI_ER_RESPONSE && pending_port && peer.port() == pending_port &&
-          now <= expires && message.sequence == pending_sequence &&
-          std::memcmp(message.nonce, nonce.data(), nonce.size()) == 0) {
-        confirmed_port.store(pending_port, std::memory_order_release);
-        confirmed_nonce = nonce;
-        pending_port = 0;
+      if (message.type == LI_ER_RESPONSE && pending && peer == pending->peer &&
+          now < pending->expires && message.sequence == pending->sequence &&
+          std::memcmp(message.nonce, pending->nonce.data(), pending->nonce.size()) == 0) {
+        if (!previous_port) {
+          media_address = peer.address();
+          confirmed_port.store(peer.port(), std::memory_order_release);
+        }
+        confirmed_nonce = pending->nonce;
+        pending.reset();
         last_ack = now;
         responses_validated.fetch_add(1, std::memory_order_relaxed);
         acknowledgements_generated.fetch_add(1, std::memory_order_relaxed);
-        return encode(LI_ER_ACK, message.sequence, nonce.data());
+        return encode(LI_ER_ACK, message.sequence, confirmed_nonce.data());
       }
       invalid_packets.fetch_add(1, std::memory_order_relaxed);
       return {};
     }
 
   private:
+    struct challenge_t {
+      endpoint_t peer;
+      uint64_t sequence;
+      clock::time_point expires;
+      std::array<unsigned char, LI_ER_NONCE_SIZE> nonce {};
+    };
+
+    std::optional<packet_t> challenge(const endpoint_t &peer, uint64_t sequence, clock::time_point now) {
+      // A port change supersedes the old challenge even if the reply is rate limited.
+      if (pending && (pending->peer != peer || now >= pending->expires)) {
+        pending.reset();
+      }
+      if (last_challenge && now - *last_challenge < std::chrono::milliseconds(250)) {
+        return {};
+      }
+      if (!pending) {
+        challenge_t next { peer, sequence, now + std::chrono::seconds(2) };
+        if (RAND_bytes(next.nonce.data(), static_cast<int>(next.nonce.size())) != 1) {
+          return {};
+        }
+        pending = next;
+      }
+      // Retry the same challenge without extending its lifetime. A newer probe
+      // must not invalidate a response still in flight on the original socket.
+      auto reply = encode(LI_ER_CHALLENGE, pending->sequence, pending->nonce.data());
+      if (reply) {
+        last_challenge = now;
+        challenges_generated.fetch_add(1, std::memory_order_relaxed);
+        if (port()) {
+          confirmed_nonce = pending->nonce;
+        }
+      }
+      return reply;
+    }
+
     std::optional<packet_t> encode(uint8_t type, uint64_t sequence, const unsigned char *challenge) const {
       packet_t packet {};
       if (!LiErEncode(packet.data(), type, stream, id.data(), key.data(), sequence, challenge)) {
@@ -143,7 +178,7 @@ namespace stream {
       return packet;
     }
 
-    boost::asio::ip::address address;
+    boost::asio::ip::address media_address;
     uint8_t stream;
     bool valid { false };
     std::array<unsigned char, LI_ER_SESSION_SIZE> id {};
@@ -158,10 +193,10 @@ namespace stream {
     std::atomic<std::uint64_t> acknowledgements_generated { 0 };
     std::atomic<std::uint64_t> response_send_failures { 0 };
     std::atomic<std::uint64_t> port_changes { 0 };
-    uint64_t last_probe { 0 }, pending_sequence { 0 };
-    uint16_t pending_port { 0 };
-    std::array<unsigned char, LI_ER_NONCE_SIZE> nonce {};
+    uint64_t last_probe { 0 };
+    std::optional<challenge_t> pending;
     std::array<unsigned char, LI_ER_NONCE_SIZE> confirmed_nonce {};
-    clock::time_point expires {}, last_challenge {}, last_ack {};
+    std::optional<clock::time_point> last_challenge;
+    clock::time_point last_ack {};
   };
 }

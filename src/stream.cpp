@@ -2,7 +2,6 @@
  * @file src/stream.cpp
  * @brief Definitions for the streaming protocols.
  */
-#include "endpoint_refresh.h"
 #include "process.h"
 #include "spatial_transport/mat_live_session.h"
 
@@ -83,6 +82,7 @@ extern "C" {
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
 #include "streaming/measured_bitrate.h"
+#include "streaming/media_ping.h"
 #include "streaming/perf_recorder.h"
 #include "streaming/session_join_stage.h"
 #include "streaming/video_pacing.h"
@@ -474,9 +474,6 @@ namespace stream {
     }) +
     audio_payload::kHeadroomBytes;
 
-  using av_session_id_t = std::variant<asio::ip::address, std::string>;  // IP address or SS-Ping-Payload from RTSP handshake
-  using message_queue_t = std::shared_ptr<safe::queue_t<std::pair<udp::endpoint, std::string>>>;
-  using endpoint_refresh_ptr = std::shared_ptr<endpoint_refresh_t>;
   using message_queue_queue_t = std::shared_ptr<safe::queue_t<std::tuple<socket_e, av_session_id_t, message_queue_t, endpoint_refresh_ptr>>>;
 
   // return bytes written on success
@@ -3519,10 +3516,7 @@ namespace stream {
 
   void
   recvThread(broadcast_ctx_t &ctx) {
-    std::unordered_map<av_session_id_t, message_queue_t> peer_to_video_session;
-    std::unordered_map<av_session_id_t, message_queue_t> peer_to_audio_session;
-    std::unordered_map<av_session_id_t, endpoint_refresh_ptr> video_refresh;
-    std::unordered_map<av_session_id_t, endpoint_refresh_ptr> audio_refresh;
+    media_ping_router_t video_pings, audio_pings;
 
     auto &video_sock = ctx.video_sock;
     auto &audio_sock = ctx.audio_sock;
@@ -3539,99 +3533,19 @@ namespace stream {
     auto receive_buffers = std::make_shared<std::array<receive_buffer_t, 2>>();
     std::array<std::function<void(const boost::system::error_code, size_t)>, 2> recv_funcs;
 
-    // 统一处理PING包逻辑
-    auto handle_ping = [](auto &session_map, auto &refresh_map, auto &sock, auto &peer, auto &buf, size_t bytes, std::string_view type_str) {
-      try {
-        if (bytes >= 4 && std::memcmp(buf.data(), "EAPR", 4) == 0) {
-          BOOST_LOG(verbose) << "Received endpoint auth packet: " << type_str
-                             << ", bytes=" << bytes
-                             << ", from=" << peer.address().to_string() << ':' << peer.port();
-          if (bytes != LI_ER_PACKET_SIZE) {
-            BOOST_LOG(debug) << "Endpoint auth packet ignored: invalid length, expected="
-                             << LI_ER_PACKET_SIZE << ", actual=" << bytes;
-            return;
-          }
-          auto key = std::string { buf.data() + 8, LI_ER_SESSION_SIZE };
-          auto refresh = refresh_map.find(key);
-          if (refresh == refresh_map.end()) {
-            return;
-          }
-          const auto previous = refresh->second->port();
-          auto response = refresh->second->receive(buf.data(), bytes, peer, endpoint_refresh_t::clock::now());
-          const auto current = refresh->second->port();
-          if (current != previous) {
-            BOOST_LOG(info) << "Endpoint auth packet validated: " << type_str
-                            << ", destination port " << previous << " -> " << current
-                            << ", from=" << peer.address().to_string() << ':' << peer.port();
-          }
-          if (response) {
-            auto reply = std::make_shared<std::pair<endpoint_refresh_t::packet_t, udp::endpoint>>(*response, peer);
-            sock.async_send_to(asio::buffer(reply->first), reply->second,
-              [reply, refresh_state = refresh->second, type_str](const boost::system::error_code &ec, size_t) {
-                if (ec) {
-                  refresh_state->record_response_send_failure();
-                  BOOST_LOG(debug) << "Endpoint auth response send failed: " << type_str
-                                   << ", error=" << ec.message();
-                }
-              });
-          }
-          if (!previous && current) {
-            if (auto initial = session_map.find(key); initial != session_map.end()) {
-              initial->second->raise(peer, std::string { buf.data(), bytes });
-            }
-          }
-          return;
-        }
-        if (bytes == 4) {
-          if (auto it = session_map.find(peer.address()); it != std::end(session_map)) {
-            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-            it->second->raise(peer, std::string { buf.data(), bytes });
-          }
-        }
-        else if (bytes >= sizeof(SS_PING)) {
-          auto ping = (PSS_PING) buf.data();
-          auto key = std::string { ping->payload, sizeof(ping->payload) };
-          if (refresh_map.contains(key)) {
-            return;  // No plaintext downgrade after negotiation.
-          }
-          if (auto it = session_map.find(key); it != std::end(session_map)) {
-            BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-            it->second->raise(peer, std::string { buf.data(), bytes });
-          }
-        }
-      }
-      catch (const std::exception &e) {
-        BOOST_LOG(error) << "Error processing packet: " << e.what();
-      }
-    };
-
-    // 更新会话映射
-    auto update_session_map = [](auto &message_queue_queue, auto &video_map, auto &audio_map, auto &video_refresh, auto &audio_refresh) {
+    auto update_session_map = [&]() {
       while (message_queue_queue->peek()) {
         if (auto message_queue_opt = message_queue_queue->pop()) {
-          auto [socket_type, session_id, message_queue, refresh] = *message_queue_opt;
-          auto &target_map = socket_type == socket_e::video ? video_map :
-                                                              (socket_type == socket_e::audio ? audio_map : throw std::runtime_error("Unknown socket type"));
-
-          if (message_queue) {
-            target_map.emplace(session_id, message_queue);
-          }
-          else {
-            target_map.erase(session_id);
-          }
-          auto &refresh_map = socket_type == socket_e::video ? video_refresh : audio_refresh;
-          if (refresh) {
-            refresh_map.insert_or_assign(session_id, std::move(refresh));
-          }
-          else {
-            refresh_map.erase(session_id);
-          }
+          auto &[socket_type, session_id, message_queue, refresh] = *message_queue_opt;
+          auto &router = socket_type == socket_e::video ? video_pings :
+                         socket_type == socket_e::audio ? audio_pings : throw std::runtime_error("Unknown media socket type");
+          router.update(session_id, std::move(message_queue), std::move(refresh));
         }
       }
     };
 
     // 初始化接收函数
-    auto init_recv_func = [&](auto &sock, size_t buf_idx, auto &session_map, auto &refresh_map, std::string_view type_str) {
+    auto init_recv_func = [&](auto &sock, size_t buf_idx, media_ping_router_t &router, std::string_view type_str) {
       recv_funcs[buf_idx] = [&, receive_buffers, buf_idx, type_str](const boost::system::error_code &ec, size_t bytes) {
         auto &[peer, buffer] = (*receive_buffers)[buf_idx];
 
@@ -3686,22 +3600,33 @@ namespace stream {
           return;
         }
 
-        BOOST_LOG(verbose) << "Recv: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
-
-        update_session_map(message_queue_queue, peer_to_video_session, peer_to_audio_session, video_refresh, audio_refresh);
+        update_session_map();
         if (bytes == 0) {
           BOOST_LOG(warning) << "Received empty packet";
-          // 即使是空包，也继续接收
+          return;
         }
-        else {
-          handle_ping(session_map, refresh_map, sock, peer, buffer, bytes, type_str);
+        try {
+          router.receive({ buffer.data(), bytes }, peer, endpoint_refresh_t::clock::now(),
+            [&](const auto &packet, const udp::endpoint &destination, const endpoint_refresh_ptr &refresh) {
+              auto reply = std::make_shared<std::pair<endpoint_refresh_t::packet_t, udp::endpoint>>(packet, destination);
+              sock.async_send_to(asio::buffer(reply->first), reply->second,
+                [reply, refresh, type_str](const boost::system::error_code &ec, size_t) {
+                  if (ec) {
+                    refresh->record_response_send_failure();
+                    BOOST_LOG(debug) << "Endpoint auth response send failed: " << type_str << ", error=" << ec.message();
+                  }
+                });
+            });
+        }
+        catch (const std::exception &e) {
+          BOOST_LOG(error) << "Error processing packet: " << e.what();
         }
       };
     };
 
     try {
-      init_recv_func(video_sock, 0, peer_to_video_session, video_refresh, "VIDEO");
-      init_recv_func(audio_sock, 1, peer_to_audio_session, audio_refresh, "AUDIO");
+      init_recv_func(video_sock, 0, video_pings, "VIDEO");
+      init_recv_func(audio_sock, 1, audio_pings, "AUDIO");
 
       auto &[video_peer, video_buffer] = (*receive_buffers)[0];
       auto &[audio_peer, audio_buffer] = (*receive_buffers)[1];
@@ -3803,11 +3728,12 @@ namespace stream {
       auto lowseq = session->video.lowseq;
       auto endpoint_refresh = session->video.endpoint_refresh.load(std::memory_order_acquire);
       if (endpoint_refresh) {
-        auto port = endpoint_refresh->port();
-        if (port && port != session->video.peer.port()) {
+        const auto confirmed = endpoint_refresh->confirmed_endpoint();
+        if (!confirmed) continue;
+        if (*confirmed != session->video.peer) {
 #ifdef _WIN32
-          auto address = session->video.peer.address();
-          auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
+          auto address = confirmed->address();
+          auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, confirmed->port(),
             platf::qos_data_type_e::video, session->config.videoQosType != 0);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
@@ -3817,12 +3743,12 @@ namespace stream {
             previous_qos.reset();
           }
           else if (session->config.videoQosType != 0) {
-            BOOST_LOG(warning) << "endpoint_auto_refresh: video destination changed to " << port
+            BOOST_LOG(warning) << "endpoint_auto_refresh: video destination changed to " << *confirmed
                                << " without a refreshed qWAVE flow";
           }
 #endif
-          session->video.peer.port(port);
-          BOOST_LOG(info) << "endpoint_auto_refresh: video destination updated for session " << session->launch_session_id;
+          session->video.peer = *confirmed;
+          BOOST_LOG(info) << "endpoint_auto_refresh: video destination updated to " << *confirmed << ", session=" << session->launch_session_id;
         }
       }
 
@@ -4273,11 +4199,12 @@ namespace stream {
       session->last_audio_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
       auto endpoint_refresh = session->audio.endpoint_refresh.load(std::memory_order_acquire);
       if (endpoint_refresh) {
-        auto port = endpoint_refresh->port();
-        if (port && port != session->audio.peer.port()) {
+        const auto confirmed = endpoint_refresh->confirmed_endpoint();
+        if (!confirmed) continue;
+        if (*confirmed != session->audio.peer) {
 #ifdef _WIN32
-          auto address = session->audio.peer.address();
-          auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
+          auto address = confirmed->address();
+          auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, confirmed->port(),
             platf::qos_data_type_e::audio, session->config.audioQosType != 0);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
@@ -4287,12 +4214,12 @@ namespace stream {
             previous_qos.reset();
           }
           else if (session->config.audioQosType != 0) {
-            BOOST_LOG(warning) << "endpoint_auto_refresh: audio destination changed to " << port
+            BOOST_LOG(warning) << "endpoint_auto_refresh: audio destination changed to " << *confirmed
                                << " without a refreshed qWAVE flow";
           }
 #endif
-          session->audio.peer.port(port);
-          BOOST_LOG(info) << "endpoint_auto_refresh: audio destination updated for session " << session->launch_session_id;
+          session->audio.peer = *confirmed;
+          BOOST_LOG(info) << "endpoint_auto_refresh: audio destination updated to " << *confirmed << ", session=" << session->launch_session_id;
         }
       }
 
@@ -4562,9 +4489,11 @@ namespace stream {
   recv_ping(session_t *session, decltype(broadcast_shared)::ptr_t ref, socket_e type, std::string_view expected_payload, udp::endpoint &peer, std::chrono::milliseconds timeout) {
     auto messages = std::make_shared<message_queue_t::element_type>(30);
     av_session_id_t session_id = std::string { expected_payload };
+    const auto rtsp_address = peer.address();
+    const auto stream_name = type == socket_e::video ? "video" : "audio";
     endpoint_refresh_ptr refresh;
     if (session->config.endpoint_auto_refresh) {
-      refresh = std::make_shared<endpoint_refresh_t>(peer.address(), type == socket_e::video ? LI_ER_VIDEO : LI_ER_AUDIO,
+      refresh = std::make_shared<endpoint_refresh_t>(rtsp_address, type == socket_e::video ? LI_ER_VIDEO : LI_ER_AUDIO,
         expected_payload, session->control.cipher.key);
       if (!refresh->ready()) {
         return -1;
@@ -4578,15 +4507,16 @@ namespace stream {
     }
 
     // Only allow matches on the peer address for legacy clients
-    if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1)) {
-      ref->message_queue_queue->raise(type, peer.address(), messages, nullptr);
+    const bool allow_legacy_ping = !refresh && !(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1);
+    if (allow_legacy_ping) {
+      ref->message_queue_queue->raise(type, rtsp_address, messages, nullptr);
     }
     ref->message_queue_queue->raise(type, session_id, messages, refresh);
     bool validated = false;
 
     auto fg = util::fail_guard([&]() {
       if (!validated && refresh) {
-        log_endpoint_refresh_summary(*session, type == socket_e::video ? "video" : "audio", refresh->stats());
+        log_endpoint_refresh_summary(*session, stream_name, refresh->stats());
       }
       messages->stop();
 
@@ -4600,48 +4530,31 @@ namespace stream {
       }
 
       // remove message queue from session
-      if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1)) {
-        ref->message_queue_queue->raise(type, peer.address(), nullptr, nullptr);
+      if (allow_legacy_ping) {
+        ref->message_queue_queue->raise(type, rtsp_address, nullptr, nullptr);
       }
       ref->message_queue_queue->raise(type, session_id, nullptr, validated ? refresh : nullptr);
     });
 
-    auto start_time = std::chrono::steady_clock::now();
-    auto current_time = start_time;
-
-    while (current_time - start_time < config::stream.ping_timeout) {
-      auto delta_time = current_time - start_time;
-
-      auto msg_opt = messages->pop(config::stream.ping_timeout - delta_time);
-      if (!msg_opt) {
-        break;
-      }
-
-      TUPLE_2D_REF(recv_peer, msg, *msg_opt);
-      if (refresh && refresh->port()) {
-        BOOST_LOG(debug) << "Authenticated initial UDP endpoint for session " << session->launch_session_id;
-      }
-      else if (!refresh && msg.find(expected_payload) != std::string::npos) {
-        // Match the new PING payload format
-        BOOST_LOG(debug) << "Received ping [v2] from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
-      }
-      else if (!(session->config.mlFeatureFlags & ML_FF_SESSION_ID_V1) && msg == "PING"sv) {
-        // Match the legacy fixed PING payload only if the new type is not supported
-        BOOST_LOG(debug) << "Received ping [v1] from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
+    if (auto initial = messages->pop(timeout)) {
+      peer = *initial;
+      validated = true;
+      if (refresh) {
+        BOOST_LOG(info) << "endpoint_auto_refresh: " << stream_name << " initial UDP endpoint verified: " << peer
+                        << (peer.address() == rtsp_address ? " (RTSP peer IP)" : " (cross-IP challenge/response)")
+                        << ", RTSP peer=" << rtsp_address << ", session=" << session->launch_session_id;
       }
       else {
-        BOOST_LOG(debug) << "Received non-ping from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
-        current_time = std::chrono::steady_clock::now();
-        continue;
+        BOOST_LOG(debug) << "Received initial " << stream_name << " ping from " << peer;
       }
-
-      // Update connection details.
-      peer = recv_peer;
-      validated = true;
       return 0;
     }
 
-    BOOST_LOG(error) << "Initial Ping Timeout"sv;
+    // A valid probe on the RTSP IP would already have published a port.
+    const bool awaiting_response = refresh && !refresh->port() && refresh->stats().valid_probes != 0;
+    BOOST_LOG(error) << "Initial Ping Timeout: " << stream_name << ", RTSP peer=" << rtsp_address
+                     << ", session=" << session->launch_session_id
+                     << (awaiting_response ? ", still waiting for cross-IP UDP challenge response" : "");
     return -1;
   }
 
