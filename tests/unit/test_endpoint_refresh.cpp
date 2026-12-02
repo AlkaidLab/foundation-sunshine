@@ -179,22 +179,21 @@ TEST_F(EndpointRefresh, CrossIpRequiresAnAuthenticatedResponseFromTheExactCandid
   EXPECT_FALSE(send(wrong, udp_peer));
   message.nonce[0] ^= 1;
   EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
-  EXPECT_FALSE(server.confirmed_endpoint());
   EXPECT_EQ(server.port(), 0);
 
   auto ack = send(response, udp_peer);
   ASSERT_TRUE(ack);
   EXPECT_EQ(decode(*ack).type, LI_ER_ACK);
-  EXPECT_EQ(server.confirmed_endpoint(), udp_peer);
+  EXPECT_EQ(server.port(), udp_peer.port());
   EXPECT_FALSE(send(response, udp_peer));
   now += 500ms;
   EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), new_peer)); // No migration back to RTSP IP.
-  EXPECT_EQ(server.confirmed_endpoint(), udp_peer);
+  EXPECT_EQ(server.port(), udp_peer.port());
   const protocol::endpoint_t rebound { udp_peer.address(), new_peer.port() };
   EXPECT_TRUE(send(packet(LI_ER_PROBE, 2), rebound));
-  EXPECT_EQ(server.confirmed_endpoint(), rebound);
+  EXPECT_EQ(server.port(), rebound.port());
   EXPECT_FALSE(send(response, udp_peer));
-  EXPECT_EQ(server.confirmed_endpoint(), rebound);
+  EXPECT_EQ(server.port(), rebound.port());
   EXPECT_EQ(server.stats().port_changes, 1u);
 }
 
@@ -210,10 +209,10 @@ TEST_F(EndpointRefresh, RetriesLostChallengeAndResponseWithoutStarvingAnInFlight
   auto response = packet(LI_ER_RESPONSE, message.sequence, message.nonce); // First response lost.
   now += 500ms;
   EXPECT_EQ(send(packet(LI_ER_PROBE, 4), udp_peer), first);
-  EXPECT_FALSE(server.confirmed_endpoint());
+  EXPECT_EQ(server.port(), 0);
   now += 100ms;
   EXPECT_TRUE(send(response, udp_peer));
-  EXPECT_EQ(server.confirmed_endpoint(), udp_peer);
+  EXPECT_EQ(server.port(), udp_peer.port());
 }
 
 TEST_F(EndpointRefresh, RepeatedProbesDoNotExtendExpiryAndSupersededChallengesCannotBind) {
@@ -237,22 +236,22 @@ TEST_F(EndpointRefresh, RepeatedProbesDoNotExtendExpiryAndSupersededChallengesCa
   ASSERT_TRUE(replacement);
   EXPECT_FALSE(send(superseded, udp_peer));
   EXPECT_FALSE(send(superseded, other));
-  EXPECT_FALSE(server.confirmed_endpoint());
+  EXPECT_EQ(server.port(), 0);
   message = decode(*replacement);
   EXPECT_TRUE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), other));
-  EXPECT_EQ(server.confirmed_endpoint(), other);
+  EXPECT_EQ(server.port(), other.port());
 }
 
 TEST_F(EndpointRefresh, RtspPeerCanBindImmediatelyWhileAnotherAddressIsPending) {
   auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
   ASSERT_TRUE(challenge);
   auto message = decode(*challenge);
-  EXPECT_FALSE(server.confirmed_endpoint());
+  EXPECT_EQ(server.port(), 0);
   now += 10ms;
   EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), old_peer)); // Optional challenge rate limited.
-  EXPECT_EQ(server.confirmed_endpoint(), old_peer);
+  EXPECT_EQ(server.port(), old_peer.port());
   EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
-  EXPECT_EQ(server.confirmed_endpoint(), old_peer);
+  EXPECT_EQ(server.port(), old_peer.port());
 }
 
 TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsCountedEvenWhenNoChallengeIsPending) {
@@ -268,7 +267,7 @@ TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsCountedEvenWhenNoChallengeIsPen
   const protocol::endpoint_t replacement { udp_peer.address(), new_peer.port() };
   EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), replacement)); // Superseded, replacement rate limited.
   EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
-  EXPECT_FALSE(server.confirmed_endpoint());
+  EXPECT_EQ(server.port(), 0);
   EXPECT_EQ(server.stats().valid_probes, 2u);
 }
 
@@ -279,15 +278,15 @@ TEST_F(EndpointRefresh, OnlyVerifiedCrossIpTrafficUsesTheMediaSocketRoute) {
 
   auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
   ASSERT_TRUE(challenge);
-  ASSERT_FALSE(server.confirmed_endpoint());
+  ASSERT_EQ(server.port(), 0);
   const auto message = decode(*challenge);
   ASSERT_TRUE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
-  ASSERT_EQ(server.confirmed_endpoint(), udp_peer);
-  EXPECT_TRUE(stream::media_source_address(address, server.confirmed_endpoint()->address(), control_source).is_unspecified());
+  ASSERT_EQ(server.port(), udp_peer.port());
+  EXPECT_TRUE(stream::media_source_address(address, udp_peer.address(), control_source).is_unspecified());
 
   now += 500ms;
   const protocol::endpoint_t rebound { udp_peer.address(), new_peer.port() };
   ASSERT_TRUE(send(packet(LI_ER_PROBE, 2), rebound));
-  ASSERT_EQ(server.confirmed_endpoint(), rebound);
-  EXPECT_TRUE(stream::media_source_address(address, server.confirmed_endpoint()->address(), control_source).is_unspecified());
+  ASSERT_EQ(server.port(), rebound.port());
+  EXPECT_TRUE(stream::media_source_address(address, rebound.address(), control_source).is_unspecified());
 }

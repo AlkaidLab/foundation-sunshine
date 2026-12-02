@@ -50,13 +50,6 @@ namespace stream {
     bool ready() const { return valid; }
     uint16_t port() const { return confirmed_port.load(std::memory_order_acquire); }
 
-    std::optional<endpoint_t> confirmed_endpoint() const {
-      if (const auto confirmed = port()) {
-        return endpoint_t { address, confirmed };
-      }
-      return {};
-    }
-
     endpoint_refresh_stats_t stats() const noexcept {
       return {
         valid_probes.load(std::memory_order_relaxed),
