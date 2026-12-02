@@ -660,6 +660,7 @@ namespace stream {
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
 
     boost::asio::ip::address localAddress;
+    std::optional<boost::asio::ip::address> refresh_rtsp_peer;  // Set at session start when endpoint refresh is negotiated.
 
     // 添加客户端名称字段
     std::string client_name;
@@ -3828,7 +3829,7 @@ namespace stream {
 
       auto peer_address = session->video.peer.address();
       const auto peer_port = session->video.peer.port();
-      const auto source_address = session->localAddress;
+      const auto source_address = media_source_address(session->refresh_rtsp_peer, peer_address, session->localAddress);
 
       std::string_view payload { reinterpret_cast<const char *>(packet->data()), packet->data_size() };
       std::vector<uint8_t> payload_with_replacements;
@@ -4298,7 +4299,7 @@ namespace stream {
 
       auto peer_address = session->audio.peer.address();
       const auto peer_port = session->audio.peer.port();
-      const auto source_address = session->localAddress;
+      const auto source_address = media_source_address(session->refresh_rtsp_peer, peer_address, session->localAddress);
 
       auto sequenceNumber = session->audio.sequenceNumber;
       auto timestamp = session->audio.timestamp;
@@ -4619,7 +4620,9 @@ namespace stream {
 
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
       if (refresh && refresh->port()) {
-        BOOST_LOG(debug) << "Authenticated initial UDP endpoint for session " << session->launch_session_id;
+        BOOST_LOG(info) << "endpoint_auto_refresh: initial UDP endpoint verified: " << recv_peer
+                        << (recv_peer.address() != peer.address() ? " (cross-IP challenge/response)" : "")
+                        << ", session=" << session->launch_session_id;
       }
       else if (!refresh && msg.find(expected_payload) != std::string::npos) {
         // Match the new PING payload format
@@ -4641,7 +4644,11 @@ namespace stream {
       return 0;
     }
 
-    BOOST_LOG(error) << "Initial Ping Timeout"sv;
+    // A valid same-IP probe always publishes the port, so an unconfirmed refresh
+    // state with valid probes has only seen cross-IP traffic.
+    const bool unconfirmed_cross_ip_probe = refresh && !refresh->port() && refresh->stats().valid_probes != 0;
+    BOOST_LOG(error) << "Initial Ping Timeout"sv
+                     << (unconfirmed_cross_ip_probe ? ": received a cross-IP probe but no UDP endpoint was confirmed" : "");
     return -1;
   }
 
@@ -5186,6 +5193,9 @@ namespace stream {
 
       session.control.expected_peer_address = addr_string;
       auto addr = boost::asio::ip::make_address(addr_string);
+      if (session.config.endpoint_auto_refresh) {
+        session.refresh_rtsp_peer = addr;
+      }
       session.video.peer.address(addr);
       session.video.peer.port(0);
       session.audio.peer.address(addr);
