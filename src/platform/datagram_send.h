@@ -46,7 +46,7 @@ namespace platf {
     std::uintptr_t native_socket;
     boost::asio::ip::address &target_address;
     uint16_t target_port;
-    const boost::asio::ip::address &source_address;  ///< An unspecified address lets the socket select the source.
+    const boost::asio::ip::address &source_address;
     bool would_block = false;  ///< Output for a send rejected by local socket backpressure.
     std::size_t submitted_prefix = 0;  ///< Leading blocks accepted before a partial batch failure.
 
@@ -84,7 +84,7 @@ namespace platf {
     std::uintptr_t native_socket;
     boost::asio::ip::address &target_address;
     uint16_t target_port;
-    const boost::asio::ip::address &source_address;  ///< An unspecified address lets the socket select the source.
+    const boost::asio::ip::address &source_address;
     bool would_block = false;  ///< Output for a send rejected by local socket backpressure.
   };
 
