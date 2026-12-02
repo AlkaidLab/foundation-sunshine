@@ -251,16 +251,15 @@ TEST_F(EndpointRefresh, RtspPeerCanBindImmediatelyWhileAnotherAddressIsPending) 
   now += 10ms;
   EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), old_peer)); // Optional challenge rate limited.
   EXPECT_EQ(server.confirmed_endpoint(), old_peer);
-  EXPECT_FALSE(server.has_unconfirmed_cross_ip_probe());
   EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
   EXPECT_EQ(server.confirmed_endpoint(), old_peer);
 }
 
-TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsReportedEvenWhenNoChallengeIsPending) {
+TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsCountedEvenWhenNoChallengeIsPending) {
   auto invalid = packet(LI_ER_PROBE, 1);
   invalid.back() ^= 1;
   EXPECT_FALSE(send(invalid, udp_peer));
-  EXPECT_FALSE(server.has_unconfirmed_cross_ip_probe());
+  EXPECT_EQ(server.stats().valid_probes, 0u);
 
   auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
   ASSERT_TRUE(challenge);
@@ -270,7 +269,7 @@ TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsReportedEvenWhenNoChallengeIsPe
   EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), replacement)); // Superseded, replacement rate limited.
   EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
   EXPECT_FALSE(server.confirmed_endpoint());
-  EXPECT_TRUE(server.has_unconfirmed_cross_ip_probe());
+  EXPECT_EQ(server.stats().valid_probes, 2u);
 }
 
 TEST_F(EndpointRefresh, OnlyVerifiedCrossIpTrafficUsesTheMediaSocketRoute) {
@@ -284,7 +283,6 @@ TEST_F(EndpointRefresh, OnlyVerifiedCrossIpTrafficUsesTheMediaSocketRoute) {
   const auto message = decode(*challenge);
   ASSERT_TRUE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
   ASSERT_EQ(server.confirmed_endpoint(), udp_peer);
-  EXPECT_FALSE(server.has_unconfirmed_cross_ip_probe());
   EXPECT_TRUE(stream::media_source_address(address, server.confirmed_endpoint()->address(), control_source).is_unspecified());
 
   now += 500ms;

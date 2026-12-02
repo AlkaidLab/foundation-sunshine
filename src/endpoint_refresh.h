@@ -50,10 +50,6 @@ namespace stream {
     bool ready() const { return valid; }
     uint16_t port() const { return confirmed_port.load(std::memory_order_acquire); }
 
-    bool has_unconfirmed_cross_ip_probe() const {
-      return saw_cross_ip_probe.load(std::memory_order_relaxed) && !port();
-    }
-
     std::optional<endpoint_t> confirmed_endpoint() const {
       if (const auto confirmed = port()) {
         return endpoint_t { media_address, confirmed };
@@ -102,7 +98,6 @@ namespace stream {
         if (!same_address) {
           // The RTSP peer may be a proxy. Prove the UDP return path before
           // publishing any destination or acknowledging a probe from this IP.
-          saw_cross_ip_probe.store(true, std::memory_order_relaxed);
           return challenge(peer, message.sequence, now);
         }
         if (peer.port() == previous_port) {
@@ -152,7 +147,7 @@ namespace stream {
       if (pending && (pending->peer != peer || now >= pending->expires)) {
         pending.reset();
       }
-      if (last_challenge && now - *last_challenge < std::chrono::milliseconds(250)) {
+      if (now - last_challenge < std::chrono::milliseconds(250)) {
         return {};
       }
       if (!pending) {
@@ -189,7 +184,6 @@ namespace stream {
     std::array<unsigned char, LI_ER_SESSION_SIZE> id {};
     std::array<unsigned char, LI_ER_KEY_SIZE> key {};
     std::atomic<uint16_t> confirmed_port { 0 };
-    std::atomic<bool> saw_cross_ip_probe { false };
     std::atomic<std::uint64_t> valid_probes { 0 };
     std::atomic<std::uint64_t> probe_sequence_gaps { 0 };
     std::atomic<std::uint64_t> stale_probes { 0 };
@@ -202,7 +196,7 @@ namespace stream {
     uint64_t last_probe { 0 };
     std::optional<challenge_t> pending;
     std::array<unsigned char, LI_ER_NONCE_SIZE> confirmed_nonce {};
-    std::optional<clock::time_point> last_challenge;
+    clock::time_point last_challenge {};
     clock::time_point last_ack {};
   };
 

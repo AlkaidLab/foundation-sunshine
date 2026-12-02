@@ -3585,6 +3585,10 @@ namespace stream {
           return;
         }
         if (bytes == 4) {
+          // 队列只保存端点，旧式 PING 必须在入队前核对固定载荷。
+          if (std::string_view { buf.data(), bytes } != "PING"sv) {
+            return;
+          }
           if (auto it = session_map.find(peer.address()); it != std::end(session_map)) {
             BOOST_LOG(debug) << "RAISE: "sv << peer.address().to_string() << ':' << peer.port() << " :: " << type_str;
             it->second->raise(peer);
@@ -4627,7 +4631,9 @@ namespace stream {
       return 0;
     }
 
-    const bool unconfirmed_cross_ip_probe = refresh && refresh->has_unconfirmed_cross_ip_probe();
+    // A valid same-IP probe always publishes the port, so an unconfirmed session
+    // with valid probes has only seen cross-IP traffic.
+    const bool unconfirmed_cross_ip_probe = refresh && !refresh->port() && refresh->stats().valid_probes != 0;
     BOOST_LOG(error) << "Initial Ping Timeout: " << stream_name << ", RTSP peer=" << rtsp_address
                      << ", session=" << session->launch_session_id
                      << (unconfirmed_cross_ip_probe ? ", received a cross-IP probe but no UDP endpoint was confirmed" : "");
