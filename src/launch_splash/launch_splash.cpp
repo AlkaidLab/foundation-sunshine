@@ -227,9 +227,10 @@ namespace launch_splash {
       if (tracker.end()) {
         gate.withdraw();
         publish_locked();
-        stop_watcher_locked(lock);
+        // stop_watcher_locked temporarily releases mutex; retire only this launch's path before that.
         remove_file(status_file);
         status_file.clear();
+        stop_watcher_locked(lock);
       }
     }
   }  // namespace
