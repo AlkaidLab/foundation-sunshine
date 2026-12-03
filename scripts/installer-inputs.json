@@ -1,9 +1,9 @@
 {
   "gui": {
     "repository": "AlkaidLab/foundation-panel",
-    "tag": "v2026.1201.161628",
-    "commit": "8f138ff837a38ebeacc70eb19dc63ac368751cf0",
+    "tag": "v2026.1203.75726",
+    "commit": "b6982f9afbf0afe3dc4ed6fb2e5400bcd3906141",
     "asset": "sunshine-gui-windows-x64.zip",
-    "sha256": "91FF475E4E63569A6453A2E4CA0363FE31CD581C2EE2822D9EB8DBD11E287A14"
+    "sha256": "5C0AF9241A591D0A9488FB6617D9C51B08AA4AEB48EB093F64020B5335B6EE43"
   }
 }
