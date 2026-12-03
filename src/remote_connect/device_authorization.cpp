@@ -25,17 +25,6 @@ namespace remote_connect {
       return { false, std::move(error) };
     }
 
-    std::vector<std::string>
-    active_keys(const record_t &record) {
-      std::vector<std::string> keys;
-      keys.reserve(record.active.size());
-      for (const auto &[id, device] : record.active) {
-        (void) id;
-        keys.push_back(core_config::key_hex(device.easytier_public_key));
-      }
-      return keys;
-    }
-
     bool
     valid_device_id(std::string_view id) {
       return !id.empty() && id.size() <= 64 &&
@@ -77,6 +66,26 @@ namespace remote_connect {
     return true;
   }
 
+  std::vector<std::string>
+  device_authorizer_t::active_keys_locked() const {
+    std::vector<std::string> keys;
+    keys.reserve(record_.active.size());
+    for (const auto &[id, device] : record_.active) {
+      (void) id;
+      if (!effects_.permits || effects_.permits(device)) {
+        keys.push_back(core_config::key_hex(device.easytier_public_key));
+      }
+    }
+    return keys;
+  }
+
+  std::optional<std::vector<std::string>>
+  device_authorizer_t::authorized_keys() const {
+    std::lock_guard lock(mutex_);
+    if (!usable_ || record_.phase != phase_t::stable) return std::nullopt;
+    return active_keys_locked();
+  }
+
   bool
   device_authorizer_t::apply_locked(const std::vector<std::string> &keys) {
     return effects_.apply && effects_.apply(keys);
@@ -98,8 +107,9 @@ namespace remote_connect {
       // Recovery continues the transaction the crash interrupted, so it has to
       // carry the id that transaction was started with.
       transaction_id_ = record_.transaction_id;
-      if (!step_locked(action_t::recover_closed) || !step_locked(action_t::finish_closed)) {
-        return failure(usable_ ? "The interrupted device operation could not be recovered" : unavailable_error);
+      const bool closed = record_.phase == phase_t::recovery_closed || step_locked(action_t::recover_closed);
+      if (!closed || !step_locked(action_t::finish_closed)) {
+        return failure(unavailable_error);
       }
     }
     transaction_id_ = {};
@@ -107,7 +117,7 @@ namespace remote_connect {
     // The record is sound and stored from here on, so it stays adopted even
     // when the runtime is not aligned with it yet.
     usable_ = true;
-    if (!apply_locked(active_keys(record_))) {
+    if (!apply_locked(active_keys_locked())) {
       // The runtime's key set is unknown now. An empty set is the one state
       // that cannot be more permissive than the record.
       const bool closed = apply_locked({});
@@ -169,7 +179,7 @@ namespace remote_connect {
 
     // The record now authorizes the device. The runtime is aligned with it
     // before the transaction is closed.
-    if (!apply_locked(active_keys(record_))) {
+    if (!apply_locked(active_keys_locked())) {
       const bool closed = apply_locked({});
       // Leave the transaction open on purpose: the next adopt() recovers it
       // and aligns the runtime again.
@@ -193,11 +203,12 @@ namespace remote_connect {
     }
     if (!start_transaction_locked()) return failure("Unable to start a revocation transaction");
 
-    if (!step_locked(action_t::prepare_revoke, std::nullopt, std::string(device_id))) {      return failure(usable_ ? "That device is not enrolled" : "The device record could not be stored; the device was not revoked");
+    if (!step_locked(action_t::prepare_revoke, std::nullopt, std::string(device_id))) {
+      return failure(usable_ ? "That device is not enrolled" : "The device record could not be stored; the device was not revoked");
     }
 
     // The record stopped authorizing the device the moment that was stored.
-    if (!apply_locked(active_keys(record_))) {
+    if (!apply_locked(active_keys_locked())) {
       const bool closed = apply_locked({});
       return failure(
         closed

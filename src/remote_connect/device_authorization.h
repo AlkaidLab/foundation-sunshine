@@ -12,9 +12,8 @@
 #include "lan_enrollment.h"
 
 namespace remote_connect {
-  // The two side effects of an authorization decision. The owner of the
-  // stores and of the runtime supplies them; tests supply fakes. They run
-  // under the authorizer's lock and must not call back into it.
+  // The owner of the stores and the runtime supplies these callbacks. They
+  // run under the authorizer's lock and must not call back into it.
   struct device_authorization_effects_t {
     // Durably stores the record, or returns false. A false return makes the
     // authorizer refuse every operation until adopt() succeeds again.
@@ -25,6 +24,8 @@ namespace remote_connect {
     std::function<bool(const std::vector<std::string> &keys)> apply;
     // Supplies a fresh transaction id, or std::nullopt when it cannot.
     std::function<std::optional<credential_transaction::transaction_id_t>()> next_transaction_id;
+    // A grant is usable only while its exact GameStream pairing is enabled.
+    std::function<bool(const credential_transaction::device_t &)> permits;
   };
 
   struct authorization_result_t {
@@ -37,11 +38,10 @@ namespace remote_connect {
   // and an authorized device into a revoked one, through the
   // credential_transaction reducer.
   //
-  // The device record is the single source of truth for who is authorized;
-  // the runtime's key set is only a projection of it. Every step stores the
-  // new record before it touches the runtime, so whatever fails, the runtime
-  // never ends up more permissive than the stored record. Where the runtime's
-  // state becomes unknown, it is closed.
+  // The device record sets the upper bound on runtime access. The owner's
+  // pairing check can exclude additional devices from the runtime key set.
+  // Each grant change is stored before the runtime receives its keys. Where
+  // the runtime's state becomes unknown, it is closed.
   //
   // Authorization accepts only a proof verified by lan_enrollment_t.
   class device_authorizer_t {
@@ -75,7 +75,14 @@ namespace remote_connect {
     authorization_result_t
     revoke(std::string_view device_id);
 
+    // Current permitted grants, or no snapshot while recovery is incomplete.
+    std::optional<std::vector<std::string>>
+    authorized_keys() const;
+
   private:
+    std::vector<std::string>
+    active_keys_locked() const;
+
     // Applies one reducer step. The in-memory record changes only once the
     // new revision is durably stored. `candidate` is set only by prepare_add
     // and `target_id` only by prepare_revoke.

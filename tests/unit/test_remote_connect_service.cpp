@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -29,8 +30,28 @@ boost::log::sources::severity_logger<int> warning;
 boost::log::sources::severity_logger<int> error;
 
 namespace nvhttp {
-  std::atomic<bool> pairing_matches {true};
-  bool client_certificate_matches(const std::string &, const std::array<std::uint8_t, 32> &) { return pairing_matches.load(); }
+  std::map<std::string, remote_connect::lan_bytes_t> paired_certificates;
+  std::set<std::string> disabled_clients;
+  bool save_pairing_allowed = true;
+
+  bool is_client_enabled(const std::string &uuid) {
+    return paired_certificates.contains(uuid) && !disabled_clients.contains(uuid);
+  }
+
+  bool client_certificate_matches(const std::string &uuid, const remote_connect::lan_bytes_t &sha256) {
+    return is_client_enabled(uuid) && paired_certificates.at(uuid) == sha256;
+  }
+
+  bool set_client_enabled(const std::string &uuid, bool enabled) {
+    if (!save_pairing_allowed || !paired_certificates.contains(uuid)) return false;
+    if (enabled) {
+      disabled_clients.erase(uuid);
+    }
+    else {
+      disabled_clients.insert(uuid);
+    }
+    return true;
+  }
 }
 namespace net {
   std::uint16_t map_port(int) { return 47989; }
@@ -127,7 +148,12 @@ namespace {
   void
   configure_remote_connect() {
     remote_connect::stop();
-    nvhttp::pairing_matches.store(true);
+    nvhttp::paired_certificates = {
+      {"phone", device("phone", 0x11, 0x43).gamestream_certificate_sha256},
+      {"tablet", device("tablet", 0x22, 0x65).gamestream_certificate_sha256},
+    };
+    nvhttp::disabled_clients.clear();
+    nvhttp::save_pairing_allowed = true;
     runtime_available = true;
     runtime_query_fails = false;
     runtime_stop_allowed = true;
@@ -345,12 +371,97 @@ TEST(RemoteConnectService, DisabledWithStoredGrantStillRevokesIt) {
   EXPECT_EQ(runtime_start_calls.load(), 0);
 }
 
-TEST(RemoteConnectService, DisabledWithUnreadableRecordRefusesUnpair) {
+TEST(RemoteConnectService, InvalidRemoteRecordAllowsLanToggleButCannotConfirmWithdrawal) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
   std::ofstream(device_record_path()) << "invalid record";
+  start_if_enabled();
+  EXPECT_EQ(start_keys().size(), 0u);
+
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  EXPECT_FALSE(nvhttp::is_client_enabled("phone"));
+  EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
+  EXPECT_TRUE(nvhttp::is_client_enabled("phone"));
   EXPECT_FALSE(revoke_lan_pairing("phone"));
+  EXPECT_FALSE(revoke_all_lan_pairings());
   EXPECT_EQ(runtime_start_calls.load(), 0);
+
+  std::string saved;
+  std::ifstream raw_record(device_record_path());
+  std::getline(raw_record, saved);
+  EXPECT_EQ(saved, "invalid record");
+}
+
+TEST(RemoteConnectService, PauseSurvivesRestartAndResumeRestoresOnlyCurrentPairing) {
+  configure_remote_connect();
+  const auto phone = device("phone", 0x11, 0x43);
+  const auto tablet = device("tablet", 0x22, 0x65);
+  const std::vector<std::string> both_keys {std::string(64, '1'), std::string(64, '2')};
+  const std::vector<std::string> tablet_key {both_keys.back()};
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone, tablet})));
+  start_if_enabled();
+  ASSERT_FALSE(start_keys().empty());
+  EXPECT_EQ(start_keys().back(), both_keys);
+
+  ASSERT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  EXPECT_FALSE(nvhttp::is_client_enabled("phone"));
+  EXPECT_EQ(start_keys().back(), tablet_key);
+  const auto paused = device_record_store::load(device_record_path());
+  EXPECT_EQ(paused.record.active.at("phone"), phone);
+  EXPECT_TRUE(paused.record.tombstones.empty());
+
+  auto before_restart = start_keys().size();
+  ASSERT_TRUE(remote_connect::stop());
+  start_if_enabled();
+  ASSERT_EQ(start_keys().size(), before_restart + 1);
+  EXPECT_EQ(start_keys().back(), tablet_key);
+
+  ASSERT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
+  EXPECT_EQ(start_keys().back(), both_keys);
+
+  ASSERT_TRUE(revoke_lan_pairing("phone"));
+  EXPECT_EQ(start_keys().back(), tablet_key);
+  ASSERT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  ASSERT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
+  EXPECT_EQ(start_keys().back(), tablet_key);
+  const auto revoked = device_record_store::load(device_record_path());
+  EXPECT_FALSE(revoked.record.active.contains("phone"));
+  ASSERT_EQ(revoked.record.tombstones.size(), 1u);
+}
+
+TEST(RemoteConnectService, StartupExcludesGrantsWithoutTheExactEnabledPairing) {
+  configure_remote_connect();
+  nvhttp::paired_certificates.at("phone").fill(0x38);
+  nvhttp::paired_certificates.erase("tablet");
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
+    device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65),
+  })));
+  start_if_enabled();
+  ASSERT_EQ(start_keys().size(), 1u);
+  EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, PauseFailsWhenProcessCannotBeConfirmedStopped) {
+  configure_remote_connect();
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
+  start_if_enabled();
+  ASSERT_EQ(start_keys().size(), 1u);
+  runtime_stop_allowed = false;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::close_failed);
+  EXPECT_TRUE(nvhttp::is_client_enabled("phone"));
+  EXPECT_EQ(start_keys().size(), 1u);
+  runtime_stop_allowed = true;
+}
+
+TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
+  configure_remote_connect();
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
+  start_if_enabled();
+  ASSERT_EQ(start_keys().size(), 1u);
+  nvhttp::save_pairing_allowed = false;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::update_failed);
+  EXPECT_TRUE(nvhttp::is_client_enabled("phone"));
+  ASSERT_EQ(start_keys().size(), 2u);
+  EXPECT_EQ(start_keys().front(), start_keys().back());
 }
 
 TEST(RemoteConnectService, RevocationFailsWhenProcessCannotBeConfirmedStopped) {

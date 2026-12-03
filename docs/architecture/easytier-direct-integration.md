@@ -40,6 +40,12 @@ address come from the accepted connection.
    the pairing and returns the host's public key, the assigned addresses,
    and discovery configuration. The host network secret stays on Sunshine.
 
+The host core admits a device key only while its matching GameStream pairing
+is enabled. Disabling a device closes its remote access and keeps its
+enrollment, so enabling the same pairing restores access without another PIN.
+Removing a pairing permanently revokes its EasyTier key. The core restarts to
+apply changes to its key set, interrupting active remote streams on the host.
+
 ## Verification before enabling by default
 
 An earlier test build streamed from a Windows host to an OPPO over 5G

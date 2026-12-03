@@ -27,8 +27,13 @@ namespace remote_connect {
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
     const lan_bytes_t &client_public_key, const lan_bytes_t &proof);
 
-  // Called under paired_enrollment_mutex() before a GameStream client is
-  // disabled/unpaired. Refuse the change if access cannot first be closed.
+  enum class pairing_update_e { success, update_failed, close_failed };
+
+  // Temporarily disabling a GameStream pairing keeps its grant on disk.
+  pairing_update_e set_lan_pairing_enabled(const std::string &client_uuid, bool enabled);
+
+  // Called under paired_enrollment_mutex() before unpairing. A permanent
+  // removal revokes its EasyTier key rather than treating it as paused.
   bool revoke_lan_pairing(std::string_view client_uuid);
   bool revoke_all_lan_pairings();
   // False means termination was not confirmed and the process remains owned.

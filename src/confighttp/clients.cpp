@@ -436,18 +436,18 @@ namespace confighttp::clients {
         if (uuid.empty() || uuid.size() > 64) throw std::invalid_argument("Invalid client UUID");
         const bool enabled = input["enabled"].get<bool>();
         std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
-        if (!enabled && !remote_connect::revoke_lan_pairing(uuid)) {
-          output["error"] = "Could not revoke remote access for this device";
-          send_response(response, output);
-          return;
-        }
-        if (!nvhttp::set_client_enabled(uuid, enabled)) {
-          output["error"] = "Client not found or permission could not be saved";
-        }
-        else {
-          if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
-          output["status"] = true;
-          output["enabled"] = enabled;
+        switch (remote_connect::set_lan_pairing_enabled(uuid, enabled)) {
+          case remote_connect::pairing_update_e::close_failed:
+            output["error"] = "Could not close remote access for this device";
+            break;
+          case remote_connect::pairing_update_e::update_failed:
+            output["error"] = "Client not found or permission could not be saved";
+            break;
+          case remote_connect::pairing_update_e::success:
+            if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
+            output["status"] = true;
+            output["enabled"] = enabled;
+            break;
         }
       }
       catch (const std::exception &error) {

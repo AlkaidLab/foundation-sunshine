@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "src/remote_connect/credential_transaction.h"
+#include "src/remote_connect/device_authorization.h"
 
 namespace {
   namespace tx = remote_connect::credential_transaction;
@@ -73,6 +74,45 @@ namespace {
   tx::event_t
   event(tx::action_t action, const tx::record_t &record, tx::transaction_id_t transaction) {
     return {action, record.revision, transaction, std::nullopt, {}};
+  }
+
+  TEST(DeviceAuthorizationRecovery, ResumesWhenFinalRecoveryWriteFailed) {
+    auto prepare = event(tx::action_t::prepare_add, {}, id(7));
+    prepare.candidate = device("interrupted", 1);
+    auto pending = tx::reduce({}, prepare);
+    ASSERT_TRUE(pending);
+    auto durable = *pending;
+
+    bool allow_finish = false;
+    std::vector<tx::phase_t> writes;
+    std::vector<std::vector<std::string>> applied;
+    remote_connect::device_authorization_effects_t effects;
+    effects.persist = [&](const tx::record_t &next) {
+      writes.push_back(next.phase);
+      if (next.phase == tx::phase_t::stable && !allow_finish) return false;
+      durable = next;
+      return true;
+    };
+    effects.apply = [&](const std::vector<std::string> &keys) {
+      applied.push_back(keys);
+      return true;
+    };
+
+    remote_connect::device_authorizer_t before_restart(effects);
+    EXPECT_FALSE(before_restart.adopt(durable).success);
+    ASSERT_EQ(durable.phase, tx::phase_t::recovery_closed);
+    EXPECT_TRUE(applied.empty());
+
+    allow_finish = true;
+    writes.clear();
+    remote_connect::device_authorizer_t after_restart(effects);
+    ASSERT_TRUE(after_restart.adopt(durable).success);
+    EXPECT_EQ(writes, std::vector<tx::phase_t> {tx::phase_t::stable});
+    EXPECT_EQ(durable.phase, tx::phase_t::stable);
+    EXPECT_TRUE(durable.active.empty());
+    EXPECT_FALSE(durable.candidate);
+    ASSERT_EQ(applied.size(), 1);
+    EXPECT_TRUE(applied.front().empty());
   }
 
   TEST(CredentialTransaction, FailedAddRollsBackOldSnapshotBehindClosedGate) {
