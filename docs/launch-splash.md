@@ -4,6 +4,8 @@ While an app starts, the display the stream captures shows the app's hero, its n
 game's window is up. Every client sees it, because it is drawn on the host display. Setting: `launch_splash` (default on, 常规 page of the host
 settings, applied at the next launch without a restart).
 
+Non-game entries whose command is a direct `scheme://...` activation (for example Steam Big Picture, inferred as a tool) do not use the splash on launch or resume. The URI can hand off to a window that already exists; a new process/window cannot be assumed. The command and streaming lifecycle are unchanged. Game entries, including Steam game URIs, keep the existing splash.
+
 ## Who does what
 
 | Part | Does |
