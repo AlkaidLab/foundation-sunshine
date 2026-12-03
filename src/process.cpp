@@ -255,8 +255,8 @@ namespace proc {
         _env["SUNSHINE_CLIENT_TOUCH"] = std::move(value);
       }
     }
-    // The launch splash: a command that starts a game shows its name and stage on the streamed display until the window is up (the Desktop has no command).
-    // A launcher that reports its own stages writes them to the file named here.
+    // Only launches with a splash get a fresh status-file context and send splash updates.
+    // Clear the previous launch's context even for direct activations and Desktop.
     const bool splash_launcher_reports = launch_splash::command_reports_stages(_app.cmd);
     _env.erase("SUNSHINE_LAUNCH_ID");
     _env.erase("SUNSHINE_LAUNCH_STATUS_FILE");
@@ -1149,9 +1149,6 @@ namespace proc {
 
         if (cmd) {
           ctx.cmd = parse_env_val(this_env, *cmd);
-        }
-        if (const auto splash = app_node.get_optional<bool>("launch-splash")) {
-          ctx.launch_splash_override = *splash;
         }
 
         if (working_dir) {
