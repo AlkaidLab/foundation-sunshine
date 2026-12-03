@@ -25,9 +25,10 @@ namespace {
   }
 }  // namespace
 
-TEST(LaunchSplashEligibility, AutomaticOnlySkipsKnownInterfaceActivation) {
+TEST(LaunchSplashEligibility, OnlySkipsKnownInterfaceActivation) {
   EXPECT_FALSE(should_track_window(""));
   EXPECT_FALSE(should_track_window("  \t"));
+  EXPECT_FALSE(should_track_window("  \"\"  "));
   EXPECT_FALSE(should_track_window("steam://open/bigpicture"));
   EXPECT_FALSE(should_track_window("  \"STEAM://open/bigpicture\"  "));
   // Do not infer lifecycle from URI syntax, display category, or a keyword in an argument.
@@ -40,14 +41,6 @@ TEST(LaunchSplashEligibility, AutomaticOnlySkipsKnownInterfaceActivation) {
   EXPECT_TRUE(should_track_window("tool.exe --url steam://open/bigpicture"));
   EXPECT_TRUE(should_track_window("steam://open/bigpicture-extra"));
   EXPECT_TRUE(should_track_window("C://Games/tool.exe"));
-}
-
-TEST(LaunchSplashEligibility, ExplicitPolicyOverridesAutoButCannotCreateACommand) {
-  EXPECT_TRUE(should_track_window("steam://open/bigpicture", true));
-  EXPECT_FALSE(should_track_window("game.exe", false));
-  EXPECT_FALSE(should_track_window("steam://rungameid/123", false));
-  EXPECT_FALSE(should_track_window("", true));
-  EXPECT_FALSE(should_track_window("  \"\"  ", true));
 }
 
 TEST(LaunchSplashStages, KeysRoundTripAndAreOrdered) {
