@@ -216,16 +216,33 @@ namespace launch_splash {
   namespace {
     bool
     enabled_for(const proc::ctx_t &app) {
-      return config::stream.launch_splash && should_track_window(app.cmd, app.launch_splash_override);
+      return config::stream.launch_splash && should_track_window(app.cmd);
+    }
+
+    // Retire an old launch under the same lock. A failed launch normally remains readable,
+    // but a new accepted launch must not keep that previous failure on screen.
+    void
+    dismiss_locked(std::unique_lock<std::mutex> &lock) {
+      announced = false;
+      if (tracker.end()) {
+        gate.withdraw();
+        publish_locked();
+        stop_watcher_locked(lock);
+        remove_file(status_file);
+        status_file.clear();
+      }
     }
   }  // namespace
 
   bool
   announce(const proc::ctx_t &app) {
+    std::unique_lock lock { mutex };
     if (!enabled_for(app)) {
+      if (tracker.view().stage == stage_e::failed) {
+        dismiss_locked(lock);
+      }
       return false;
     }
-    std::unique_lock lock { mutex };
     start_locked(lock, app, kind_e::launch, false);
     announced = true;
     return true;
@@ -248,14 +265,7 @@ namespace launch_splash {
     if (!announced) {
       return;
     }
-    announced = false;
-    if (tracker.end()) {
-      publish_locked();
-      stop_watcher_locked(lock);
-      remove_file(status_file);
-      status_file.clear();
-      gate.withdraw();
-    }
+    dismiss_locked(lock);
   }
 
   bool
@@ -293,10 +303,17 @@ namespace launch_splash {
 
   std::optional<launcher_env_t>
   begin(const proc::ctx_t &app, const kind_e kind) {
+    std::unique_lock lock { mutex };
     if (!enabled_for(app)) {
+      // Local launches can reach begin() without announce(). Also withdraw this app's
+      // announcement if the global setting changed during display setup. Never dismiss
+      // another app's pending launch or a launch on behalf of a resume.
+      if (kind == kind_e::launch &&
+          (tracker.view().stage == stage_e::failed || (announced && tracker.view().app_id == app.id))) {
+        dismiss_locked(lock);
+      }
       return std::nullopt;
     }
-    std::unique_lock lock { mutex };
     // a reconnecting client resumes an app whose launch is still being shown: that one goes on
     if (kind == kind_e::resume && tracker.view().active && tracker.view().app_id == app.id) {
       return std::nullopt;
@@ -347,12 +364,7 @@ namespace launch_splash {
     if (!tracker.view().active || tracker.view().stage == stage_e::failed) {
       return;  // nothing showing, or a failure the person is still reading: its own time ends it
     }
-    tracker.end();
-    gate.withdraw();
-    publish_locked();
-    stop_watcher_locked(lock);
-    remove_file(status_file);
-    status_file.clear();
+    dismiss_locked(lock);
   }
 
 }  // namespace launch_splash
