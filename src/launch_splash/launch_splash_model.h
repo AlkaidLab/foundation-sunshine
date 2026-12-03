@@ -23,6 +23,37 @@
 
 namespace launch_splash {
 
+  /// A non-game URI activation may hand off to an existing process/window. There is no reliable window-readiness contract for it.
+  /// Only match a direct scheme:// target, not URLs passed as executable arguments or Windows drive paths.
+  inline bool
+  should_track_window(std::string_view command, bool is_game) {
+    const auto first = command.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) {
+      return false;
+    }
+    if (is_game) {
+      return true;
+    }
+    command.remove_prefix(first);
+    if (command.front() == '"') {
+      command.remove_prefix(1);
+    }
+    const auto scheme_end = command.find("://");
+    if (scheme_end == std::string_view::npos || scheme_end < 2) {
+      return true;
+    }
+    const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    if (!letter(command.front())) {
+      return true;
+    }
+    for (const char c : command.substr(1, scheme_end - 1)) {
+      if (!letter(c) && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// No game window by then: the splash goes (60 s).
   inline constexpr std::int64_t timeout_ms = 60'000;
   /// A resumed app already has its window; if the Panel cannot find it, the splash is not left over the game for long.
