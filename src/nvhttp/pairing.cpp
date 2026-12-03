@@ -25,6 +25,8 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
 #include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
 
 #include "src/config.h"
 #include "src/crypto.h"
@@ -1042,6 +1044,22 @@ namespace nvhttp {
     return std::any_of(client_root.named_devices.begin(), client_root.named_devices.end(), [&](const auto &client) {
       return client.uuid == uuid && client.enabled;
     });
+  }
+
+  bool
+  client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256) {
+    std::shared_lock lock { client_state_mutex };
+    for (const auto &client : client_root.named_devices) {
+      if (client.uuid != uuid || !client.enabled) {
+        continue;
+      }
+      const auto certificate = crypto::x509(client.cert);
+      std::array<unsigned char, 32> digest {};
+      unsigned int size = 0;
+      return certificate && X509_digest(certificate.get(), EVP_sha256(), digest.data(), &size) == 1 &&
+             size == digest.size() && CRYPTO_memcmp(digest.data(), sha256.data(), digest.size()) == 0;
+    }
+    return false;
   }
 
   bool

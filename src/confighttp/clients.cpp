@@ -19,6 +19,7 @@
 #include "src/nvhttp.h"
 #include "src/process.h"
 #include "src/public_address.h"
+#include "src/remote_connect/service.h"
 #include "src/rtsp.h"
 #include "src/stream.h"
 #include "src/utility.h"
@@ -348,6 +349,13 @@ namespace confighttp::clients {
         pt::write_json(data, outputTree);
         response->write(data.str());
       });
+      std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+      if (!remote_connect::revoke_all_lan_pairings()) {
+        outputTree.put("status", false);
+        outputTree.put("error", "Could not revoke remote access for paired devices");
+        return;
+      }
+
       // the same as unpairing one client: end its sessions before the pairing goes
       terminate_sessions_of_all(nvhttp::get_all_clients(), [](const std::string &uuid) {
         rtsp_stream::terminate_client_sessions(uuid);
@@ -386,6 +394,13 @@ namespace confighttp::clients {
           return;
         }
 
+        std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+        if (!remote_connect::revoke_lan_pairing(uuid)) {
+          outputTree.put("status", false);
+          outputTree.put("error", "Could not revoke remote access for this device");
+          return;
+        }
+
         const int result = nvhttp::unpair_client(uuid);
         const bool removed = result == 1;
         outputTree.put("status", removed);
@@ -420,6 +435,12 @@ namespace confighttp::clients {
         const auto uuid = input["uuid"].get<std::string>();
         if (uuid.empty() || uuid.size() > 64) throw std::invalid_argument("Invalid client UUID");
         const bool enabled = input["enabled"].get<bool>();
+        std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+        if (!enabled && !remote_connect::revoke_lan_pairing(uuid)) {
+          output["error"] = "Could not revoke remote access for this device";
+          send_response(response, output);
+          return;
+        }
         if (!nvhttp::set_client_enabled(uuid, enabled)) {
           output["error"] = "Client not found or permission could not be saved";
         }

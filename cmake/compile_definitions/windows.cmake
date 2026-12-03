@@ -2,6 +2,17 @@
 
 add_compile_definitions(SUNSHINE_PLATFORM="windows")
 
+set(SUNSHINE_STRICT_EASYTIER_DIGESTS "" CACHE STRING
+    "Lowercase SHA-256 digests of the audited strict EasyTier runtime, concatenated in core, Packet, WinDivert, wintun order")
+if(NOT SUNSHINE_STRICT_EASYTIER_DIGESTS STREQUAL "")
+    string(LENGTH "${SUNSHINE_STRICT_EASYTIER_DIGESTS}" strict_easytier_digest_length)
+    if(NOT strict_easytier_digest_length EQUAL 256 OR NOT SUNSHINE_STRICT_EASYTIER_DIGESTS MATCHES "^[0-9a-f]+$")
+        message(FATAL_ERROR "SUNSHINE_STRICT_EASYTIER_DIGESTS must contain four lowercase SHA-256 digests")
+    endif()
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/remote_connect/easytier.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS SUNSHINE_STRICT_EASYTIER_DIGESTS="${SUNSHINE_STRICT_EASYTIER_DIGESTS}")
+endif()
+
 enable_language(RC)
 
 # Crash-dump symbols (scripts/ci/make-symbols.py). The MinGW toolchain makes no PDB, so a crash report could name only

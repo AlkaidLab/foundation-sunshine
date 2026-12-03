@@ -1280,6 +1280,17 @@ namespace platf {
    */
   bp::child
   run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+    return run_command(elevated, interactive, cmd, working_dir, env, file, ec, group, {});
+  }
+
+  bp::child
+  run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group, const std::filesystem::path &application) {
+    const bool exact = !application.empty();
+    if (exact && !application.is_absolute()) {
+      ec = std::make_error_code(std::errc::invalid_argument);
+      return {};
+    }
+    const auto *application_name = exact ? application.c_str() : nullptr;
     std::wstring start_dir = working_dir.wstring();
 
     // Validate lpCurrentDirectory before CreateProcessW for an actionable log entry.
@@ -1336,10 +1347,11 @@ namespace platf {
 
     // Temporarily prepend the specified working directory to PATH to ensure CreateProcess()
     // will (preferentially) find binaries that reside in the working directory.
-    sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
+    if (!exact) sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
 
     // Restore the old PATH value for our process when we're done here
     auto restore_path = util::fail_guard([&]() {
+      if (exact) return;
       if (old_path_val.empty()) {
         sunshine_wenv[path_var_name].clear();
       }
@@ -1364,7 +1376,7 @@ namespace platf {
       });
 
       // Populate env with user-specific environment variables
-      if (!merge_user_environment_block(cloned_env, user_token)) {
+      if (!exact && !merge_user_environment_block(cloned_env, user_token)) {
         ec = std::make_error_code(std::errc::not_enough_memory);
         return bp::child();
       }
@@ -1373,11 +1385,11 @@ namespace platf {
       ec = impersonate_current_user(user_token, [&]() {
         std::wstring env_block = create_environment_block(cloned_env);
         // Expand environment variables in the command using cloned_env (which contains SUNSHINE_* vars)
-        std::string expanded_cmd = expand_env_vars_in_cmd(cmd, cloned_env);
-        std::wstring wcmd = resolve_command_string(expanded_cmd, start_dir, user_token, creation_flags);
+        std::wstring wcmd = exact ? from_utf8(cmd) :
+                                    resolve_command_string(expand_env_vars_in_cmd(cmd, cloned_env), start_dir, user_token, creation_flags);
         ret = CreateProcessAsUserW(user_token,
-          NULL,
-          (LPWSTR) wcmd.c_str(),
+          application_name,
+          wcmd.data(),
           NULL,
           NULL,
           !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES),
@@ -1402,17 +1414,17 @@ namespace platf {
       });
 
       // Populate env with user-specific environment variables
-      if (!merge_user_environment_block(cloned_env, process_token)) {
+      if (!exact && !merge_user_environment_block(cloned_env, process_token)) {
         ec = std::make_error_code(std::errc::not_enough_memory);
         return bp::child();
       }
 
       std::wstring env_block = create_environment_block(cloned_env);
       // Expand environment variables in the command using cloned_env (which contains SUNSHINE_* vars)
-      std::string expanded_cmd = expand_env_vars_in_cmd(cmd, cloned_env);
-      std::wstring wcmd = resolve_command_string(expanded_cmd, start_dir, NULL, creation_flags);
-      ret = CreateProcessW(NULL,
-        (LPWSTR) wcmd.c_str(),
+      std::wstring wcmd = exact ? from_utf8(cmd) :
+                                  resolve_command_string(expand_env_vars_in_cmd(cmd, cloned_env), start_dir, NULL, creation_flags);
+      ret = CreateProcessW(application_name,
+        wcmd.data(),
         NULL,
         NULL,
         !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES),

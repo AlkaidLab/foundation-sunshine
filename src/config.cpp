@@ -603,6 +603,12 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
+    false,  // remote_connect_enabled
+    {},  // remote_connect_profile
+    {},  // remote_connect_virtual_ip
+    {},  // remote_connect_network_name
+    {},  // remote_connect_network_secret
+    {},  // remote_connect_peer
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
@@ -1278,9 +1284,10 @@ namespace config {
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
     for (auto &[name, val] : vars) {
-      const auto log_value = (name == "file_mappings" || name == "widget_token") && !val.empty() ? "<redacted>"s : val;
+      const bool sensitive = name == "file_mappings" || name == "widget_token" || name == "remote_connect_network_secret";
+      const auto log_value = sensitive && !val.empty() ? "<redacted>"s : val;
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << log_value;
-      modified_config_settings[name] = val;
+      modified_config_settings[name] = log_value;
     }
 
     int_f(vars, "qp", video.qp);
@@ -1565,6 +1572,12 @@ namespace config {
       BOOST_LOG(warning) << "Ignoring invalid usb_forwarding_port: expected 0 or 1024-65535";
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
+    bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
+    string_f(vars, "remote_connect_profile", nvhttp.remote_connect_profile);
+    string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
+    string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
+    string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);
+    string_f(vars, "remote_connect_peer", nvhttp.remote_connect_peer);
 
     // Must be run after "file_state"
     config::sunshine.credentials_file = config::nvhttp.file_state;
@@ -2197,6 +2210,12 @@ namespace config {
         "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
         "tray_locale",  // 由系统托盘控制，不通过Web UI修改
         "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
+        "remote_connect_enabled",
+        "remote_connect_profile",
+        "remote_connect_virtual_ip",
+        "remote_connect_network_name",
+        "remote_connect_network_secret",
+        "remote_connect_peer",
       };
 
       const auto original_file_content = read_config_file_contents();

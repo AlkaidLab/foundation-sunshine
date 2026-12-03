@@ -70,11 +70,13 @@
 #include "nvhttp/display_control.h"
 #include "nvhttp/display_scale.h"
 #include "nvhttp/dynamic_params.h"
+#include "nvhttp/easytier_enrollment.h"
 #include "nvhttp/network_probe.h"
 #include "nvhttp/pairing.h"
 #include "nvhttp/sessions.h"
 #include "nvhttp_stream_start.h"
 #include "platform/common.h"
+#include "remote_connect/service.h"
 #include "platform/run_command.h"
 #include "process.h"
 #include "remote_usb/reverse_tunnel_service.h"
@@ -1159,6 +1161,10 @@ namespace nvhttp {
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
+    remote_connect::start_if_enabled();
+    auto remote_cleanup = util::fail_guard([]() {
+      remote_connect::stop();
+    });
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio
@@ -1310,6 +1316,10 @@ namespace nvhttp {
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
     https_server.resource["^/pair$"]["GET"] = pairing::pair_https;
     https_server.resource["^/applist$"]["GET"] = apps::list;
+    if (config::nvhttp.remote_connect_enabled) {
+      https_server.resource["^/api/v1/easytier-enrollment/challenge$"]["POST"] = easytier_enrollment::challenge;
+      https_server.resource["^/api/v1/easytier-enrollment/complete$"]["POST"] = easytier_enrollment::complete;
+    }
     https_server.resource["^/api/v1/usb-forwarding$"]["GET"] =
       [&](resp_https_t resp, req_https_t req) {
         const web::CaseInsensitiveMultimap headers {
