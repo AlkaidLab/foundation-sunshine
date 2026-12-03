@@ -20,9 +20,11 @@
 
 #include "src/config.h"
 #include "src/confighttp/auth.h"
+#include "src/confighttp/local_auth_token.h"
 #include "src/confighttp/routes.h"
 #include "src/crypto.h"
 #include "src/file_handler.h"
+#include "src/file_mapping/file_mapping_store.h"
 #include "src/httpcommon.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
@@ -183,13 +185,13 @@ TEST_F(ConfigHttpRoutes, LocaleRemainsPublicAndKeepsLegacyResponseShape) {
   EXPECT_EQ(body["locale"], config::sunshine.locale);
 }
 
-TEST_F(ConfigHttpRoutes, LocalAuthenticatedApiKeepsItsResponseShape) {
+TEST_F(ConfigHttpRoutes, OrdinaryWebUiCredentialsCannotManageFileMappings) {
   auto client = connect();
-  const auto response = client->request("GET", "/api/v1/file-mapping/mappings", "", { { "Authorization", authorization() } });
-  EXPECT_EQ(response->status_code, "200 OK");
-  const auto body = nlohmann::json::parse(response->content.string());
-  EXPECT_EQ(body["ok"], true);
-  EXPECT_TRUE(body["mappings"].is_array());
+  for (const std::string method : { "GET", "POST", "PATCH", "DELETE" }) {
+    std::string path = "/api/v1/file-mapping/mappings";
+    if (method == "PATCH" || method == "DELETE") path += "/test";
+    EXPECT_EQ(client->request(method, path, "{}", { { "Authorization", authorization() }, { "Content-Type", "application/json" } })->status_code, "403 Forbidden") << method;
+  }
 }
 
 TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
@@ -198,6 +200,43 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(response->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");
+}
+
+TEST_F(ConfigHttpRoutes, NativePanelCanShareListRenameAndRevokeALocalFolder) {
+  const auto previous_path = config::sunshine.config_file;
+  const auto previous_config = config::nvhttp.file_mappings;
+  const auto previous_shares = file_mapping_store::global().snapshot();
+  auto restore = util::fail_guard([&] {
+    config::sunshine.config_file = previous_path;
+    config::nvhttp.file_mappings = previous_config;
+    file_mapping_store::global().replace(previous_shares);
+  });
+  config::sunshine.config_file = (directory / "sunshine.conf").string();
+  file_mapping_store::global().replace({});
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  std::string credential;
+  std::ifstream(directory / "local-auth.token") >> credential;
+  ASSERT_EQ(credential.size(), 64u);
+  const web::CaseInsensitiveMultimap headers { { "Content-Type", "application/json" }, { "X-Sunshine-Local-Token", credential } };
+  const std::string path = "/api/v1/file-mapping/mappings";
+  auto client = connect();
+  const auto folder = directory / "shared";
+  ASSERT_TRUE(std::filesystem::create_directory(folder));
+  const auto create = client->request("POST", path, nlohmann::json { { "path", folder.generic_string() } }.dump(), headers);
+  ASSERT_EQ(create->status_code, "200 OK");
+  const auto id = nlohmann::json::parse(create->content.string()).at("mapping").at("id").get<std::string>();
+  const auto entry = path + "/" + id;
+  ASSERT_EQ(client->request("PATCH", entry, R"({"name":"renamed"})", headers)->status_code, "200 OK");
+  auto frame_headers = headers;
+  frame_headers.emplace("Sec-Fetch-Site", "same-origin");
+  frame_headers.emplace("Referer", "http://127.0.0.1:48081/");
+  const auto list = client->request("GET", path, "", frame_headers);
+  ASSERT_EQ(list->status_code, "200 OK");
+  const auto listed = nlohmann::json::parse(list->content.string());
+  ASSERT_EQ(listed.at("mappings").size(), 1u);
+  EXPECT_EQ(listed.at("mappings").at(0).at("name"), "renamed");
+  EXPECT_EQ(client->request("DELETE", entry, "", headers)->status_code, "200 OK");
+  EXPECT_TRUE(file_mapping_store::global().snapshot().empty());
 }
 
 TEST_F(ConfigHttpRoutes, RejectsCrossSiteBrowserApiRequests) {
@@ -228,7 +267,7 @@ TEST_F(ConfigHttpRoutes, FirstRunPasswordStillRejectsCrossSiteSources) {
   auto client = connect();
   const auto response = client->request("POST", "/api/password", "{}", { { "Content-Type", "application/json" }, { "Origin", "https://evil.example" } });
   EXPECT_EQ(response->status_code, "403 Forbidden");
-  const auto unauthenticated = client->request("GET", "/api/v1/file-mapping/mappings");
+  const auto unauthenticated = client->request("GET", "/api/runtime/sessions");
   EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(unauthenticated->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");

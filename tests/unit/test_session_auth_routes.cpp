@@ -339,6 +339,24 @@ namespace {
   };
 }  // namespace
 
+TEST_F(SessionAuthRoutes, FolderSharingRequiresTheLocalPanelCredential) {
+  server->resource["^/api/test-panel-sharing$"]["GET"] = [](auto response, auto request) {
+    if (confighttp::authenticate_file_mapping_panel(response, request)) response->write("ok");
+  };
+  auto client = connect();
+  const std::string path = "/api/test-panel-sharing";
+  const std::string header = "X-Sunshine-Local-Token";
+  const auto token = local_token();
+  ASSERT_EQ(token.size(), 64u);
+  const auto cookies = cookies_from(*login(*client, "route-user", "route-password"));
+  EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "200 OK");
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", cookie_header(cookies) } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { header, "invalid" } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { header, token }, { "Forwarded", "for=localhost" } })->status_code, "403 Forbidden");
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "403 Forbidden");
+}
+
 TEST_F(SessionAuthRoutes, LoginSetsHostOnlyCookiesAndSessionEndpointReportsState) {
   auto client = connect();
   auto response = login(*client, "route-user", "route-password");
