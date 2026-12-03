@@ -23,6 +23,7 @@ namespace {
     EXPECT_EQ(user_scope.match(L"O:LSD:NO_ACCESS_CONTROL"), firewall_user_match_e::matches);
     EXPECT_EQ(user_scope.match(L"O:LSD:"), firewall_user_match_e::different);
     EXPECT_EQ(user_scope.match(L"O:LSD:(A;;CC;;;S-1-5-21-97-1-2-3)"), firewall_user_match_e::different);
+    EXPECT_EQ(user_scope.match(L"D:(A;;CC;;;S-1-5-21-97-1-2-3)"), firewall_user_match_e::different);
     EXPECT_EQ(user_scope.match(L"invalid descriptor"), firewall_user_match_e::unknown);
   }
 
@@ -37,6 +38,13 @@ namespace {
     EXPECT_EQ(policy.verdict(false, true), firewall_e::unknown);
     policy.consider(true, true, matches);
     EXPECT_EQ(policy.verdict(false, true), firewall_e::blocked);
+  }
+
+  TEST(NetworkReachabilityFirewallUser, UnreadableBlockConditionDoesNotChangeDefaultDeny) {
+    firewall_port_policy_t policy;
+    policy.consider(true, true, firewall_user_match_e::unknown);
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::blocked);
+    EXPECT_EQ(policy.verdict(true, false), firewall_e::unknown);
   }
 
   TEST(NetworkReachabilityFirewallUser, UnreadableAllowConditionDoesNotProveDefaultBlock) {

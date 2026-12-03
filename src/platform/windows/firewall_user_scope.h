@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <memory>
+#include <string>
 
 #include "src/network_reachability.h"
 
@@ -48,7 +49,7 @@ namespace reachability {
       if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(local_users, SDDL_REVISION_1, &raw_descriptor, nullptr)) {
         return firewall_user_match_e::unknown;
       }
-      const std::unique_ptr<void, decltype(&LocalFree)> descriptor { raw_descriptor, LocalFree };
+      std::unique_ptr<void, decltype(&LocalFree)> descriptor { raw_descriptor, LocalFree };
       BOOL dacl_present = FALSE;
       BOOL dacl_defaulted = FALSE;
       PACL dacl = nullptr;
@@ -58,6 +59,19 @@ namespace reachability {
       // A null DACL grants access to everyone; an empty DACL still needs an access check.
       if (dacl_present && !dacl) return firewall_user_match_e::matches;
       if (!context) return firewall_user_match_e::unknown;
+
+      PSID owner = nullptr;
+      BOOL owner_defaulted = FALSE;
+      if (!GetSecurityDescriptorOwner(descriptor.get(), &owner, &owner_defaulted)) return firewall_user_match_e::unknown;
+      if (!owner) {
+        // Authz requires an owner. The Null SID supplies one without identifying any account.
+        const std::wstring with_owner = std::wstring { L"O:S-1-0-0" } + local_users;
+        PSECURITY_DESCRIPTOR owned_descriptor = nullptr;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(with_owner.c_str(), SDDL_REVISION_1, &owned_descriptor, nullptr)) {
+          return firewall_user_match_e::unknown;
+        }
+        descriptor.reset(owned_descriptor);
+      }
 
       // Windows Filtering Platform uses this access right for security-descriptor conditions.
       AUTHZ_ACCESS_REQUEST request { .DesiredAccess = FWP_ACTRL_MATCH_FILTER };
@@ -102,10 +116,10 @@ namespace reachability {
 
     firewall_e
     verdict(bool default_allow, bool default_block) const {
-      if (blocked) return firewall_e::blocked;
+      const bool denied_by_default = default_block && !default_allow && !allowed_all && !allowed_partial;
+      if (blocked || denied_by_default) return firewall_e::blocked;
       if (possible_block) return firewall_e::unknown;
       if (allowed_all || default_allow) return firewall_e::allowed;
-      if (default_block && !allowed_partial) return firewall_e::blocked;
       return firewall_e::unknown;
     }
   };
