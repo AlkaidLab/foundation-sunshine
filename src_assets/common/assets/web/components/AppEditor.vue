@@ -88,6 +88,7 @@
         <MSection v-if="isWindows" :title="t('apps.advanced_options')">
           <MGroup>
             <MChoiceItem v-if="isWindows" v-model="formData.gamepad" :title="t('apps.gamepad_mode')" :options="gamepadOptions" :cancel-label="t('_common.cancel')" />
+            <MChoiceItem v-model="formData['launch-splash']" :title="t('config.launch_splash')" :options="launchSplashOptions" :cancel-label="t('_common.cancel')" />
             <MChoiceItem v-if="isWindows" v-model="formData['mouse-mode']" :title="t('apps.mouse_mode')" :options="mouseOptions" :cancel-label="t('_common.cancel')" />
           </MGroup>
           <MBanner v-if="isWindows && formData.gamepad === 'ds5'" tone="info" icon="info">{{ t('config.gamepad_ds5_hint_windows') }}</MBanner>
@@ -193,6 +194,7 @@ const DEFAULT_FORM_DATA = Object.freeze({
   'image-path': '',
   hero: '',
   'fs-kind': '',
+  'launch-splash': '',
   'working-dir': '',
   'rtx-hdr': {
     mode: 'inherit',
@@ -241,7 +243,7 @@ const advancedConfirmed = ref(false)
 const usesAdvanced = computed(() => {
   const f = formData.value
   if (!f) return false
-  return !!(f.gamepad || Number(f['mouse-mode']) || (f.detached && f.detached.length) || (f['rtx-hdr'] && f['rtx-hdr'].mode && f['rtx-hdr'].mode !== 'inherit') || (f.dlssnr && f.dlssnr.mode && f.dlssnr.mode !== 'inherit'))
+  return !!(f.gamepad || f['launch-splash'] || Number(f['mouse-mode']) || (f.detached && f.detached.length) || (f['rtx-hdr'] && f['rtx-hdr'].mode && f['rtx-hdr'].mode !== 'inherit') || (f.dlssnr && f.dlssnr.mode && f.dlssnr.mode !== 'inherit'))
 })
 const showAdvanced = computed(() => advancedConfirmed.value || usesAdvanced.value)
 // a section with a field that does not validate shows an error icon on its tab
@@ -351,6 +353,8 @@ const ensureDefaultValues = () => {
   if (formData.value['fs-kind'] === undefined) {
     formData.value['fs-kind'] = ''
   }
+  const splash = String(formData.value['launch-splash'])
+  formData.value['launch-splash'] = ['true', '1'].includes(splash) ? 'true' : ['false', '0'].includes(splash) ? 'false' : ''
   if (formData.value.hero === undefined) {
     formData.value.hero = ''
   }
@@ -478,6 +482,11 @@ const mouseOptions = computed(() => [
   { value: 0, label: t('apps.mouse_mode_auto') },
   { value: 1, label: t('apps.mouse_mode_vmouse') },
   { value: 2, label: t('apps.mouse_mode_sendinput') },
+])
+const launchSplashOptions = computed(() => [
+  { value: '', label: t('_common.auto') },
+  { value: 'true', label: t('_common.enabled') },
+  { value: 'false', label: t('_common.disabled') },
 ])
 const fsKindOptions = computed(() => [
   { value: '', label: t('apps.fs_kind_auto') },
@@ -610,6 +619,7 @@ const saveApp = async () => {
     editedApp['image-path'] = editedApp['image-path'].toString().replace(/"/g, '')
   }
   if (!editedApp['fs-kind']) delete editedApp['fs-kind']
+  if (!editedApp['launch-splash']) delete editedApp['launch-splash']
   if (editedApp.hero) editedApp.hero = editedApp.hero.toString().replace(/"/g, '')
   else delete editedApp.hero
 
