@@ -213,9 +213,16 @@ namespace launch_splash {
     }
   }  // namespace
 
+  namespace {
+    bool
+    enabled_for(const proc::ctx_t &app) {
+      return config::stream.launch_splash && should_track_window(app.cmd, app.fs_facts.kind == client_interface::fs_kind_e::game);
+    }
+  }  // namespace
+
   bool
   announce(const proc::ctx_t &app) {
-    if (!config::stream.launch_splash || app.cmd.empty()) {
+    if (!enabled_for(app)) {
       return false;
     }
     std::unique_lock lock { mutex };
@@ -286,7 +293,7 @@ namespace launch_splash {
 
   std::optional<launcher_env_t>
   begin(const proc::ctx_t &app, const kind_e kind) {
-    if (!config::stream.launch_splash) {
+    if (!enabled_for(app)) {
       return std::nullopt;
     }
     std::unique_lock lock { mutex };
