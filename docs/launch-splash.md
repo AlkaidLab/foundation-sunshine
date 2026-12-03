@@ -4,15 +4,13 @@ While an app starts, the display the stream captures shows the app's hero, its n
 game's window is up. Every client sees it, because it is drawn on the host display. Setting: `launch_splash` (default on, 常规 page of the host
 settings, applied at the next launch without a restart).
 
-### Per-entry presentation policy
+## Presentation policy
 
-The global `launch_splash` setting remains the master switch. An optional `launch-splash` boolean in an app entry of `apps.json` controls whether its launch/resume tracks a window:
-
-- Absent (Automatic): the exact built-in Steam Big Picture activation command (`steam://open/bigpicture`, also quoted or case-insensitive) shows the host directly, since it may hand off to an existing instance. Other commands retain the historical window-tracking behavior, including Steam/Epic game URIs and unknown launchers.
-- `true`: use the existing window-tracking splash when the global setting is enabled and a command exists.
-- `false`: show the host directly, regardless of the command format.
-
-The application editor exposes Automatic / Enabled / Disabled. The policy is independent of `fs-kind`, app name and `auto-detach`; it changes only presentation, not launch, failure, or process/session management. No command means no splash.
+The global `launch_splash` setting is the only switch. Desktop-style entries without a main command and the known Steam Big Picture activation
+(`steam://open/bigpicture`, including outer quotes and case differences) show the host directly, both on launch and resume. An activation may hand
+off to an already-existing window, so waiting for a new window is not reliable. Other commands keep the historical window-tracking behavior,
+including Steam/Epic game URIs and unknown launchers. The policy does not depend on the client's `fs-kind`, application name or `auto-detach`.
+A new direct launch dismisses any previous failed splash rather than inheriting its status. Command execution and session management are unchanged.
 
 ## Who does what
 
@@ -51,8 +49,8 @@ A resume asks about an app that already runs: the Panel shows the splash only wh
 
 ## Status file (launcher to host)
 
-The host sets two environment variables on the app command: `SUNSHINE_LAUNCH_ID` and `SUNSHINE_LAUNCH_STATUS_FILE`
-(`<config>/launch/status-<id>.json`). The launcher writes the whole file to a temporary name beside it and moves it over (never a partial write):
+Only when a launch splash is active, the host sets two environment variables on the app command: `SUNSHINE_LAUNCH_ID` and `SUNSHINE_LAUNCH_STATUS_FILE`
+(`<config>/launch/status-<id>.json`). If no splash is created, both variables are absent. The launcher writes the whole file to a temporary name beside it and moves it over (never a partial write):
 
 ```json
 { "launch": "<SUNSHINE_LAUNCH_ID>", "stage": "preparing", "pids": [1234], "notice": "direct" }
