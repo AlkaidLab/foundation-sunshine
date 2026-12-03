@@ -82,7 +82,6 @@ namespace proc {
     std::chrono::seconds exit_timeout;
     std::optional<rtsp_stream::synthetic_hdr_config_t> rtx_hdr;
     std::optional<rtsp_stream::dlssnr_config_t> dlssnr;
-    std::optional<bool> launch_splash_override;  ///< nullopt = automatic, true = track window, false = show the host directly
   };
 
   class proc_t {
