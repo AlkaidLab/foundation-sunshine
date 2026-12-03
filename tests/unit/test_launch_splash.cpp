@@ -25,6 +25,23 @@ namespace {
   }
 }  // namespace
 
+TEST(LaunchSplashEligibility, NonGameDirectUriActivationDoesNotWaitForAWindow) {
+  EXPECT_FALSE(should_track_window("", false));
+  EXPECT_FALSE(should_track_window("  \t", true));
+  EXPECT_FALSE(should_track_window("steam://open/bigpicture", false));
+  EXPECT_FALSE(should_track_window("  \"STEAM://open/bigpicture\"", false));
+  EXPECT_FALSE(should_track_window("my-app+shell://open", false));
+  // URI game launchers still use the existing window search.
+  EXPECT_TRUE(should_track_window("steam://rungameid/123", true));
+  EXPECT_TRUE(should_track_window("steam://open/bigpicture", true));
+  // Neither ordinary executables nor URL arguments are direct URI targets.
+  EXPECT_TRUE(should_track_window("game.exe", true));
+  EXPECT_TRUE(should_track_window("tool.exe", false));
+  EXPECT_TRUE(should_track_window("tool.exe --url steam://open/bigpicture", false));
+  EXPECT_TRUE(should_track_window("\"C:\\Program Files\\tool.exe\" steam://open/bigpicture", false));
+  EXPECT_TRUE(should_track_window("C://Games/tool.exe", false));
+}
+
 TEST(LaunchSplashStages, KeysRoundTripAndAreOrdered) {
   const stage_e all[] = { stage_e::starting, stage_e::broker, stage_e::preparing, stage_e::injecting, stage_e::waiting_window, stage_e::failed };
   for (const auto stage : all) {
