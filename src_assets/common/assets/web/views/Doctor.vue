@@ -1,6 +1,7 @@
 <template>
   <div class="m-app m-root doctor-page">
     <MDoctor
+      :product="PRODUCT_NAME"
       :request="usbRoot.request(request)"
       :repair="usbRoot.repair"
       :can-repair="usbRoot.canRepair"
@@ -33,6 +34,7 @@
 </template>
 
 <script setup>
+import { PRODUCT_NAME } from '../config/resources.js'
 import { inject, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MDoctor } from 'foundation-ui/vue'
