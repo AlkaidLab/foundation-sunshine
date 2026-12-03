@@ -44,6 +44,32 @@ namespace launch_splash {
     }
   }  // namespace
 
+  bool
+  should_track_window(std::string_view command, std::optional<bool> app_override) {
+    const auto first = command.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) {
+      return false;
+    }
+    command = command.substr(first, command.find_last_not_of(" \t\r\n") - first + 1);
+    if (command.size() >= 2 && command.front() == '"' && command.back() == '"') {
+      command = command.substr(1, command.size() - 2);
+    }
+    if (command.empty()) {
+      return false;
+    }
+    if (app_override.has_value()) {
+      return *app_override;
+    }
+
+    // The built-in Steam interface activation is known to hand off to an already-running instance.
+    // Match the complete activation command, not an app name, display category or arbitrary URI.
+    // Unknown commands keep the historical window-tracking default (including game-launch URIs).
+    constexpr std::string_view activation = "steam://open/bigpicture";
+    const auto ascii_lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
+    return !std::equal(command.begin(), command.end(), activation.begin(), activation.end(),
+      [&](char left, char right) { return ascii_lower(left) == right; });
+  }
+
   std::string_view
   stage_key(const stage_e stage) {
     for (const auto &entry : stage_names) {
