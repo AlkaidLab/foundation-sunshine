@@ -393,6 +393,14 @@
     "method": "GET"
   },
   {
+    "pattern": "^/api/v1/file-transfer/offers$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/v1/file-transfer/inbound/([0-9]{1,20})/([0-9a-f]{64})/([0-9]{1,6})$",
+    "method": "GET"
+  },
+  {
     "pattern": "^/api/v1/text-context/capability$",
     "method": "POST"
   },
@@ -639,5 +647,13 @@
   {
     "pattern": "^/api/telemetry/status$",
     "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "PUT"
   }
 ]

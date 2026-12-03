@@ -572,15 +572,17 @@
     "display_device_options_note_desc_windows": "Windows会记忆当前活动显示器的各种显示设置组合。\nSunshine会应用这些组合状态。\n如果断开Sunshine应用设置时处于活动状态的设备，除非在Sunshine尝试恢复更改时能重新激活该组合，否则无法恢复预期的显示状态。\n若因错误设置导致实体显示器无法显示，可在Sunshine故障排除页面重置显示设备记忆，或在非串流状态下按两次WIN+P键直到实体显示器恢复显示。",
     "display_device_options_note_windows": "串流开始/结束时的显示器组合状态设置",
     "display_device_options_windows": "显示设备设置",
-    "display_device_prep_ensure_active_desc_windows": "若显示器未激活，则激活它",
+    "display_device_prep_ensure_active_desc_windows": "若显示器未启用，串流开始时自动启用",
     "display_device_prep_ensure_active_windows": "激活此显示器",
-    "display_device_prep_ensure_only_display_desc_windows": "断开其他显示器",
+    "display_device_prep_ensure_only_display_desc_windows": "串流期间暂时断开其他显示器",
     "display_device_prep_ensure_only_display_windows": "仅使用此显示器",
-    "display_device_prep_ensure_primary_desc_windows": "激活该显示器并设为主显示器",
+    "display_device_prep_ensure_primary_desc_windows": "启用所选显示器并设置为主显示器",
     "display_device_prep_ensure_primary_windows": "设为主显示器",
-    "display_device_prep_ensure_secondary_desc_windows": "在基地虚拟显示器上扩展桌面（仅基地虚拟显示器支持）",
+    "display_device_prep_ensure_secondary_desc_windows": "将桌面扩展到基地虚拟显示器",
     "display_device_prep_ensure_secondary_windows": "扩展显示器",
-    "display_device_prep_no_operation_desc_windows": "不修改显示器配置，需自行确保显示器状态",
+    "display_device_prep_no_operation_desc_windows": "不修改当前显示器配置",
+    "prep_effect_prefix": "当前效果：{effect}。",
+    "prep_restore": "显示器恢复机制：串流结束后，Sunshine 会尝试恢复串流开始前的显示器布局。如果显示设备已经断开或发生变化，可能无法完全恢复。",
     "display_device_prep_no_operation_windows": "不更改",
     "display_device_prep_windows": "串流时的显示器配置",
     "display_modes": "显示模式",
@@ -1026,13 +1028,21 @@
       "value_label": "新值"
     },
     "saved_short": "已保存，应用后生效",
+    "screenoff_action": "一键配置",
+    "screenoff_applied": "已切换为息屏串流配置，保存后生效。",
+    "screenoff_card_title": "息屏串流",
+    "screenoff_status_ready": "已就绪",
+    "screenoff_status_todo": "尚未配置",
+    "screenoff_tip": "串流期间所有物理显示器将会黑屏，退出串流后恢复。如果不知道如何退出串流，可以打开上方的自动结束串流功能。",
     "sleep_mode": "睡眠模式",
     "sleep_mode_away": "离开模式（关闭显示器，即时唤醒）",
     "sleep_mode_desc": "控制客户端发送睡眠命令时的行为。挂起(S3)：传统睡眠，低功耗但需要 WOL 唤醒。休眠(S4)：保存到磁盘，极低功耗。离开模式：关闭显示器但系统保持运行，可即时唤醒 - 非常适合游戏串流服务器。",
     "sleep_mode_hibernate": "休眠（S4）",
     "sleep_mode_suspend": "挂起（S3 睡眠）",
-    "stop_on_last_video_session": "所有客户端断开后结束串流",
-    "stop_on_last_video_session_desc": "保存并应用此设置后，所有客户端断开时会结束应用并恢复显示状态；关闭时保留现有的恢复串流行为。",
+    "stop_on_last_video_session": "自动结束串流",
+    "stop_on_last_video_session_desc": "最后一个视频客户端断开后，自动结束串流并恢复显示器状态。应用继续运行，客户端可以重新连接继续串流；若开启「断开后同时结束应用」，应用会一并结束。",
+    "stop_and_terminate_on_last_video_session": "断开后同时结束应用",
+    "stop_and_terminate_on_last_video_session_desc": "配合自动结束串流使用：最后一个客户端断开时，连同当前应用一起结束（旧版本行为）。关闭时应用继续运行。",
     "launch_splash": "启动画面",
     "launch_splash_desc": "游戏启动时，在串流的显示器上显示游戏名称和进度，直到游戏窗口出现。",
     "stream_audio": "启用串流音频",
@@ -1085,7 +1095,7 @@
     "upnp_desc": "为公网串流自动配置端口转发",
     "usb_forwarding_description": "允许已配对客户端转发其明确选择的 USB 设备。需要 Windows USB/IP 驱动。保存并重启 Sunshine 后，客户端自动获取连接凭据。请勿对不可信客户端启用。",
     "usb_forwarding_enabled": "USB 设备转发（实验性）",
-    "usb_forwarding_enabled_desc": "让客户端使用插在这台电脑上的 USB 设备。需要 USB/IP 驱动；只在可信网络中使用。",
+    "usb_forwarding_enabled_desc": "让客户端把自己电脑上连接的 USB 设备转发给这台主机。需要 USB/IP 驱动；只在可信网络中使用。",
     "usb_forwarding_port": "USB 转发 TCP 端口",
     "usb_forwarding_port_hint": "0：自动（主端口 +7，通常为 47996）。填写 1024–65535 可覆盖；客户端从主机获取实际端口。",
     "usb_wired_get_voidlink": "下载 VoidLink",
@@ -1293,7 +1303,10 @@
       "file_state": "保存配对和设备状态的位置，重启后沿用。",
       "log_path": "主机写入的日志文件。",
       "pkey": "主机证书的私钥；客户端据此配对。",
-      "cert": "主机向客户端出示的证书；更换后所有客户端都要重新配对。"
+      "cert": "主机向客户端出示的证书；更换后所有客户端都要重新配对。",
+      "input_activity_boost": "检测到键鼠操作后短时提高串流帧率，让画面即时跟手。",
+      "input_activity_boost_fps": "加速窗口内串流瞄准的帧率。",
+      "input_activity_boost_window_ms": "最后一次操作后保持加速帧率的时长。"
     },
     "route_display_auto": "主显示器",
     "route_up_to": "最高 {size}",
@@ -1761,7 +1774,11 @@
     },
     "warnings": "警告",
     "not_reported": "客户端未上报",
-    "dropped": "帧被丢弃"
+    "dropped": "帧被丢弃",
+    "setup_account": {
+      "action": "去创建账号",
+      "message": "尚未创建 Web UI 账号，创建后才能在其他设备上登录使用"
+    }
   },
   "index": {
     "check_updates": "检查更新",
@@ -2168,6 +2185,7 @@
     "show_password": "显示密码",
     "success": "成功！",
     "username": "用户名",
-    "welcome_success": "页面即将刷新，浏览器将提示您输入新的账户信息"
+    "welcome_success": "账号创建成功，正在进入 Foundation Sunshine…",
+    "password_length": "密码长度需 12–128 字节（按 UTF-8 编码计算）"
   }
 }

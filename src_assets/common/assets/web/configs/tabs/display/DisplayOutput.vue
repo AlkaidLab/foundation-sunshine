@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MDisplayCards, MExpander, MFooter, MGroup, MItem, MModeCard, MPrepSeg, MSection, MSeg, MSwitchItem, displayTreeTexts, vddOn } from 'foundation-ui/vue'
+import { MButton, MDisplayCards, MExpander, MFooter, MGroup, MInfo, MItem, MModeCard, MPrepSeg, MSection, MSeg, MSnackbar, MSwitchItem, displayTreeTexts, vddOn } from 'foundation-ui/vue'
 import { vddPhysicalDisplays } from 'foundation-ui/settings/index.js'
 import { $tp } from '../../../platform-i18n'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
@@ -43,17 +43,32 @@ const cards = computed(() => [
   ...physical.value.map((d) => ({ id: d.id, kind: 'physical', title: d.name, text: d.gdi.replace(/^\\\\\.\\/, ''), primary: d.primary, size: sizeOf(d.id) })),
 ])
 
-// window capture: choosing a window needs Windows Graphics Capture, so the choice also selects it
-const targets = computed(() => ['display', 'window'].map((value) => ({ value, label: t(`config.capture_target_${value}`) })))
-watch(() => props.config.capture_target, (value) => { if (value === 'window' && props.config.capture !== 'wgc') props.config.capture = 'wgc' })
-
-const captureTarget = computed({ get: () => props.config.capture_target || 'display', set: (value) => { props.config.capture_target = value } })
 const prepOptions = computed(() => prepChoices({ windows: windows.value, virtual: chosen.value === 'virtual', current: props.config.display_device_prep }).map((value) => ({ value, label: x.value.prep[value] })))
 const prepModel = computed({ get: () => props.config.display_device_prep || 'no_operation', set: (value) => { props.config.display_device_prep = value } })
 const prepEffect = computed(() => x.value.prep.effect?.[prepModel.value] || '')
+// 恢复机制说明挂在【显示器配置】标题旁的 info 图标上（MSection description），改动布局的策略才显示
+const prepRestore = computed(() => (prepModel.value === 'no_operation' ? '' : t('config.prep_restore')))
+// 息屏串流 (streaming with the physical screen off) needs the virtual display as the streamed output,
+// 仅使用此显示器 as the layout and the whole-display capture; all three together are the ready state.
+const screenoffReady = computed(() => chosen.value === 'virtual' && prepModel.value === 'ensure_only_display' && (props.config.capture_target || 'display') === 'display')
+const screenoffSnack = ref(false)
+// 捕获目标: an experimental choice parked in the page's 高级 expander; window capture needs Windows
+// Graphics Capture, so the choice also selects the capture method.
+const targets = computed(() => ['display', 'window'].map((value) => ({ value, label: t(`config.capture_target_${value}`) })))
+const captureTarget = computed({ get: () => props.config.capture_target || 'display', set: (value) => { props.config.capture_target = value } })
+watch(() => props.config.capture_target, (value) => { if (value === 'window' && props.config.capture !== 'wgc') props.config.capture = 'wgc' })
+// one click applies the screen-off combination: it writes through the reactive setters (chosen/prepModel/
+// captureTarget), so the change lands in the same unsaved-changes flow as a manual edit
+const applyScreenoff = () => {
+  chosen.value = 'virtual'
+  prepModel.value = 'ensure_only_display'
+  if ((props.config.capture_target || 'display') !== 'display') captureTarget.value = 'display'
+  screenoffSnack.value = true
+}
 
 const headless = computed({ get: () => vddOn(props.config?.vdd_headless_create), set: (value) => store.set({ vdd_headless_create: value }) })
-const open = ref(props.focus === 'display_devices')
+// 搜索定位到折叠区内的行（物理显示器列表、捕获目标、窗口标题）时，折叠区要一起展开
+const open = ref(['display_devices', 'capture_target', 'window_title'].includes(props.focus))
 </script>
 
 <template>
@@ -61,16 +76,26 @@ const open = ref(props.focus === 'display_devices')
     <template v-if="windows">
       <MDisplayCards v-model="chosen" data-cfg="output_name" :label="$t('config.output_name_windows')" :items="cards" :primary-label="x.display.primary" />
       <MFooter v-if="!physical.length">{{ x.display.noneFound }}</MFooter>
-      <MGroup>
-        <MItem data-cfg="capture_target" :title="$t('config.capture_target')" icon="tab" stack>
-          <template #control><MSeg v-model="captureTarget" block :label="$t('config.capture_target')" :options="targets" /></template>
-        </MItem>
-        <CfgField v-if="config.capture_target === 'window'" :config="config" k="window_title" :placeholder="x.display.windowPlaceholder" />
-      </MGroup>
-      <MFooter v-if="config.capture_target === 'window'">{{ x.display.windowText }}</MFooter>
     </template>
     <MGroup v-else>
       <CfgField :config="config" k="output_name" label="config.output_name_unix" help="config.output_name_desc_unix" placeholder="0" />
+    </MGroup>
+  </MSection>
+
+  <MSection v-if="windows" :title="x.sections.output.prep" :description="prepRestore">
+    <MPrepSeg v-model="prepModel" data-cfg="display_device_prep" :label="$tp('config.display_device_prep')" :options="prepOptions" />
+    <MFooter v-if="prepEffect">{{ t('config.prep_effect_prefix', { effect: prepEffect }) }}</MFooter>
+    <MGroup>
+      <CfgSwitch :config="config" k="stop_on_last_video_session" :on="true" :off="false" def="false" icon="logout" />
+      <CfgSwitch v-if="String(config?.stop_on_last_video_session ?? 'false') === 'true'" :config="config" k="stop_and_terminate_on_last_video_session" :on="true" :off="false" def="false" />
+    </MGroup>
+    <MGroup>
+      <MItem icon="dark_mode" wrap :title="t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
+        <template #trail>
+          <MInfo :text="t('config.screenoff_tip')" />
+          <MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">{{ t('config.screenoff_action') }}</MButton>
+        </template>
+      </MItem>
     </MGroup>
   </MSection>
 
@@ -84,12 +109,6 @@ const open = ref(props.focus === 'display_devices')
     </MGroup>
   </MSection>
 
-  <MSection v-if="windows" :title="x.sections.output.prep">
-    <MPrepSeg v-model="prepModel" data-cfg="display_device_prep" :label="$tp('config.display_device_prep')" :options="prepOptions" />
-    <MFooter v-if="prepEffect">{{ prepEffect }}</MFooter>
-    <MFooter v-if="prepModel !== 'no_operation'">{{ x.prep.revert }}</MFooter>
-  </MSection>
-
   <MSection v-if="windows" :title="x.sections.output.headless">
     <MGroup>
       <MSwitchItem v-model="headless" data-cfg="vdd_headless_create" icon="desktop_access_disabled" :title="$t('config.vdd_headless_create')" :text="x.headless.text" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
@@ -98,8 +117,16 @@ const open = ref(props.focus === 'display_devices')
 
   <MExpander v-if="windows" v-model:open="open" :title="x.sections.output.advanced" :text="physical.length ? (physical.length === 1 ? x.display.countOne : x.display.countMany).replace('{n}', physical.length) : ''">
     <MGroup>
+      <MItem data-cfg="capture_target" :title="$t('config.capture_target')" icon="tab" stack>
+        <template #trail><span class="m-item__count">{{ t('config.experimental') }}</span></template>
+        <template #control><MSeg v-model="captureTarget" block :label="$t('config.capture_target')" :options="targets" /></template>
+      </MItem>
+      <CfgField v-if="config.capture_target === 'window'" :config="config" k="window_title" :placeholder="x.display.windowPlaceholder" />
+      <MFooter v-if="config.capture_target === 'window'">{{ x.display.windowText }}</MFooter>
       <MItem v-for="d in physical" :key="d.id" icon="monitor" :title="d.name" :text="d.id" plain />
       <MItem v-if="!physical.length" icon="monitor" :title="x.display.noneFound" plain />
     </MGroup>
   </MExpander>
+
+  <MSnackbar v-model="screenoffSnack" :message="t('config.screenoff_applied')" />
 </template>

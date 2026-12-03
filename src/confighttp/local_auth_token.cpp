@@ -30,7 +30,10 @@
   #include <aclapi.h>
   #include <windows.h>
 #else
+  #include <cerrno>
+  #include <fcntl.h>
   #include <sys/stat.h>
+  #include <unistd.h>
 #endif
 
 #include <chrono>
@@ -244,24 +247,16 @@ namespace confighttp::local_auth_token {
     bool
     write_token_file(const std::filesystem::path &path, const std::string &token) {
       const auto temporary = temporary_path(path);
-      {
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output) return false;
-        output.write(token.data(), static_cast<std::streamsize>(token.size()));
-        output.flush();
-        if (!output) {
-          std::error_code ignored;
-          std::filesystem::remove(temporary, ignored);
-          return false;
-        }
+      const int fd = ::open(temporary.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, S_IRUSR | S_IWUSR);
+      if (fd < 0) return false;
+      std::size_t offset = 0;
+      while (offset < token.size()) {
+        const auto count = ::write(fd, token.data() + offset, token.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        offset += static_cast<std::size_t>(count);
       }
-
-      std::error_code permission_error;
-      std::filesystem::permissions(temporary,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace,
-        permission_error);
-      if (permission_error) {
+      if (::close(fd) != 0 || offset != token.size()) {
         std::error_code ignored;
         std::filesystem::remove(temporary, ignored);
         return false;
@@ -274,7 +269,7 @@ namespace confighttp::local_auth_token {
         std::filesystem::remove(temporary, ignored);
         return false;
       }
-      return ::chmod(path.c_str(), S_IRUSR | S_IWUSR) == 0;
+      return true;
     }
 #endif
   }  // namespace

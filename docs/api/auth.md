@@ -314,9 +314,11 @@ the sign-in page therefore lands on the UI, and the redirect cannot loop.
 
 ## Legacy endpoints and the desktop panel
 
-`POST /api/password` and `GET|POST /api/logout` remain for the current first-run
-page and older UI code. Their behaviour is unchanged except that logout now
-always answers `200` and never sends a Basic challenge, and a successful
+The first-run pages (the web wizard, the sign-in page's setup mode and the
+control panel's guide) create the account through `POST /api/auth/setup`.
+`POST /api/password` and `GET|POST /api/logout` remain for older UI code and
+legacy clients. Their behaviour is unchanged except that logout now always
+answers `200` and never sends a Basic challenge, and a successful
 `/api/password` change revokes all sessions.
 
 The desktop panel reaches the host through its loopback proxy, which is the

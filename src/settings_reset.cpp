@@ -216,6 +216,8 @@ namespace settings_reset {
       "vdd_headless_create",
       "tray_locale",
       "widget_token",
+      "file_mappings",
+      "file_mapping_port",
       "clients",
       "locale",
       "port",

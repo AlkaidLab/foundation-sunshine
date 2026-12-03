@@ -109,6 +109,18 @@ TEST(ConfigRuntime, FullSettingsSaveRemovesReadOnlyStatusAlreadyOnDisk) {
   EXPECT_FALSE(saved.contains("widget_token_configured"));
 }
 
+TEST(ConfigRuntime, FullSettingsSavePreservesPanelShares) {
+  temporary_clients_config_t config_file;
+  ASSERT_TRUE(config::update_config({ { "file_mappings", "existing" }, { "file_mapping_port", "48025" } }));
+  ASSERT_TRUE(config::update_full_config({ { "file_mappings", "other" } }));
+  const auto saved = config_file.read();
+  const auto values = config::parse_config(saved);
+  EXPECT_EQ(values.at("file_mappings"), "existing");
+  EXPECT_EQ(values.at("file_mapping_port"), "48025");
+  EXPECT_FALSE(config::update_full_config({ { "adapter_name", "gpu\nfile_mappings = other" } }));
+  EXPECT_EQ(config_file.read(), saved);
+}
+
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {
   temporary_clients_config_t temporary_config;
   const auto original_amd = config::video.amd;

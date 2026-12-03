@@ -15,7 +15,7 @@
 
 </div>
 
-Foundation Sunshine est un hôte de contrôle à distance et de streaming de jeux, gratuit et open source, pour Windows ; c'est un fork enrichi de [Sunshine](https://github.com/LizardByte/Sunshine). Avec un client Moonlight, utilisez le bureau Windows, vos applications et vos jeux PC depuis un téléphone, une tablette, une TV, un Mac ou un autre ordinateur.
+Foundation Sunshine est un hôte de contrôle à distance et de streaming de jeux, gratuit et open source, pour Windows ; c'est un fork enrichi de [Sunshine](https://github.com/SunshineStream/Sunshine). Avec un client Moonlight, utilisez le bureau Windows, vos applications et vos jeux PC depuis un téléphone, une tablette, une TV, un Mac ou un autre ordinateur.
 
 Du HDR dynamique et du calibrage d'écran à la capture à faible latence et à l'encodage matériel, Foundation garde l'image et les entrées proches du local. Son surround et renvoi du microphone, le retour natif DualSense, le presse-papiers et les dossiers partagés accompagnent la session ; une interface de bureau dédiée réunit les réglages, les composants et les bibliothèques de jeux au même endroit.
 
@@ -95,12 +95,17 @@ Du HDR dynamique et du calibrage d'écran à la capture à faible latence et à 
 <a href="../en/features.md#dualsense-and-virtual-controllers"><picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/strip-5-dark.fr.webp"><img src="../../assets/readme/strip-5.fr.webp" width="380" alt="Entrées et manettes: Pavé tactile, stylet, DualSense natif"></picture></a>&nbsp;
 <a href="../en/features.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/strip-6-dark.fr.webp"><img src="../../assets/readme/strip-6.fr.webp" width="380" alt="Intégration: Presse-papiers, dossiers, session"></picture></a></p>
 
-- **Image et affichage :** HDR adaptatif à la scène, extensions HDR10+ / HDR Vivid et Dolby Vision, avec calibrage de la luminosité. [ZakoDisplay](https://github.com/qiin2333/zako-vdd) fournit des écrans virtuels HDR et plusieurs dispositions d'écran sans moniteur physique.
-- **Capture et encodage :** NVIDIA NVENC, AMD AMF et Intel Quick Sync, optimisés pour une latence réduite et des sessions plus fluides ; Zako Direct exploite directement les images de l'écran virtuel.
-- **Audio et microphone :** jusqu'à 7.1.4, PCM / AC3 / E-AC3, renvoi du microphone, audio continu en silence et compensation des pertes de paquets.
-- **Interface de bureau dédiée :** bibliothèques de jeux, écrans, composants, état d'exécution et mises à jour, avec diagnostic des journaux et assistance IA optionnelle.
-- **Entrées et manettes :** pavés tactiles de précision, entrée au stylet et curseur côté client ; la prise en charge native de DualSense est intégrée : gâchettes adaptatives, retour haptique et autres retours accompagnent la session.
-- **Intégration et contrôle de session :** presse-papiers bidirectionnel, dossiers partagés, redirection USB, réglages en cours de session, débit adaptatif, commandes hôte et contrôle de session.
+- **Souris matérielle à faible latence :** mouvements précis, rotations rapides et visée plus proches du jeu local, conçues pour les entrées de jeu à distance. Mode souris configurable par jeu.
+- **HDR dans tous les formats :** le HDR adaptatif à la scène analyse la luminosité image par image ; HDR10+, HDR Vivid et Dolby Vision (profils 8.1 / 8.4) sont pris en charge de bout en bout et calibrés sur la luminosité réelle de chaque écran, et RTX HDR peut convertir les jeux SDR en sortie HDR. [ZakoDisplay](https://github.com/qiin2333/zako-vdd) fournit des écrans virtuels HDR et plusieurs dispositions sans moniteur physique.
+- **Expérience DualSense native :** une manette PS5 native sur le PC — gâchettes adaptatives, retour haptique, mouvements, pavé tactile et éclairage fonctionnent intégralement, avec des profils de réglage par jeu et par appareil.
+- **Streaming USB depuis l'iPad :** découverte, appairage et diffusion par câble USB, sans Wi-Fi. Redirection de périphériques USB et retour du microphone pris en charge — idéal quand la stabilité de la connexion compte.
+- **Entrées complètes : clavier, tactile et stylet :** clavier, souris, tactile multipoint, pavé tactile de précision, stylet et défilement haute résolution fonctionnent intégralement, pour un travail de bureau (documents, tableurs) qui semble local.
+- **Jouer à distance sans moniteur :** utilisez le PC sans écran physique branché — écrans virtuels HDR, résolution et fréquence personnalisées, extinction des écrans en un clic pendant la session et restauration automatique ensuite.
+- **Son surround complet et microphone :** jusqu'à 7.1.4 canaux en PCM / AC3 / E-AC3, audio spatial MAT (expérimental), audio continu en silence et compensation des pertes de paquets. Le retour du microphone garde la voix et les appels pendant la session.
+- **Connexions plus intelligentes :** les vérifications réseau automatiques aident à comprendre pourquoi une connexion Internet échoue. Le débit adaptatif et le FEC automatique s'ajustent à la volée, et la qualité se change aussi en cours de session — moins de saccades et de coupures.
+- **Plusieurs clients en même temps :** plusieurs appareils peuvent streamer le même PC simultanément, chacun gardant ses réglages d'écran et de qualité, pour que famille et amis partagent un même hôte (un seul bureau Windows partagé).
+- **La palette complète de capture et d'encodage :** NVIDIA NVENC, AMD AMF et Intel Quick Sync, avec Zako Direct récupérant les images de l'écran virtuel directement depuis le GPU ; améliorations NVIDIA (RTX HDR, DLSS NR) et voies expérimentales PyroWave et AMD VPE en expansion continue.
+ - **Bureau et jeux complets :** un écran de lancement affiche le nom du jeu et sa progression au démarrage ; Away Mode éteint l'écran avec réveil instantané, tandis que la veille classique demande un événement de réveil comme le Wake-on-LAN, avec commandes hôte et contrôle de session ; presse-papiers bidirectionnel, partage de fichiers et dossiers, redirection USB pour le travail à distance ; une interface de bureau dédiée gère bibliothèque de jeux, écrans, composants et mises à jour, avec diagnostic des journaux et assistance IA optionnelle.
 
 Prérequis et activation : [features and setup (anglais)](../en/features.md) — et beaucoup de petits détails à découvrir.
 
@@ -199,7 +204,7 @@ Sous macOS, [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-qt/relea
 - [Site officiel](https://www.alkaidlab.com/) · [Site (Chine)](https://www.alkaidlab.cn/) · [Communauté QQ (chinois)](https://qm.qq.com/q/vIVhpjDMic).
 - [Signaler un problème](https://github.com/AlkaidLab/foundation-sunshine/issues) · [Discussions](https://github.com/AlkaidLab/foundation-sunshine/discussions) · [Contribuer](../contributing.en.md).
 
-Merci à [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/), [ZakoDisplay](https://github.com/qiin2333/zako-vdd) et à toutes les personnes qui contribuent. Licence [GPL-3.0](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE).
+Merci à [SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine), [Moonlight](https://moonlight-stream.org/), [ZakoDisplay](https://github.com/qiin2333/zako-vdd) et à toutes les personnes qui contribuent. Licence [GPL-3.0](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE).
 
 Si cela vous plaît, laissez une Star. Non pas que nous vérifiions.
 

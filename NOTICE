@@ -1,3 +1,19 @@
+Foundation Sunshine
+Copyright (C) 2026 AlkaidLab and Foundation Sunshine contributors
+https://github.com/AlkaidLab/foundation-sunshine
+
+Foundation Sunshine is a fork of SunshineStream/Sunshine (GPL-3.0,
+https://github.com/SunshineStream/Sunshine) and carries the copyright of its
+many upstream contributors. The GPL-3.0 license text is in LICENSE.
+Modifications and new modules created by this project are copyright of
+AlkaidLab and the project's contributors, as recorded in the repository
+history. The project name "Foundation Sunshine", the logo, and other
+branding are not covered by GPL-3.0; using them to identify your own
+distribution requires separate permission from AlkaidLab.
+
+Third-party notices
+===================
+
 ©2018 Valve Corporation. Steam and the Steam logo are trademarks and/or
 registered trademarks of Valve Corporation in the U.S. and/or other countries. All
 rights reserved.

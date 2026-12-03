@@ -139,7 +139,7 @@ namespace video {
       std::ostringstream out;
       out << "encoder=" << config::video.encoder << ";hevc=" << config::video.hevc_mode << ";av1=" << config::video.av1_mode
           << ";adapter=" << config::video.adapter_name << ";output=" << config::video.output_name << ";hdr_prep=" << config::video.hdr_prep
-          << ";target=" << config::video.capture_target;
+          << ";target=" << config::video.capture_target << ";amd_ltr_frames=" << config::video.amd.amd_ltr_frames;
       return out.str();
     }
 
@@ -4558,6 +4558,7 @@ namespace video {
     const bool is_pyrowave = config.videoFormat == static_cast<int>(LI_PYROWAVE_VIDEO_FORMAT);
 #ifdef _WIN32
     bool pyrowave_gpu_disabled = false;
+    platf::pyrowave_windows::gpu_output_policy_t pyrowave_output {config.dynamic_hdr_format};
     bool pyrowave_session_is_gpu = false;
     bool pyrowave_fallback_reinit_pending = false;
     bool pyrowave_terminal_failure_pending = false;
@@ -4739,7 +4740,7 @@ namespace video {
         // These callbacks run after this branch ends. Copy branch-local
         // invariants; only the enclosing capture state may be referenced.
         session_factory = [&config, &display, &ref,
-                            &pyrowave_gpu_disabled, &pyrowave_session_is_gpu,
+                            &pyrowave_gpu_disabled, &pyrowave_session_is_gpu, &pyrowave_output,
                             &pyrowave_fallback_reinit_pending, &pyrowave_terminal_failure_pending,
                             pyrowave_packet_boundary,
                             pyrowave_frame_rate_num, pyrowave_frame_rate_den,
@@ -4750,7 +4751,7 @@ namespace video {
               auto gpu_session = platf::pyrowave_windows::make_gpu_encoder(
                 base_display, config, pyrowave_packet_boundary,
                 pyrowave_frame_rate_num,
-                pyrowave_frame_rate_den);
+                pyrowave_frame_rate_den, pyrowave_output);
               if (gpu_session) {
                 pyrowave_session_is_gpu = true;
                 return gpu_session;
@@ -4809,13 +4810,18 @@ namespace video {
           return cpu_session;
         };
         backend_failure_handler = [&ref, &shutdown_event,
-                                    &pyrowave_gpu_disabled, &pyrowave_session_is_gpu,
+                                    &pyrowave_gpu_disabled, &pyrowave_session_is_gpu, &pyrowave_output,
                                     &pyrowave_fallback_reinit_pending, &pyrowave_terminal_failure_pending,
                                     pyrowave_cpu_fallback_allowed]() {
           if (pyrowave_terminal_failure_pending) {
             pyrowave_terminal_failure_pending = false;
             BOOST_LOG(error) << "PyroWave backend initialization failed with no supported fallback; ending video session"sv;
             shutdown_event->raise(true);
+          }
+          else if (pyrowave_session_is_gpu && pyrowave_output.retry_with_fresh_gpu()) {
+            // An unsuccessful submission or fence wait may leave ownership unknown.
+            // The encode loop destroys this encoder before the factory creates fresh interop resources.
+            BOOST_LOG(warning) << "PyroWave GPU backend failed; retrying this stream with a fresh whole-frame GPU encoder"sv;
           }
           else if (pyrowave_session_is_gpu && !pyrowave_cpu_fallback_allowed) {
             pyrowave_session_is_gpu = false;
@@ -5471,7 +5477,9 @@ namespace video {
     }
 
     // If we already have a good encoder, check to see if another probe is required
-    if (!target && previous && !(previous->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    const auto last_probe = probe_memo.last();
+    const auto options = probe_options_digest();
+    if (!target && previous && !(previous->flags & ALWAYS_REPROBE) && last_probe && last_probe->options == options && !platf::needs_encoder_reenumeration()) {
       BOOST_LOG(info) << "Using cached encoder validation results";
       probe_succeeded = true;
       encoder_status_valid.store(true, std::memory_order_release);
@@ -5552,7 +5560,7 @@ namespace video {
 #ifdef _WIN32
     fingerprint.gpus = platf::gpu_signature();
 #endif
-    fingerprint.options = probe_options_digest();
+    fingerprint.options = options;
     fingerprint.capture_backend = config::video.capture;
     fingerprint.probe_capture = probe_capture_override.value_or(std::string {});
     fingerprint.probe_display = probe_display_name;
@@ -5562,7 +5570,7 @@ namespace video {
       // are the ones of the last successful probe, its answer stands: nothing the probe measures has changed, and a probe is 1.7 s of driver work (and, before
       // snapshots, a window in which the encoder could be null for a session that was starting).
       const auto verdict = encoder_snapshot::decide_reuse(
-        previous != nullptr, previous && (previous->flags & ALWAYS_REPROBE), probe_memo.last(), fingerprint);
+        previous != nullptr, previous && (previous->flags & ALWAYS_REPROBE), last_probe, fingerprint);
       if (verdict == encoder_snapshot::reuse_e::reuse) {
         BOOST_LOG(info) << "Reusing the encoder probe result for ["sv << previous->name << "]: GPUs, options, capture backend and display state are unchanged"sv;
         probe_succeeded = true;
@@ -5736,7 +5744,8 @@ namespace video {
 
     auto &encoder = *selected;
 
-    last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
+    last_encoder_probe_supported_ref_frames_invalidation = supports_ref_frame_invalidation(
+      encoder.name, (encoder.flags & REF_FRAMES_INVALIDATION) != 0, config::video.amd.amd_ltr_frames);
     last_encoder_probe_supported_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
                                                        encoder.h264[encoder_t::YUV444];
     last_encoder_probe_supported_yuv444_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&

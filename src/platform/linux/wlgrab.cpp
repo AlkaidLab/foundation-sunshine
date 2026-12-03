@@ -192,7 +192,7 @@ namespace wl {
 
       gl::ctx.BindTexture(GL_TEXTURE_2D, (*rgb_opt)->tex[0]);
 
-      // Don't remove these lines, see https://github.com/LizardByte/Sunshine/issues/453
+      // Don't remove these lines, see https://github.com/SunshineStream/Sunshine/issues/453
       int w, h;
       gl::ctx.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
       gl::ctx.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);

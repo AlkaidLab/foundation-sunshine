@@ -9,7 +9,7 @@ The host build uses Python 3.8 or later to generate the error template catalogue
 
 #### Linux
 Dependencies vary depending on the distribution. You can reference our
-[linux_build.sh](https://github.com/LizardByte/Sunshine/blob/master/scripts/linux_build.sh) script for a list of
+[linux_build.sh](https://github.com/SunshineStream/Sunshine/blob/master/scripts/linux_build.sh) script for a list of
 dependencies we use in Debian-based and Fedora-based distributions. Please submit a PR if you would like to extend the
 script to support other distributions.
 
@@ -120,7 +120,7 @@ ninja -C build
 ```
 
 @tip{Available build options can be found in
-[options.cmake](https://github.com/LizardByte/Sunshine/blob/master/cmake/prep/options.cmake).}
+[options.cmake](https://github.com/SunshineStream/Sunshine/blob/master/cmake/prep/options.cmake).}
 
 ### Package
 

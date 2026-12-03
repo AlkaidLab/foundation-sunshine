@@ -168,9 +168,6 @@ refresh_environment() {
       set(S.window, 20, &dark, sizeof(dark));
       const COLORREF caption = RGB(S.pal.page.GetR(), S.pal.page.GetG(), S.pal.page.GetB());
       set(S.window, 35, &caption, sizeof(caption));
-      // Authority: installer-ms-dwm-window-attributes-20261107 and installer-ms-custom-frame-20261107.
-      const DWORD corners = 2;  // DWMWCP_ROUND, retained as a value for older SDK headers.
-      set(S.window, 33, &corners, sizeof(corners));
     }
   }
 }
@@ -1112,6 +1109,10 @@ finish_run(const std::string &result_json, DWORD fallback_code) {
   }
   else {
     S.v.failure = fail_kind::generic;
+    // The silent engine writes why it refused to initialize into its log: surface a known
+    // blocker (the old NSIS Sunshine refusal) as its own failure kind.
+    const std::string inno_log = read_file(g_run.directory + L"\\inno.log");
+    if (inno_log.find("Old NSIS Sunshine detected") != std::string::npos) S.v.failure = fail_kind::old_nsis;
     go(pg::failed);
   }
 }
@@ -1806,8 +1807,13 @@ shell_main() {
   window_class.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   window_class.lpszClassName = kWindowClass;
   RegisterClassW(&window_class);
+  // No WS_SYSMENU/WS_MINIMIZEBOX: the system forces WS_CAPTION onto a window that
+  // asks for them, and that caption is what paints the ghost title bar when the
+  // window is deactivated (WM_NCCALCSIZE already returns the full client area,
+  // and the composed title below draws its own minimize and close controls, which
+  // use ShowWindow/SendMessage directly and do not need the system menu).
   HWND window = CreateWindowExW(WS_EX_APPWINDOW, kWindowClass, kWindowTitle,
-    WS_OVERLAPPED | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600,
+    WS_OVERLAPPED, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600,
     nullptr, nullptr, window_class.hInstance, nullptr);
   if (!window) return 1;
   S.scale = fitting_scale(window_scale(window));

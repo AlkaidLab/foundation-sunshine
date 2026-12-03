@@ -78,6 +78,22 @@ namespace config {
     std::mutex config_file_mutex;
     std::unordered_map<std::string, std::string> command_line_config_overrides;
 
+    // The on-disk format permits multiline lists. A value submitted for another
+    // setting must never add, remove or replace a Panel-managed setting when parsed.
+    bool
+    preserves_file_mapping_settings(const std::map<std::string, std::string> &expected, const std::string &serialized) {
+      const auto parsed = parse_config(serialized);
+      for (const auto key : { "file_mappings", "file_mapping_port" }) {
+        const auto saved = expected.find(key);
+        const auto actual = parsed.find(key);
+        if (saved == expected.end()) {
+          if (actual != parsed.end()) return false;
+        }
+        else if (actual == parsed.end() || saved->second != actual->second) return false;
+      }
+      return true;
+    }
+
     std::optional<std::string>
     read_config_file_contents() {
       const auto path = file_handler::path_from_utf8(sunshine.config_file);
@@ -561,6 +577,7 @@ namespace config {
   stream_t stream {
     10s,  // ping_timeout
     false,  // stop_on_last_video_session
+    false,  // stop_and_terminate_on_last_video_session
     true,  // launch_splash
 
     APPS_JSON_PATH,
@@ -1654,6 +1671,7 @@ namespace config {
       stream.ping_timeout = std::chrono::milliseconds(to);
     }
     bool_f(vars, "stop_on_last_video_session", stream.stop_on_last_video_session);
+    bool_f(vars, "stop_and_terminate_on_last_video_session", stream.stop_and_terminate_on_last_video_session);
     bool_f(vars, "launch_splash", stream.launch_splash);
 
     int_between_f(vars, "lan_encryption_mode", stream.lan_encryption_mode, { 0, 2 });
@@ -2093,7 +2111,9 @@ namespace config {
         }
       }
 
-      if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
+      const auto serialized = configStream.str();
+      if (!preserves_file_mapping_settings(configMap, serialized)) return false;
+      if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
         BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
         return false;
       }
@@ -2185,6 +2205,8 @@ namespace config {
 
       // 受保护的字段：由系统托盘控制，需要保留本地配置文件中的原有值
       const std::set<std::string> protectedFields = {
+        "file_mappings",
+        "file_mapping_port",
         "session_binding",
         "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
         "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
@@ -2260,7 +2282,9 @@ namespace config {
         for (const auto &[key, value] : resultMap) {
           configStream << key << " = " << value << std::endl;
         }
-        if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
+        const auto serialized = configStream.str();
+        if (!preserves_file_mapping_settings(resultMap, serialized)) return false;
+        if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
           BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
           return false;
         }

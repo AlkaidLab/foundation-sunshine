@@ -66,6 +66,9 @@ set(SUNSHINE_HOST_SOURCES
     src/cursor_channel.cpp src/cursor_channel.h
     src/clipboard_blob_store.cpp src/clipboard_blob_store.h
     src/clipboard_http.cpp src/clipboard_http.h
+    src/file_transfer/file_transfer.cpp src/file_transfer/file_transfer.h
+    src/file_transfer/file_transfer_http.cpp src/file_transfer/file_transfer_http.h
+    src/file_transfer/file_transfer_pull.cpp src/file_transfer/file_transfer_pull.h
     src/video.cpp src/video.h
     src/video_hdr_metadata.cpp src/video_hdr_metadata.h
     src/video_hdr_bitstream.cpp src/video_hdr_bitstream.h
@@ -314,6 +317,7 @@ set(SUNSHINE_HOST_SOURCES
     third-party/puff/puff.c third-party/puff/puff.h
     src/confighttp/sparxie.cpp src/confighttp/sparxie.h
     src/confighttp/telemetry.cpp src/confighttp/telemetry.h
+    src/confighttp/ui_layout.cpp src/confighttp/ui_layout.h
 )
 if(WIN32)
     list(APPEND SUNSHINE_HOST_SOURCES

@@ -307,10 +307,12 @@ export function useGuide() {
   return { state, callbacks }
 }
 
-/** The account step of the welcome page: the host's own password route; the caller leaves for the sign-in afterwards. */
+/** The account step of the welcome page: the host's session setup route; it signs this browser in and the caller leaves for the app afterwards. */
 export const createAccountCallback = (translate, { redirectMs = 2000, navigate = (to) => { window.location.href = to } } = {}) => async (form) => {
-  const result = await postCredentials({ newUsername: form.username, newPassword: form.password, confirmNewPassword: form.confirm })
-  if (!result.ok) return { ok: false, error: `${translate('welcome.error')} ${result.error?.startsWith?.('welcome.') ? translate(result.error) : result.error}` }
+  const result = await postCredentials(form)
+  // the account was created in another browser meanwhile: this one goes to the sign-in instead
+  if (result.alreadyDone) { navigate('/login'); return { ok: false } }
+  if (!result.ok) return { ok: false, error: `${translate('welcome.error')} ${translate(result.error)}` }
   const timer = setTimeout(() => navigate('/'), redirectMs)
   // 立即跳转: the redirect at once (the old page counted 8 s down and had this button)
   return { ok: true, leave: true, now: () => { clearTimeout(timer); navigate('/') } }

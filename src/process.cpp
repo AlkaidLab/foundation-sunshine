@@ -255,14 +255,15 @@ namespace proc {
         _env["SUNSHINE_CLIENT_TOUCH"] = std::move(value);
       }
     }
-    // The launch splash: a command that starts a game shows its name and stage on the streamed display until the window is up (the Desktop has no command).
-    // A launcher that reports its own stages writes them to the file named here.
+    // Only launches with a splash get a fresh status-file context and send splash updates.
+    // Clear the previous launch's context even for direct activations and Desktop.
     const bool splash_launcher_reports = launch_splash::command_reports_stages(_app.cmd);
-    if (!_app.cmd.empty()) {
-      if (const auto splash = launch_splash::begin(_app, launch_splash::kind_e::launch)) {
-        _env["SUNSHINE_LAUNCH_ID"] = splash->id;
-        _env["SUNSHINE_LAUNCH_STATUS_FILE"] = splash->status_file.string();
-      }
+    _env.erase("SUNSHINE_LAUNCH_ID");
+    _env.erase("SUNSHINE_LAUNCH_STATUS_FILE");
+    const auto splash = launch_splash::begin(_app, launch_splash::kind_e::launch);
+    if (splash) {
+      _env["SUNSHINE_LAUNCH_ID"] = splash->id;
+      _env["SUNSHINE_LAUNCH_STATUS_FILE"] = splash->status_file.string();
     }
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
@@ -302,7 +303,7 @@ namespace proc {
         // permission_denied is typically returned when the user impersonation fails, which can happen when user is not signed in yet.
         if (!(_app.cmd.empty() && ec == std::errc::permission_denied)) {
           BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
-          launch_splash::fail("prep");
+          if (splash) launch_splash::fail("prep");
           return -1;
         }
 
@@ -321,7 +322,7 @@ namespace proc {
       auto ret = child.exit_code();
       if (ret != 0) {
         BOOST_LOG(error) << '[' << cmd.do_cmd << "] exited with code ["sv << ret << ']';
-        launch_splash::fail("prep");
+        if (splash) launch_splash::fail("prep");
         return -1;
       }
     }
@@ -350,16 +351,16 @@ namespace proc {
                                               boost_path_from_utf8(_app.working_dir);
       BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << boost_path_to_utf8(working_dir) << ']';
       // the splash is on the streamed display before the game starts (the game was seen first in a 2026-11-12 test); never longer than launch_splash::shown_wait_ms
-      launch_splash::wait_shown();
+      if (splash) launch_splash::wait_shown();
       // the game's settings and display for this stream; a game that starts directly may get size arguments for it
       const std::string stream_arguments = sparxie::before_launch(_app.name, _app.cmd, { launch_session->width, launch_session->height, launch_session->fps });
       _process = platf::run_command(_app.elevated, true, _app.cmd + stream_arguments, working_dir, _env, _pipe.get(), ec, &_process_group);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << ec.message();
-        launch_splash::fail("start");
+        if (splash) launch_splash::fail("start");
         return -1;
       }
-      launch_splash::note_started(static_cast<std::uint32_t>(_process.id()), splash_launcher_reports);
+      if (splash) launch_splash::note_started(static_cast<std::uint32_t>(_process.id()), splash_launcher_reports);
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
