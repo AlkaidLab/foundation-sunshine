@@ -614,19 +614,65 @@ namespace nvhttp {
       return found->session_authorization;
     }
 
+    namespace {
+      struct certificate_verification_t {
+        const char *error;
+        web::PeerVerification status;
+      };
+
+      certificate_verification_t
+      verify_certificate(X509 *cert, bool close_verify_safe) {
+        std::shared_lock lock(client_state_mutex);
+        // Relaxed certificate verification must never bypass an explicit denial.
+        for (const auto &client : client_root.named_devices) {
+          if (!client.enabled && crypto::x509_matches_pem(cert, client.cert)) {
+            return {"Client disabled", web::PeerVerification::disabled};
+          }
+        }
+        const char *error = close_verify_safe ? cert_chain.verify(cert) : cert_chain.verify_safe(cert);
+        return {error, error ? web::PeerVerification::denied : web::PeerVerification::allowed};
+      }
+    }  // namespace
+
     const char *
     verify_client_certificate(X509 *cert, bool close_verify_safe) {
-      std::shared_lock<std::shared_mutex> sl(client_state_mutex);
-      // Relaxed certificate verification must never bypass an explicit denial.
-      for (const auto &client : client_root.named_devices) {
-        if (!client.enabled && crypto::x509_matches_pem(cert, client.cert)) {
-          return "Client disabled";
-        }
+      return verify_certificate(cert, close_verify_safe).error;
+    }
+
+    web::PeerVerification
+    verify_https_peer(SSL *ssl, bool close_verify_safe) {
+      crypto::x509_t certificate {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(ssl)
+#else
+        SSL_get_peer_certificate(ssl)
+#endif
+      };
+      if (!certificate) {
+        BOOST_LOG(info) << "SSL client unknown -- denied"sv;
+        return web::PeerVerification::denied;
       }
-      if (!close_verify_safe) {
-        return cert_chain.verify_safe(cert);
+
+      const auto result = verify_certificate(certificate.get(), close_verify_safe);
+      if (result.error) {
+        BOOST_LOG(warning) << "SSL Verification error :: "sv << result.error;
       }
-      return cert_chain.verify(cert);
+      char subject_name[256] {};
+      X509_NAME_oneline(X509_get_subject_name(certificate.get()), subject_name, sizeof(subject_name));
+      BOOST_LOG(debug) << subject_name << " -- "sv << (result.status == web::PeerVerification::allowed ? "verified"sv : "denied"sv);
+      return result.status;
+    }
+
+    void
+    reject_https_peer(resp_https_t response, req_https_t request, web::PeerVerification verification) {
+      const bool disabled = verification == web::PeerVerification::disabled;
+      pt::ptree tree;
+      tree.put("root.<xmlattr>.status_code", disabled ? 403 : 401);
+      tree.put("root.<xmlattr>.query", request->path);
+      tree.put("root.<xmlattr>.status_message", disabled ? "Client disabled" : "The client is not authorized. Certificate verification failed.");
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
     }
 
     void

@@ -27,6 +27,8 @@ namespace web {
     std::chrono::milliseconds timeout_stream { 5000 };
     int send_buffer_bytes = 0;
   };
+  enum class PeerVerification { denied, allowed, disabled };
+
   namespace detail {
     struct FileResponse;
     using Completion = std::function<void(const error_code &)>;
@@ -105,7 +107,7 @@ namespace web {
       write(const CaseInsensitiveMultimap &headers) { write(StatusCode::ok, headers); }
     };
 
-    using Dispatch = std::function<void(std::shared_ptr<Request>, ResponseChannel, bool)>;
+    using Dispatch = std::function<void(std::shared_ptr<Request>, ResponseChannel, PeerVerification)>;
     class ServerRuntime {
       struct Impl;
       std::shared_ptr<Impl> impl;
@@ -115,7 +117,7 @@ namespace web {
       ~ServerRuntime();
       void
       start(ServerConfig config, Dispatch dispatch, std::function<void(unsigned short)> ready,
-        std::function<int(SSL *)> verify, std::function<std::string(X509 *)> identity,
+        std::function<PeerVerification(SSL *)> verify, std::function<std::string(X509 *)> identity,
         std::function<void(std::shared_ptr<Request>, const error_code &)> on_error);
       void
       stop();
@@ -155,9 +157,9 @@ namespace web {
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error;
     // Paired TLS accepts the handshake so it can send GameStream's XML
     // rejection. Verification and identity still happen before any route.
-    std::function<int(SSL *)> verify;
+    std::function<PeerVerification(SSL *)> verify;
     std::function<std::string(X509 *)> identify;
-    Handler on_verify_failed;
+    std::function<void(std::shared_ptr<Response>, std::shared_ptr<Request>, PeerVerification)> on_verify_failed;
     explicit Server(const std::string &cert = "", const std::string &key = "", const std::string &ca = ""):
         runtime(!std::is_same_v<Transport, HTTP>, cert, key, ca) {}
     void
@@ -168,13 +170,13 @@ namespace web {
       auto routes = resource;
       auto defaults = default_resource;
       auto denied = on_verify_failed;
-      detail::Dispatch dispatch = [routes = std::move(routes), defaults = std::move(defaults), denied = std::move(denied)](auto request, auto channel, bool verified) {
+      detail::Dispatch dispatch = [routes = std::move(routes), defaults = std::move(defaults), denied = std::move(denied)](auto request, auto channel, PeerVerification verification) {
         auto response = std::make_shared<Response>(*request, std::move(channel));
         try {
-          if (!verified) {
+          if (verification != PeerVerification::allowed) {
             response->close_connection_after_response = true;
             if (denied)
-              denied(response, request);
+              denied(response, request, verification);
             else
               response->write(StatusCode::forbidden);
             return;
