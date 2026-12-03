@@ -830,9 +830,11 @@ namespace config {
       }
     }
 
-    return std::make_pair(
-      endl,
-      std::make_pair(to_string(begin, end_name), to_string(begin_val, endl)));
+    auto name = to_string(begin, end_name);
+    if (name == "fec") {
+      name = "fec_percentage";
+    }
+    return std::make_pair(endl, std::make_pair(std::move(name), to_string(begin_val, endl)));
   }
 
   std::unordered_map<std::string, std::string>

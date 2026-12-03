@@ -1977,6 +1977,8 @@ provide the desktop of a separate RDP session.
         <td>Description</td>
         <td colspan="2">
             Percentage of error correcting packets per data packet in each video frame.
+            With automatic FEC disabled and the client following the host, <code>fec=0</code>
+            (short for <code>fec_percentage=0</code>) disables video RS parity packets.
             @warning{Higher values can correct for more network packet loss,
             but at the cost of increasing bandwidth usage.}
         </td>
@@ -1989,7 +1991,7 @@ provide the desktop of a separate RDP session.
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1-255</td>
+        <td colspan="2">0-255</td>
     </tr>
     <tr>
         <td>Example</td>

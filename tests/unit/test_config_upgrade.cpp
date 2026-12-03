@@ -510,6 +510,14 @@ TEST_F(ConfigUpgrade, MicrophoneBackendDefaultChangedButEveryOldValueIsStillAcce
   }
 }
 
+TEST_F(ConfigUpgrade, FecShorthandDisablesVideoParity) {
+  ASSERT_EQ(parse_text("fec-on", "fec_percentage=20\n"), 0);
+  ASSERT_EQ(config::stream.fec_percentage, 20);
+  ASSERT_EQ(parse_text("fec-off", "fec=0\n"), 0);
+  EXPECT_EQ(config::stream.fec_percentage, 0);
+  EXPECT_EQ(config::parse_config("fec=0"), config::parse_config("fec_percentage=0"));
+}
+
 TEST_F(ConfigUpgrade, AnEmptyValueIsOmittedNotReadAsASpace) {
   const auto parsed = config::parse_config("bind_address =   \nclient_gamepad_override =\n");
   EXPECT_FALSE(parsed.contains("bind_address"));
