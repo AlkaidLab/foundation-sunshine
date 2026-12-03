@@ -1570,17 +1570,17 @@ set(TEST_DEFINITIONS)  # list will be appended as needed
 # this indicates we're building tests in case sunshine needs to adjust some code or add private tests
 list(APPEND TEST_DEFINITIONS SUNSHINE_TESTS)
 
-# Focused pending-pairing suite. It links the pairing registry, the Web UI
-# route module and their direct dependencies instead of the full host graph.
 # Exercise enrollment and revocation with a fake core, without opening a tunnel.
+set(REMOTE_CONNECT_TEST_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_core_config.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_credential_transaction.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_device_record_store.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_host_key.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_lan_access.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_lan_enrollment.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_service.cpp)
 add_executable(remote_connect_unit_tests
-        unit/test_remote_connect_core_config.cpp
-        unit/test_remote_connect_credential_transaction.cpp
-        unit/test_remote_connect_device_record_store.cpp
-        unit/test_remote_connect_host_key.cpp
-        unit/test_remote_connect_lan_access.cpp
-        unit/test_remote_connect_lan_enrollment.cpp
-        unit/test_remote_connect_service.cpp
+        ${REMOTE_CONNECT_TEST_SOURCES}
         ${CMAKE_SOURCE_DIR}/src/remote_connect/core_config.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/credential_transaction.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/device_authorization.cpp
@@ -1601,6 +1601,8 @@ if (WIN32)
 endif ()
 add_test(NAME remote_connect_unit_tests COMMAND remote_connect_unit_tests)
 
+# Focused pending-pairing suite. It links the pairing registry, the Web UI
+# route module and their direct dependencies instead of the full host graph.
 add_executable(pairing_pending_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/tests_main.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_pairing_pending.cpp
@@ -1682,6 +1684,8 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_cover_download
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_encoder_probe_guard.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_gpu_driver_guard.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_background_probe.cpp)
+# The remote access suite links its own host and runtime stubs.
+list(REMOVE_ITEM TEST_SOURCES ${REMOTE_CONNECT_TEST_SOURCES})
 # MAT harnesses have independent entrypoints and explicit test targets.
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/mat-live/")
 # These files already run in registered standalone suites. Keep one copy of
