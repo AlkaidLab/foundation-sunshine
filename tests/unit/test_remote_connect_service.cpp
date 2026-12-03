@@ -20,7 +20,7 @@
 #include <openssl/hmac.h>
 
 #include "src/config.h"
-#include "src/logging.h"
+#include "src/logging_severity.h"
 #include "src/remote_connect/credential_transaction.h"
 #include "src/remote_connect/device_record_store.h"
 #include "src/remote_connect/easytier.h"

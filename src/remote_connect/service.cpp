@@ -18,7 +18,7 @@
 #include <openssl/rand.h>
 
 #include "src/config.h"
-#include "src/logging.h"
+#include "src/logging_severity.h"
 #include "src/network.h"
 #include "src/nvhttp.h"
 
