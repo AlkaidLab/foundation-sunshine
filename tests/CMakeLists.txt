@@ -980,6 +980,7 @@ target_link_libraries(network_reachability_unit_tests PRIVATE gtest_main nlohman
 target_compile_options(network_reachability_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(network_reachability_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
+    target_link_libraries(network_reachability_unit_tests PRIVATE advapi32 authz)
     set_target_properties(network_reachability_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
 add_test(NAME network_reachability_unit_tests COMMAND network_reachability_unit_tests)

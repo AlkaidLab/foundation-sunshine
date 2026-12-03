@@ -289,6 +289,7 @@ set(PLATFORM_TARGET_FILES
 
 list(PREPEND PLATFORM_LIBRARIES
         advapi32
+        authz
         avrt
         crypt32
         d3d11

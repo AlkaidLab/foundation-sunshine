@@ -8,8 +8,45 @@
 
 #include "src/network_reachability.h"
 
+#ifdef _WIN32
+  #include "src/platform/windows/firewall_user_scope.h"
+#endif
+
 namespace {
   using namespace reachability;
+
+#ifdef _WIN32
+  TEST(NetworkReachabilityFirewallUser, DistinguishesUnrestrictedMatchingAndUnrelatedRules) {
+    const firewall_user_scope_t user_scope;
+    EXPECT_EQ(user_scope.match(nullptr), firewall_user_match_e::matches);
+    EXPECT_EQ(user_scope.match(L""), firewall_user_match_e::matches);
+    EXPECT_EQ(user_scope.match(L"O:LSD:NO_ACCESS_CONTROL"), firewall_user_match_e::matches);
+    EXPECT_EQ(user_scope.match(L"O:LSD:"), firewall_user_match_e::different);
+    EXPECT_EQ(user_scope.match(L"O:LSD:(A;;CC;;;S-1-5-21-97-1-2-3)"), firewall_user_match_e::different);
+    EXPECT_EQ(user_scope.match(L"invalid descriptor"), firewall_user_match_e::unknown);
+  }
+
+  TEST(NetworkReachabilityFirewallUser, AppliesOnlyMatchingBlocksAndKeepsUncertainty) {
+    using enum firewall_user_match_e;
+    firewall_port_policy_t policy;
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::blocked);
+    policy.consider(false, true, matches);
+    policy.consider(true, true, different);
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::allowed);
+    policy.consider(true, true, unknown);
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::unknown);
+    policy.consider(true, true, matches);
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::blocked);
+  }
+
+  TEST(NetworkReachabilityFirewallUser, UnreadableAllowConditionDoesNotProveDefaultBlock) {
+    firewall_port_policy_t policy;
+    policy.consider(false, true, firewall_user_match_e::unknown);
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::unknown);
+    policy.consider(false, true, firewall_user_match_e::matches);
+    EXPECT_EQ(policy.verdict(false, true), firewall_e::allowed);
+  }
+#endif
 
   constexpr std::int64_t NOW = 1767225600;  // 2026-01-01T00:00:00Z
 
