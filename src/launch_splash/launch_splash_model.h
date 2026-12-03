@@ -23,6 +23,11 @@
 
 namespace launch_splash {
 
+  /// Whether the launch has a window to track for presentation, independent of client app kind and process lifetime.
+  /// Known interface activations and empty commands show the host directly; unknown commands retain window tracking.
+  bool
+  should_track_window(std::string_view command);
+
   /// No game window by then: the splash goes (60 s).
   inline constexpr std::int64_t timeout_ms = 60'000;
   /// A resumed app already has its window; if the Panel cannot find it, the splash is not left over the game for long.
