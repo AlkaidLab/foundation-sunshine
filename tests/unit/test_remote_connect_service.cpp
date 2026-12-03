@@ -1,11 +1,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -50,15 +48,9 @@ namespace {
   using credential_transaction::action_t;
   using credential_transaction::device_t;
   using credential_transaction::event_t;
-  using credential_transaction::public_key_t;
   using credential_transaction::record_t;
   using credential_transaction::transaction_id_t;
 
-  std::mutex runtime_mutex;
-  std::condition_variable runtime_condition;
-  bool block_runtime_start;
-  bool runtime_start_entered;
-  bool release_runtime_start;
   bool runtime_available;
   bool runtime_query_fails = false;
   bool runtime_stop_allowed = true;
@@ -68,25 +60,11 @@ namespace {
   // Every key set the fake core was started with, in order.
   std::mutex start_keys_mutex;
   std::vector<std::vector<std::string>> start_keys_history;
-  // The public half of the host key the fake core was started with, per start.
-  std::mutex start_host_keys_mutex;
-  std::vector<std::array<std::uint8_t, 32>> start_host_keys_history;
 
   // The folder easytier::state_directory() answers with. One fresh folder
   // per test: the service adopts the device record once per location.
   std::filesystem::path appdata_directory;
   std::filesystem::path previous_directory;
-
-  std::string
-  key_hex(std::uint8_t fill) {
-    static constexpr char digits[] = "0123456789abcdef";
-    std::string out;
-    for (int index = 0; index < 32; ++index) {
-      out.push_back(digits[fill >> 4]);
-      out.push_back(digits[fill & 0x0f]);
-    }
-    return out;
-  }
 
   device_t
   device(std::string id, std::uint8_t key_fill, std::uint8_t certificate_fill) {
@@ -141,49 +119,9 @@ namespace {
     return start_keys_history;
   }
 
-  // The public half of the host key of every start, in order.
-  std::vector<std::array<std::uint8_t, 32>>
-  start_host_keys() {
-    std::lock_guard lock(start_host_keys_mutex);
-    return start_host_keys_history;
-  }
-
   std::filesystem::path
   host_key_path() {
     return appdata_directory / "remote-host-key.json";
-  }
-
-  void
-  reset_runtime_barrier() {
-    std::lock_guard lock(runtime_mutex);
-    block_runtime_start = true;
-    runtime_start_entered = false;
-    release_runtime_start = false;
-  }
-
-  bool
-  wait_for_runtime_start() {
-    using namespace std::chrono_literals;
-
-    std::unique_lock lock(runtime_mutex);
-    if (runtime_condition.wait_for(lock, 5s, []() { return runtime_start_entered; })) {
-      return true;
-    }
-
-    // Never leave the async start blocked when the test barrier times out.
-    release_runtime_start = true;
-    lock.unlock();
-    runtime_condition.notify_all();
-    return false;
-  }
-
-  void
-  allow_runtime_start() {
-    {
-      std::lock_guard lock(runtime_mutex);
-      release_runtime_start = true;
-    }
-    runtime_condition.notify_all();
   }
 
   void
@@ -198,10 +136,6 @@ namespace {
     {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.clear();
-    }
-    {
-      std::lock_guard lock(start_host_keys_mutex);
-      start_host_keys_history.clear();
     }
     config::update_allowed.store(true);
     {
@@ -287,7 +221,7 @@ namespace remote_connect::easytier {
   bool
   runtime_t::start(
     const enrollment_t &,
-    const host_key::key_pair_t &host_key,
+    const host_key::key_pair_t &,
     const std::vector<std::string> &authorized_client_keys,
     const std::string &,
     std::string &error) {
@@ -301,17 +235,7 @@ namespace remote_connect::easytier {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.push_back(authorized_client_keys);
     }
-    {
-      std::lock_guard lock(start_host_keys_mutex);
-      start_host_keys_history.push_back(host_key.public_key);
-    }
-    std::unique_lock lock(runtime_mutex);
     runtime_start_calls.fetch_add(1);
-    runtime_start_entered = true;
-    runtime_condition.notify_all();
-    if (block_runtime_start) {
-      runtime_condition.wait(lock, []() { return release_runtime_start; });
-    }
     state_->running = true;
     return true;
   }
