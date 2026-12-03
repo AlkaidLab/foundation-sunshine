@@ -336,10 +336,13 @@ namespace remote_connect {
     restart_with_current_pairings(bool requested = false) {
       {
         std::lock_guard lock(service_mutex);
-        if (!config::nvhttp.remote_connect_enabled || (!requested && !restore_pending)) return true;
-        if (requested && !restore_pending && running_host_key) {
+        if (!config::nvhttp.remote_connect_enabled || (!requested && !restore_pending && !running_host_key)) return true;
+        if (!restore_pending && running_host_key) {
           std::string error;
           if (runtime.running(error)) return true;
+          // The child can exit after launch returns. Preserve the restore
+          // intent across stop_locked() clearing its old public key.
+          restore_pending = true;
         }
       }
       auto keys = authorizer->authorized_keys();

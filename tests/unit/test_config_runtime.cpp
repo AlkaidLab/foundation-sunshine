@@ -142,6 +142,18 @@ TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
   EXPECT_FALSE(saved.contains("remote_connect_peer"));
 }
 
+TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSetting) {
+  temporary_clients_config_t config_file;
+  std::ofstream(config::sunshine.config_file, std::ios::app) << "remote_connect_peer = null\n";
+  ASSERT_TRUE(config::update_config({ { "sunshine_name", "updated" } }));
+  const auto saved = config::parse_config(config_file.read());
+  EXPECT_EQ(saved.at("sunshine_name"), "updated");
+  EXPECT_EQ(saved.at("remote_connect_peer"), "null");
+
+  ASSERT_TRUE(config::update_config({ { "remote_connect_peer", "null" } }));
+  EXPECT_FALSE(config::parse_config(config_file.read()).contains("remote_connect_peer"));
+}
+
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {
   temporary_clients_config_t temporary_config;
   const auto original_amd = config::video.amd;

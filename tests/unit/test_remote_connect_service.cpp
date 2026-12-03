@@ -77,12 +77,14 @@ namespace {
   bool runtime_available;
   bool runtime_query_fails = false;
   bool runtime_stop_allowed = true;
+  bool runtime_exits_after_start = false;
   std::atomic<int> runtime_start_failures = 0;
   std::atomic<int> runtime_start_calls = 0;
 
   // Every key set the fake core was started with, in order.
   std::mutex start_keys_mutex;
   std::vector<std::vector<std::string>> start_keys_history;
+  std::optional<host_key::public_key_t> last_started_host_key;
 
   // The folder easytier::state_directory() answers with. One fresh folder
   // per test: the service adopts the device record once per location.
@@ -142,6 +144,12 @@ namespace {
     return start_keys_history;
   }
 
+  std::optional<host_key::public_key_t>
+  started_host_key() {
+    std::lock_guard lock(start_keys_mutex);
+    return last_started_host_key;
+  }
+
   std::filesystem::path
   host_key_path() {
     return appdata_directory / "remote-host-key.json";
@@ -159,11 +167,13 @@ namespace {
     runtime_available = true;
     runtime_query_fails = false;
     runtime_stop_allowed = true;
+    runtime_exits_after_start = false;
     runtime_start_failures.store(0);
     runtime_start_calls.store(0);
     {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.clear();
+      last_started_host_key.reset();
     }
     config::update_allowed.store(true);
     {
@@ -249,7 +259,7 @@ namespace remote_connect::easytier {
   bool
   runtime_t::start(
     const enrollment_t &,
-    const host_key::key_pair_t &,
+    const host_key::key_pair_t &host_key,
     const std::vector<std::string> &authorized_client_keys,
     const std::string &,
     std::string &error) {
@@ -262,9 +272,11 @@ namespace remote_connect::easytier {
     {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.push_back(authorized_client_keys);
+      last_started_host_key = host_key.public_key;
     }
     runtime_start_calls.fetch_add(1);
-    state_->running = true;
+    state_->running = !runtime_exits_after_start;
+    runtime_exits_after_start = false;
     return true;
   }
 
@@ -318,6 +330,9 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   std::optional<lan_enrollment_result_t> result;
   enroll(*challenge, result);
   ASSERT_TRUE(result);
+  const auto active_host_key = started_host_key();
+  ASSERT_TRUE(active_host_key);
+  EXPECT_EQ(result->host_public_key, format_lan_hex(*active_host_key));
   EXPECT_EQ(result->network_name, "remote-network");
   EXPECT_EQ(result->host_virtual_ipv4, "100.64.10.1");
   EXPECT_EQ(result->client_virtual_ipv4, "100.64.10." + std::to_string(lan_client_octet(identity.certificate_sha256)));
@@ -338,7 +353,7 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   const auto previous_starts = runtime_start_calls.load();
   enroll(*new_challenge, retry);
   ASSERT_TRUE(retry);
-  EXPECT_EQ(retry->host_public_key, result->host_public_key);
+  EXPECT_EQ(retry->host_public_key, format_lan_hex(*active_host_key));
   EXPECT_FALSE(std::filesystem::exists(host_key_path()));
   EXPECT_EQ(runtime_start_calls.load(), previous_starts);
   ASSERT_TRUE(host_key::store(host_key_path(), *saved_key));
@@ -502,6 +517,28 @@ TEST(RemoteConnectService, PairingUpdateRetriesFailedRestoreWithoutRewritingPerm
   EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
   ASSERT_EQ(start_keys().size(), 2u);
   EXPECT_EQ(start_keys().back(), tablet_key);
+}
+
+TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) {
+  configure_remote_connect();
+  const auto phone = device("phone", 0x11, 0x43);
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
+  runtime_exits_after_start = true;
+  start_if_enabled();
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+
+  runtime_start_failures = 1;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::restore_failed);
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
+  ASSERT_EQ(start_keys().size(), 2u);
+  EXPECT_EQ(start_keys().front(), start_keys().back());
+  EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
+  EXPECT_EQ(runtime_start_calls.load(), 2);
+
+  ASSERT_TRUE(remote_connect::stop());
+  EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
+  EXPECT_EQ(runtime_start_calls.load(), 2);
 }
 
 TEST(RemoteConnectService, UnknownRunningStatusStillRestoresAConfirmedStop) {

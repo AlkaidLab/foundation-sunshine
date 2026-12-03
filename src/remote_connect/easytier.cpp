@@ -186,7 +186,7 @@ namespace remote_connect::easytier {
     // change the peer, RPC or security settings, so none is passed on.
     boost::process::v1::environment
     core_environment() {
-      auto environment = boost::this_process::environment();
+      boost::process::v1::environment environment = boost::this_process::environment();
       std::vector<std::string> excluded_variables;
       for (const auto &entry : environment) {
         const auto name = entry.get_name();

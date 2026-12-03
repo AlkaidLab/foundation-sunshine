@@ -89,6 +89,11 @@ namespace config {
       "remote_connect_peer",
     };
 
+    bool
+    is_protected_round_trip_field(std::string_view key) {
+      return std::ranges::find(protected_round_trip_fields, key) != protected_round_trip_fields.end();
+    }
+
     // The on-disk format permits multiline lists. A value submitted for another
     // setting must never change a local-only setting when the file is parsed.
     bool
@@ -2116,7 +2121,7 @@ namespace config {
       // 按字母顺序写入配置文件
       std::stringstream configStream;
       for (const auto &[key, value] : configMap) {
-        if (!value.empty() && value != "null") {
+        if (!value.empty() && (value != "null" || is_protected_round_trip_field(key))) {
           configStream << key << " = " << value << std::endl;
         }
       }
@@ -2275,8 +2280,7 @@ namespace config {
       // 添加受保护字段（使用本地配置文件中的原有值）
       for (const auto &field : protectedFields) {
         auto it = originalMap.find(field);
-        const bool preserve_value = std::ranges::find(protected_round_trip_fields, field) != protected_round_trip_fields.end();
-        if (it != originalMap.end() && (preserve_value || (!it->second.empty() && it->second != "null"))) {
+        if (it != originalMap.end() && (is_protected_round_trip_field(field) || (!it->second.empty() && it->second != "null"))) {
           resultMap[field] = it->second;
         }
       }
