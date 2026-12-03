@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -118,6 +119,27 @@ TEST(ConfigRuntime, FullSettingsSavePreservesPanelShares) {
   EXPECT_EQ(values.at("file_mapping_port"), "48025");
   EXPECT_FALSE(config::update_full_config({ { "adapter_name", "gpu\nfile_mappings = other" } }));
   EXPECT_EQ(config_file.read(), saved);
+}
+
+TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
+  temporary_clients_config_t config_file;
+  const std::map<std::string, std::string> local_settings {
+    { "remote_connect_enabled", "false" },
+    { "remote_connect_profile", "manual" },
+    { "remote_connect_virtual_ip", "100.110.0.1" },
+    { "remote_connect_network_name", "local-network" },
+    { "remote_connect_network_secret", "fixture-only" },
+  };
+  ASSERT_TRUE(config::update_config(local_settings));
+  ASSERT_TRUE(config::update_full_config({
+    { "sunshine_name", "updated" },
+    { "remote_connect_network_name", "different-name" },
+    { "remote_connect_peer", "udp://fixture.invalid:11010" },
+  }));
+  const auto saved = config::parse_config(config_file.read());
+  EXPECT_EQ(saved.at("sunshine_name"), "updated");
+  for (const auto &[key, value] : local_settings) EXPECT_EQ(saved.at(key), value);
+  EXPECT_FALSE(saved.contains("remote_connect_peer"));
 }
 
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {

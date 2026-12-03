@@ -3,6 +3,7 @@
  * @brief Definitions for the configuration of Sunshine.
  */
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -77,12 +78,23 @@ namespace config {
     std::mutex config_file_mutex;
     std::unordered_map<std::string, std::string> command_line_config_overrides;
 
+    constexpr std::array protected_round_trip_fields {
+      "file_mappings",
+      "file_mapping_port",
+      "remote_connect_enabled",
+      "remote_connect_profile",
+      "remote_connect_virtual_ip",
+      "remote_connect_network_name",
+      "remote_connect_network_secret",
+      "remote_connect_peer",
+    };
+
     // The on-disk format permits multiline lists. A value submitted for another
-    // setting must never add, remove or replace a Panel-managed setting when parsed.
+    // setting must never change a local-only setting when the file is parsed.
     bool
-    preserves_file_mapping_settings(const std::map<std::string, std::string> &expected, const std::string &serialized) {
+    preserves_protected_settings(const std::map<std::string, std::string> &expected, const std::string &serialized) {
       const auto parsed = parse_config(serialized);
-      for (const auto key : { "file_mappings", "file_mapping_port" }) {
+      for (const auto key : protected_round_trip_fields) {
         const auto saved = expected.find(key);
         const auto actual = parsed.find(key);
         if (saved == expected.end()) {
@@ -2110,7 +2122,7 @@ namespace config {
       }
 
       const auto serialized = configStream.str();
-      if (!preserves_file_mapping_settings(configMap, serialized)) return false;
+      if (!preserves_protected_settings(configMap, serialized)) return false;
       if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
         BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
         return false;
@@ -2202,21 +2214,17 @@ namespace config {
       };
 
       // 受保护的字段：由系统托盘控制，需要保留本地配置文件中的原有值
-      const std::set<std::string> protectedFields = {
-        "file_mappings",
-        "file_mapping_port",
-        "session_binding",
-        "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
-        "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
-        "tray_locale",  // 由系统托盘控制，不通过Web UI修改
-        "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
-        "remote_connect_enabled",
-        "remote_connect_profile",
-        "remote_connect_virtual_ip",
-        "remote_connect_network_name",
-        "remote_connect_network_secret",
-        "remote_connect_peer",
-      };
+      static const auto protectedFields = [] {
+        std::set<std::string> fields {
+          "session_binding",
+          "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
+          "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
+          "tray_locale",  // 由系统托盘控制，不通过Web UI修改
+          "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
+        };
+        fields.insert(protected_round_trip_fields.begin(), protected_round_trip_fields.end());
+        return fields;
+      }();
 
       const auto original_file_content = read_config_file_contents();
       if (!original_file_content) {
@@ -2267,7 +2275,8 @@ namespace config {
       // 添加受保护字段（使用本地配置文件中的原有值）
       for (const auto &field : protectedFields) {
         auto it = originalMap.find(field);
-        if (it != originalMap.end() && !it->second.empty() && it->second != "null") {
+        const bool preserve_value = std::ranges::find(protected_round_trip_fields, field) != protected_round_trip_fields.end();
+        if (it != originalMap.end() && (preserve_value || (!it->second.empty() && it->second != "null"))) {
           resultMap[field] = it->second;
         }
       }
@@ -2280,7 +2289,7 @@ namespace config {
           configStream << key << " = " << value << std::endl;
         }
         const auto serialized = configStream.str();
-        if (!preserves_file_mapping_settings(resultMap, serialized)) return false;
+        if (!preserves_protected_settings(resultMap, serialized)) return false;
         if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
           BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
           return false;

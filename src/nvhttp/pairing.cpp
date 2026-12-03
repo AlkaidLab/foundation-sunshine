@@ -1117,6 +1117,7 @@ namespace nvhttp {
     });
     if (found == client_root.named_devices.end()) return false;
     const bool previous = found->enabled;
+    if (previous == enabled) return true;
     found->enabled = enabled;
     // Readers must not observe a permission change until it is persisted.
     if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &client_root)) {

@@ -24,7 +24,7 @@ namespace remote_connect::device_record_store {
     // Bumped only when the meaning of a stored field changes. A record written
     // by another version is reported as invalid rather than guessed at.
     constexpr std::int64_t record_version = 1;
-    // A record holds at most 1024 active and 1024 revoked devices, a few
+    // A record holds at most 2048 active and revoked devices, a few
     // hundred bytes each; anything larger is not a record of this host.
     constexpr std::size_t max_file_bytes = 1024 * 1024;
 
@@ -135,7 +135,8 @@ namespace remote_connect::device_record_store {
     record_from(const nlohmann::json &document) {
       try {
         if (!document.is_object()) return std::nullopt;
-        if (document.at("version").get<std::int64_t>() != record_version) return std::nullopt;
+        const auto &version = document.at("version");
+        if (!version.is_number_integer() || version != record_version) return std::nullopt;
 
         record_t record;
         const auto &revision = document.at("revision");
@@ -202,14 +203,11 @@ namespace remote_connect::device_record_store {
 
   load_result_t
   load(const std::filesystem::path &path) {
-    // Ask whether the file exists rather than reading its status: with some
-    // standard libraries a missing file is reported as "no status" with an
-    // error, which would turn a host that has never enrolled a device into
-    // one whose record cannot be read.
     std::error_code error;
-    const bool present = std::filesystem::exists(path, error);
+    // A dangling link is not an empty store. Its revocations may still exist.
+    const auto status = std::filesystem::symlink_status(path, error);
+    if (status.type() == std::filesystem::file_type::not_found) return { load_status_e::fresh, {} };
     if (error) return { load_status_e::unreadable, {} };
-    if (!present) return { load_status_e::fresh, {} };
     const bool regular = std::filesystem::is_regular_file(path, error);
     if (error || !regular) return { load_status_e::unreadable, {} };
 

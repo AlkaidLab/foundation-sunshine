@@ -6,6 +6,11 @@
 
 namespace remote_connect::credential_transaction {
   namespace {
+    constexpr std::size_t max_active_devices = 1024;
+    // The previous format allowed 1024 active devices plus 1024 tombstones.
+    // Reserve a record slot on enrollment so revocation never needs a new one.
+    constexpr std::size_t max_device_records = 2048;
+
     template<std::size_t N>
     bool
     all_zero(const std::array<std::uint8_t, N> &bytes) {
@@ -36,7 +41,8 @@ namespace remote_connect::credential_transaction {
         case phase_t::recovery_closed: break;
         default: return false;
       }
-      if (record.active.size() > 1024 || record.tombstones.size() > 1024) return false;
+      if (record.active.size() > max_active_devices ||
+          record.active.size() + record.tombstones.size() > max_device_records) return false;
       std::set<public_key_t> keys;
       std::set<public_key_t> certificates;
       const auto check = [&keys, &certificates](const auto &entries) {
@@ -95,7 +101,8 @@ namespace remote_connect::credential_transaction {
       case action_t::prepare_add:
         if (before.phase != phase_t::stable || all_zero(event.transaction_id) || event.transaction_id == before.last_transaction_id ||
             !event.candidate || !valid_device(*event.candidate) || before.active.contains(event.candidate->id) ||
-            before.tombstones.contains(event.candidate->id)) return std::nullopt;
+            before.tombstones.contains(event.candidate->id) || before.active.size() >= max_active_devices ||
+            before.active.size() + before.tombstones.size() >= max_device_records) return std::nullopt;
         for (const auto &[id, device] : before.active) {
           (void) id;
           if (device.easytier_public_key == event.candidate->easytier_public_key ||

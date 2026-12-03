@@ -193,14 +193,14 @@ TEST(RemoteConnectCoreConfig, EveryTopLevelSettingComesBeforeTheFirstTable) {
 
 TEST(RemoteConnectCoreConfig, ValuesAreWrittenAsTomlStrings) {
   auto value = example();
-  value.hostname = "a \"quoted\" name\\with a newline\nand a carriage return\r\n";
+  value.hostname = "a \"quoted\" name\\with a newline\nand controls\r\x01\x7f\n";
   value.credential_file = "C:\\Users\\o'brien\\Sunshine\\remote-credentials.json";
 
   const auto rendered = render_config(value, {});
   ASSERT_TRUE(rendered.has_value());
   const auto &config = *rendered;
 
-  EXPECT_TRUE(line_of(config, "hostname = \"a \\\"quoted\\\" name\\\\with a newline\\nand a carriage return\\n\"").has_value()) << config;
+  EXPECT_TRUE(line_of(config, "hostname = \"a \\\"quoted\\\" name\\\\with a newline\\nand controls\\u000d\\u0001\\u007f\\n\"").has_value()) << config;
   // Backslashes are escaped, so a path handed over with them reads back the
   // same; Sunshine writes the path with forward slashes all the same.
   EXPECT_TRUE(line_of(config, "credential_file = \"C:\\\\Users\\\\o'brien\\\\Sunshine\\\\remote-credentials.json\"").has_value()) << config;

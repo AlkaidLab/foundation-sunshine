@@ -369,4 +369,33 @@ namespace {
     prepare.expected_revision = 0;
     EXPECT_FALSE(tx::reduce(record, prepare));
   }
+
+  TEST(CredentialTransaction, FullRecordStillRevokesItsLastActiveDevice) {
+    tx::record_t record;
+    const auto make_device = [](std::uint16_t index) {
+      auto value = device("device-" + std::to_string(index), 17);
+      value.easytier_public_key[0] = value.gamestream_certificate_sha256[0] = static_cast<std::uint8_t>(index);
+      value.easytier_public_key[1] = value.gamestream_certificate_sha256[1] = static_cast<std::uint8_t>(index >> 8);
+      return value;
+    };
+    for (std::uint16_t index = 0; index < 2047; ++index) {
+      const auto value = make_device(index);
+      record.tombstones.emplace(value.id, value);
+    }
+    const auto last = make_device(2047);
+    record.active.emplace(last.id, last);
+    ASSERT_TRUE(tx::valid(record));
+
+    auto prepare = event(tx::action_t::prepare_add, record, id(1));
+    prepare.candidate = make_device(2048);
+    EXPECT_FALSE(tx::reduce(record, prepare));
+
+    auto revoke = event(tx::action_t::prepare_revoke, record, id(2));
+    revoke.target_id = last.id;
+    const auto after = tx::reduce(record, revoke);
+    ASSERT_TRUE(after);
+    EXPECT_TRUE(after->active.empty());
+    EXPECT_EQ(after->tombstones.size(), 2048u);
+    EXPECT_EQ(after->tombstones.at(last.id), last);
+  }
 }  // namespace

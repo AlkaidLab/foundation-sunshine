@@ -63,6 +63,8 @@ namespace remote_connect {
     std::vector<credential_transaction::device_t>
     devices() const;
 
+    bool ready() const;
+
     // This is accepted only after the LAN challenge has consumed and verified
     // the device's X25519 proof. The caller must hold the pairing mutation
     // guard and recheck the enabled TLS identity before calling it.

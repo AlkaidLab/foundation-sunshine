@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -21,6 +23,7 @@
 #endif
 
 #include "src/remote_connect/host_key.h"
+#include "src/remote_connect/protected_file.h"
 
 namespace {
   using namespace remote_connect::host_key;
@@ -132,6 +135,13 @@ TEST_F(HostKeyTest, AMissingFileIsFreshNotAnError) {
   EXPECT_FALSE(loaded.private_key.has_value());
 }
 
+TEST_F(HostKeyTest, ADanglingKeyLinkIsUnreadable) {
+  std::error_code error;
+  std::filesystem::create_symlink(path_.parent_path() / "absent-key", path_, error);
+  if (error) GTEST_SKIP() << error.message();
+  EXPECT_EQ(load(path_).status, load_status_e::unreadable);
+}
+
 TEST_F(HostKeyTest, TextThatIsNotJsonIsInvalid) {
   write_bytes(path_, "{ not a host key");
 
@@ -147,6 +157,9 @@ TEST_F(HostKeyTest, AnEmptyFileIsInvalid) {
 TEST_F(HostKeyTest, AFileFromAnotherVersionIsInvalidRatherThanGuessedAt) {
   write_bytes(path_, R"({"private_key":"77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a","version":2})");
 
+  EXPECT_EQ(load(path_).status, load_status_e::invalid);
+
+  write_bytes(path_, R"({"private_key":"77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a","version":1.5})");
   EXPECT_EQ(load(path_).status, load_status_e::invalid);
 }
 
@@ -254,5 +267,55 @@ TEST_F(HostKeyTest, TheKeyIsOpenOnlyToSystemAdministratorsAndItsOwner) {
   EXPECT_EQ(trustees, (std::set<std::wstring> { L"S-1-5-18", L"S-1-5-32-544", L"S-1-3-4" }));
 
   release(descriptor);
+}
+
+TEST_F(HostKeyTest, ReplacedRuntimeFilePublishesOnlyWithRestrictedAclAndStaysLocked) {
+  const auto path = directory_ / "remote-connect.toml";
+  write_bytes(path, "legacy");
+  constexpr std::string_view contents = "runtime secret";
+  std::unique_ptr<void, decltype(&CloseHandle)> file(
+    remote_connect::protected_file::store_locked(path, contents), CloseHandle);
+  ASSERT_NE(file, nullptr);
+  PSECURITY_DESCRIPTOR descriptor = nullptr;
+  PACL dacl = nullptr;
+  ASSERT_EQ(GetSecurityInfo(file.get(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+    nullptr, nullptr, &dacl, nullptr, &descriptor), ERROR_SUCCESS);
+  std::unique_ptr<void, decltype(&LocalFree)> release_descriptor(descriptor, LocalFree);
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  ASSERT_TRUE(GetSecurityDescriptorControl(descriptor, &control, &revision));
+  EXPECT_TRUE(control & SE_DACL_PROTECTED);
+
+  ASSERT_NE(dacl, nullptr);
+  ASSERT_EQ(dacl->AceCount, 3);
+  std::map<std::wstring, DWORD> access;
+  for (DWORD index = 0; index < dacl->AceCount; ++index) {
+    void *raw_ace = nullptr;
+    ASSERT_TRUE(GetAce(dacl, index, &raw_ace));
+    const auto *ace = static_cast<const ACCESS_ALLOWED_ACE *>(raw_ace);
+    ASSERT_EQ(ace->Header.AceType, ACCESS_ALLOWED_ACE_TYPE);
+    LPWSTR sid = nullptr;
+    ASSERT_TRUE(ConvertSidToStringSidW(reinterpret_cast<PSID>(const_cast<ULONG *>(&ace->SidStart)), &sid));
+    access.emplace(sid, ace->Mask);
+    LocalFree(sid);
+  }
+  EXPECT_EQ(access, (std::map<std::wstring, DWORD> {
+    {L"S-1-5-18", FILE_ALL_ACCESS},
+    {L"S-1-5-32-544", FILE_ALL_ACCESS},
+    {L"S-1-3-4", READ_CONTROL},
+  }));
+
+  LARGE_INTEGER beginning {};
+  ASSERT_TRUE(SetFilePointerEx(file.get(), beginning, nullptr, FILE_BEGIN));
+  std::array<char, contents.size()> read {};
+  DWORD length = 0;
+  ASSERT_TRUE(ReadFile(file.get(), read.data(), read.size(), &length, nullptr));
+  EXPECT_EQ(std::string_view(read.data(), length), contents);
+
+  const auto overwrite = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  EXPECT_EQ(overwrite, INVALID_HANDLE_VALUE);
+  if (overwrite != INVALID_HANDLE_VALUE) CloseHandle(overwrite);
+  EXPECT_FALSE(DeleteFileW(path.c_str()));
 }
 #endif

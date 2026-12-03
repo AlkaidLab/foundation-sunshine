@@ -87,6 +87,12 @@ namespace remote_connect {
   }
 
   bool
+  device_authorizer_t::ready() const {
+    std::lock_guard lock(mutex_);
+    return usable_ && record_.phase == phase_t::stable;
+  }
+
+  bool
   device_authorizer_t::apply_locked(const std::vector<std::string> &keys) {
     return effects_.apply && effects_.apply(keys);
   }

@@ -47,19 +47,24 @@ namespace remote_connect::core_config {
       return out + "]";
     }
 
-    // A TOML basic string. A carriage return is dropped rather than escaped,
-    // so a value cannot end a line twice.
+    // A TOML basic string can only contain control characters as escapes.
     std::string
     quoted(const std::string &value) {
       std::string out = "\"";
       out.reserve(value.size() + 2);
-      for (const auto ch : value) {
-        if (ch == '\\' || ch == '"') out.push_back('\\');
+      constexpr char hex[] = "0123456789abcdef";
+      for (const unsigned char ch : value) {
         if (ch == '\n') {
           out += "\\n";
         }
-        else if (ch != '\r') {
-          out.push_back(ch);
+        else if (ch < 0x20 || ch == 0x7f) {
+          out += "\\u00";
+          out += hex[ch >> 4];
+          out += hex[ch & 0xf];
+        }
+        else {
+          if (ch == '\\' || ch == '"') out.push_back('\\');
+          out.push_back(static_cast<char>(ch));
         }
       }
       return out + '"';

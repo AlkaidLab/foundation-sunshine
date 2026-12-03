@@ -78,7 +78,8 @@ namespace remote_connect::host_key {
     key_from(const nlohmann::json &document) {
       try {
         if (!document.is_object()) return std::nullopt;
-        if (document.at("version").get<std::int64_t>() != file_version) return std::nullopt;
+        const auto &version = document.at("version");
+        if (!version.is_number_integer() || version != file_version) return std::nullopt;
         const auto key = from_hex(document.at("private_key").get<std::string>());
         if (!key || all_zero(*key) || !public_key_of(*key)) return std::nullopt;
         return key;
@@ -131,14 +132,11 @@ namespace remote_connect::host_key {
 
   load_result_t
   load(const std::filesystem::path &path) {
-    // Ask whether the file exists rather than reading its status: with some
-    // standard libraries a missing file is reported as "no status" with an
-    // error, which would turn a host that has never started remote access
-    // into one whose key cannot be read.
     std::error_code error;
-    const bool present = std::filesystem::exists(path, error);
+    // A dangling link can still refer to an existing identity on another disk.
+    const auto status = std::filesystem::symlink_status(path, error);
+    if (status.type() == std::filesystem::file_type::not_found) return { load_status_e::fresh, std::nullopt };
     if (error) return { load_status_e::unreadable, std::nullopt };
-    if (!present) return { load_status_e::fresh, std::nullopt };
     const bool regular = std::filesystem::is_regular_file(path, error);
     if (error || !regular) return { load_status_e::unreadable, std::nullopt };
 

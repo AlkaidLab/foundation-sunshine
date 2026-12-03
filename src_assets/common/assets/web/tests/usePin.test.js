@@ -76,6 +76,24 @@ test('disabling preserves the paired device and HDR configuration', async () => 
   } finally { globalThis.fetch = originalFetch }
 })
 
+test('a saved permission is displayed even when remote access could not restart', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => jsonResponse({
+    status: false,
+    permission_saved: true,
+    enabled: false,
+    error: 'Remote access could not restart',
+  })
+  try {
+    const pin = usePin()
+    pin.clients.value = [{ uuid: 'client-1', enabled: true, streaming: true }]
+    assert.equal(await pin.setClientEnabled('client-1', false), false)
+    assert.equal(pin.clients.value[0].enabled, false)
+    assert.equal(pin.clients.value[0].streaming, false)
+    assert.equal(pin.clientError.value, 'Remote access could not restart')
+  } finally { globalThis.fetch = originalFetch }
+})
+
 test('saving display settings never serializes authorization or streaming status', async () => {
   const originalFetch = globalThis.fetch
   let stored

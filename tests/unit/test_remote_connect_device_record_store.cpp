@@ -231,6 +231,13 @@ TEST_F(DeviceRecordStoreTest, TextThatIsNotJsonIsInvalid) {
   EXPECT_TRUE(same_record(loaded.record, record_t {}));
 }
 
+TEST_F(DeviceRecordStoreTest, ADanglingRecordLinkIsUnreadable) {
+  std::error_code error;
+  std::filesystem::create_symlink(path_.parent_path() / "absent-record", path_, error);
+  if (error) GTEST_SKIP() << error.message();
+  EXPECT_EQ(device_record_store::load(path_).status, device_record_store::load_status_e::unreadable);
+}
+
 TEST_F(DeviceRecordStoreTest, ARecordFromAnotherVersionIsInvalidRatherThanGuessedAt) {
   const auto stored = read_bytes(path_);
   (void) stored;
@@ -263,6 +270,7 @@ TEST_F(DeviceRecordStoreTest, AWronglyTypedFieldIsInvalid) {
     { R"("last_transaction_id":"00000000000000000000000000000000")", },
     { R"("devices":[],"revoked":[])", R"("revoked":[])" },
     { R"("version":1)", R"("version":"1")" },
+    { R"("version":1)", R"("version":1.5)" },
     { R"("version":1)", },
   };
   for (const auto &replacement : replacements) {

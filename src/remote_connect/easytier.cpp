@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -30,6 +29,7 @@
 #endif
 
 #include "core_config.h"
+#include "protected_file.h"
 #include "src/file_handler.h"
 #include "src/file_mapping/file_mapping_base64.h"
 #include "src/logging.h"
@@ -135,8 +135,8 @@ namespace remote_connect::easytier {
     struct runtime_files_t {
       HANDLE directory = INVALID_HANDLE_VALUE;
       HANDLE config_directory = INVALID_HANDLE_VALUE;
-      HANDLE config = INVALID_HANDLE_VALUE;
-      HANDLE credentials = INVALID_HANDLE_VALUE;
+      HANDLE config = nullptr;
+      HANDLE credentials = nullptr;
       std::array<HANDLE, runtime_components.size()> files {};
 
       ~runtime_files_t() {
@@ -144,8 +144,8 @@ namespace remote_connect::easytier {
           if (handle && handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
         }
         if (directory != INVALID_HANDLE_VALUE) CloseHandle(directory);
-        if (config != INVALID_HANDLE_VALUE) CloseHandle(config);
-        if (credentials != INVALID_HANDLE_VALUE) CloseHandle(credentials);
+        if (config) CloseHandle(config);
+        if (credentials) CloseHandle(credentials);
         if (config_directory != INVALID_HANDLE_VALUE) CloseHandle(config_directory);
       }
     };
@@ -182,18 +182,6 @@ namespace remote_connect::easytier {
       return locked;
     }
 
-    bool
-    write_locked(HANDLE &file, const fs::path &path, std::string_view contents) {
-      if (contents.size() > (std::numeric_limits<DWORD>::max)()) return false;
-      // OPEN_ALWAYS lets us reject a reparse point or hard link before
-      // truncating it. Keep the handle open for as long as the core can read it.
-      file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-      if (file == INVALID_HANDLE_VALUE || !plain_file_or_directory(file, false) || !SetEndOfFile(file)) return false;
-      DWORD written = 0;
-      return WriteFile(file, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
-             written == contents.size() && FlushFileBuffers(file);
-    }
     // The environment the core runs with. Inherited ET_* overrides could
     // change the peer, RPC or security settings, so none is passed on.
     boost::process::v1::environment
@@ -257,9 +245,11 @@ namespace remote_connect::easytier {
       const auto rendered = core_config::render_config(config, authorized_client_keys);
       if (!rendered) return false;
       locked.config_directory = lock_directory(config_path().parent_path());
-      return locked.config_directory != INVALID_HANDLE_VALUE &&
-             write_locked(locked.credentials, credential_file, *credentials) &&
-             write_locked(locked.config, config_path(), *rendered);
+      if (locked.config_directory == INVALID_HANDLE_VALUE) return false;
+      locked.credentials = protected_file::store_locked(credential_file, *credentials);
+      if (!locked.credentials) return false;
+      locked.config = protected_file::store_locked(config_path(), *rendered);
+      return locked.config != nullptr;
     }
 #else
     fs::path
@@ -331,11 +321,11 @@ namespace remote_connect::easytier {
   }
 
   struct runtime_t::state_t {
-    std::optional<boost::process::v1::child> process;
-    std::optional<boost::process::v1::group> process_group;
 #ifdef _WIN32
     std::unique_ptr<runtime_files_t> verified_files;
+    std::unique_ptr<void, decltype(&CloseHandle)> job {nullptr, CloseHandle};
 #endif
+    std::optional<boost::process::v1::child> process;
   };
 
   runtime_t::runtime_t():
@@ -427,6 +417,17 @@ namespace remote_connect::easytier {
       return false;
     }
 
+    std::unique_ptr<void, decltype(&CloseHandle)> job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+    // The core and its descendants must die if Sunshine releases the last
+    // handle, including if Sunshine crashes.
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+      error = "Unable to configure the EasyTier process job: " +
+              std::error_code(static_cast<int>(GetLastError()), std::system_category()).message();
+      return false;
+    }
+
     if (!write_config(enrollment, host_key, authorized_client_keys, hostname, *verified_files)) {
       error = "Unable to write or protect the EasyTier configuration";
       return false;
@@ -439,17 +440,14 @@ namespace remote_connect::easytier {
                                 " --rpc-portal-whitelist 192.0.2.0/24"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
-    state_->process_group.emplace();
-    auto child = platf::run_command(
-      true, false, command, working_dir, environment, nullptr, error_code, &*state_->process_group, executable
-    );
+    auto child = platf::run_elevated_command_in_job(executable, command, working_dir, environment, error_code, job.get());
     if (error_code || !child.valid()) {
       error = error_code ? error_code.message() : "Unable to start EasyTier core";
-      state_->process_group.reset();
       return false;
     }
 
     state_->process.emplace(std::move(child));
+    state_->job = std::move(job);
     state_->verified_files = std::move(verified_files);
     return true;
 #endif
@@ -460,9 +458,9 @@ namespace remote_connect::easytier {
 #ifdef _WIN32
     if (state_->process && !state_->process->valid()) return false;
     if (state_->process && state_->process->valid()) {
-      if (!state_->process_group || !state_->process_group->valid()) return false;
+      if (!state_->job) return false;
       const auto process = state_->process->native_handle();
-      const auto job = state_->process_group->native_handle();
+      const auto job = state_->job.get();
       JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting {};
       if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr)) return false;
       if (accounting.ActiveProcesses != 0 && !TerminateJobObject(job, 1)) return false;
@@ -476,8 +474,8 @@ namespace remote_connect::easytier {
     }
 #endif
     state_->process.reset();
-    state_->process_group.reset();
 #ifdef _WIN32
+    state_->job.reset();
     state_->verified_files.reset();
 #endif
     return true;

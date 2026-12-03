@@ -11,6 +11,8 @@
 
 #ifdef _WIN32
   #include <filesystem>
+
+  #include <boost/winapi/basic_types.hpp>
 #endif
 
 #include <boost/filesystem/path.hpp>
@@ -28,18 +30,16 @@ namespace platf {
               boost::process::v1::group *group);
 
 #ifdef _WIN32
-  // Start the already-verified absolute application with literal arguments
-  // and the caller's complete environment, including when using a user token.
+  // Start a verified absolute application as an elevated administrator, with
+  // literal arguments and the caller's environment. The child is created
+  // inside the supplied Windows job or is not created at all.
   boost::process::v1::child
-  run_command(bool elevated,
-              bool interactive,
-              const std::string &cmd,
-              boost::filesystem::path &working_dir,
-              const boost::process::v1::environment &env,
-              FILE *file,
-              std::error_code &ec,
-              boost::process::v1::group *group,
-              const std::filesystem::path &application);
+  run_elevated_command_in_job(const std::filesystem::path &application,
+                              const std::string &cmd,
+                              boost::filesystem::path &working_dir,
+                              const boost::process::v1::environment &env,
+                              std::error_code &ec,
+                              boost::winapi::HANDLE_ job);
 #endif
 }  // namespace platf
 

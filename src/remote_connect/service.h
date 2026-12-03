@@ -27,7 +27,7 @@ namespace remote_connect {
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
     const lan_bytes_t &client_public_key, const lan_bytes_t &proof);
 
-  enum class pairing_update_e { success, update_failed, close_failed };
+  enum class pairing_update_e { success, update_failed, close_failed, restore_failed };
 
   // Temporarily disabling a GameStream pairing keeps its grant on disk.
   pairing_update_e set_lan_pairing_enabled(const std::string &client_uuid, bool enabled);

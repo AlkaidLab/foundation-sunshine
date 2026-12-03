@@ -29,6 +29,8 @@ namespace remote_connect {
     lan_enrollment_t lan_enrollment;
     easytier::runtime_t runtime;
     std::string last_error;
+    std::optional<host_key::public_key_t> running_host_key;
+    bool restore_pending = false;
 
     // The active record is adopted before the core starts. The pairing
     // mutex protects its adoption and all grant or pairing changes.
@@ -198,13 +200,18 @@ namespace remote_connect {
         config::nvhttp.sunshine_name,
         last_error
       );
-      if (started) last_error.clear();
+      if (started) {
+        running_host_key = host_key.public_key;
+        restore_pending = false;
+        last_error.clear();
+      }
       return started;
     }
 
     bool
     stop_locked() {
       if (runtime.stop()) {
+        running_host_key.reset();
         last_error.clear();
         return true;
       }
@@ -213,18 +220,16 @@ namespace remote_connect {
       return false;
     }
 
-    // The core is told who is authorized only when it starts, so putting a
-    // changed authorized set in force means a restart, which interrupts every
-    // current remote session on this host.
     bool
-    realign_runtime_locked(const std::vector<std::string> &keys) {
-      if (!runtime.stop()) {
-        last_error = "Unable to confirm EasyTier process exit";
-        return false;
-      }
-      const bool started = start_locked(keys);
-      if (!started && !runtime.stop()) last_error = "Unable to confirm EasyTier process exit";
-      return started;
+    close_for_refresh_locked() {
+      std::string state_error;
+      const bool was_running = runtime.running(state_error);
+      if (!stop_locked()) return false;
+      // A failed query can hide a core that was running. Only resume after
+      // confirming it is gone and obtaining the current authorization set.
+      restore_pending = config::nvhttp.remote_connect_enabled &&
+                        (restore_pending || was_running || !state_error.empty());
+      return true;
     }
 
     std::filesystem::path
@@ -244,18 +249,15 @@ namespace remote_connect {
       effects.apply = [](const std::vector<std::string> &keys) {
         std::lock_guard lock(service_mutex);
         std::string state_error;
-        // Not running: the next start builds a new snapshot.
+        // An already stopped core takes its authorization set on the next start.
         if (!runtime.running(state_error)) {
           if (state_error.empty()) return true;
-          // A failed query is not proof of exit. Close and verify before
-          // accepting any change to the authorized keys.
-          if (!runtime.stop()) {
-            last_error = "Unable to confirm EasyTier process exit";
-            return false;
-          }
-          return true;
         }
-        return realign_runtime_locked(keys);
+        // Restart applies the new key set and interrupts remote sessions.
+        restore_pending = config::nvhttp.remote_connect_enabled;
+        if (!stop_locked()) return false;
+        if (!restore_pending) return true;
+        return start_locked(keys);
       };
       effects.permits = [](const credential_transaction::device_t &device) {
         return nvhttp::client_certificate_matches(device.id, device.gamestream_certificate_sha256);
@@ -280,16 +282,18 @@ namespace remote_connect {
     bool
     ensure_devices_adopted() {
       const auto path = device_record_path();
-      const auto refuse = [&path](const std::string &message) {
+      const auto refuse = [](const std::string &message) {
+        devices_adopted = false;
         {
           std::lock_guard lock(service_mutex);
-          last_error = runtime.stop() ? message : message + "; unable to confirm EasyTier process exit";
+          last_error = stop_locked() ? message : message + "; unable to confirm EasyTier process exit";
         }
         BOOST_LOG(error) << message;
         return false;
       };
 
-      if (devices_adopted && adopted_record_path == path) return true;
+      const bool previously_adopted = devices_adopted && adopted_record_path == path;
+      if (previously_adopted && authorizer->ready()) return true;
 
       const auto loaded = device_record_store::load(path);
 
@@ -315,6 +319,10 @@ namespace remote_connect {
         }
       }
 
+      if (previously_adopted || loaded.record.phase != credential_transaction::phase_t::stable) {
+        std::lock_guard lock(service_mutex);
+        if (!close_for_refresh_locked()) return false;
+      }
       const auto adopted = authorizer->adopt(loaded.record);
       if (!adopted.success) return refuse(adopted.error);
       adopted_record_path = path;
@@ -322,16 +330,48 @@ namespace remote_connect {
       return true;
     }
 
-    // Call after the previous core has been confirmed stopped. The caller
-    // owns pairing_mutex, so the pairing snapshot cannot change during start.
-    void
-    restart_with_current_pairings() {
-      auto keys = authorizer->authorized_keys();
-      if (!keys) return;
-      std::lock_guard lock(service_mutex);
-      if (config::nvhttp.remote_connect_enabled && !start_locked(*keys)) {
-        BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
+    // The caller owns pairing_mutex, so the pairing snapshot cannot change
+    // during start.
+    bool
+    restart_with_current_pairings(bool requested = false) {
+      {
+        std::lock_guard lock(service_mutex);
+        if (!config::nvhttp.remote_connect_enabled || (!requested && !restore_pending)) return true;
+        if (requested && !restore_pending && running_host_key) {
+          std::string error;
+          if (runtime.running(error)) return true;
+        }
       }
+      auto keys = authorizer->authorized_keys();
+      if (!keys) return false;
+      std::lock_guard lock(service_mutex);
+      if (!stop_locked()) return false;
+      if (start_locked(*keys)) return true;
+      BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
+      return false;
+    }
+
+    // A revocation is safe once the old core has exited and its keys are
+    // durably removed. Failure to start a new core does not undo that change.
+    bool
+    revoke_lan_pairings(std::optional<std::string_view> client_uuid) {
+      std::lock_guard pairing_lock(pairing_mutex);
+      if (!ensure_devices_adopted()) return false;
+      auto grants = authorizer->devices();
+      if (client_uuid) {
+        std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
+      }
+      if (!grants.empty()) {
+        {
+          std::lock_guard lock(service_mutex);
+          if (!close_for_refresh_locked()) return false;
+        }
+        for (const auto &device : grants) {
+          if (!authorizer->revoke(device.id).success) return false;
+        }
+      }
+      restart_with_current_pairings();
+      return true;
     }
 
   }  // namespace
@@ -342,7 +382,7 @@ namespace remote_connect {
   issue_lan_challenge(const lan_client_identity_t &identity) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted()) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
@@ -356,26 +396,11 @@ namespace remote_connect {
                           const lan_bytes_t &client_public_key, const lan_bytes_t &proof) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted()) return std::nullopt;
-    std::optional<lan_enrollment_result_t> result;
+        !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
       if (!config::nvhttp.remote_connect_enabled || !runtime.running(ignored)) return std::nullopt;
-      host_key::key_pair_t host;
-      if (!ensure_host_key_locked(host)) return std::nullopt;
-      const auto &host_ip = config::nvhttp.remote_connect_virtual_ip;
-      const auto last_dot = host_ip.rfind('.');
-      if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
-          config::nvhttp.remote_connect_network_name.empty() || config::nvhttp.remote_connect_peer.empty()) return std::nullopt;
-      result = lan_enrollment_result_t {
-        config::nvhttp.remote_connect_network_name,
-        core_config::key_hex(host.public_key),
-        host_ip,
-        host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
-        config::nvhttp.remote_connect_peer,
-        net::map_port(nvhttp::PORT_HTTP),
-      };
     }
     auto candidate = lan_enrollment.complete(identity, challenge, client_public_key, proof);
     if (!candidate) return std::nullopt;
@@ -385,17 +410,31 @@ namespace remote_connect {
     if (!authorized.success) return std::nullopt;
     std::lock_guard lock(service_mutex);
     std::string ignored;
-    if (!config::nvhttp.remote_connect_enabled || !runtime.running(ignored)) return std::nullopt;
-    return result;
+    if (!config::nvhttp.remote_connect_enabled || !running_host_key || !runtime.running(ignored)) return std::nullopt;
+    const auto &host_ip = config::nvhttp.remote_connect_virtual_ip;
+    const auto last_dot = host_ip.rfind('.');
+    if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
+        config::nvhttp.remote_connect_network_name.empty() || config::nvhttp.remote_connect_peer.empty()) return std::nullopt;
+    return lan_enrollment_result_t {
+      config::nvhttp.remote_connect_network_name,
+      core_config::key_hex(*running_host_key),
+      host_ip,
+      host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
+      config::nvhttp.remote_connect_peer,
+      net::map_port(nvhttp::PORT_HTTP),
+    };
   }
 
   pairing_update_e
   set_lan_pairing_enabled(const std::string &client_uuid, bool enabled) {
     std::lock_guard pairing_lock(pairing_mutex);
-    const auto update = [&]() {
-      return nvhttp::set_client_enabled(client_uuid, enabled) ? pairing_update_e::success : pairing_update_e::update_failed;
+    const auto update = [&](bool restore = false) {
+      const bool saved = nvhttp::set_client_enabled(client_uuid, enabled);
+      const bool restored = !restore || restart_with_current_pairings();
+      if (!saved) return pairing_update_e::update_failed;
+      return restored ? pairing_update_e::success : pairing_update_e::restore_failed;
     };
-    if (nvhttp::is_client_enabled(client_uuid) == enabled) return update();
+    if (nvhttp::is_client_enabled(client_uuid) == enabled) return update(true);
 
     bool remote_enabled;
     {
@@ -413,68 +452,26 @@ namespace remote_connect {
     }
 
     const auto grants = authorizer->devices();
-    if (std::none_of(grants.begin(), grants.end(), [&](const auto &device) { return device.id == client_uuid; })) {
-      return update();
-    }
-
-    bool resume_runtime;
-    {
+    if (std::any_of(grants.begin(), grants.end(), [&](const auto &device) { return device.id == client_uuid; })) {
       std::lock_guard lock(service_mutex);
-      std::string error;
-      resume_runtime = runtime.running(error);
-      if (!stop_locked()) return pairing_update_e::close_failed;
+      if (!close_for_refresh_locked()) return pairing_update_e::close_failed;
     }
-    const auto result = update();
-    if (resume_runtime) restart_with_current_pairings();
-    return result;
+    return update(true);
   }
 
   bool revoke_lan_pairing(std::string_view client_uuid) {
-    std::lock_guard pairing_lock(pairing_mutex);
-    {
-      std::lock_guard lock(service_mutex);
-      if (!config::nvhttp.remote_connect_enabled &&
-          device_record_store::load(device_record_path()).status == device_record_store::load_status_e::fresh) {
-        return runtime.stop();
-      }
-    }
-    if (!ensure_devices_adopted()) return false;
-    const auto grants = authorizer->devices();
-    const auto it = std::find_if(grants.begin(), grants.end(), [&](const auto &device) { return device.id == client_uuid; });
-    return it == grants.end() || authorizer->revoke(it->id).success;
+    return revoke_lan_pairings(client_uuid);
   }
 
   bool revoke_all_lan_pairings() {
-    std::lock_guard pairing_lock(pairing_mutex);
-    {
-      std::lock_guard lock(service_mutex);
-      if (!config::nvhttp.remote_connect_enabled &&
-          device_record_store::load(device_record_path()).status == device_record_store::load_status_e::fresh) {
-        return runtime.stop();
-      }
-    }
-    if (!ensure_devices_adopted()) return false;
-    const auto grants = authorizer->devices();
-    if (grants.empty()) return true;
-
-    bool resume_runtime;
-    {
-      std::lock_guard lock(service_mutex);
-      std::string error;
-      resume_runtime = runtime.running(error);
-      if (!stop_locked()) return false;
-    }
-    for (const auto &device : grants) {
-      if (!authorizer->revoke(device.id).success) return false;
-    }
-    if (resume_runtime) restart_with_current_pairings();
-    return true;
+    return revoke_lan_pairings(std::nullopt);
   }
 
   bool
   stop() {
     std::lock_guard pairing_lock(pairing_mutex);
     std::lock_guard lock(service_mutex);
+    restore_pending = false;
     if (!stop_locked()) return false;
     devices_adopted = false;
     return true;
@@ -501,7 +498,7 @@ namespace remote_connect {
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
       return;
     }
-    restart_with_current_pairings();
+    restart_with_current_pairings(true);
   }
 
 }  // namespace remote_connect

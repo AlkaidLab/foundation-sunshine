@@ -436,17 +436,23 @@ namespace confighttp::clients {
         if (uuid.empty() || uuid.size() > 64) throw std::invalid_argument("Invalid client UUID");
         const bool enabled = input["enabled"].get<bool>();
         std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
-        switch (remote_connect::set_lan_pairing_enabled(uuid, enabled)) {
+        const auto result = remote_connect::set_lan_pairing_enabled(uuid, enabled);
+        switch (result) {
           case remote_connect::pairing_update_e::close_failed:
             output["error"] = "Could not close remote access for this device";
             break;
           case remote_connect::pairing_update_e::update_failed:
             output["error"] = "Client not found or permission could not be saved";
             break;
+          case remote_connect::pairing_update_e::restore_failed:
           case remote_connect::pairing_update_e::success:
             if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
-            output["status"] = true;
             output["enabled"] = enabled;
+            output["permission_saved"] = true;
+            output["status"] = result == remote_connect::pairing_update_e::success;
+            if (result == remote_connect::pairing_update_e::restore_failed) {
+              output["error"] = "Client permission was saved, but remote access could not restart. Restart Sunshine to restore remote access.";
+            }
             break;
         }
       }
