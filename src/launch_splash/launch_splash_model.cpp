@@ -45,7 +45,7 @@ namespace launch_splash {
   }  // namespace
 
   bool
-  should_track_window(std::string_view command, std::optional<bool> app_override) {
+  should_track_window(std::string_view command) {
     const auto first = command.find_first_not_of(" \t\r\n");
     if (first == std::string_view::npos) {
       return false;
@@ -56,9 +56,6 @@ namespace launch_splash {
     }
     if (command.empty()) {
       return false;
-    }
-    if (app_override.has_value()) {
-      return *app_override;
     }
 
     // The built-in Steam interface activation is known to hand off to an already-running instance.
