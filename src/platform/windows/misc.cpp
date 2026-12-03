@@ -462,6 +462,29 @@ namespace platf {
   }
 
   bool
+  query_local_credential_owner(bool &system, HANDLE &token) {
+    token = nullptr;
+    HANDLE process_token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process_token)) return false;
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size;
+    if (!GetTokenInformation(process_token, TokenUser, buffer, sizeof(buffer), &size)) {
+      CloseHandle(process_token);
+      return false;
+    }
+    system = IsWellKnownSid(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, WinLocalSystemSid);
+    if (!system) {
+      token = process_token;
+      return true;
+    }
+    CloseHandle(process_token);
+    const auto selection = find_active_user_session_id();
+    if (selection.query_failed) return false;
+    if (selection.session_id == 0xffffffffu) return true;
+    return WTSQueryUserToken(selection.session_id, &token) != FALSE;
+  }
+
+  bool
   merge_user_environment_block(bp::environment &env, HANDLE shell_token) {
     // Get the target user's environment block
     PVOID env_block;

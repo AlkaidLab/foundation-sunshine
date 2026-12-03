@@ -39,9 +39,7 @@ namespace confighttp {
     if (!local_auth_token::initialize()) {
       BOOST_LOG(error) << "Local Web UI credential initialization failed; local API requests will require another credential";
     }
-    else {
-      local_auth_token::start_monitor();
-    }
+    local_auth_token::start_monitor();  // Also retry a transient Windows startup failure.
 
     auto port_https = net::map_port(PORT_HTTPS);
     auto address_family = net::af_from_enum_string(config::sunshine.address_family);
