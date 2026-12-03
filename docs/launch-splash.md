@@ -4,7 +4,15 @@ While an app starts, the display the stream captures shows the app's hero, its n
 game's window is up. Every client sees it, because it is drawn on the host display. Setting: `launch_splash` (default on, 常规 page of the host
 settings, applied at the next launch without a restart).
 
-Non-game entries whose command is a direct `scheme://...` activation (for example Steam Big Picture, inferred as a tool) do not use the splash on launch or resume. The URI can hand off to a window that already exists; a new process/window cannot be assumed. The command and streaming lifecycle are unchanged. Game entries, including Steam game URIs, keep the existing splash.
+### Per-entry presentation policy
+
+The global `launch_splash` setting remains the master switch. An optional `launch-splash` boolean in an app entry of `apps.json` controls whether its launch/resume tracks a window:
+
+- Absent (Automatic): the exact built-in Steam Big Picture activation command (`steam://open/bigpicture`, also quoted or case-insensitive) shows the host directly, since it may hand off to an existing instance. Other commands retain the historical window-tracking behavior, including Steam/Epic game URIs and unknown launchers.
+- `true`: use the existing window-tracking splash when the global setting is enabled and a command exists.
+- `false`: show the host directly, regardless of the command format.
+
+The application editor exposes Automatic / Enabled / Disabled. The policy is independent of `fs-kind`, app name and `auto-detach`; it changes only presentation, not launch, failure, or process/session management. No command means no splash.
 
 ## Who does what
 
