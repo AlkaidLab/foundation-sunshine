@@ -60,9 +60,8 @@ namespace display_device::w_utils {
     const DISPLAYCONFIG_PATH_INFO *
     find_active_path(const std::vector<DISPLAYCONFIG_PATH_INFO> &paths, const std::vector<DISPLAYCONFIG_MODE_INFO> &modes, const std::string &display_name, const std::string &device_id) {
       if (!device_id.empty()) {
-        if (const auto path = get_active_path(device_id, paths)) {
-          return path;
-        }
+        // A disconnected device's GDI name may already belong to another monitor.
+        return get_active_path(device_id, paths);
       }
 
       if (!display_name.empty()) {
@@ -75,7 +74,7 @@ namespace display_device::w_utils {
         }
       }
 
-      if (display_name.empty() && device_id.empty()) {
+      if (display_name.empty()) {
         const auto first_active_path = std::find_if(std::begin(paths), std::end(paths), [](const auto &entry) {
           return is_active(entry);
         });
@@ -94,7 +93,8 @@ namespace display_device::w_utils {
     }
 
     boost::optional<display_scale_details_t>
-    get_display_scale_details(const DISPLAYCONFIG_PATH_INFO &path, const std::vector<DISPLAYCONFIG_MODE_INFO> &modes) {
+    get_display_scale_details(const DISPLAYCONFIG_PATH_INFO &path, const path_and_mode_data_t &display_data) {
+      const auto &modes = display_data.modes;
       display_scale_info_t info;
       info.display_name = get_display_name(path);
       info.device_id = get_device_id(path);
@@ -133,7 +133,11 @@ namespace display_device::w_utils {
       for (int i = 0; i <= range->max_index; ++i) {
         info.supported_scale_percents.push_back(dpi_scale::percent_values[i]);
       }
-      info.scale_set_supported = true;
+      // A DPI write addresses a source. Mirrored targets on one source cannot be scaled independently.
+      const auto &source = path.sourceInfo;
+      info.scale_set_supported = std::count_if(display_data.paths.begin(), display_data.paths.end(), [&](const auto &entry) {
+        return entry.sourceInfo.id == source.id && entry.sourceInfo.adapterId.HighPart == source.adapterId.HighPart && entry.sourceInfo.adapterId.LowPart == source.adapterId.LowPart;
+      }) == 1;
 
       return display_scale_details_t { std::move(info), range->recommended_index, result };
     }
@@ -815,7 +819,7 @@ namespace display_device::w_utils {
         continue;
       }
 
-      if (auto details = get_display_scale_details(path, display_data->modes)) {
+      if (auto details = get_display_scale_details(path, *display_data)) {
         displays.push_back(std::move(details->info));
       }
     }
@@ -836,7 +840,7 @@ namespace display_device::w_utils {
       return boost::none;
     }
 
-    const auto details { get_display_scale_details(*path, display_data->modes) };
+    const auto details { get_display_scale_details(*path, *display_data) };
     if (!details) {
       return boost::none;
     }
@@ -862,11 +866,15 @@ namespace display_device::w_utils {
       return result;
     }
 
-    const auto details { get_display_scale_details(*path, display_data->modes) };
+    const auto details { get_display_scale_details(*path, *display_data) };
     if (!details || !details->info.scale_set_supported) {
       result.error = details && details->query_result == ERROR_ACCESS_DENIED ? display_scale_error_e::permission_denied : display_scale_error_e::apply_failed;
       result.message = "Display scale is not available for this display";
       if (details) {
+        if (details->query_result == ERROR_SUCCESS) {
+          result.error = display_scale_error_e::unsupported_scale;
+          result.message = "This desktop source is shared by multiple displays";
+        }
         result.display_name = details->info.display_name;
         result.device_id = details->info.device_id;
         result.previous_scale_percent = details->info.current_scale_percent;
@@ -890,6 +898,13 @@ namespace display_device::w_utils {
       return result;
     }
 
+    if (details->info.current_scale_percent == scale_percent) {
+      result.current_scale_percent = scale_percent;
+      result.effective_immediately = true;
+      result.success = true;
+      return result;
+    }
+
     displayconfig_source_dpi_scale_set_t scale_set {};
     scale_set.header.adapterId = path->sourceInfo.adapterId;
     scale_set.header.id = path->sourceInfo.id;
@@ -906,7 +921,7 @@ namespace display_device::w_utils {
       return result;
     }
 
-    const auto updated_details { get_display_scale_details(*path, display_data->modes) };
+    const auto updated_details { get_display_scale_details(*path, *display_data) };
     result.current_scale_percent = updated_details ? updated_details->info.current_scale_percent : boost::optional<int> {};
     result.success = true;
     result.error = display_scale_error_e::none;
