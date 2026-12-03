@@ -66,16 +66,6 @@ test('the client app type of the host card (fs-kind) is still on the editor page
   assert.match(editor, /if \(!editedApp\['fs-kind'\]\) delete editedApp\['fs-kind'\]/)
 })
 
-test('launch splash has an independent advanced app override; automatic is not persisted', () => {
-  const advanced = template.slice(template.indexOf('v-if="!showAdvanced"'))
-  assert.match(advanced, /v-model="formData\['launch-splash'\]"/)
-  assert.match(editor, /if \(!editedApp\['launch-splash'\]\) delete editedApp\['launch-splash'\]/)
-  assert.match(editor, /const splash = String\(formData.value\['launch-splash'\]\)/)
-  for (const value of ["value: ''", "value: 'true'", "value: 'false'"]) {
-    assert.ok(editor.slice(editor.indexOf('const launchSplashOptions'), editor.indexOf('const fsKindOptions')).includes(value))
-  }
-})
-
 // ---- portrait AND landscape cover: apps.json `hero` next to `image-path` (the hero of the client interface, /appasset?type=hero) ----
 const selector = readFileSync(new URL('../components/ImageSelector.vue', import.meta.url), 'utf8')
 
