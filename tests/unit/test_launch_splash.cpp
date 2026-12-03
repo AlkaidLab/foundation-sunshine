@@ -25,21 +25,29 @@ namespace {
   }
 }  // namespace
 
-TEST(LaunchSplashEligibility, NonGameDirectUriActivationDoesNotWaitForAWindow) {
-  EXPECT_FALSE(should_track_window("", false));
-  EXPECT_FALSE(should_track_window("  \t", true));
-  EXPECT_FALSE(should_track_window("steam://open/bigpicture", false));
-  EXPECT_FALSE(should_track_window("  \"STEAM://open/bigpicture\"", false));
-  EXPECT_FALSE(should_track_window("my-app+shell://open", false));
-  // URI game launchers still use the existing window search.
-  EXPECT_TRUE(should_track_window("steam://rungameid/123", true));
+TEST(LaunchSplashEligibility, AutomaticOnlySkipsKnownInterfaceActivation) {
+  EXPECT_FALSE(should_track_window(""));
+  EXPECT_FALSE(should_track_window("  \t"));
+  EXPECT_FALSE(should_track_window("steam://open/bigpicture"));
+  EXPECT_FALSE(should_track_window("  \"STEAM://open/bigpicture\"  "));
+  // Do not infer lifecycle from URI syntax, display category, or a keyword in an argument.
+  EXPECT_TRUE(should_track_window("steam://rungameid/123"));
+  EXPECT_TRUE(should_track_window("steam://run/123"));
+  EXPECT_TRUE(should_track_window("com.epicgames.launcher://apps/game?action=launch"));
+  EXPECT_TRUE(should_track_window("custom://open"));
+  EXPECT_TRUE(should_track_window("game.exe"));
+  EXPECT_TRUE(should_track_window("bigpicture.exe"));
+  EXPECT_TRUE(should_track_window("tool.exe --url steam://open/bigpicture"));
+  EXPECT_TRUE(should_track_window("steam://open/bigpicture-extra"));
+  EXPECT_TRUE(should_track_window("C://Games/tool.exe"));
+}
+
+TEST(LaunchSplashEligibility, ExplicitPolicyOverridesAutoButCannotCreateACommand) {
   EXPECT_TRUE(should_track_window("steam://open/bigpicture", true));
-  // Neither ordinary executables nor URL arguments are direct URI targets.
-  EXPECT_TRUE(should_track_window("game.exe", true));
-  EXPECT_TRUE(should_track_window("tool.exe", false));
-  EXPECT_TRUE(should_track_window("tool.exe --url steam://open/bigpicture", false));
-  EXPECT_TRUE(should_track_window("\"C:\\Program Files\\tool.exe\" steam://open/bigpicture", false));
-  EXPECT_TRUE(should_track_window("C://Games/tool.exe", false));
+  EXPECT_FALSE(should_track_window("game.exe", false));
+  EXPECT_FALSE(should_track_window("steam://rungameid/123", false));
+  EXPECT_FALSE(should_track_window("", true));
+  EXPECT_FALSE(should_track_window("  \"\"  ", true));
 }
 
 TEST(LaunchSplashStages, KeysRoundTripAndAreOrdered) {
