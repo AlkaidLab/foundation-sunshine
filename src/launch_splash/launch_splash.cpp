@@ -216,7 +216,7 @@ namespace launch_splash {
   namespace {
     bool
     enabled_for(const proc::ctx_t &app) {
-      return config::stream.launch_splash && should_track_window(app.cmd, app.fs_facts.kind == client_interface::fs_kind_e::game);
+      return config::stream.launch_splash && should_track_window(app.cmd, app.launch_splash_override);
     }
   }  // namespace
 
