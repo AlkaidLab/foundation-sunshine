@@ -256,9 +256,13 @@ User installs packages themselves (sudo needs a password).
   session `misc.cpp`'s `display()` tries it first for `capture_target=window` (source type follows
   `capture_target`, cursor mode `embedded`, `mem_type` must be `system`, `is_hdr()` is false because
   the portal does not forward the output's HDR state) and falls back to whole-display capture with a
-  warning. `Start` shows the portal's own picker, so which monitor/window is streamed is the user's
-  click, not something code can choose — never claim portal capture is end-to-end verified without
-  a real session. Frame copying is `copy_frame_rows()` in `portal_capture.h` (padding trimmed,
+  warning. `Start` shows the portal's own picker unless the session can be restored: the client passes
+  the token from the last `Start` back through `SelectSources` (`persist_mode = 2`), and
+  `src/platform/linux/portal_token.{h,cpp}` keeps it in `<appdata>/portal_restore_token_monitor` /
+  `_window` — file names come only from our own `[a-z0-9_-]` keys, tokens are validated (≤ 4096 bytes,
+  no control characters) and written atomically. A portal may still pop the picker; which monitor or
+  window is streamed is always the user's click, not something code can choose — never claim portal
+  capture is end-to-end verified without a real session. Frame copying is `copy_frame_rows()` in `portal_capture.h` (padding trimmed,
   truncated rows zero-filled) with `portal_frame_copy_unit_tests`.
   The one trap that cost three portal crashes: build `a{sv}` entries in a single
   `sd_bus_message_append (m, "{sv}", key, "s", value)`; splitting it into `append("s")` +

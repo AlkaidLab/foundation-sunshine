@@ -20,6 +20,7 @@
 #include "src/platform/linux/frame_pacing.h"
 #include "src/platform/linux/portal_capture.h"
 #include "src/platform/linux/portal_screencast.h"
+#include "src/platform/linux/portal_token.h"
 #include "../../nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
@@ -79,20 +80,34 @@ namespace platf {
           return -1;
         }
 
-        if (!screencast->select_sources(wanted, linux_portal::cursor::embedded, false, &reason)) {
+        // A token from the previous session lets the portal restore the same source without a
+        // picker. persist_mode 2 = "persist for the lifetime of the session", which is what a
+        // restore token needs; the portal answers with a fresh token that replaces ours.
+        const std::string source_key = window_capture ? "window" : "monitor";
+        const auto restore_token = linux_portal::read_restore_token(source_key);
+
+        if (!screencast->select_sources(wanted, linux_portal::cursor::embedded, false, restore_token, 2, &reason)) {
           BOOST_LOG(error) << "Could not select the ScreenCast sources: "sv << reason;
           return -1;
         }
 
-        auto streams = screencast->start(false, &reason);
-        if (!streams) {
+        auto started = screencast->start(&reason);
+        if (!started) {
           BOOST_LOG(error) << "The portal did not start the stream: "sv << reason;
           return -1;
         }
-        if (streams->empty()) {
+        if (started->streams.empty()) {
           BOOST_LOG(error) << "The portal started a session without any stream"sv;
           return -1;
         }
+
+        if (!started->restore_token.empty() && started->restore_token != restore_token) {
+          if (linux_portal::save_restore_token(source_key, started->restore_token)) {
+            BOOST_LOG(info) << "Stored a new portal restore token"sv;
+          }
+        }
+
+        const auto &stream = started->streams.front();
 
         const auto remote_fd = screencast->open_pipewire_remote(&reason);
         if (remote_fd < 0) {
@@ -100,7 +115,6 @@ namespace platf {
           return -1;
         }
 
-        const auto &stream = streams->front();
         width = stream.width;
         height = stream.height;
         env_width = width;

@@ -34,6 +34,7 @@ namespace platf::linux_portal {
       unsigned code { 2 };  // 2 == cancelled per the portal spec
       std::string session_handle;
       std::vector<stream_info_t> streams;
+      std::string restore_token;
       int fd { -1 };
     };
 
@@ -133,6 +134,15 @@ namespace platf::linux_portal {
         else if (key && std::string_view { key } == "streams") {
           if (sd_bus_message_enter_container(message, 'v', "a(ua{sv})") > 0) {
             read_streams(message, &response->streams);
+            sd_bus_message_exit_container(message);
+          }
+        }
+        else if (key && std::string_view { key } == "restore_token") {
+          const char *value = nullptr;
+          if (sd_bus_message_enter_container(message, 'v', "s") > 0) {
+            if (sd_bus_message_read(message, "s", &value) >= 0 && value) {
+              response->restore_token = value;
+            }
             sd_bus_message_exit_container(message);
           }
         }
@@ -396,7 +406,8 @@ namespace platf::linux_portal {
   }
 
   bool
-  screencast_t::select_sources(std::uint32_t types, std::uint32_t cursor_modes, bool multiple, std::string *error) {
+  screencast_t::select_sources(std::uint32_t types, std::uint32_t cursor_modes, bool multiple,
+    const std::string &restore_token, std::uint32_t persist_mode, std::string *error) {
     if (impl->session_handle.empty()) {
       set_error(error, "select_sources called without a session");
       return false;
@@ -406,7 +417,7 @@ namespace platf::linux_portal {
     const auto prefix = [this](sd_bus_message *message) {
       return sd_bus_message_append(message, "o", impl->session_handle.c_str());
     };
-    const auto options = [types, cursor_modes, multiple](sd_bus_message *message) {
+    const auto options = [types, cursor_modes, multiple, &restore_token, persist_mode](sd_bus_message *message) {
       int result = append_u32(message, "types", types);
       if (result >= 0) {
         result = append_u32(message, "cursor_mode", cursor_modes);
@@ -414,14 +425,20 @@ namespace platf::linux_portal {
       if (result >= 0) {
         result = append_bool(message, "multiple", multiple);
       }
+      if (result >= 0 && persist_mode != 0) {
+        result = append_u32(message, "persist_mode", persist_mode);
+      }
+      if (result >= 0 && !restore_token.empty()) {
+        result = append_token(message, "restore_token", restore_token);
+      }
       return result;
     };
 
     return impl->call("SelectSources", prefix, options, &response, error);
   }
 
-  std::optional<std::vector<stream_info_t>>
-  screencast_t::start(bool multiple, std::string *error) {
+  std::optional<start_result_t>
+  screencast_t::start(std::string *error) {
     if (impl->session_handle.empty()) {
       set_error(error, "start called without a session");
       return std::nullopt;
@@ -431,9 +448,7 @@ namespace platf::linux_portal {
     const auto prefix = [this](sd_bus_message *message) {
       return sd_bus_message_append(message, "o", impl->session_handle.c_str());
     };
-    const auto options = [multiple](sd_bus_message *message) {
-      return append_bool(message, "multiple", multiple);
-    };
+    const auto options = [](sd_bus_message *) { return 0; };
 
     if (!impl->call("Start", prefix, options, &response, error)) {
       return std::nullopt;
@@ -444,7 +459,10 @@ namespace platf::linux_portal {
       return std::nullopt;
     }
 
-    return response.streams;
+    start_result_t result;
+    result.streams = std::move(response.streams);
+    result.restore_token = std::move(response.restore_token);
+    return result;
   }
 
   int
@@ -530,15 +548,15 @@ namespace platf::linux_portal {
   }
 
   bool
-  screencast_t::select_sources(std::uint32_t, std::uint32_t, bool, std::string *error) {
+  screencast_t::select_sources(std::uint32_t, std::uint32_t, bool, const std::string &, std::uint32_t, std::string *error) {
     if (error) {
       *error = "built without libsystemd";
     }
     return false;
   }
 
-  std::optional<std::vector<stream_info_t>>
-  screencast_t::start(bool, std::string *error) {
+  std::optional<start_result_t>
+  screencast_t::start(std::string *error) {
     if (error) {
       *error = "built without libsystemd";
     }

@@ -1415,3 +1415,12 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 本区间没有引入新的 Linux 缺口，也没有需要移植的新共享契约；唯一的"新产品"（宿主→客户端文件传输）
 在 Linux 上是可用的文件读取实现，但缺少产生 offer 的 GUI agent，按"接口在、生产者无"记录，
 不计为已对齐功能。
+
+### §15.4 顺带落地：ScreenCast 恢复令牌（本身不在上游差集里）
+
+合并之后补上的一块 Wayland 采集体验：门户的 `persist_mode` / `restore_token` 让 `Start` 不再每次弹选择器。
+`screencast_t::select_sources()` 带令牌与 `persist_mode`，`start()` 返回 `start_result_t { streams, restore_token }`；
+令牌由 `src/platform/linux/portal_token.{h,cpp}` 存到 `<appdata>/portal_restore_token_{monitor,window}`（文件名只用
+我们自己的键生成，令牌校验长度与字符、临时文件 + rename 落盘）。无头验证：stub 门户回显客户端令牌，
+`portal_client_probe` 断言往返一致；`tests/unit/test_portal_token.cpp` 覆盖校验与路径逃逸。限制：门户仍可能
+重新弹框，且真实会话的"静默恢复"没有无头复现手段——仍按 §14.4 的口径，不称端到端已验证。

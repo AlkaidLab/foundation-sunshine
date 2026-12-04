@@ -44,8 +44,14 @@ namespace {
     std::vector<sd_bus_slot *> session_slots;
   };
 
+  struct select_options_t {
+    std::string restore_token;
+    std::uint32_t persist_mode { 0 };
+  };
+
   bool
-  read_options(sd_bus_message *message, std::string *handle_token, std::string *session_token) {
+  read_options(sd_bus_message *message, std::string *handle_token, std::string *session_token,
+    select_options_t *select_options = nullptr) {
     if (sd_bus_message_enter_container(message, 'a', "{sv}") < 0) {
       return false;
     }
@@ -56,7 +62,25 @@ namespace {
         return false;
       }
 
-      if (key && (std::strcmp(key, "handle_token") == 0 || std::strcmp(key, "session_handle_token") == 0)) {
+      if (select_options && key && std::strcmp(key, "restore_token") == 0) {
+        const char *value = nullptr;
+        if (sd_bus_message_enter_container(message, 'v', "s") > 0) {
+          if (sd_bus_message_read(message, "s", &value) >= 0 && value) {
+            select_options->restore_token = value;
+          }
+          sd_bus_message_exit_container(message);
+        }
+      }
+      else if (select_options && key && std::strcmp(key, "persist_mode") == 0) {
+        std::uint32_t value = 0;
+        if (sd_bus_message_enter_container(message, 'v', "u") > 0) {
+          if (sd_bus_message_read(message, "u", &value) >= 0) {
+            select_options->persist_mode = value;
+          }
+          sd_bus_message_exit_container(message);
+        }
+      }
+      else if (key && (std::strcmp(key, "handle_token") == 0 || std::strcmp(key, "session_handle_token") == 0)) {
         const char *value = nullptr;
         if (sd_bus_message_enter_container(message, 'v', "s") > 0) {
           if (sd_bus_message_read(message, "s", &value) >= 0 && value) {
@@ -91,9 +115,13 @@ namespace {
       "ua{sv}", static_cast<unsigned>(0), 1u, "session_handle", "s", session_handle.c_str());
   }
 
-  // Start answers with `streams`, a(ua{sv}); one synthetic stream is enough for the client test.
+  // The restore token echoes the one the client passed to SelectSources, so a test can prove the
+  // option round-trips; the fallback lets a first session (no token) still observe one.
+  std::string g_restore_token = "stub-restore-token";
+
+  // Start answers with `streams`, a(ua{sv}) and `restore_token`, s; one synthetic stream is enough.
   int
-  emit_start_response(sd_bus *bus, const std::string &request_path) {
+  emit_start_response(sd_bus *bus, const std::string &request_path, const std::string &restore_token) {
     sd_bus_message *message = nullptr;
     int result = sd_bus_message_new_signal(bus, &message, request_path.c_str(), k_request_interface, "Response");
     if (result < 0) {
@@ -145,6 +173,9 @@ namespace {
     }
     if (result >= 0) {
       result = sd_bus_message_close_container(message);
+    }
+    if (result >= 0) {
+      result = sd_bus_message_append(message, "{sv}", "restore_token", "s", restore_token.c_str());
     }
     if (result >= 0) {
       result = sd_bus_message_close_container(message);
@@ -275,7 +306,8 @@ namespace {
 
     std::string handle_token;
     std::string unused_session_token;
-    if (!read_options(message, &handle_token, &unused_session_token)) {
+    select_options_t select_options;
+    if (!read_options(message, &handle_token, &unused_session_token, &select_options)) {
       return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "options are not an a{sv}");
     }
 
@@ -285,8 +317,13 @@ namespace {
       return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "no handle token");
     }
 
-    std::printf("stub: SelectSources session=%s request=%s\n", session ? session : "(null)",
-      request_path.c_str());
+    if (!select_options.restore_token.empty()) {
+      g_restore_token = select_options.restore_token;
+    }
+
+    std::printf("stub: SelectSources session=%s request=%s persist_mode=%u restore_token=%s\n",
+      session ? session : "(null)", request_path.c_str(), select_options.persist_mode,
+      select_options.restore_token.empty() ? "(none)" : select_options.restore_token.c_str());
     std::fflush(stdout);
 
     const int replied = sd_bus_reply_method_return(message, "o", request_path.c_str());
@@ -324,7 +361,7 @@ namespace {
       return replied;
     }
 
-    return emit_start_response(sd_bus_message_get_bus(message), request_path);
+    return emit_start_response(sd_bus_message_get_bus(message), request_path, g_restore_token);
   }
 
   int

@@ -49,6 +49,12 @@ namespace platf::linux_portal {
     int height { 0 };
   };
 
+  // The result of Start: the nodes to consume plus the token to use next time.
+  struct start_result_t {
+    std::vector<stream_info_t> streams;
+    std::string restore_token;
+  };
+
   /**
    * @brief One open ScreenCast session on the user session bus.
    *
@@ -91,19 +97,23 @@ namespace platf::linux_portal {
     /**
      * @brief Ask the session to capture `types` with the given cursor mode.
      *
-     * Unlike Start this never shows UI; the choice is stored in the session.
+     * Unlike Start this never shows UI; the choice is stored in the session. A `restore_token`
+     * from a previous Start plus a non-zero `persist_mode` (1 = persist until revoked, 2 = persist
+     * until the session is restarted) lets the portal restore that source without a picker.
      */
     bool
-    select_sources(std::uint32_t types, std::uint32_t cursor_modes, bool multiple, std::string *error);
+    select_sources(std::uint32_t types, std::uint32_t cursor_modes, bool multiple,
+      const std::string &restore_token, std::uint32_t persist_mode, std::string *error);
 
     /**
-     * @brief Start the stream and return the PipeWire node(s) the portal created.
+     * @brief Start the stream and return the PipeWire node(s) plus the token for the next session.
      *
      * This is the call that can show the picker; a client that must not interrupt the user has to
-     * accept that the portal may answer with `code = 1` (cancelled by the user).
+     * accept that the portal may answer with `code = 1` (cancelled by the user). The token is empty
+     * when the portal did not persist the session.
      */
-    std::optional<std::vector<stream_info_t>>
-    start(bool multiple, std::string *error);
+    std::optional<start_result_t>
+    start(std::string *error);
 
     /**
      * @brief Ask for a PipeWire remote fd the client can connect with.

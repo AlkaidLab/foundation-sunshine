@@ -340,6 +340,8 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_paths.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_screencast.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_screencast.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_token.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_token.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_capture.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_display.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_capture.cpp"

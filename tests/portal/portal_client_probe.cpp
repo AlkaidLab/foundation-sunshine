@@ -59,7 +59,10 @@ main() {
   }
   std::printf("ok create_session %s\n", session.c_str());
 
-  if (!client->select_sources(source::monitor | source::window, cursor::embedded, true, &error)) {
+  // The stub echoes whatever token it was given, so passing a known one proves both directions:
+  // restore_token reaches the portal and Start's token reaches the caller.
+  const std::string restore_token = "probe-restore-token";
+  if (!client->select_sources(source::monitor | source::window, cursor::embedded, true, restore_token, 2, &error)) {
     std::printf("FAIL select_sources: %s\n", error.c_str());
     return 1;
   }
@@ -69,18 +72,22 @@ main() {
   }
   std::printf("ok select_sources\n");
 
-  const auto streams = client->start(false, &error);
-  if (!streams) {
+  const auto started = client->start(&error);
+  if (!started) {
     std::printf("FAIL start: %s\n", error.c_str());
     return 1;
   }
-  if (streams->size() != 1 || (*streams)[0].pipewire_node != 42 || (*streams)[0].width != 1920 ||
-      (*streams)[0].height != 1080 || (*streams)[0].source_type != source::monitor) {
+  if (started->streams.size() != 1 || started->streams[0].pipewire_node != 42 || started->streams[0].width != 1920 ||
+      started->streams[0].height != 1080 || started->streams[0].source_type != source::monitor) {
     std::printf("FAIL start returned an unexpected stream set\n");
     return 1;
   }
-  std::printf("ok start node=%u %dx%d\n", (*streams)[0].pipewire_node, (*streams)[0].width,
-    (*streams)[0].height);
+  if (started->restore_token != restore_token) {
+    std::printf("FAIL start returned restore_token '%s'\n", started->restore_token.c_str());
+    return 1;
+  }
+  std::printf("ok start node=%u %dx%d restore_token=%s\n", started->streams[0].pipewire_node,
+    started->streams[0].width, started->streams[0].height, started->restore_token.c_str());
 
   const int remote_fd = client->open_pipewire_remote(&error);
   if (remote_fd < 0) {

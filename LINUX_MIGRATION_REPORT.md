@@ -559,6 +559,28 @@ PQ-only（`src/video.cpp:2883` 的旧注释），于是 HLG 会话既没有 Vivi
   失败，根因是 `ninja sunshine` 不重建 `test_sunshine`——旧二进制注册旧路由，磁盘上的
   `tests/fixtures/confighttp_routes.json` 已含新路由。重建后通过，不是代码问题。
 
+### 6.46 ScreenCast 会话恢复令牌（picker 不再每次弹出）
+
+Wayland 窗口采集每次 `Start` 都会让门户弹选择器，用户每次串流都要再点一次。ScreenCast 协议为此提供
+`persist_mode`（`SelectSources`）与 `restore_token`（`Start` 的结果）：把令牌在下次 `SelectSources` 里交回，
+门户就能静默恢复同一路源。
+
+- **客户端**：`screencast_t::select_sources()` 增加 `restore_token` 与 `persist_mode` 参数（令牌非空才发
+  `restore_token`，`persist_mode != 0` 才发 `persist_mode`）；`start()` 返回值从 `vector<stream_info_t>`
+  改成 `start_result_t { streams, restore_token }`，`multiple` 从 `Start` 挪到它该在的 `SelectSources`
+  （`Start` 的 options 按规范应为空）。响应解析新增 `restore_token` 分支。
+- **持久化**：`src/platform/linux/portal_token.{h,cpp}`——令牌按源类型存成
+  `<appdata>/portal_restore_token_monitor` / `_window`；文件名只由我们的键（`[a-z0-9_-]`）拼出，门户给的
+  字符串只进文件内容；写临时文件再 `rename`、`chmod 0600`，读回时校验长度 ≤ 4096 且无控制字符。
+- **后端**：`portal_display.cpp` 的 `init()` 先读令牌、以 `persist_mode = 2` 交给 `SelectSources`，Start
+  回来的新令牌与旧的不同才写盘（避免每次会话都改文件）。
+- **测试**：`tests/portal/stub_portal.cpp` 的 SelectSources 解析 `restore_token`/`persist_mode` 并把收到的
+  令牌回显进 Start 的结果，`portal_client_probe` 传 `probe-restore-token` 并断言拿回同一个值——两个方向都
+  被覆盖；`tests/unit/test_portal_token.cpp` 覆盖令牌校验（空/超长/控制字符/`\0`/DEL 拒绝）与键的路径
+  逃逸（`../etc/passwd`、`monitor/../../x`、大写、尾随空格全部拒绝）。
+- **限制**：门户仍可自行重新弹框（例如选择器被策略禁止静默），令牌只是"尽量恢复"；令牌按 monitor/window
+  分槽，同一类源之间不区分具体哪个显示器/窗口；真实桌面上的选择器静默恢复没有无头复现手段，实测需真机会话。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。
