@@ -170,9 +170,13 @@ namespace file_mapping_store {
     mapping.root_id = inspected.id;
     std::scoped_lock lock { mutex_ };
     auto existing = std::find_if(mappings_.begin(), mappings_.end(), [&](const file_mapping::mapping_t &entry) {
-      return normalize_incoming_path(entry.local_root).lexically_normal() == canonical;
+      const auto existing_path = normalize_incoming_path(entry.local_root);
+      if (existing_path.lexically_normal() == canonical) return true;
+      std::error_code equivalent_error;
+      return fs::equivalent(existing_path, canonical, equivalent_error) && !equivalent_error;
     });
     if (existing != mappings_.end()) {
+      existing->local_root = canonical;
       existing->root_id = mapping.root_id;
       return { true, *existing, {} };
     }

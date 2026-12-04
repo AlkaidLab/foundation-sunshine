@@ -82,6 +82,26 @@ TEST(FileMappingStore, QuickShareIsIdempotentForSamePath) {
 }
 
 #ifdef _WIN32
+TEST(FileMappingStore, ReconfirmingWithDifferentCaseKeepsClientRestrictions) {
+  temp_store_tree_t tree;
+  file_mapping_store::store_t store;
+  const auto path = tree.root / "Downloads";
+  auto shared = store.add_quick_share(path);
+  ASSERT_TRUE(shared.ok);
+  ASSERT_TRUE(store.update(shared.mapping.id, { { "clients", { "paired-client" } } }).ok);
+  fs::rename(path, tree.root / "original");
+  fs::create_directory(path);
+  auto alias = tree.root / "DOWNLOADS";
+  if (!fs::exists(alias)) GTEST_SKIP() << "case-sensitive filesystem";
+
+  auto confirmed = store.add_quick_share(alias);
+  ASSERT_TRUE(confirmed.ok);
+  EXPECT_EQ(store.snapshot().size(), 1);
+  EXPECT_EQ(confirmed.mapping.id, shared.mapping.id);
+  EXPECT_EQ(confirmed.mapping.clients, std::vector<std::string> { "paired-client" });
+  EXPECT_EQ(file_mapping::inspect_root(confirmed.mapping).status, "ready");
+}
+
 TEST(FileMappingStore, QuickShareAcceptsWindowsVerbatimPath) {
   temp_store_tree_t tree;
   file_mapping_store::store_t store;
