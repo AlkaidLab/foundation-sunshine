@@ -246,6 +246,18 @@ class ShardTest(unittest.TestCase):
         self.assertLess(names.index("Fetch pinned installer inputs"), names.index("Configure Windows"))
         self.assertIn("./scripts/fetch-installer-inputs.ps1 -Destination $dest", step(shard, "Fetch pinned installer inputs")["run"])
 
+    def test_strict_easytier_uses_the_same_pins_in_the_shards_and_windows_package(self):
+        shard, build = (self.jobs[job] for job in ("shard", "build_win"))
+        fetch = "Fetch pinned installer inputs"
+        self.assertEqual(step(shard, fetch)["run"], step(build, fetch)["run"])
+        self.assertIn("-IncludeStrictEasyTier", step(build, fetch)["run"])
+        for job in (shard, build):
+            configure = step(job, "Configure Windows")["run"]
+            self.assertIn('if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then', configure)
+            self.assertIn('"-DSUNSHINE_STRICT_EASYTIER_DIR=$SUNSHINE_STRICT_EASYTIER_DIR"', configure)
+            self.assertIn('"-DSUNSHINE_STRICT_EASYTIER_DIGESTS=$SUNSHINE_STRICT_EASYTIER_DIGESTS"', configure)
+            self.assertIn('"${strict_easytier_options[@]}"', configure)
+
     def test_the_write_token_is_in_the_claim_step_and_nowhere_else_of_the_shard_job(self):
         import json
         for x in self.jobs["shard"]["steps"]:
@@ -355,6 +367,16 @@ class SizeBudgetTest(unittest.TestCase):
         # a failing script must fail the step: pwsh does not stop on a native exit code by itself
         self.assertIn("exit $LASTEXITCODE", gate["run"])
 
+    def test_the_extra_installer_budget_requires_a_verified_strict_payload(self):
+        package = step(self.build, "Package Windows")
+        recipe = package["run"]
+        output = "echo 'verified_strict_easytier=true'"
+        self.assertLess(recipe.index("verify-strict-easytier-package.cmake"), recipe.index(output))
+        self.assertLess(recipe.index("easytier-core\\.exe"), recipe.index(output))
+        self.assertLess(recipe.index("wintun\\.dll"), recipe.index(output))
+        gate = step(self.build, "Installer size budget")["run"]
+        self.assertIn(f"steps.{package['id']}.outputs.verified_strict_easytier", gate)
+        self.assertIn("--verified-strict-easytier", gate)
 
     def test_the_symbols_of_every_build_are_kept_as_an_artifact_of_their_own(self):
         # a pre-release (and its Symbols-x64.zip) is deleted once two newer ones exist: the artifact outlives it by name

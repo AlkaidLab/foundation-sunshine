@@ -168,12 +168,12 @@ def read_head(path, n=1 << 20):
         return f.read(n)
 
 
-def collect(dirs):
+def collect(dirs, excluded):
     """debug id -> [paths] for every PE under the directories."""
     found = {}
     for d in dirs:
         for p in sorted(pathlib.Path(d).rglob("*")):
-            if p.suffix.lower() not in (".exe", ".dll") or not p.is_file():
+            if p in excluded or p.suffix.lower() not in (".exe", ".dll") or not p.is_file():
                 continue
             did = pe_debug_id(p.read_bytes()) if p.stat().st_size < (1 << 31) else None
             if did:
@@ -182,14 +182,23 @@ def collect(dirs):
 
 
 def build(args):
-    staged_all = []  # every PE of the package: (path, debug id or None, has DWARF, signed)
-    for p in sorted(pathlib.Path(args.staging).rglob("*")):
+    staging = pathlib.Path(args.staging)
+    # The approved upstream runtime images have their own CodeView IDs. They ship
+    # byte-for-byte and do not have Sunshine DWARF or PDBs in this build.
+    bundled_runtime = {staging / "tools" / "EasyTier-Strict" / name
+                       for name in ("easytier-core.exe", "wintun.dll")}
+    modules, skipped = [], []
+    staged_all = []  # processed PEs: (path, debug id or None, has DWARF, signed)
+    for p in sorted(staging.rglob("*")):
         if p.suffix.lower() in (".exe", ".dll") and p.is_file():
             data = p.read_bytes()
-            staged_all.append((p, pe_debug_id(data), has_dwarf(data), is_signed(data)))
+            did = pe_debug_id(data)
+            if p in bundled_runtime:
+                skipped.append({"name": p.name, "debug_id": did, "reason": "pinned EasyTier runtime image"})
+            else:
+                staged_all.append((p, did, has_dwarf(data), is_signed(data)))
     staged = [(p, did) for p, did, _, _ in staged_all if did]
-    candidates = collect([args.staging, args.build])
-    modules, skipped = [], []
+    candidates = collect([staging, args.build], bundled_runtime)
     entries = {}
     done = []
     for p, did in staged:

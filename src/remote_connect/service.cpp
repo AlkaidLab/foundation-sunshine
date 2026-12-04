@@ -31,11 +31,17 @@ namespace remote_connect {
     std::string last_error;
     std::optional<host_key::public_key_t> running_host_key;
     bool restore_pending = false;
+    bool bundled_runtime_available = false;
 
     // The active record is adopted before the core starts. The pairing
     // mutex protects its adoption and all grant or pairing changes.
     std::filesystem::path adopted_record_path;
     bool devices_adopted = false;
+
+    bool
+    enabled_locked() {
+      return config::nvhttp.remote_connect_enabled.value_or(bundled_runtime_available);
+    }
 
     std::string
     random_hex(std::size_t byte_count) {
@@ -220,7 +226,7 @@ namespace remote_connect {
       if (!stop_locked()) return false;
       // A failed query can hide a core that was running. Only resume after
       // confirming it is gone and obtaining the current authorization set.
-      restore_pending = config::nvhttp.remote_connect_enabled &&
+      restore_pending = enabled_locked() &&
                         (restore_pending || was_running || !state_error.empty());
       return true;
     }
@@ -247,7 +253,7 @@ namespace remote_connect {
           if (state_error.empty()) return true;
         }
         // Restart applies the new key set and interrupts remote sessions.
-        restore_pending = config::nvhttp.remote_connect_enabled;
+        restore_pending = enabled_locked();
         if (!stop_locked()) return false;
         if (!restore_pending) return true;
         return start_locked(keys);
@@ -329,7 +335,7 @@ namespace remote_connect {
     restart_with_current_pairings(bool requested = false) {
       {
         std::lock_guard lock(service_mutex);
-        if (!config::nvhttp.remote_connect_enabled || (!requested && !restore_pending && !running_host_key)) return true;
+        if (!enabled_locked() || (!requested && !restore_pending && !running_host_key)) return true;
         if (!restore_pending && running_host_key) {
           std::string error;
           if (runtime.running(error)) return true;
@@ -382,7 +388,7 @@ namespace remote_connect {
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
-      if (!config::nvhttp.remote_connect_enabled || !runtime.running(ignored)) return std::nullopt;
+      if (!enabled_locked() || !runtime.running(ignored)) return std::nullopt;
     }
     return lan_enrollment.issue(identity);
   }
@@ -396,7 +402,7 @@ namespace remote_connect {
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
-      if (!config::nvhttp.remote_connect_enabled || !runtime.running(ignored)) return std::nullopt;
+      if (!enabled_locked() || !runtime.running(ignored)) return std::nullopt;
     }
     auto candidate = lan_enrollment.complete(identity, challenge, client_public_key, proof);
     if (!candidate) return std::nullopt;
@@ -406,7 +412,7 @@ namespace remote_connect {
     if (!authorized.success) return std::nullopt;
     std::lock_guard lock(service_mutex);
     std::string ignored;
-    if (!config::nvhttp.remote_connect_enabled || !running_host_key || !runtime.running(ignored)) return std::nullopt;
+    if (!enabled_locked() || !running_host_key || !runtime.running(ignored)) return std::nullopt;
     const auto &host_ip = config::nvhttp.remote_connect_virtual_ip;
     const auto last_dot = host_ip.rfind('.');
     if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
@@ -435,7 +441,7 @@ namespace remote_connect {
     bool remote_enabled;
     {
       std::lock_guard lock(service_mutex);
-      remote_enabled = config::nvhttp.remote_connect_enabled;
+      remote_enabled = enabled_locked();
     }
     if (!remote_enabled || !ensure_devices_adopted()) {
       // Keep LAN permissions editable while remote access is unavailable.
@@ -468,6 +474,7 @@ namespace remote_connect {
     std::lock_guard pairing_lock(pairing_mutex);
     std::lock_guard lock(service_mutex);
     restore_pending = false;
+    bundled_runtime_available = false;
     if (!stop_locked()) return false;
     devices_adopted = false;
     return true;
@@ -478,7 +485,8 @@ namespace remote_connect {
     std::lock_guard pairing_lock(pairing_mutex);
     {
       std::lock_guard lock(service_mutex);
-      if (!config::nvhttp.remote_connect_enabled) return;
+      bundled_runtime_available = !config::nvhttp.remote_connect_enabled.has_value() && runtime.bundled_available();
+      if (!enabled_locked()) return;
     }
     if (!ensure_devices_adopted()) {
       std::string message;
@@ -490,6 +498,12 @@ namespace remote_connect {
       return;
     }
     restart_with_current_pairings(true);
+  }
+
+  bool
+  enabled() {
+    std::lock_guard lock(service_mutex);
+    return enabled_locked();
   }
 
 }  // namespace remote_connect
