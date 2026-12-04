@@ -115,6 +115,43 @@ namespace {
     EXPECT_TRUE(applied.front().empty());
   }
 
+  TEST(DeviceAuthorizationRecovery, KeepsRevocationAfterUnconfirmedPublication) {
+    const auto revoked = device("phone", 0x33);
+    const auto remaining = device("other", 0x55);
+    tx::record_t visible;
+    visible.active.emplace(revoked.id, revoked);
+    visible.active.emplace(remaining.id, remaining);
+
+    std::vector<std::vector<std::string>> applied;
+    remote_connect::device_authorization_effects_t effects;
+    effects.persist = [&](const tx::record_t &next) {
+      visible = next;
+      // The replacement is visible before the directory sync reports failure.
+      return next.phase != tx::phase_t::revoke_pending;
+    };
+    effects.apply = [&](const std::vector<std::string> &keys) {
+      applied.push_back(keys);
+      return true;
+    };
+    effects.next_transaction_id = [] { return id(7); };
+
+    remote_connect::device_authorizer_t authorizer(effects);
+    ASSERT_TRUE(authorizer.adopt(visible).success);
+    applied.clear();
+
+    EXPECT_FALSE(authorizer.revoke(revoked.id).success);
+    EXPECT_FALSE(authorizer.authorized_keys());
+    EXPECT_TRUE(applied.empty());
+    ASSERT_EQ(visible.phase, tx::phase_t::revoke_pending);
+    EXPECT_TRUE(visible.tombstones.contains(revoked.id));
+
+    ASSERT_TRUE(authorizer.adopt(visible).success);
+    EXPECT_EQ(visible.phase, tx::phase_t::stable);
+    EXPECT_TRUE(visible.tombstones.contains(revoked.id));
+    EXPECT_FALSE(visible.active.contains(revoked.id));
+    EXPECT_EQ(applied, std::vector<std::vector<std::string>> {{std::string(64, '5')}});
+  }
+
   TEST(CredentialTransaction, FailedAddRollsBackOldSnapshotBehindClosedGate) {
     fake_store_t store;
     store.durable.active.emplace("old", device("old", 1));

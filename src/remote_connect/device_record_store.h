@@ -36,7 +36,8 @@ namespace remote_connect::device_record_store {
   // Replaces the stored record in one step: the new record is written to a
   // temporary file beside the old one, access to that file is restricted on
   // Windows to SYSTEM, administrators and its owner, and it is then moved
-  // over the previous record. A failure leaves the previous record as it was.
+  // over the previous record. If durability cannot be confirmed, this returns
+  // false even when the replacement is already visible.
   //
   // The record holds public keys only, but its integrity matters as much as a
   // secret's: whoever can write it can authorize a device. Returns false for a

@@ -8,7 +8,8 @@ namespace remote_connect::protected_file {
   // secret's, in one step: the new contents go to a temporary file beside the
   // old one, access to that file is restricted on Windows to SYSTEM,
   // administrators and its owner, and it is then moved over the previous
-  // file. A failure leaves the previous file as it was.
+  // file. If durability cannot be confirmed, this returns false even when
+  // the replacement is already visible.
   bool
   store(const std::filesystem::path &path, std::string_view contents);
 
