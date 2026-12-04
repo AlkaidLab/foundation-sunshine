@@ -35,6 +35,7 @@ namespace {
   };
 }  // namespace
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingStore, QuickShareCreatesSafeDefaults) {
   temp_store_tree_t tree;
   file_mapping_store::store_t store;
@@ -106,6 +107,14 @@ TEST(FileMappingStore, ReconfirmRelativeMappingByAbsolutePathKeepsClientRestrict
   EXPECT_EQ(confirmed.mapping.id, legacy.id);
   EXPECT_EQ(confirmed.mapping.clients, legacy.clients);
 }
+#else
+TEST(FileMappingStore, QuickShareRequiresBindingBackend) {
+  temp_store_tree_t tree;
+  file_mapping_store::store_t store;
+  EXPECT_FALSE(store.add_quick_share(tree.root / "Downloads").ok);
+  EXPECT_TRUE(store.snapshot().empty());
+}
+#endif
 
 #ifndef _WIN32
 TEST(FileMappingStore, DeviceAndInodeAloneCannotRestoreAuthorization) {
@@ -122,6 +131,7 @@ TEST(FileMappingStore, DeviceAndInodeAloneCannotRestoreAuthorization) {
 }
 #endif
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingStore, QuickShareIsIdempotentForSamePath) {
   temp_store_tree_t tree;
   file_mapping_store::store_t store;
@@ -134,6 +144,7 @@ TEST(FileMappingStore, QuickShareIsIdempotentForSamePath) {
   EXPECT_EQ(first.mapping.id, second.mapping.id);
   EXPECT_EQ(store.snapshot().size(), 1);
 }
+#endif
 
 #ifdef _WIN32
 TEST(FileMappingStore, ReconfirmingWithDifferentCaseKeepsClientRestrictions) {
@@ -197,6 +208,7 @@ TEST(FileMappingStore, ReplaceNormalizesReadOnlyBoundary) {
   EXPECT_FALSE(snapshot.front().follow_reparse_points);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingStore, UpdateChangesUserFacingSettings) {
   temp_store_tree_t tree;
   file_mapping_store::store_t store;
@@ -295,3 +307,4 @@ TEST(FileMappingStore, SerializesConfigJson) {
   EXPECT_EQ(parsed[0]["mode"], "read");
   EXPECT_EQ(parsed[0]["clients"].size(), 0);
 }
+#endif

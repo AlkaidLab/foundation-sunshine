@@ -18,7 +18,7 @@ namespace {
     void
     SetUp() override {
       const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
-      root = fs::temp_directory_path() / ("sunshine_file_mapping_test_" + std::to_string(suffix));
+      root = fs::canonical(fs::temp_directory_path()) / ("sunshine_file_mapping_test_" + std::to_string(suffix));
       fs::remove_all(root);
       fs::create_directories(root / "folder");
     }
@@ -71,6 +71,7 @@ TEST(FileMappingHelpers, SafeRelativePathValidation) {
   EXPECT_FALSE(file_mapping::is_safe_relative_path("folder/trailing."));
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST_F(FileMappingTests, ResolvesRootAndChildPaths) {
   auto m = mapping();
 
@@ -82,6 +83,18 @@ TEST_F(FileMappingTests, ResolvesRootAndChildPaths) {
   ASSERT_TRUE(child_result.ok) << child_result.message;
   EXPECT_EQ(fs::weakly_canonical(child_result.resolved_path), fs::weakly_canonical(root / "folder" / "new-file.txt"));
 }
+#else
+TEST_F(FileMappingTests, RejectsRootWithoutBindingBackend) {
+  const auto m = mapping();
+  EXPECT_EQ(file_mapping::inspect_root(m).status, "unavailable");
+  EXPECT_TRUE(m.root_id.empty());
+  for (const auto path : { "", "folder", "folder/missing.txt" }) {
+    const auto result = file_mapping::resolve_path(m, path, true);
+    EXPECT_FALSE(result.ok) << path;
+    EXPECT_EQ(result.error, file_mapping::resolve_error_e::invalid_root) << path;
+  }
+}
+#endif
 
 #ifdef __linux__
 TEST_F(FileMappingTests, ResolvedObjectsStayBoundAcrossRename) {
@@ -123,6 +136,7 @@ TEST_F(FileMappingTests, RejectsUnsafePaths) {
   EXPECT_EQ(reserved.error, file_mapping::resolve_error_e::reserved_name);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST_F(FileMappingTests, MustExistRejectsMissingPath) {
   auto result = file_mapping::resolve_path(mapping(), "folder/missing.txt", true);
   EXPECT_FALSE(result.ok);
@@ -142,3 +156,4 @@ TEST_F(FileMappingTests, RejectsReparsePointBeforeCanonicalization) {
   EXPECT_FALSE(result.ok);
   EXPECT_EQ(result.error, file_mapping::resolve_error_e::reparse_point_blocked);
 }
+#endif

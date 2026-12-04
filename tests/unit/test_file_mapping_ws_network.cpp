@@ -173,6 +173,7 @@ namespace {
   };
 }  // namespace
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingWsNetwork, LoopbackHelloListReadAndRevoke) {
   temp_ws_smoke_t temp;
 
@@ -276,6 +277,7 @@ TEST(FileMappingWsNetwork, LoopbackHelloListReadAndRevoke) {
 
   EXPECT_TRUE(client_result);
 }
+#endif
 
 TEST(FileMappingWsNetwork, IncompleteAuthenticationReleasesTheConnection) {
   using namespace std::chrono_literals;
@@ -309,6 +311,7 @@ TEST(FileMappingWsNetwork, IncompleteAuthenticationReleasesTheConnection) {
   EXPECT_TRUE(disconnected);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST_F(FileMappingWsListener, FollowsTheFirstAndLastMapping) {
   service.start(service_config());
   EXPECT_EQ(capability().at("port"), 0);
@@ -408,3 +411,4 @@ TEST_F(FileMappingWsListener, CancelsPendingBindOnClearingMappingsOrStopping) {
     EXPECT_EQ(capability().at("listening"), false);
   }
 }
+#endif
