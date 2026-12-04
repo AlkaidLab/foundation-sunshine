@@ -118,13 +118,13 @@
     {
       "addresses": [
         {
-          "address": "100.72.0.84",
+          "address": "100.72.0.x",
           "family": "ipv4",
           "prefix_length": 32,
           "scope": "shared"
         },
         {
-          "address": "fd7a:115c:a1e0::84",
+          "address": "fd7a:115c:a1e0::x",
           "deprecated": false,
           "family": "ipv6",
           "lifetime": "stable",
@@ -150,7 +150,7 @@
     {
       "addresses": [
         {
-          "address": "11.77.163.1",
+          "address": "11.77.163.x",
           "family": "ipv4",
           "prefix_length": 24,
           "scope": "global"

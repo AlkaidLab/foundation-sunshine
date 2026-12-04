@@ -339,7 +339,7 @@ provide the desktop of a separate RDP session.
 ### telemetry_consent
 
 <table>
-    <tr><td>Description</td><td>Usage statistics: counts of what is used and numbers about how streams perform, sent to the developers' own server (api.alkaidlab.com). What is sent and what is never sent: <a href="privacy_telemetry.md">privacy_telemetry.md</a>. Changed in the control panel or the Web UI under About › Privacy; the change takes effect at once.</td></tr>
+    <tr><td>Description</td><td>Usage statistics: counts of what is used and numbers about how streams perform, sent to the developers' own server (api.example.com). What is sent and what is never sent: <a href="privacy_telemetry.md">privacy_telemetry.md</a>. Changed in the control panel or the Web UI under About › Privacy; the change takes effect at once.</td></tr>
     <tr><td>Default</td><td><code>on</code></td></tr>
     <tr><td>Example</td><td><code>telemetry_consent = off</code></td></tr>
 </table>
@@ -356,7 +356,7 @@ provide the desktop of a separate RDP session.
 
 <table>
     <tr><td>Description</td><td>The server the statistics and error reports go to (for a test server). Batches are posted to <code>&lt;endpoint&gt;/v1/events</code>.</td></tr>
-    <tr><td>Default</td><td><code>https://api.alkaidlab.com</code></td></tr>
+    <tr><td>Default</td><td><code>https://api.example.com</code></td></tr>
     <tr><td>Example</td><td><code>telemetry_endpoint = http://127.0.0.1:8787</code></td></tr>
 </table>
 
