@@ -3,6 +3,7 @@ import { inject, reactive, ref } from 'vue'
 import { computed } from 'vue'
 import { MFooter, MGroup, MInfo, MResetEntry, MSection, guideTexts } from 'foundation-ui/vue'
 import { useI18n } from 'vue-i18n'
+import { LOCALES } from '../../config/localeOptions.js'
 import { detectSystemLocale, localeChoice, resolveChoice, setLocaleChoice } from '../../config/i18n.js'
 import CommandTable from '../../components/CommandTable.vue'
 import CfgChoice from '../../components/cfg/CfgChoice.vue'
@@ -49,12 +50,6 @@ function handleCommandOrderChanged(newOrder) {
   globalPrepCmd.value.splice(0, globalPrepCmd.value.length, ...newOrder)
 }
 
-const LOCALES = [
-  ['en', 'English'], ['en_GB', 'English (UK)'], ['en_US', 'English (US)'], ['zh', '简体中文'], ['zh_TW', '繁體中文'],
-  ['de', 'Deutsch'], ['fr', 'Français'], ['es', 'Español'], ['it', 'Italiano'], ['ja', '日本語'], ['ko', '한국어'],
-  ['ru', 'Русский'], ['uk', 'Українська'], ['pt', 'Português'], ['pt_BR', 'Português (Brasil)'], ['pl', 'Polski'],
-  ['sv', 'Svenska'], ['tr', 'Türkçe'], ['cs', 'Čeština'], ['bg', 'Български'],
-].map(([value, label]) => ({ value, label }))
 // 跟随系统 (the default) is a choice of this window, stored as `system`; the host's own language (config locale) keeps the code that is shown
 const localeOptions = computed(() => [{ value: 'system', label: `${guideTexts(String(locale.value)).intro.followSystem} · ${LOCALES.find((o) => o.value === detectSystemLocale())?.label || detectSystemLocale()}` }, ...LOCALES])
 const localeProxy = reactive({

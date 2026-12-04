@@ -696,8 +696,9 @@ namespace platf {
 
   LPPROC_THREAD_ATTRIBUTE_LIST
   allocate_proc_thread_attr_list(DWORD attribute_count) {
-    SIZE_T size;
+    SIZE_T size = 0;
     InitializeProcThreadAttributeList(NULL, attribute_count, 0, &size);
+    if (size == 0) return nullptr;
 
     auto list = (LPPROC_THREAD_ATTRIBUTE_LIST) HeapAlloc(GetProcessHeap(), 0, size);
     if (list == NULL) {
@@ -797,15 +798,13 @@ namespace platf {
 
   /**
    * @brief Create a `STARTUPINFOEXW` structure for launching a process.
+   * @param startup_info The caller owns this storage for the lifetime of the attribute list.
    * @param file A pointer to a `FILE` object that will be used as the standard output and error for the new process, or null if not needed.
-   * @param job A job object handle to insert the new process into. This pointer must remain valid for the life of this startup info!
+   * @param job A job object handle to insert the new process into. This pointer must remain valid for the life of this startup info.
    * @param ec A reference to a `std::error_code` object that will store any error that occurred during the creation of the structure.
-   * @return A structure that contains information about how to launch the new process.
    */
-  STARTUPINFOEXW
-  create_startup_info(FILE *file, HANDLE *job, std::error_code &ec) {
-    // Initialize a zeroed-out STARTUPINFOEXW structure and set its size
-    STARTUPINFOEXW startup_info = {};
+  void
+  create_startup_info(STARTUPINFOEXW &startup_info, FILE *file, HANDLE *job, std::error_code &ec) {
     startup_info.StartupInfo.cb = sizeof(startup_info);
 
     // Allocate a process attribute list with space for 2 elements
@@ -813,7 +812,7 @@ namespace platf {
     if (startup_info.lpAttributeList == NULL) {
       // If the allocation failed, set ec to an appropriate error code and return the structure
       ec = std::make_error_code(std::errc::not_enough_memory);
-      return startup_info;
+      return;
     }
 
     if (file) {
@@ -831,13 +830,16 @@ namespace platf {
       //
       // Note: The value we point to here must be valid for the lifetime of the attribute list,
       // so we need to point into the STARTUPINFO instead of our log_file_variable on the stack.
-      UpdateProcThreadAttribute(startup_info.lpAttributeList,
-        0,
-        PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        &startup_info.StartupInfo.hStdOutput,
-        sizeof(startup_info.StartupInfo.hStdOutput),
-        NULL,
-        NULL);
+      if (!UpdateProcThreadAttribute(startup_info.lpAttributeList,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            &startup_info.StartupInfo.hStdOutput,
+            sizeof(startup_info.StartupInfo.hStdOutput),
+            nullptr,
+            nullptr)) {
+        ec = {static_cast<int>(GetLastError()), std::system_category()};
+        return;
+      }
     }
 
     if (job) {
@@ -845,16 +847,16 @@ namespace platf {
       //
       // Note: The value we point to here must be valid for the lifetime of the attribute list,
       // so we take a HANDLE* instead of just a HANDLE to use the caller's stack storage.
-      UpdateProcThreadAttribute(startup_info.lpAttributeList,
-        0,
-        PROC_THREAD_ATTRIBUTE_JOB_LIST,
-        job,
-        sizeof(*job),
-        NULL,
-        NULL);
+      if (!UpdateProcThreadAttribute(startup_info.lpAttributeList,
+            0,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            job,
+            sizeof(*job),
+            nullptr,
+            nullptr)) {
+        ec = {static_cast<int>(GetLastError()), std::system_category()};
+      }
     }
-
-    return startup_info;
   }
 
   bool
@@ -1263,6 +1265,21 @@ namespace platf {
     return cmd_string;
   }
 
+  // Check the exact token passed to CreateProcessAsUserW or inherited by
+  // CreateProcessW. A limited administrator token has the group deny-only.
+  static bool
+  token_has_administrator_access(HANDLE token) {
+    HANDLE impersonation_token = nullptr;
+    if (!DuplicateToken(token, SecurityIdentification, &impersonation_token)) return false;
+    const auto close = util::fail_guard([&]() { CloseHandle(impersonation_token); });
+    return IsUserAdmin(impersonation_token);
+  }
+
+  static bp::child
+  launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
+                 const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
+                 const std::filesystem::path &application);
+
   /**
    * @brief Run a command on the users profile.
    *
@@ -1280,6 +1297,31 @@ namespace platf {
    */
   bp::child
   run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+    const HANDLE job = group ? group->native_handle() : nullptr;
+    if (group && (!job || job == INVALID_HANDLE_VALUE)) {
+      ec = std::make_error_code(std::errc::invalid_argument);
+      return {};
+    }
+    return launch_command(elevated, interactive, cmd, working_dir, env, file, ec, job, {});
+  }
+
+  bp::child
+  run_elevated_command_in_job(const std::filesystem::path &application, const std::string &cmd,
+                              boost::filesystem::path &working_dir, const bp::environment &env,
+                              std::error_code &ec, HANDLE job) {
+    if (!application.is_absolute() || !job || job == INVALID_HANDLE_VALUE) {
+      ec = std::make_error_code(std::errc::invalid_argument);
+      return {};
+    }
+    return launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application);
+  }
+
+  static bp::child
+  launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
+                 const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
+                 const std::filesystem::path &application) {
+    const bool exact = !application.empty();
+    const auto *application_name = exact ? application.c_str() : nullptr;
     std::wstring start_dir = working_dir.wstring();
 
     // Validate lpCurrentDirectory before CreateProcessW for an actionable log entry.
@@ -1299,24 +1341,18 @@ namespace platf {
       }
     }
 
-    HANDLE job = group ? group->native_handle() : nullptr;
-    STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
-    PROCESS_INFORMATION process_info;
+    STARTUPINFOEXW startup_info {};
+    create_startup_info(startup_info, file, job ? &job : nullptr, ec);
+    auto attr_list_free = util::fail_guard([list = startup_info.lpAttributeList]() {
+      if (list) free_proc_thread_attr_list(list);
+    });
+    if (ec) return {};
+    PROCESS_INFORMATION process_info {};
 
     // Clone the environment to create a local copy. Boost.Process (bp) shares the environment with all spawned processes.
     // Since we're going to modify the 'env' variable by merging user-specific environment variables into it,
     // we make a clone to prevent side effects to the shared environment.
     bp::environment cloned_env = env;
-
-    if (ec) {
-      // In the event that startup_info failed, return a blank child process.
-      return bp::child();
-    }
-
-    // Use RAII to ensure the attribute list is freed when we're done with it
-    auto attr_list_free = util::fail_guard([list = startup_info.lpAttributeList]() {
-      free_proc_thread_attr_list(list);
-    });
 
     DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
 
@@ -1336,10 +1372,11 @@ namespace platf {
 
     // Temporarily prepend the specified working directory to PATH to ensure CreateProcess()
     // will (preferentially) find binaries that reside in the working directory.
-    sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
+    if (!exact) sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
 
     // Restore the old PATH value for our process when we're done here
     auto restore_path = util::fail_guard([&]() {
+      if (exact) return;
       if (old_path_val.empty()) {
         sunshine_wenv[path_var_name].clear();
       }
@@ -1348,7 +1385,8 @@ namespace platf {
       }
     });
 
-    BOOL ret;
+    BOOL ret = FALSE;
+    DWORD launch_error = ERROR_SUCCESS;
     if (is_running_as_system()) {
       // Duplicate the current user's token
       HANDLE user_token = retrieve_users_token(elevated);
@@ -1363,8 +1401,13 @@ namespace platf {
         CloseHandle(user_token);
       });
 
+      if (exact && !token_has_administrator_access(user_token)) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+
       // Populate env with user-specific environment variables
-      if (!merge_user_environment_block(cloned_env, user_token)) {
+      if (!exact && !merge_user_environment_block(cloned_env, user_token)) {
         ec = std::make_error_code(std::errc::not_enough_memory);
         return bp::child();
       }
@@ -1373,11 +1416,11 @@ namespace platf {
       ec = impersonate_current_user(user_token, [&]() {
         std::wstring env_block = create_environment_block(cloned_env);
         // Expand environment variables in the command using cloned_env (which contains SUNSHINE_* vars)
-        std::string expanded_cmd = expand_env_vars_in_cmd(cmd, cloned_env);
-        std::wstring wcmd = resolve_command_string(expanded_cmd, start_dir, user_token, creation_flags);
+        std::wstring wcmd = exact ? from_utf8(cmd) :
+                                    resolve_command_string(expand_env_vars_in_cmd(cmd, cloned_env), start_dir, user_token, creation_flags);
         ret = CreateProcessAsUserW(user_token,
-          NULL,
-          (LPWSTR) wcmd.c_str(),
+          application_name,
+          wcmd.data(),
           NULL,
           NULL,
           !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES),
@@ -1386,6 +1429,7 @@ namespace platf {
           start_dir.empty() ? NULL : start_dir.c_str(),
           (LPSTARTUPINFOW) &startup_info,
           &process_info);
+        if (!ret) launch_error = GetLastError();
       });
     }
     // Otherwise, launch the process using CreateProcessW()
@@ -1401,18 +1445,23 @@ namespace platf {
         CloseHandle(process_token);
       });
 
+      if (exact && !token_has_administrator_access(process_token)) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+
       // Populate env with user-specific environment variables
-      if (!merge_user_environment_block(cloned_env, process_token)) {
+      if (!exact && !merge_user_environment_block(cloned_env, process_token)) {
         ec = std::make_error_code(std::errc::not_enough_memory);
         return bp::child();
       }
 
       std::wstring env_block = create_environment_block(cloned_env);
       // Expand environment variables in the command using cloned_env (which contains SUNSHINE_* vars)
-      std::string expanded_cmd = expand_env_vars_in_cmd(cmd, cloned_env);
-      std::wstring wcmd = resolve_command_string(expanded_cmd, start_dir, NULL, creation_flags);
-      ret = CreateProcessW(NULL,
-        (LPWSTR) wcmd.c_str(),
+      std::wstring wcmd = exact ? from_utf8(cmd) :
+                                  resolve_command_string(expand_env_vars_in_cmd(cmd, cloned_env), start_dir, NULL, creation_flags);
+      ret = CreateProcessW(application_name,
+        wcmd.data(),
         NULL,
         NULL,
         !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES),
@@ -1421,8 +1470,10 @@ namespace platf {
         start_dir.empty() ? NULL : start_dir.c_str(),
         (LPSTARTUPINFOW) &startup_info,
         &process_info);
+      if (!ret) launch_error = GetLastError();
     }
 
+    if (!ret && launch_error != ERROR_SUCCESS) SetLastError(launch_error);
     // Use the results of the launch to create a bp::child object
     return create_boost_child_from_results(ret, cmd, ec, process_info);
   }

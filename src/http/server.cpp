@@ -192,7 +192,7 @@ namespace web::detail {
     std::string certificate, key, ca;
     ServerConfig config;
     Dispatch dispatch;
-    std::function<int(SSL *)> verify;
+    std::function<PeerVerification(SSL *)> verify;
     std::function<std::string(X509 *)> identity;
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error;
     net::io_context io;
@@ -311,12 +311,15 @@ namespace web::detail {
       std::lock_guard lock(owner->sessions_mutex);
       owner->sessions.erase(this);
     }
-    bool
+    PeerVerification
     verify_peer() {
       if constexpr (Tls) {
-        if (owner->verify && !owner->verify(stream.native_handle())) return false;
         client_uuid.clear();
         certificate_sha256.clear();
+        if (owner->verify) {
+          const auto verification = owner->verify(stream.native_handle());
+          if (verification != PeerVerification::allowed) return verification;
+        }
         std::unique_ptr<X509, decltype(&X509_free)> cert(
 #if OPENSSL_VERSION_MAJOR >= 3
           SSL_get1_peer_certificate(stream.native_handle()),
@@ -326,6 +329,11 @@ namespace web::detail {
           X509_free);
         if (cert) {
           if (owner->identity) client_uuid = owner->identity(cert.get());
+          if (owner->verify && owner->identity && client_uuid.empty()) {
+            // The pairing can change between verification and identity lookup.
+            const auto verification = owner->verify(stream.native_handle());
+            return verification == PeerVerification::disabled ? verification : PeerVerification::denied;
+          }
           unsigned char digest[EVP_MAX_MD_SIZE];
           unsigned length = 0;
           if (X509_digest(cert.get(), EVP_sha256(), digest, &length)) {
@@ -336,9 +344,9 @@ namespace web::detail {
             }
           }
         }
-        if (owner->verify && owner->identity && client_uuid.empty()) return false;
+        if (owner->verify && owner->identity && client_uuid.empty()) return PeerVerification::denied;
       }
-      return true;
+      return PeerVerification::allowed;
     }
     // Own the session in the coroutine frame, rather than capturing a raw
     // this pointer or the short-lived closure of a coroutine lambda.
@@ -358,8 +366,9 @@ namespace web::detail {
             self->close(ec);
             co_return;
           }
-          if (!self->verify_peer()) {
-            self->deliver(false);
+          const auto verification = self->verify_peer();
+          if (verification != PeerVerification::allowed) {
+            self->deliver(verification);
             co_return;
           }
         }
@@ -424,16 +433,18 @@ namespace web::detail {
       // Reuse the current pairing policy before admitting any new request.
       if constexpr (Tls) {
         if (self->owner->verify) {
-          if (!self->verify_peer()) {
+          const auto verification = self->verify_peer();
+          if (verification != PeerVerification::allowed) {
             self->request->client_uuid.clear();
-            self->deliver(false);
+            self->request->certificate_sha256.clear();
+            self->deliver(verification);
             co_return;
           }
           self->request->client_uuid = self->client_uuid;
           self->request->certificate_sha256 = self->certificate_sha256;
         }
       }
-      self->deliver(true);
+      self->deliver(PeerVerification::allowed);
     }
     void
     launch_request(bool handshake) {
@@ -466,7 +477,7 @@ namespace web::detail {
       http::async_write(stream, *response, [self, response](error_code ec, auto) { if (ec) self->close(ec); else self->finish(); });
     }
     void
-    deliver(bool verified) {
+    deliver(PeerVerification verification) {
       if (owner->stopping || closed) return close();
       beast::get_lowest_layer(stream).expires_never();
       auto self = this->shared_from_this();
@@ -506,7 +517,7 @@ namespace web::detail {
         }
       };
       try {
-        owner->dispatch(request, std::move(channel), verified);
+        owner->dispatch(request, std::move(channel), verification);
       }
       catch (...) {
         close(net::error::operation_aborted);
@@ -683,7 +694,7 @@ namespace web::detail {
   ServerRuntime::stop() { impl->stop(); }
   void
   ServerRuntime::start(ServerConfig config, Dispatch dispatch, std::function<void(unsigned short)> ready,
-    std::function<int(SSL *)> verify, std::function<std::string(X509 *)> identity,
+    std::function<PeerVerification(SSL *)> verify, std::function<std::string(X509 *)> identity,
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error) {
     {
       std::lock_guard lock(impl->setup_mutex);

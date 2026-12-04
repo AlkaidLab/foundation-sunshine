@@ -19,6 +19,7 @@
 #include "src/nvhttp.h"
 #include "src/process.h"
 #include "src/public_address.h"
+#include "src/remote_connect/service.h"
 #include "src/rtsp.h"
 #include "src/stream.h"
 #include "src/utility.h"
@@ -348,6 +349,13 @@ namespace confighttp::clients {
         pt::write_json(data, outputTree);
         response->write(data.str());
       });
+      std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+      if (!remote_connect::revoke_all_lan_pairings()) {
+        outputTree.put("status", false);
+        outputTree.put("error", "Could not revoke remote access for paired devices");
+        return;
+      }
+
       // the same as unpairing one client: end its sessions before the pairing goes
       terminate_sessions_of_all(nvhttp::get_all_clients(), [](const std::string &uuid) {
         rtsp_stream::terminate_client_sessions(uuid);
@@ -386,6 +394,13 @@ namespace confighttp::clients {
           return;
         }
 
+        std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+        if (!remote_connect::revoke_lan_pairing(uuid)) {
+          outputTree.put("status", false);
+          outputTree.put("error", "Could not revoke remote access for this device");
+          return;
+        }
+
         const int result = nvhttp::unpair_client(uuid);
         const bool removed = result == 1;
         outputTree.put("status", removed);
@@ -420,13 +435,25 @@ namespace confighttp::clients {
         const auto uuid = input["uuid"].get<std::string>();
         if (uuid.empty() || uuid.size() > 64) throw std::invalid_argument("Invalid client UUID");
         const bool enabled = input["enabled"].get<bool>();
-        if (!nvhttp::set_client_enabled(uuid, enabled)) {
-          output["error"] = "Client not found or permission could not be saved";
-        }
-        else {
-          if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
-          output["status"] = true;
-          output["enabled"] = enabled;
+        std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+        const auto result = remote_connect::set_lan_pairing_enabled(uuid, enabled);
+        switch (result) {
+          case remote_connect::pairing_update_e::close_failed:
+            output["error"] = "Could not close remote access for this device";
+            break;
+          case remote_connect::pairing_update_e::update_failed:
+            output["error"] = "Client not found or permission could not be saved";
+            break;
+          case remote_connect::pairing_update_e::restore_failed:
+          case remote_connect::pairing_update_e::success:
+            if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
+            output["enabled"] = enabled;
+            output["permission_saved"] = true;
+            output["status"] = result == remote_connect::pairing_update_e::success;
+            if (result == remote_connect::pairing_update_e::restore_failed) {
+              output["error"] = "Client permission was saved, but remote access could not restart. Restart Sunshine to restore remote access.";
+            }
+            break;
         }
       }
       catch (const std::exception &error) {

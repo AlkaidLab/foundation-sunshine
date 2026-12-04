@@ -271,7 +271,8 @@ TEST_F(BeastHttp, PairedIdentityBelongsToTheTlsConnectionAcrossKeepAliveRequests
   paired->verify = [&](SSL *session) {
     ++verified;
     crypto::x509_t cert { SSL_get1_peer_certificate(session) };
-    return cert && crypto::x509_matches_pem(cert.get(), credentials.x509);
+    return cert && crypto::x509_matches_pem(cert.get(), credentials.x509) ?
+      web::PeerVerification::allowed : web::PeerVerification::denied;
   };
   auto client = socket(start(*paired));
   EXPECT_EQ(request(*client, "/echo", "", true).body(), "paired-uuid");
@@ -287,22 +288,33 @@ TEST_F(BeastHttp, RejectedPairedCertificateCannotReachTheApplicationRoute) {
   context.use_private_key_file((directory / "client-key.pem").string(), ssl::context::pem);
   paired = std::make_unique<web::Server<web::PairedHTTPS>>((directory / "cert.pem").string(), (directory / "key.pem").string());
   std::atomic_int calls { 0 };
-  paired->verify = [](SSL *) { return 0; };
-  paired->identify = [](X509 *) { return ""; };
-  paired->on_verify_failed = [](auto response, auto) { response->write(web::StatusCode::forbidden, "unpaired"); };
+  std::atomic verification { web::PeerVerification::denied };
+  paired->verify = [&](SSL *) { return verification.load(); };
+  paired->identify = [](X509 *) { return "paired-uuid"; };
+  paired->on_verify_failed = [](auto response, auto request, web::PeerVerification reason) {
+    EXPECT_TRUE(request->client_uuid.empty());
+    EXPECT_TRUE(request->certificate_sha256.empty());
+    response->write(web::StatusCode::forbidden, reason == web::PeerVerification::disabled ? "disabled" : "unpaired");
+  };
   paired->resource["^/echo$"]["POST"] = [&](auto response, auto) { ++calls; response->write("called"); };
-  auto client = socket(start(*paired));
-  // Denial is returned immediately after handshake, before a request is read.
-  http::response<http::string_body> response;
-  http::read(*client, buffer, response);
-  EXPECT_EQ(response.result(), http::status::forbidden);
+  const auto port = start(*paired);
+  for (const auto reason : {web::PeerVerification::denied, web::PeerVerification::disabled}) {
+    verification.store(reason);
+    auto client = socket(port);
+    // Denial is returned immediately after handshake, before a request is read.
+    http::response<http::string_body> response;
+    http::read(*client, buffer, response);
+    EXPECT_EQ(response.result(), http::status::forbidden);
+    EXPECT_EQ(response.body(), reason == web::PeerVerification::disabled ? "disabled" : "unpaired");
+    EXPECT_FALSE(response.keep_alive());
+  }
   EXPECT_EQ(calls, 0);
 }
 
 TEST_F(BeastHttp, PairedTransportCannotStartWithoutVerificationAndIdentityPolicies) {
   web::Server<web::PairedHTTPS> missing((directory / "cert.pem").string(), (directory / "key.pem").string());
   EXPECT_THROW(missing.start(), std::invalid_argument);
-  missing.verify = [](SSL *) { return 1; };
+  missing.verify = [](SSL *) { return web::PeerVerification::allowed; };
   EXPECT_THROW(missing.start(), std::invalid_argument);
 }
 
