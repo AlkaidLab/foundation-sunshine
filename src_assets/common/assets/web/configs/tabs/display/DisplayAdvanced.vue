@@ -2,8 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MButton, MFooter, MGroup, MItem, MSection, displayTreeTexts } from 'foundation-ui/vue'
-import { DISPLAY_TREE } from 'foundation-ui/settings/index.js'
 import { SETTING_META } from 'foundation-ui/settings/index.js'
+import { SEARCH_INDEX } from '../../../config/settingsData/index.js'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
 import VddPrerequisiteNotice from '../../../components/common/VddPrerequisiteNotice.vue'
 import AdapterNameSelector from '../audiovideo/AdapterNameSelector.vue'
@@ -45,7 +45,7 @@ onMounted(() => { if (isWGC.value) checkMode() })
 watch(isWGC, (active) => { if (active) checkMode() })
 
 // 重置本组: the default of every setting of this page
-const groupKeys = DISPLAY_TREE.find((p) => p.place === 'advanced').sections.flatMap((s) => s.keys)
+const groupKeys = SEARCH_INDEX.filter(({ params }) => params.tab === 'display' && params.sub === 'advanced').map(({ id }) => id)
 const done = ref(false)
 function reset() {
   for (const key of groupKeys) {
