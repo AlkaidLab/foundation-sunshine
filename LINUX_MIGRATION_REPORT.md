@@ -599,8 +599,13 @@ Windows 的 NVENC 设备在 D3D11 里完成颜色转换，矩阵/range 直接进
   **全范围 YUV**（白 255、红 54/98/255）。修复：`prepare_conversion()` 把协商好的
   `sunshine_colorspace_t` 存进设备的 `staged_colorspace`，两个分支都用它选矩阵与 range。修后重建分支
   输出与直接分支完全相同（脚本里 `resized` 组从 4 个 BAD 变为全 ok）。
-- 仍缺：10-bit/HDR 的端到端验证（P010/HEVC 已能编码，但没有解码侧断言 HLG/PQ 元数据）、CUDA 纹理零拷贝、
-  真机会话。Windows 的 `d3d_nvenc_device_t` 与这里的 `nvenc_device_t` 在"谁来转换/上传"上不同，其余
+- **HDR 信令**：同一脚本的另一半——`NVENC_PROBE_HDR_DUMP` / `NVENC_PROBE_HLG_DUMP` 让设备类编出一帧
+  P010/HEVC（bt2020 与 bt2020hlg 各一次），ffprobe 断言 VUI 必须是 `color_primaries=bt2020`、
+  `color_transfer=smpte2084`（HLG 为 `arib-std-b67`）、`color_space=bt2020nc`、`color_range=tv`、
+  `pix_fmt=yuv420p10le`，再把 10-bit 帧解成 `yuv420p10le` 断言亮度全部落在 limited 范围 `[64,940]`
+  （实测 180..180）。VUI 来自共享的 `nvenc_base`，所以这同时证明了"客户端色彩空间 → `colorspace_t`
+  → VUI"这条链没有在 Linux 上断掉。
+- 仍缺：HDR10+ / Dolby Vision 动态元数据的端到端断言（静态 VUI 已验证）、CUDA 纹理零拷贝、真机会话。Windows 的 `d3d_nvenc_device_t` 与这里的 `nvenc_device_t` 在"谁来转换/上传"上不同，其余
   VUI 与编码参数走共享的 `nvenc_base`。
 
 ### 6.6 ABR 前台应用检测

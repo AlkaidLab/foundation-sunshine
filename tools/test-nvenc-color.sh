@@ -11,6 +11,8 @@ trap 'rm -rf "${work}"' EXIT
 
 if ! NVENC_PROBE_COLOR_DUMP="${work}/direct.h264" \
      NVENC_PROBE_COLOR_RESIZE_DUMP="${work}/resized.h264" \
+     NVENC_PROBE_HDR_DUMP="${work}/pq.hevc" \
+     NVENC_PROBE_HLG_DUMP="${work}/hlg.hevc" \
      "${probe}" >"${work}/probe.log" 2>&1; then
   if grep -q "libcuda.so is not available\|is not available, skipping" "${work}/probe.log"; then
     echo "skipped: no usable NVENC device"
@@ -23,6 +25,28 @@ fi
 for name in direct resized; do
   ffmpeg -v error -y -f h264 -i "${work}/${name}.h264" -pix_fmt yuv420p -f rawvideo "${work}/${name}.yuv"
 done
+for name in pq hlg; do
+  ffmpeg -v error -y -f hevc -i "${work}/${name}.hevc" -pix_fmt yuv420p10le -f rawvideo "${work}/${name}.yuv"
+done
+
+failed=0
+check_transfer() {
+  local file="$1" transfer="$2"
+  local got
+  got="$(ffprobe -v error -select_streams v:0 -show_entries stream=color_primaries,color_transfer,color_space,color_range,pix_fmt -of default=noprint_wrappers=1 "${file}")"
+  for want in "color_primaries=bt2020" "color_transfer=${transfer}" "color_space=bt2020nc" "color_range=tv" "pix_fmt=yuv420p10le"; do
+    if ! grep -qx "${want}" <<<"${got}"; then
+      echo "${file}: missing ${want}:"
+      echo "${got}"
+      failed=1
+    fi
+  done
+}
+check_transfer "${work}/pq.hevc" smpte2084
+check_transfer "${work}/hlg.hevc" arib-std-b67
+[ "${failed}" -eq 0 ] || exit 1
+echo "ok pq: bt2020nc / smpte2084 / tv / yuv420p10le"
+echo "ok hlg: bt2020nc / arib-std-b67 / tv / yuv420p10le"
 
 python3 - "${work}/direct.yuv" "${work}/resized.yuv" <<'PY'
 import sys
@@ -76,4 +100,21 @@ for label, path in (("direct", sys.argv[1]), ("resized", sys.argv[2])):
 if failures:
     print("\n".join(failures))
     sys.exit(1)
+PY
+
+python3 - "${work}/pq.yuv" <<'PY'
+import struct
+import sys
+
+width, height = 640, 480
+with open(sys.argv[1], "rb") as handle:
+    data = handle.read()
+expected = int(width * height * 1.5) * 2
+if len(data) != expected:
+    sys.exit(f"10-bit frame size {len(data)} != {expected}")
+luma = struct.unpack_from(f"<{width * height}H", data, 0)
+low, high = min(luma), max(luma)
+if low < 64 or high > 940:
+    sys.exit(f"limited-range luma outside [64, 940]: {low}..{high}")
+print(f"ok pq: 10-bit limited-range luma {low}..{high}")
 PY

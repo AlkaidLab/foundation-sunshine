@@ -6,6 +6,10 @@
  * luma, encodes a few frames, changes the bitrate and invalidates reference frames. It is registered
  * as the ctest case `nvenc_encoder_integration`; on a machine without the NVIDIA driver (or without
  * NVENC-capable hardware) it reports the reason and exits 0, like the other hardware probes.
+ *
+ * The `NVENC_PROBE_COLOR_DUMP` / `NVENC_PROBE_COLOR_RESIZE_DUMP` / `NVENC_PROBE_HDR_DUMP` /
+ * `NVENC_PROBE_HLG_DUMP` environment variables dump colour and HDR streams for
+ * `tools/test-nvenc-color.sh`, which decodes them and asserts the colour maths and VUI.
  */
 #include "src/nvenc/linux/nvenc_cuda.h"
 #include "src/nvenc/linux/nvenc_device.h"
@@ -357,6 +361,65 @@ main() {
   }
   if (const char *dump_path = std::getenv("NVENC_PROBE_COLOR_RESIZE_DUMP")) {
     if (!run_color_dump(1280, 720, dump_path)) {
+      return 1;
+    }
+  }
+
+  // HDR signalling: a P010/HEVC stream must carry the VUI its colourspace implies.
+  auto run_hdr_dump = [&](video::colorspace_e colorspace, const char *dump_path) -> bool {
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(640) * 480 * 4);
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+      pixels[i + 0] = 0x00;
+      pixels[i + 1] = 0x00;
+      pixels[i + 2] = 0x80;
+      pixels[i + 3] = 0xff;
+    }
+    probe_img_t hdr_image;
+    hdr_image.data = pixels.data();
+    hdr_image.width = 640;
+    hdr_image.height = 480;
+    hdr_image.pixel_pitch = 4;
+    hdr_image.row_pitch = 640 * 4;
+
+    nvenc::nvenc_device_t hdr_device(platf::pix_fmt_e::p010);
+    video::config_t hdr_config {};
+    hdr_config.width = 640;
+    hdr_config.height = 480;
+    hdr_config.framerate = 60;
+    hdr_config.bitrate = 8000;
+    hdr_config.videoFormat = 1;
+    hdr_config.chromaSamplingType = 2;
+    hdr_config.numRefFrames = 1;
+    hdr_config.slicesPerFrame = 1;
+    const video::sunshine_colorspace_t hdr_colorspace { colorspace, false, 10 };
+    if (!hdr_device.init_encoder(hdr_config, hdr_colorspace, true) || hdr_device.convert(hdr_image) < 0) {
+      std::printf("nvenc probe: HDR dump setup failed\n");
+      return false;
+    }
+    auto packet = hdr_device.nvenc->encode_frame(0, true);
+    if (packet.data.empty()) {
+      std::printf("nvenc probe: HDR dump encode failed\n");
+      return false;
+    }
+    std::FILE *file = std::fopen(dump_path, "wb");
+    if (!file) {
+      std::printf("nvenc probe: cannot write the HDR dump to %s\n", dump_path);
+      return false;
+    }
+    std::fwrite(packet.data.data(), 1, packet.data.size(), file);
+    std::fclose(file);
+    std::printf("nvenc probe: HDR dump (%s) %zu bytes -> %s\n",
+      colorspace == video::colorspace_e::bt2020hlg ? "hlg" : "pq", packet.data.size(), dump_path);
+    return true;
+  };
+
+  if (const char *dump_path = std::getenv("NVENC_PROBE_HDR_DUMP")) {
+    if (!run_hdr_dump(video::colorspace_e::bt2020, dump_path)) {
+      return 1;
+    }
+  }
+  if (const char *dump_path = std::getenv("NVENC_PROBE_HLG_DUMP")) {
+    if (!run_hdr_dump(video::colorspace_e::bt2020hlg, dump_path)) {
       return 1;
     }
   }
