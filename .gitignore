@@ -109,3 +109,6 @@ build.sh
 
 # Sunshine DualSense .NET build outputs
 .claude/
+
+# Architecture drafts stay local until finalized.
+docs/architecture/

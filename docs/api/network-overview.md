@@ -333,7 +333,7 @@ on the build host (addresses replaced by documentation ranges):
   111.206.174.2:3478 returned the same address and port.
 - `ipv6`: both IPv6 servers `no_route`; the egress adapter has only a ULA, so
   `reachability.ipv6` is `unreachable` with `ipv6_no_global`.
-- The Docker bridges on the host use 11.77.0.0/16 (not RFC 1918); they are
+- The Docker bridges on the host use addresses in 11.77.x.x (not RFC 1918); they are
   `virtual: true` and never chosen as the public interface address.
 
 ## Sources
