@@ -1320,7 +1320,7 @@ namespace nvhttp {
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
     https_server.resource["^/pair$"]["GET"] = pairing::pair_https;
     https_server.resource["^/applist$"]["GET"] = apps::list;
-    if (config::nvhttp.remote_connect_enabled) {
+    if (remote_connect::enabled()) {
       https_server.resource["^/api/v1/easytier-enrollment/challenge$"]["POST"] = easytier_enrollment::challenge;
       https_server.resource["^/api/v1/easytier-enrollment/complete$"]["POST"] = easytier_enrollment::complete;
     }

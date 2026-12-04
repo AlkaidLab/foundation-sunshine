@@ -622,7 +622,7 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
-    false,  // remote_connect_enabled
+    {},  // remote_connect_enabled: automatic with the bundled strict runtime
     {},  // remote_connect_virtual_ip
     {},  // remote_connect_network_name
     {},  // remote_connect_network_secret

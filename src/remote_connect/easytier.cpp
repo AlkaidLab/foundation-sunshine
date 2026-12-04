@@ -25,6 +25,8 @@
   #include <winsock2.h>
   #include <iphlpapi.h>
   #include <windows.h>
+  #include <aclapi.h>
+  #include <sddl.h>
   #include <shlobj.h>
 #endif
 
@@ -62,8 +64,10 @@ namespace remote_connect::easytier {
 
     constexpr std::array runtime_components {
       L"easytier-core.exe",
+  #ifndef SUNSHINE_BUNDLED_STRICT_EASYTIER
       L"Packet.dll",
       L"WinDivert64.sys",
+  #endif
       L"wintun.dll",
     };
 
@@ -75,14 +79,24 @@ namespace remote_connect::easytier {
   #endif
 
     fs::path
-    find_core() {
-      if (runtime_digests.empty()) return {};
+    core_directory() {
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+      return platf::appdata().parent_path() / L"tools" / L"EasyTier-Strict";
+  #else
       PWSTR program_files = nullptr;
       const auto result = SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &program_files);
       std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(program_files, CoTaskMemFree);
       if (FAILED(result) || !folder) return {};
 
-      const auto runtime_dir = fs::path(folder.get()) / L"EasyTier-Strict";
+      return fs::path(folder.get()) / L"EasyTier-Strict";
+  #endif
+    }
+
+    fs::path
+    find_core() {
+      if (runtime_digests.empty()) return {};
+      const auto runtime_dir = core_directory();
+      if (runtime_dir.empty() || !runtime_dir.is_absolute()) return {};
       for (const auto *component : runtime_components) {
         std::error_code error_code;
         if (!fs::is_regular_file(runtime_dir / component, error_code)) return {};
@@ -138,6 +152,9 @@ namespace remote_connect::easytier {
       HANDLE config = nullptr;
       HANDLE credentials = nullptr;
       std::array<HANDLE, runtime_components.size()> files {};
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+      std::vector<HANDLE> ancestors;
+  #endif
 
       ~runtime_files_t() {
         for (const auto handle : files) {
@@ -147,12 +164,15 @@ namespace remote_connect::easytier {
         if (config) CloseHandle(config);
         if (credentials) CloseHandle(credentials);
         if (config_directory != INVALID_HANDLE_VALUE) CloseHandle(config_directory);
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+        for (const auto handle : ancestors) CloseHandle(handle);
+  #endif
       }
     };
 
     HANDLE
-    lock_directory(const fs::path &path) {
-      const auto directory = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+    lock_directory(const fs::path &path, DWORD access = FILE_READ_ATTRIBUTES) {
+      const auto directory = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
       if (directory != INVALID_HANDLE_VALUE && !plain_file_or_directory(directory, true)) {
         CloseHandle(directory);
@@ -161,14 +181,80 @@ namespace remote_connect::easytier {
       return directory;
     }
 
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+    // The signed-in user may extract a portable package into a writable folder.
+    // Pinning the named files alone would leave arbitrary sibling DLLs writable.
+    bool
+    runtime_directory_protected(HANDLE directory) {
+      PSECURITY_DESCRIPTOR descriptor = nullptr;
+      PSID owner = nullptr;
+      PACL acl = nullptr;
+      const auto result = GetSecurityInfo(directory, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                                          &owner, nullptr, &acl, nullptr, &descriptor);
+      std::unique_ptr<void, decltype(&LocalFree)> security(descriptor, LocalFree);
+      if (result != ERROR_SUCCESS || !owner || !acl) return false;
+
+      PSID installer = nullptr;
+      if (!ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", &installer)) return false;
+      std::unique_ptr<void, decltype(&LocalFree)> installer_sid(installer, LocalFree);
+      const auto trusted = [installer](PSID sid) {
+        return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) || EqualSid(sid, installer);
+      };
+      if (!trusted(owner)) return false;
+
+      constexpr DWORD mutation = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
+                                 FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
+      for (DWORD index = 0; index < acl->AceCount; ++index) {
+        void *entry = nullptr;
+        if (!GetAce(acl, index, &entry)) return false;
+        const auto &header = *static_cast<ACE_HEADER *>(entry);
+        if ((header.AceFlags & INHERIT_ONLY_ACE) || header.AceType == ACCESS_DENIED_ACE_TYPE) continue;
+        if (header.AceType != ACCESS_ALLOWED_ACE_TYPE) return false;
+        auto &allow = *static_cast<ACCESS_ALLOWED_ACE *>(entry);
+        if ((allow.Mask & mutation) && !trusted(&allow.SidStart)) return false;
+      }
+      return true;
+    }
+
+    bool
+    only_bundled_components(const fs::path &directory) {
+      // An earlier portable extraction may have left files behind before the
+      // directory was protected. Keep all unpinned files out of the core's DLL search path.
+      std::error_code error;
+      fs::directory_iterator entry(directory, error);
+      for (; !error && entry != fs::directory_iterator(); entry.increment(error)) {
+        const auto name = entry->path().filename().native();
+        if (std::find(runtime_components.begin(), runtime_components.end(), name) == runtime_components.end()) return false;
+      }
+      return !error;
+    }
+  #endif
+
     std::unique_ptr<runtime_files_t>
     verify_core(const fs::path &executable) {
       constexpr std::size_t hex_digest_size = 64;
       if (runtime_digests.size() != runtime_components.size() * hex_digest_size) return {};
       auto locked = std::make_unique<runtime_files_t>();
       const auto dir = executable.parent_path();
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+      // Keep every path component above the application directory from being
+      // replaced through an ancestor while Windows resolves the child path.
+      std::vector<fs::path> parents;
+      for (auto parent = dir.parent_path(); parent != parent.root_path(); parent = parent.parent_path()) {
+        parents.push_back(parent);
+      }
+      locked->ancestors.reserve(parents.size());
+      for (auto parent = parents.rbegin(); parent != parents.rend(); ++parent) {
+        const auto handle = lock_directory(*parent);
+        if (handle == INVALID_HANDLE_VALUE) return {};
+        locked->ancestors.push_back(handle);
+      }
+      locked->directory = lock_directory(dir, FILE_READ_ATTRIBUTES | READ_CONTROL);
+      if (locked->directory == INVALID_HANDLE_VALUE || !runtime_directory_protected(locked->directory) || !only_bundled_components(dir)) return {};
+  #else
       locked->directory = lock_directory(dir);
       if (locked->directory == INVALID_HANDLE_VALUE) return {};
+  #endif
 
       for (std::size_t index = 0; index < runtime_components.size(); ++index) {
         const auto path = dir / runtime_components[index];
@@ -339,6 +425,15 @@ namespace remote_connect::easytier {
   bool
   runtime_t::available() const {
     return !find_core().empty();
+  }
+
+  bool
+  runtime_t::bundled_available() const {
+#ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+    return available();
+#else
+    return false;
+#endif
   }
 
   bool

@@ -73,6 +73,8 @@ add_custom_target(innosetup
             "${CMAKE_BINARY_DIR}/tools/sunshine-installer-shell.exe"
     COMMAND "${INSTALLER_PAYLOAD_PYTHON_EXECUTABLE}"
             "${CMAKE_SOURCE_DIR}/tools/pe_symbols.py" --recursive "${CMAKE_BINARY_DIR}/inno_staging"
+    COMMAND ${CMAKE_COMMAND} "-DSUNSHINE_PACKAGE_ROOT=${CMAKE_BINARY_DIR}/inno_staging"
+            -P "${CMAKE_BINARY_DIR}/verify-strict-easytier-package.cmake"
     
     # Run Inno Setup compiler
     COMMAND "${ISCC_EXECUTABLE}" "${CMAKE_BINARY_DIR}/sunshine_installer.iss"

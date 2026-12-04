@@ -201,7 +201,7 @@ namespace config {
     bool usb_forwarding_enabled;
     std::uint16_t usb_forwarding_port;  // 0: main port + 7; otherwise explicit override
     bool usb_wired_streaming_enabled;  // Windows VoidLink usbmux streaming
-    bool remote_connect_enabled;
+    std::optional<bool> remote_connect_enabled;
     std::string remote_connect_virtual_ip;
     std::string remote_connect_network_name;
     std::string remote_connect_network_secret;

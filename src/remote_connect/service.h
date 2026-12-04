@@ -43,4 +43,7 @@ namespace remote_connect {
   void
   start_if_enabled();
 
+  bool
+  enabled();
+
 }  // namespace remote_connect
