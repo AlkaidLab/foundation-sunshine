@@ -139,7 +139,7 @@ namespace video {
       std::ostringstream out;
       out << "encoder=" << config::video.encoder << ";hevc=" << config::video.hevc_mode << ";av1=" << config::video.av1_mode
           << ";adapter=" << config::video.adapter_name << ";output=" << config::video.output_name << ";hdr_prep=" << config::video.hdr_prep
-          << ";target=" << config::video.capture_target;
+          << ";target=" << config::video.capture_target << ";amd_ltr_frames=" << config::video.amd.amd_ltr_frames;
       return out.str();
     }
 
@@ -5494,7 +5494,9 @@ namespace video {
     }
 
     // If we already have a good encoder, check to see if another probe is required
-    if (!target && previous && !(previous->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    const auto last_probe = probe_memo.last();
+    const auto options = probe_options_digest();
+    if (!target && previous && !(previous->flags & ALWAYS_REPROBE) && last_probe && last_probe->options == options && !platf::needs_encoder_reenumeration()) {
       BOOST_LOG(info) << "Using cached encoder validation results";
       probe_succeeded = true;
       encoder_status_valid.store(true, std::memory_order_release);
@@ -5575,7 +5577,7 @@ namespace video {
 #ifdef _WIN32
     fingerprint.gpus = platf::gpu_signature();
 #endif
-    fingerprint.options = probe_options_digest();
+    fingerprint.options = options;
     fingerprint.capture_backend = config::video.capture;
     fingerprint.probe_capture = probe_capture_override.value_or(std::string {});
     fingerprint.probe_display = probe_display_name;
@@ -5585,7 +5587,7 @@ namespace video {
       // are the ones of the last successful probe, its answer stands: nothing the probe measures has changed, and a probe is 1.7 s of driver work (and, before
       // snapshots, a window in which the encoder could be null for a session that was starting).
       const auto verdict = encoder_snapshot::decide_reuse(
-        previous != nullptr, previous && (previous->flags & ALWAYS_REPROBE), probe_memo.last(), fingerprint);
+        previous != nullptr, previous && (previous->flags & ALWAYS_REPROBE), last_probe, fingerprint);
       if (verdict == encoder_snapshot::reuse_e::reuse) {
         BOOST_LOG(info) << "Reusing the encoder probe result for ["sv << previous->name << "]: GPUs, options, capture backend and display state are unchanged"sv;
         probe_succeeded = true;
@@ -5759,7 +5761,8 @@ namespace video {
 
     auto &encoder = *selected;
 
-    last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
+    last_encoder_probe_supported_ref_frames_invalidation = supports_ref_frame_invalidation(
+      encoder.name, (encoder.flags & REF_FRAMES_INVALIDATION) != 0, config::video.amd.amd_ltr_frames);
     last_encoder_probe_supported_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
                                                        encoder.h264[encoder_t::YUV444];
     last_encoder_probe_supported_yuv444_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&

@@ -13,6 +13,7 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { LOCALES } from '../src_assets/common/assets/web/config/localeOptions.js'
 
 const WEB = resolve(dirname(fileURLToPath(import.meta.url)), '../src_assets/common/assets/web')
 const CONFIGS_DIR = join(WEB, 'configs')
@@ -172,6 +173,10 @@ export function buildConfigIndex(tabsDir = TABS_DIR) {
 
 // words a person types for a setting that its label does not contain (who may open the Web UI from a phone: 局域网, 公网, 手机, 绑定, IP, 访问)
 const SEARCH_WORDS = {
+  locale: [...new Set(['语言', '英文', '英语', '英語', ...LOCALES.flatMap(({ value, label }) => {
+    const messages = JSON.parse(readFileSync(join(LOCALE_DIR, value + '.json'), 'utf8'))
+    return [label, messages.setup.step0_title]
+  })])].join(' '),
   origin_web_ui_allowed: '访问范围 局域网 公网 外网 本机 手机 平板 访问 远程 权限 lan wan remote phone mobile access scope web ui',
   bind_address: '绑定地址 绑定 监听 局域网 手机 访问 IP 地址 网卡 bind listen lan remote phone ip address',
   webhook_enabled: '回调 通知 webhook callback 事件 推送 开关 启用',

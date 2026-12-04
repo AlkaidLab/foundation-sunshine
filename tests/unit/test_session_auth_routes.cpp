@@ -33,11 +33,24 @@
 #ifdef _WIN32
   #include "src/platform/windows/misc.h"
   #include <aclapi.h>
+  #include <wtsapi32.h>
 
 namespace {
   std::atomic_bool local_auth_test_as_system { false };
   std::atomic_bool local_auth_invalid_user_token { false };
+  std::atomic_bool local_auth_no_interactive_user { false };
+  std::atomic_uint local_auth_owner_queries { 0 };
   std::atomic_uint local_auth_gui_token_requests { 0 };
+
+  template<class Condition>
+  bool wait_for_token_state(Condition condition, std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    do {
+      if (condition()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return condition();
+  }
 }  // namespace
 
 // The local credential code asks the platform who it runs as.  This test links
@@ -65,6 +78,21 @@ namespace platf {
       return nullptr;
     }
     return token;
+  }
+
+  bool
+  query_local_credential_owner(bool &system, HANDLE &token) {
+    ++local_auth_owner_queries;
+    system = local_auth_test_as_system.load();
+    if (system) {
+      if (local_auth_no_interactive_user.load()) {
+        token = nullptr;
+        return true;
+      }
+      token = retrieve_interactive_users_token(false);
+      return token != nullptr;
+    }
+    return OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE;
   }
 }  // namespace platf
 #endif
@@ -338,6 +366,24 @@ namespace {
     }
   };
 }  // namespace
+
+TEST_F(SessionAuthRoutes, FolderSharingRequiresTheLocalPanelCredential) {
+  server->resource["^/api/test-panel-sharing$"]["GET"] = [](auto response, auto request) {
+    if (confighttp::authenticate_file_mapping_panel(response, request)) response->write("ok");
+  };
+  auto client = connect();
+  const std::string path = "/api/test-panel-sharing";
+  const std::string header = "X-Sunshine-Local-Token";
+  const auto token = local_token();
+  ASSERT_EQ(token.size(), 64u);
+  const auto cookies = cookies_from(*login(*client, "route-user", "route-password"));
+  EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "200 OK");
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", cookie_header(cookies) } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { header, "invalid" } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { header, token }, { "Forwarded", "for=localhost" } })->status_code, "403 Forbidden");
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "403 Forbidden");
+}
 
 TEST_F(SessionAuthRoutes, LoginSetsHostOnlyCookiesAndSessionEndpointReportsState) {
   auto client = connect();
@@ -776,6 +822,46 @@ TEST_F(SessionAuthRoutes, LocalTokenRotationInvalidatesThePreviousValue) {
 }
 
 #ifdef _WIN32
+TEST_F(SessionAuthRoutes, UserModeCredentialDoesNotPollItsOwner) {
+  const auto stop = util::fail_guard([] { confighttp::local_auth_token::stop_monitor(); });
+  const auto token = local_token();
+  const auto queries = local_auth_owner_queries.load();
+  confighttp::local_auth_token::start_monitor();
+  std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+  EXPECT_TRUE(confighttp::local_auth_token::matches(token));
+  EXPECT_EQ(local_auth_owner_queries.load(), queries);
+}
+
+TEST_F(SessionAuthRoutes, StaleSystemIdentityIsCheckedBeforeAcceptingTheToken) {
+  local_auth_test_as_system.store(true);
+  const auto reset = util::fail_guard([] {
+    confighttp::local_auth_token::stop_monitor();
+    local_auth_no_interactive_user.store(false);
+    local_auth_test_as_system.store(false);
+  });
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  const auto previous = local_token();
+  const auto queries = local_auth_owner_queries.load();
+  local_auth_no_interactive_user.store(true);
+  // No monitor notification: only a matching request should trigger a WTS check.
+  std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+  EXPECT_FALSE(confighttp::local_auth_token::matches("invalid"));
+  EXPECT_EQ(local_auth_owner_queries.load(), queries);
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
+  EXPECT_EQ(local_auth_owner_queries.load(), queries + 1);
+  // The test runner is an ordinary user and cannot publish a SYSTEM-only
+  // file on every machine. Either way the old value must stay revoked. Once
+  // the user returns, the monitor must publish a usable, different value.
+  local_auth_no_interactive_user.store(false);
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
+  confighttp::local_auth_token::start_monitor();
+  EXPECT_TRUE(wait_for_token_state([&] {
+    const auto current = local_token();
+    return current != previous && confighttp::local_auth_token::matches(current);
+  }));
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
+}
+
 TEST_F(SessionAuthRoutes, LocalTokenRecoversAfterIdentityQueryFailure) {
   local_auth_test_as_system.store(true);
   const auto reset = util::fail_guard([] {
@@ -788,22 +874,39 @@ TEST_F(SessionAuthRoutes, LocalTokenRecoversAfterIdentityQueryFailure) {
   local_auth_invalid_user_token.store(true);
   confighttp::local_auth_token::start_monitor();
 
-  const auto wait_until = [](const auto &condition) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (condition()) {
-        return true;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
-  };
-  ASSERT_TRUE(wait_until([&] { return !confighttp::local_auth_token::matches(previous); }));
+  ASSERT_TRUE(wait_for_token_state([&] { return !confighttp::local_auth_token::matches(previous); }));
   local_auth_invalid_user_token.store(false);
-  ASSERT_TRUE(wait_until([&] {
+  ASSERT_TRUE(wait_for_token_state([&] {
     const auto current = local_token();
     return current != previous && confighttp::local_auth_token::matches(current);
   }));
+}
+
+TEST_F(SessionAuthRoutes, SessionNotificationRechecksTheOwnerBeforeThePollingInterval) {
+  local_auth_test_as_system.store(true);
+  const auto reset = util::fail_guard([] {
+    confighttp::local_auth_token::stop_monitor();
+    local_auth_test_as_system.store(false);
+  });
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  const auto previous = local_token();
+  const auto before_start = local_auth_owner_queries.load();
+  confighttp::local_auth_token::start_monitor();
+  ASSERT_TRUE(wait_for_token_state([&] { return local_auth_owner_queries.load() > before_start; }));
+
+  HWND window = nullptr;
+  DWORD pid = 0;
+  do {
+    window = FindWindowExW(HWND_MESSAGE, window, L"SunshineLocalCredentialMonitor", nullptr);
+    ASSERT_NE(window, nullptr);
+    GetWindowThreadProcessId(window, &pid);
+  } while (pid != GetCurrentProcessId());
+  const auto queries = local_auth_owner_queries.load();
+  ASSERT_TRUE(PostMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0));
+  EXPECT_TRUE(wait_for_token_state([&] { return local_auth_owner_queries.load() > queries; }, std::chrono::seconds(2)));
+  EXPECT_TRUE(confighttp::local_auth_token::matches(previous));
+  confighttp::local_auth_token::stop_monitor();
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
 }
 
 TEST_F(SessionAuthRoutes, SystemHostGrantsTheInteractiveGuiUserAccessToTheLocalToken) {

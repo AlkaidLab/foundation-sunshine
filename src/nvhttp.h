@@ -6,6 +6,7 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -281,6 +282,10 @@ namespace nvhttp {
   set_client_enabled(const std::string &uuid, bool enabled);
   bool
   is_client_enabled(const std::string &uuid);
+
+  // Compare against the currently enabled certificate for this pairing.
+  bool
+  client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256);
 
   /**
    * @brief Merge request evidence into the family record of one paired client.

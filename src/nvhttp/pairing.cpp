@@ -25,6 +25,8 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
 #include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
 
 #include "src/config.h"
 #include "src/crypto.h"
@@ -612,19 +614,65 @@ namespace nvhttp {
       return found->session_authorization;
     }
 
+    namespace {
+      struct certificate_verification_t {
+        const char *error;
+        web::PeerVerification status;
+      };
+
+      certificate_verification_t
+      verify_certificate(X509 *cert, bool close_verify_safe) {
+        std::shared_lock lock(client_state_mutex);
+        // Relaxed certificate verification must never bypass an explicit denial.
+        for (const auto &client : client_root.named_devices) {
+          if (!client.enabled && crypto::x509_matches_pem(cert, client.cert)) {
+            return {"Client disabled", web::PeerVerification::disabled};
+          }
+        }
+        const char *error = close_verify_safe ? cert_chain.verify(cert) : cert_chain.verify_safe(cert);
+        return {error, error ? web::PeerVerification::denied : web::PeerVerification::allowed};
+      }
+    }  // namespace
+
     const char *
     verify_client_certificate(X509 *cert, bool close_verify_safe) {
-      std::shared_lock<std::shared_mutex> sl(client_state_mutex);
-      // Relaxed certificate verification must never bypass an explicit denial.
-      for (const auto &client : client_root.named_devices) {
-        if (!client.enabled && crypto::x509_matches_pem(cert, client.cert)) {
-          return "Client disabled";
-        }
+      return verify_certificate(cert, close_verify_safe).error;
+    }
+
+    web::PeerVerification
+    verify_https_peer(SSL *ssl, bool close_verify_safe) {
+      crypto::x509_t certificate {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(ssl)
+#else
+        SSL_get_peer_certificate(ssl)
+#endif
+      };
+      if (!certificate) {
+        BOOST_LOG(info) << "SSL client unknown -- denied"sv;
+        return web::PeerVerification::denied;
       }
-      if (!close_verify_safe) {
-        return cert_chain.verify_safe(cert);
+
+      const auto result = verify_certificate(certificate.get(), close_verify_safe);
+      if (result.error) {
+        BOOST_LOG(warning) << "SSL Verification error :: "sv << result.error;
       }
-      return cert_chain.verify(cert);
+      char subject_name[256] {};
+      X509_NAME_oneline(X509_get_subject_name(certificate.get()), subject_name, sizeof(subject_name));
+      BOOST_LOG(debug) << subject_name << " -- "sv << (result.status == web::PeerVerification::allowed ? "verified"sv : "denied"sv);
+      return result.status;
+    }
+
+    void
+    reject_https_peer(resp_https_t response, req_https_t request, web::PeerVerification verification) {
+      const bool disabled = verification == web::PeerVerification::disabled;
+      pt::ptree tree;
+      tree.put("root.<xmlattr>.status_code", disabled ? 403 : 401);
+      tree.put("root.<xmlattr>.query", request->path);
+      tree.put("root.<xmlattr>.status_message", disabled ? "Client disabled" : "The client is not authorized. Certificate verification failed.");
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
     }
 
     void
@@ -1045,6 +1093,22 @@ namespace nvhttp {
   }
 
   bool
+  client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256) {
+    std::shared_lock lock { client_state_mutex };
+    for (const auto &client : client_root.named_devices) {
+      if (client.uuid != uuid || !client.enabled) {
+        continue;
+      }
+      const auto certificate = crypto::x509(client.cert);
+      std::array<unsigned char, 32> digest {};
+      unsigned int size = 0;
+      return certificate && X509_digest(certificate.get(), EVP_sha256(), digest.data(), &size) == 1 &&
+             size == digest.size() && CRYPTO_memcmp(digest.data(), sha256.data(), digest.size()) == 0;
+    }
+    return false;
+  }
+
+  bool
   set_client_enabled(const std::string &uuid, bool enabled) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     std::unique_lock lock { client_state_mutex };
@@ -1053,6 +1117,7 @@ namespace nvhttp {
     });
     if (found == client_root.named_devices.end()) return false;
     const bool previous = found->enabled;
+    if (previous == enabled) return true;
     found->enabled = enabled;
     // Readers must not observe a permission change until it is persisted.
     if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &client_root)) {

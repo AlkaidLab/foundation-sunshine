@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -129,6 +130,52 @@ TEST(ConfigRuntime, FullSettingsSaveRemovesReadOnlyStatusAlreadyOnDisk) {
   EXPECT_EQ(saved.at("sunshine_name"), "retained");
   EXPECT_FALSE(saved.contains("windows_build"));
   EXPECT_FALSE(saved.contains("widget_token_configured"));
+}
+
+TEST(ConfigRuntime, FullSettingsSavePreservesPanelShares) {
+  temporary_clients_config_t config_file;
+  ASSERT_TRUE(config::update_config({ { "file_mappings", "existing" }, { "file_mapping_port", "48025" } }));
+  ASSERT_TRUE(config::update_full_config({ { "file_mappings", "other" } }));
+  const auto saved = config_file.read();
+  const auto values = config::parse_config(saved);
+  EXPECT_EQ(values.at("file_mappings"), "existing");
+  EXPECT_EQ(values.at("file_mapping_port"), "48025");
+  EXPECT_FALSE(config::update_full_config({ { "adapter_name", "gpu\nfile_mappings = other" } }));
+  EXPECT_EQ(config_file.read(), saved);
+}
+
+TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
+  temporary_clients_config_t config_file;
+  const std::map<std::string, std::string> local_settings {
+    { "remote_connect_enabled", "false" },
+    { "remote_connect_profile", "legacy-profile" },
+    { "remote_connect_virtual_ip", "100.110.0.1" },
+    { "remote_connect_network_name", "local-network" },
+    { "remote_connect_network_secret", "fixture-only" },
+  };
+  ASSERT_TRUE(config::update_config(local_settings));
+  ASSERT_TRUE(config::update_full_config({
+    { "sunshine_name", "updated" },
+    { "remote_connect_network_name", "different-name" },
+    { "remote_connect_profile", "different-profile" },
+    { "remote_connect_peer", "udp://fixture.invalid:11010" },
+  }));
+  const auto saved = config::parse_config(config_file.read());
+  EXPECT_EQ(saved.at("sunshine_name"), "updated");
+  for (const auto &[key, value] : local_settings) EXPECT_EQ(saved.at(key), value);
+  EXPECT_FALSE(saved.contains("remote_connect_peer"));
+}
+
+TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSetting) {
+  temporary_clients_config_t config_file;
+  std::ofstream(config::sunshine.config_file, std::ios::app) << "remote_connect_peer = null\n";
+  ASSERT_TRUE(config::update_config({ { "sunshine_name", "updated" } }));
+  const auto saved = config::parse_config(config_file.read());
+  EXPECT_EQ(saved.at("sunshine_name"), "updated");
+  EXPECT_EQ(saved.at("remote_connect_peer"), "null");
+
+  ASSERT_TRUE(config::update_config({ { "remote_connect_peer", "null" } }));
+  EXPECT_FALSE(config::parse_config(config_file.read()).contains("remote_connect_peer"));
 }
 
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {

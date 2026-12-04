@@ -3,6 +3,7 @@
  * @brief Definitions for the configuration of Sunshine.
  */
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -76,6 +77,38 @@ namespace config {
     }
     std::mutex config_file_mutex;
     std::unordered_map<std::string, std::string> command_line_config_overrides;
+
+    constexpr std::array protected_round_trip_fields {
+      "file_mappings",
+      "file_mapping_port",
+      "remote_connect_enabled",
+      "remote_connect_profile",  // Preserve this legacy preview key on local config round trips.
+      "remote_connect_virtual_ip",
+      "remote_connect_network_name",
+      "remote_connect_network_secret",
+      "remote_connect_peer",
+    };
+
+    bool
+    is_protected_round_trip_field(std::string_view key) {
+      return std::ranges::find(protected_round_trip_fields, key) != protected_round_trip_fields.end();
+    }
+
+    // The on-disk format permits multiline lists. A value submitted for another
+    // setting must never change a local-only setting when the file is parsed.
+    bool
+    preserves_protected_settings(const std::map<std::string, std::string> &expected, const std::string &serialized) {
+      const auto parsed = parse_config(serialized);
+      for (const auto key : protected_round_trip_fields) {
+        const auto saved = expected.find(key);
+        const auto actual = parsed.find(key);
+        if (saved == expected.end()) {
+          if (actual != parsed.end()) return false;
+        }
+        else if (actual == parsed.end() || saved->second != actual->second) return false;
+      }
+      return true;
+    }
 
     std::optional<std::string>
     read_config_file_contents() {
@@ -589,6 +622,11 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
+    false,  // remote_connect_enabled
+    {},  // remote_connect_virtual_ip
+    {},  // remote_connect_network_name
+    {},  // remote_connect_network_secret
+    {},  // remote_connect_peer
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
@@ -1283,9 +1321,10 @@ namespace config {
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
     for (auto &[name, val] : vars) {
-      const auto log_value = (name == "file_mappings" || name == "widget_token") && !val.empty() ? "<redacted>"s : val;
+      const bool sensitive = name == "file_mappings" || name == "widget_token" || name == "remote_connect_network_secret";
+      const auto log_value = sensitive && !val.empty() ? "<redacted>"s : val;
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << log_value;
-      modified_config_settings[name] = val;
+      modified_config_settings[name] = log_value;
     }
 
     int_f(vars, "qp", video.qp);
@@ -1572,6 +1611,12 @@ namespace config {
       BOOST_LOG(warning) << "Ignoring invalid usb_forwarding_port: expected 0 or 1024-65535";
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
+    bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
+    vars.erase("remote_connect_profile");  // Accepted for compatibility with older preview configs.
+    string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
+    string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
+    string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);
+    string_f(vars, "remote_connect_peer", nvhttp.remote_connect_peer);
 
     // Must be run after "file_state"
     config::sunshine.credentials_file = config::nvhttp.file_state;
@@ -2098,12 +2143,14 @@ namespace config {
       // 按字母顺序写入配置文件
       std::stringstream configStream;
       for (const auto &[key, value] : configMap) {
-        if (!value.empty() && value != "null") {
+        if (!value.empty() && (value != "null" || is_protected_round_trip_field(key))) {
           write_config_option(configStream, key, value);
         }
       }
 
-      if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
+      const auto serialized = configStream.str();
+      if (!preserves_protected_settings(configMap, serialized)) return false;
+      if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
         BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
         return false;
       }
@@ -2194,13 +2241,17 @@ namespace config {
       };
 
       // 受保护的字段：由系统托盘控制，需要保留本地配置文件中的原有值
-      const std::set<std::string> protectedFields = {
-        "session_binding",
-        "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
-        "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
-        "tray_locale",  // 由系统托盘控制，不通过Web UI修改
-        "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
-      };
+      static const auto protectedFields = [] {
+        std::set<std::string> fields {
+          "session_binding",
+          "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
+          "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
+          "tray_locale",  // 由系统托盘控制，不通过Web UI修改
+          "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
+        };
+        fields.insert(protected_round_trip_fields.begin(), protected_round_trip_fields.end());
+        return fields;
+      }();
 
       const auto original_file_content = read_config_file_contents();
       if (!original_file_content) {
@@ -2251,7 +2302,7 @@ namespace config {
       // 添加受保护字段（使用本地配置文件中的原有值）
       for (const auto &field : protectedFields) {
         auto it = originalMap.find(field);
-        if (it != originalMap.end() && !it->second.empty() && it->second != "null") {
+        if (it != originalMap.end() && (is_protected_round_trip_field(field) || (!it->second.empty() && it->second != "null"))) {
           resultMap[field] = it->second;
         }
       }
@@ -2263,7 +2314,9 @@ namespace config {
         for (const auto &[key, value] : resultMap) {
           write_config_option(configStream, key, value);
         }
-        if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
+        const auto serialized = configStream.str();
+        if (!preserves_protected_settings(resultMap, serialized)) return false;
+        if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
           BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
           return false;
         }

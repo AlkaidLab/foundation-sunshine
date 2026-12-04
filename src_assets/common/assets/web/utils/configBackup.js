@@ -56,10 +56,12 @@ export function parseConfigText(text) {
 
 /** The lists the page keeps as arrays and writes with their own editors (useConfig serialises them on save). */
 const LIST_KEYS = new Set(['fps', 'resolutions', 'global_prep_cmd', 'keybindings'])
+// Only rows shipped by this WebUI are editable, even when the shared registry already knows a newer setting.
+const indexedKeys = new Set(SEARCH_INDEX.map(({ id }) => id))
 /** Whether a key is one setting the page can take as it is (a list, a page of its own or a custom control has its own editor). */
 const takesValue = (key, current) => {
   const meta = SETTING_META[key]
-  return !!meta && !LIST_KEYS.has(key) && !Array.isArray(current) && !['list', 'page', 'custom'].includes(meta.control)
+  return indexedKeys.has(key) && !!meta && !LIST_KEYS.has(key) && !Array.isArray(current) && !['list', 'page', 'custom'].includes(meta.control)
 }
 
 /**
@@ -80,15 +82,12 @@ export function importPlan(lines, config = {}) {
 
 const differenceDefault = (key) => NVENC_DEFAULTS[key] ?? SETTING_META[key].def
 
-/** The settings whose value is not the default, in the order of the search index (the order of the pages): [{ key, value, def, place: { tab, sub?, focus } | null, title }]. */
+/** Settings with non-default values, in page order, with the address of each row. */
 export function differences(config = {}) {
-  const order = new Map(SEARCH_INDEX.map((e, i) => [e.id, i]))
-  return Object.keys(SETTING_META)
-    .filter((key) => isChanged(key, config[key], differenceDefault(key)))
-    .sort((a, b) => (order.get(a) ?? 1e6) - (order.get(b) ?? 1e6) || a.localeCompare(b))
-    .map((key) => {
-      const hit = SEARCH_INDEX.find((e) => e.id === key)
+  return SEARCH_INDEX
+    .filter(({ id }) => SETTING_META[id] && isChanged(id, config[id], differenceDefault(id)))
+    .map(({ id: key, params: place, title }) => {
       const def = differenceDefault(key)
-      return { key, value: String(config[key]), def: def === null || def === undefined ? '' : String(def), place: hit ? { tab: hit.params.tab, ...(hit.params.sub ? { sub: hit.params.sub } : {}), focus: key } : null, title: hit ? hit.title : `config.${key}` }
+      return { key, value: String(config[key]), def: def === null || def === undefined ? '' : String(def), place: { ...place }, title }
     })
 }

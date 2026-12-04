@@ -106,13 +106,15 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
     clientError.value = ''
     try {
       const data = await apiPostJson('/api/clients/update', { uuid, enabled })
-      if (!isSuccessfulStatus(data.status)) throw new Error(data.error || 'Client permission update failed')
+      const successful = isSuccessfulStatus(data.status)
+      if (!successful && data.permission_saved !== true) throw new Error(data.error || 'Client permission update failed')
       const client = clients.value.find((item) => item.uuid === uuid)
       if (client) {
-        client.enabled = enabled
-        if (!enabled) client.streaming = false
+        client.enabled = data.enabled ?? enabled
+        if (!client.enabled) client.streaming = false
       }
-      return true
+      if (!successful) clientError.value = data.error || 'Remote access could not restart'
+      return successful
     } catch (error) {
       clientError.value = error.message
       return false

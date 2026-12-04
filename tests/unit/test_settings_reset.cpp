@@ -55,6 +55,7 @@ namespace {
       "adapter_name = GPU 0\n"
       "clients = [{\"uuid\":\"a\"}]\n"
       "hevc_mode = 2\n"
+      "file_mappings = saved-shares\n"
       "locale = zh\n"
       "min_bitrate = 4000\n"
       "port = 57989\n"
@@ -115,6 +116,7 @@ TEST_F(SettingsReset, ResetCopiesTheSettingsThenKeepsOnlyTheKeptKeys) {
     { "locale", "zh" },
     { "port", "57989" },
     { "telemetry_consent", "disabled" },
+    { "file_mappings", "saved-shares" },
     { "widget_token", "secret-token" },
   };
   EXPECT_EQ(after, expected);
@@ -209,6 +211,7 @@ TEST_F(SettingsReset, RestoreKeepsTheKeptKeysAsTheyAreNow) {
   EXPECT_EQ(after.at("sunshine_name"), "Desk");
   // a kept key that is not there now is not there after, even when the copy has it
   EXPECT_EQ(after.count("widget_token"), 0u);
+  EXPECT_EQ(after.count("file_mappings"), 0u);
   EXPECT_EQ(after.count("clients"), 0u);
 }
 
