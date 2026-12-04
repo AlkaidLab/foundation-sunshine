@@ -605,6 +605,11 @@ Windows 的 NVENC 设备在 D3D11 里完成颜色转换，矩阵/range 直接进
   `pix_fmt=yuv420p10le`，再把 10-bit 帧解成 `yuv420p10le` 断言亮度全部落在 limited 范围 `[64,940]`
   （实测 180..180）。VUI 来自共享的 `nvenc_base`，所以这同时证明了"客户端色彩空间 → `colorspace_t`
   → VUI"这条链没有在 Linux 上断掉。
+- **矩阵/范围表的另一半**：`NVENC_PROBE_COLOR_601_DUMP` 用 `{rec601, full_range=true, 8}` 再编一次同一
+  四象限图，脚本断言 VUI 是 `smpte170m` + `pc`，解码四点命中 BT.601 **full-range** 公式（白 255/128/128、
+  红 76/85/255、绿 150/43/21、蓝 29/255/107）。这一组与上面的 709 limited 一起，把
+  `staged_colorspace` 的矩阵选择与 `videoFullRangeFlag` 两侧都钉住了——之前那两个 bug 都只会在其中一侧
+  暴露。
 - **动态元数据**：`NVENC_PROBE_DYN_HDR_DUMP` 让设备带上一份完整 `nvenc_hdr_metadata`（BT.2020 三原色、
   1000/0.005 nit mastering、目标 400 nit）和一份 `valid` 的 `hdr_frame_luminance_stats_t`（0/900/120 nit、
   九个 maxRGB 分位、`avg_maxrgb_pq` 等），再编一帧 P010/HEVC。脚本按 Annex B 拆 NAL、解析 prefix SEI，

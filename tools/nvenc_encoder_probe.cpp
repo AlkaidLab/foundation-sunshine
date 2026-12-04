@@ -8,7 +8,7 @@
  * NVENC-capable hardware) it reports the reason and exits 0, like the other hardware probes.
  *
  * The `NVENC_PROBE_COLOR_DUMP` / `NVENC_PROBE_COLOR_RESIZE_DUMP` / `NVENC_PROBE_HDR_DUMP` /
- * `NVENC_PROBE_HLG_DUMP` / `NVENC_PROBE_DYN_HDR_DUMP` environment variables dump colour and HDR streams for
+ * `NVENC_PROBE_COLOR_601_DUMP` / `NVENC_PROBE_HLG_DUMP` / `NVENC_PROBE_DYN_HDR_DUMP` environment variables dump colour and HDR streams for
  * `tools/test-nvenc-color.sh`, which decodes them and asserts the colour maths and VUI.
  */
 #include "src/nvenc/linux/nvenc_cuda.h"
@@ -297,7 +297,8 @@ main() {
 
   // Colour round trip: a known BGRA pattern must come back as Rec.709 limited-range video. The
   // optional resize dump feeds a larger image so the swscale rebuild branch is exercised too.
-  auto run_color_dump = [&](int image_width, int image_height, const char *dump_path) -> bool {
+  auto run_color_dump = [&](int image_width, int image_height, const char *dump_path,
+    video::sunshine_colorspace_t color_colorspace = { video::colorspace_e::rec709, false, 8 }) -> bool {
     const int color_width = 640;
     const int color_height = 480;
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(image_width) * image_height * 4);
@@ -333,7 +334,6 @@ main() {
     color_config.videoFormat = 0;
     color_config.numRefFrames = 1;
     color_config.slicesPerFrame = 1;
-    const video::sunshine_colorspace_t color_colorspace { video::colorspace_e::rec709, false, 8 };
     if (!color_device.init_encoder(color_config, color_colorspace, true) || color_device.convert(color_image) < 0) {
       std::printf("nvenc probe: color round trip setup failed\n");
       return false;
@@ -361,6 +361,11 @@ main() {
   }
   if (const char *dump_path = std::getenv("NVENC_PROBE_COLOR_RESIZE_DUMP")) {
     if (!run_color_dump(1280, 720, dump_path)) {
+      return 1;
+    }
+  }
+  if (const char *dump_path = std::getenv("NVENC_PROBE_COLOR_601_DUMP")) {
+    if (!run_color_dump(640, 480, dump_path, { video::colorspace_e::rec601, true, 8 })) {
       return 1;
     }
   }

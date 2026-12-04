@@ -14,6 +14,7 @@ if ! NVENC_PROBE_COLOR_DUMP="${work}/direct.h264" \
      NVENC_PROBE_HDR_DUMP="${work}/pq.hevc" \
      NVENC_PROBE_HLG_DUMP="${work}/hlg.hevc" \
      NVENC_PROBE_DYN_HDR_DUMP="${work}/dyn.hevc" \
+     NVENC_PROBE_COLOR_601_DUMP="${work}/rec601.h264" \
      "${probe}" >"${work}/probe.log" 2>&1; then
   if grep -q "libcuda.so is not available\|is not available, skipping" "${work}/probe.log"; then
     echo "skipped: no usable NVENC device"
@@ -23,7 +24,7 @@ if ! NVENC_PROBE_COLOR_DUMP="${work}/direct.h264" \
   exit 1
 fi
 
-for name in direct resized; do
+for name in direct resized rec601; do
   ffmpeg -v error -y -f h264 -i "${work}/${name}.h264" -pix_fmt yuv420p -f rawvideo "${work}/${name}.yuv"
 done
 for name in pq hlg; do
@@ -173,4 +174,34 @@ if not any(p[1].startswith(b"\xb5\x00\x3c") for p in t35):
 if not any(p[1].startswith(b"\x26\x00\x04") for p in t35):
     sys.exit(f"no HDR Vivid T.35 SEI: {[p[1][:3].hex() for p in t35]}")
 print("ok dyn: mastering SEI + HDR10+ T.35 + HDR Vivid T.35")
+PY
+
+rec601_vui="$(ffprobe -v error -select_streams v:0 -show_entries stream=color_space,color_range -of default=noprint_wrappers=1 "${work}/rec601.h264")"
+grep -qx "color_range=pc" <<<"${rec601_vui}" || { echo "rec601: unexpected VUI"; echo "${rec601_vui}"; exit 1; }
+grep -qx "color_space=smpte170m" <<<"${rec601_vui}" || { echo "rec601: unexpected VUI"; echo "${rec601_vui}"; exit 1; }
+python3 - "${work}/rec601.yuv" <<'PY'
+import sys
+
+width, height = 640, 480
+with open(sys.argv[1], "rb") as handle:
+    data = handle.read()
+
+def sample(x, y):
+    luma = data[y * width + x]
+    chroma = width * height
+    cb = data[chroma + (y // 2) * (width // 2) + x // 2]
+    cr = data[chroma + chroma // 4 + (y // 2) * (width // 2) + x // 2]
+    return luma, cb, cr
+
+# BT.601 full range square corners: white, red, green, blue.
+for name, (x, y), want in [
+    ("white", (40, 40), (255, 128, 128)),
+    ("red", (600, 40), (76, 85, 255)),
+    ("green", (40, 440), (150, 43, 21)),
+    ("blue", (600, 440), (29, 255, 107)),
+]:
+    got = sample(x, y)
+    if any(abs(a - b) > 6 for a, b in zip(got, want)):
+        sys.exit(f"rec601 full-range {name}: got {got}, want {want}")
+    print(f"ok rec601 full {name}: YUV {got}")
 PY
