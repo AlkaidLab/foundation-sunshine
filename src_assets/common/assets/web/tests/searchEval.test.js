@@ -5,10 +5,27 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { CASES, SUGGESTIONS } from './helpers/searchEvalCases.mjs'
+import { LOCALES } from '../config/localeOptions.js'
 import { runEval } from './helpers/searchEvalRun.mjs'
 import { NAV_PAGES, NAV_RAILS, SEARCH_INDEX, buildIndex, search, searchDocsOf } from './helpers/searchDocs.mjs'
 const { ALIASES } = await import('../config/settingsData/aliases.js')
 const { uncoveredHan } = await import('foundation-ui/search/pinyin.js')
+
+test('language names and translated labels open the language setting from the Chinese search', () => {
+  const queries = new Set(['english', 'English', 'language', '语言', '英文', '英语'])
+  for (const { value, label } of LOCALES) {
+    const messages = JSON.parse(readFileSync(new URL('../public/assets/locale/' + value + '.json', import.meta.url), 'utf8'))
+    queries.add(label)
+    queries.add(messages.setup.step0_title)
+  }
+  const breadcrumbs = Array.from({ length: 35 }, (_, i) => ({ id: 'other-' + i, type: 'setting', title: '其他', path: [...queries].join(' ') }))
+  const index = buildIndex([...breadcrumbs, ...searchDocsOf('zh')])
+  for (const query of queries) {
+    const [first] = search(index, query).flat
+    assert.equal(first?.id, 'setting:locale', query)
+    assert.deepEqual(first.params, { tab: 'general', focus: 'locale' })
+  }
+})
 
 test('the evaluation set: the answer is among the first three results for every case', () => {
   const r = runEval()

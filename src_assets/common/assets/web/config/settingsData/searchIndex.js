@@ -4,7 +4,7 @@
 // keywords, route, params: { tab, sub?, focus } }. The search bar of the list pane opens the tab and the section.
 // Handed to foundation-ui by config/settingsData/index.js (provideSettingsData).
 export const SEARCH_INDEX = [
-  {"id":"locale","title":"config.locale","path":["tabs.general"],"icon":"settings","keywords":"locale","route":"config","params":{"tab":"general","focus":"locale"}},
+  {"id":"locale","title":"config.locale","path":["tabs.general"],"icon":"settings","keywords":"locale 语言 英文 英语 英語 English Language English (UK) English (US) 简体中文 选择语言 繁體中文 語言 Deutsch Sprache Français Langue Español Idioma Italiano Lingua 日本語 言語 한국어 언어 Русский Язык Українська Мова Português Português (Brasil) Polski Język Svenska Språk Türkçe Dil Čeština Jazyk Български Език","route":"config","params":{"tab":"general","focus":"locale"}},
   {"id":"sunshine_name","title":"config.sunshine_name","path":["tabs.general"],"icon":"settings","keywords":"sunshine_name sunshine name","route":"config","params":{"tab":"general","focus":"sunshine_name"}},
   {"id":"sleep_mode","title":"config.sleep_mode","path":["tabs.general"],"icon":"settings","keywords":"sleep_mode sleep mode","route":"config","params":{"tab":"general","focus":"sleep_mode"}},
   {"id":"notify_pre_releases","title":"config.notify_pre_releases","path":["tabs.general"],"icon":"settings","keywords":"notify_pre_releases notify pre releases","route":"config","params":{"tab":"general","focus":"notify_pre_releases"}},
