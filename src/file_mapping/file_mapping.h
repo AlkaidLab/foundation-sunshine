@@ -43,10 +43,18 @@ namespace file_mapping {
     std::string root_id;
   };
 
+#ifdef __linux__
+  struct path_fd_t;
+#endif
+
   struct root_info_t {
     std::string_view status;
     std::string id;
+#ifdef __linux__
+    std::shared_ptr<path_fd_t> handle;
+#else
     std::shared_ptr<void> handle;
+#endif
   };
 
   root_info_t inspect_root(const mapping_t &mapping);
@@ -56,7 +64,8 @@ namespace file_mapping {
     resolve_error_e error = resolve_error_e::none;
     std::filesystem::path resolved_path;
     std::string message;
-    std::shared_ptr<void> root_handle;
+    // Keeps the object behind resolved_path alive for the entire filesystem operation.
+    std::shared_ptr<void> path_handle;
   };
 
   bool

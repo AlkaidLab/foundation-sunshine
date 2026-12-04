@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 
 namespace {
   namespace fs = std::filesystem;
@@ -75,12 +76,36 @@ TEST_F(FileMappingTests, ResolvesRootAndChildPaths) {
 
   auto root_result = file_mapping::resolve_path(m, "");
   ASSERT_TRUE(root_result.ok) << root_result.message;
-  EXPECT_EQ(root_result.resolved_path, fs::weakly_canonical(root));
+  EXPECT_TRUE(fs::equivalent(root_result.resolved_path, root));
 
   auto child_result = file_mapping::resolve_path(m, "folder/new-file.txt");
   ASSERT_TRUE(child_result.ok) << child_result.message;
-  EXPECT_EQ(child_result.resolved_path, fs::weakly_canonical(root / "folder" / "new-file.txt"));
+  EXPECT_EQ(fs::weakly_canonical(child_result.resolved_path), fs::weakly_canonical(root / "folder" / "new-file.txt"));
 }
+
+#ifdef __linux__
+TEST_F(FileMappingTests, ResolvedObjectsStayBoundAcrossRename) {
+  auto share = mapping();
+  share.local_root = root / "folder";
+  share.root_id = file_mapping::inspect_root(share).id;
+  ASSERT_FALSE(share.root_id.empty());
+  std::ofstream(share.local_root / "note") << "original";
+
+  auto directory = file_mapping::resolve_path(share, "", true);
+  auto file = file_mapping::resolve_path(share, "note", true);
+  ASSERT_TRUE(directory.ok) << directory.message;
+  ASSERT_TRUE(file.ok) << file.message;
+  fs::rename(share.local_root, root / "moved");
+  fs::rename(root / "moved" / "note", root / "moved" / "renamed");
+
+  EXPECT_TRUE(fs::equivalent(directory.resolved_path, root / "moved"));
+  EXPECT_EQ(fs::directory_iterator(directory.resolved_path)->path().filename(), "renamed");
+  EXPECT_EQ(fs::file_size(file.resolved_path), 8);
+  std::string content;
+  std::ifstream(file.resolved_path) >> content;
+  EXPECT_EQ(content, "original");
+}
+#endif
 
 TEST_F(FileMappingTests, RejectsUnsafePaths) {
   auto m = mapping();

@@ -1,0 +1,26 @@
+name: Linux file mapping
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'src/file_mapping/**'
+      - 'tests/unit/test_file_mapping.cpp'
+      - '.github/workflows/file-mapping-linux.yml'
+permissions:
+  contents: read
+jobs:
+  mapping-paths:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run Linux path resolution tests
+        run: |
+          git submodule update --init --depth 1 third-party/googletest
+          gtest=third-party/googletest/googletest
+          g++ -std=c++23 -pthread -I. -I"$gtest" -I"$gtest/include" \
+            src/file_mapping/file_mapping.cpp tests/unit/test_file_mapping.cpp \
+            "$gtest/src/gtest-all.cc" "$gtest/src/gtest_main.cc" -o "$RUNNER_TEMP/mapping-tests"
+          "$RUNNER_TEMP/mapping-tests"
