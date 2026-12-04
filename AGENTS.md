@@ -273,7 +273,12 @@ User installs packages themselves (sudo needs a password).
   no control characters) and written atomically. `screencast_t::start_session()` owns the whole
   create/select/start sequence and retries once without the token when the portal refuses it
   (`used_token` reports which one was accepted, so the caller can forget a stale file); the stub
-  models that with `STUB_PORTAL_REJECT_TOKEN`, and the probe runs a second scenario for it. A portal may still pop the picker; which monitor or
+  models that with `STUB_PORTAL_REJECT_TOKEN`, and the probe runs a second scenario for it.
+  A session that dies (closed window, revoked source, portal exit) announces itself with the
+  session's `Closed` signal: the client subscribes in `create_session()`, `session_closed()` pumps
+  the bus non-blockingly, and `portal_display`'s capture loop ends the stream on it — without that
+  check a dead PipeWire node simply stops delivering frames and the client freezes with no log.
+  The stub models it with `STUB_PORTAL_CLOSE_AFTER_START` and the probe runs a third scenario. A portal may still pop the picker; which monitor or
   window is streamed is always the user's click, not something code can choose — never claim portal
   capture is end-to-end verified without a real session. Frame copying is `copy_frame_rows()` in `portal_capture.h` (padding trimmed,
   truncated rows zero-filled) with `portal_frame_copy_unit_tests`.

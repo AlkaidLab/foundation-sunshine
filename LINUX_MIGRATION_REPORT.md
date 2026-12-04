@@ -588,6 +588,12 @@ Wayland 窗口采集每次 `Start` 都会让门户弹选择器，用户每次串
   `used_token` 为空——`ok token fallback node=42`。
 - **限制**：门户仍可自行重新弹框（例如选择器被策略禁止静默），令牌只是"尽量恢复"；令牌按 monitor/window
   分槽，同一类源之间不区分具体哪个显示器/窗口；真实桌面上的选择器静默恢复没有无头复现手段，实测需真机会话。
+- **会话被门户关闭**：窗口关掉、源被撤销、门户退出时，门户发 `Session.Closed`。客户端在
+  `create_session()` 成功后订阅该信号（路径绑定到会话对象），`session_closed()` 以非阻塞方式泵总线并返回
+  标志；`portal_display.cpp` 的捕获循环每帧检查一次，命中就记 warning 并以 `capture_e::error` 结束串流。
+  没有这一步时 PipeWire 节点只是安静地不再出帧，客户端会看到永久冻结的画面而服务端毫无日志。
+- **测试**：stub 增加 `STUB_PORTAL_CLOSE_AFTER_START`（Start 响应之后立刻发 `Closed`），脚本第三场景跑
+  `PORTAL_PROBE_SESSION_CLOSED=1` 的探针，断言 3 秒内观察到关闭——`ok session closed`。
 - **真机验证步骤**（本机 Wayland 会话，`capture_target = window`）：启动 sunshine → 客户端连上后
   `grep "Streaming the portal" sunshine.log` 应看到 `window` 或 `monitor`；首次串流门户弹一次选择器，
   之后重启 Sunshine 再连应**不再弹**（令牌恢复）；`rm ~/.config/sunshine/portal_restore_token_window`

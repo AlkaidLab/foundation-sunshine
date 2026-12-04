@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
 #include <string>
 
@@ -28,6 +29,35 @@ namespace {
 int
 main() {
   std::string error;
+
+  // STUB_PORTAL_CLOSE_AFTER_START makes the stub end the session right after Start, which the
+  // client has to observe instead of consuming a dead PipeWire node forever.
+  if (std::getenv("PORTAL_PROBE_SESSION_CLOSED")) {
+    auto client = screencast_t::open(&error);
+    if (!client) {
+      std::printf("FAIL open: %s\n", error.c_str());
+      return 1;
+    }
+    if (!client->create_session(&error) ||
+        !client->select_sources(source::monitor, cursor::embedded, false, {}, 0, &error)) {
+      std::printf("FAIL session setup: %s\n", error.c_str());
+      return 1;
+    }
+    if (!client->start(&error)) {
+      std::printf("FAIL start: %s\n", error.c_str());
+      return 1;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline && !client->session_closed()) {
+      usleep(50 * 1000);
+    }
+    if (!client->session_closed()) {
+      std::printf("FAIL the client did not observe the closed session\n");
+      return 1;
+    }
+    std::printf("ok session closed\n");
+    return 0;
+  }
 
   // The stub refuses any restore token when STUB_PORTAL_REJECT_TOKEN is set, which is how a portal
   // that forgot the source behaves. start_session() must then retry without the token.

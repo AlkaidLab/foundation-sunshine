@@ -144,6 +144,16 @@ namespace platf::linux_portal {
     const std::string &
     session_handle() const;
 
+    /**
+     * @brief Whether the portal closed the session (source revoked, window closed, portal exit).
+     *
+     * The portal announces it with the session's `Closed` signal, which this pumps from the bus
+     * without blocking; the capture loop can therefore poll it between frames and end the stream
+     * instead of consuming a node that will never deliver another buffer.
+     */
+    bool
+    session_closed();
+
     // Close the session if one is open; the destructor calls this too.
     void
     close();

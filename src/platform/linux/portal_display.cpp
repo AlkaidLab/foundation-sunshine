@@ -145,6 +145,13 @@ namespace platf {
         sleep_overshoot_logger.reset();
 
         while (true) {
+          // The portal can end the session under us (window closed, source revoked, portal exit);
+          // a dead PipeWire node would otherwise just stop producing frames forever.
+          if (screencast && screencast->session_closed()) {
+            BOOST_LOG(warning) << "The portal closed the ScreenCast session; ending the stream"sv;
+            return platf::capture_e::error;
+          }
+
           auto now = std::chrono::steady_clock::now();
           if (const auto target = pacer.wait_target(now)) {
             std::this_thread::sleep_for(*target - now);

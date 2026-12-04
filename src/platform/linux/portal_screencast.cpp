@@ -4,6 +4,7 @@
  */
 #include "src/platform/linux/portal_screencast.h"
 
+#include <atomic>
 #include <chrono>
 #include <fcntl.h>
 #include <functional>
@@ -216,11 +217,24 @@ namespace platf::linux_portal {
     std::string sender;
     std::string session_handle;
     unsigned call_number { 0 };
+    sd_bus_slot *closed_slot { nullptr };
+    std::atomic<bool> closed { false };
 
     ~impl_t() {
+      if (closed_slot) {
+        sd_bus_slot_unref(closed_slot);
+      }
       if (bus) {
         sd_bus_unref(bus);
       }
+    }
+
+    // The portal signals an ended session (source revoked, window closed, portal restarted) with
+    // Session.Closed; the capture loop polls session_closed() and ends the stream on it.
+    static int
+    on_session_closed(sd_bus_message *, void *userdata, sd_bus_error *) {
+      static_cast<impl_t *>(userdata)->closed.store(true);
+      return 1;
     }
 
     /**
@@ -402,7 +416,28 @@ namespace platf::linux_portal {
     }
 
     impl->session_handle = response.session_handle;
+    impl->closed.store(false);
+
+    // Subscribe now: the session dies after Start (revoked source, closed window, portal exit) and
+    // that is exactly when this has to fire.
+    const std::string match = std::string { "type='signal',sender=" } + k_portal_name +
+                              ",path='" + impl->session_handle + "',interface=" + k_session_interface +
+                              ",member='Closed'";
+    if (sd_bus_add_match(impl->bus, &impl->closed_slot, match.c_str(), impl_t::on_session_closed, impl.get()) < 0) {
+      // Losing the watch only costs us the early end of a dead stream; the session still works.
+      impl->closed_slot = nullptr;
+    }
     return true;
+  }
+
+  bool
+  screencast_t::session_closed() {
+    if (!impl || !impl->bus) {
+      return false;
+    }
+    while (sd_bus_process(impl->bus, nullptr) > 0) {
+    }
+    return impl->closed.load();
   }
 
   bool
@@ -546,6 +581,10 @@ namespace platf::linux_portal {
       sd_bus_message_unref(reply);
     }
 
+    if (impl->closed_slot) {
+      sd_bus_slot_unref(impl->closed_slot);
+      impl->closed_slot = nullptr;
+    }
     impl->session_handle.clear();
   }
 
@@ -614,6 +653,11 @@ namespace platf::linux_portal {
   }
 
   void
+  bool
+  screencast_t::session_closed() {
+    return false;
+  }
+
   screencast_t::close() {}
 }  // namespace platf::linux_portal
 

@@ -369,7 +369,12 @@ namespace {
       return replied;
     }
 
-    return emit_start_response(sd_bus_message_get_bus(message), request_path, g_restore_token);
+    const int emitted = emit_start_response(sd_bus_message_get_bus(message), request_path, g_restore_token);
+    if (emitted >= 0 && std::getenv("STUB_PORTAL_CLOSE_AFTER_START")) {
+      // What a revoked source or a closed window looks like: the session dies right after Start.
+      return sd_bus_emit_signal(sd_bus_message_get_bus(message), session, k_session_interface, "Closed", "");
+    }
+    return emitted;
   }
 
   int
