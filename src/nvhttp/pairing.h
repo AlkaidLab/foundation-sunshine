@@ -32,6 +32,12 @@ namespace nvhttp::pairing {
   const char *
   verify_client_certificate(X509 *cert, bool close_verify_safe);
 
+  web::PeerVerification
+  verify_https_peer(SSL *ssl, bool close_verify_safe);
+
+  void
+  reject_https_peer(resp_https_t response, req_https_t request, web::PeerVerification verification);
+
   void
   pair_https(resp_https_t response, req_https_t request);
 

@@ -120,7 +120,7 @@ namespace confighttp::configuration {
       for (auto &[name, value] : vars) {
         // Omit credentials and use the live values for status keys left in older files.
         if (name == "file_mappings" || name == "file_mapping_port" || name == "widget_token" || name == "mat_live_pipe" || name == "mat_live_producer" ||
-            name == "windows_build" || name == "widget_token_configured") {
+            name == "windows_build" || name == "widget_token_configured" || name.starts_with("remote_connect_")) {
           continue;
         }
         outputTree.put(std::move(name), std::move(value));

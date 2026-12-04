@@ -1,0 +1,74 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core_config.h"
+#include "host_key.h"
+#include "types.h"
+
+namespace remote_connect::easytier {
+
+  inline constexpr char installation_required_error[] =
+    "Strict remote access needs the verified EasyTier runtime for this Sunshine build.";
+
+  inline constexpr char runtime_mismatch_error[] =
+    "EasyTier failed the strict runtime integrity check. Remote access stays off.";
+
+  // The folder Sunshine keeps its state in, where the files of the remote
+  // connection modules live. The rest of these modules ask here instead of
+  // including the platform header themselves: that header brings in
+  // Boost.Asio and Boost.Process, which they otherwise do not need.
+  std::filesystem::path
+  state_directory();
+
+  bool
+  virtual_subnet_conflicts(const std::string &virtual_ip);
+
+  class runtime_t {
+  public:
+    runtime_t();
+    ~runtime_t();
+
+    runtime_t(const runtime_t &) = delete;
+    runtime_t &
+    operator=(const runtime_t &) = delete;
+
+    bool
+    available() const;
+
+    bool
+    running(std::string &error);
+
+    // Starts the core in secure mode, showing `host_key` to devices, with
+    // `authorized_client_keys` in force: the EasyTier public keys of the
+    // devices this host authorizes, as lowercase hex. An empty set authorizes
+    // no device. The set is passed in on every start, so the files the core
+    // reads always say what the caller currently considers authorized.
+    //
+    // A device is admitted by a key in that set. The network secret stays in
+    // the configuration on this host and goes to no device.
+    //
+    // Only starts a runtime pinned at build time. Official cores can ignore
+    // the strict-data table, so a version or a successful launch is insufficient.
+    bool
+    start(
+      const enrollment_t &enrollment,
+      const host_key::key_pair_t &host_key,
+      const std::vector<std::string> &authorized_client_keys,
+      const std::string &hostname,
+      std::string &error
+    );
+
+    // Retains ownership and returns false unless process exit is confirmed.
+    bool
+    stop();
+
+  private:
+    struct state_t;
+    std::unique_ptr<state_t> state_;
+  };
+
+}  // namespace remote_connect::easytier

@@ -260,7 +260,7 @@ namespace {
       std::ofstream(directory / "key.pem") << credentials.pkey;
       listener = std::make_unique<Listener>(directory);
       listener->server.config.address = "127.0.0.1";
-      listener->server.verify = [](SSL *) { return 1; };
+      listener->server.verify = [](SSL *) { return web::PeerVerification::allowed; };
       listener->server.identify = [](X509 *) { return "cover-test-client"; };
       listener->server.resource["^/appasset$"]["GET"] = nvhttp::apps::asset;
       std::promise<unsigned short> ready;

@@ -1,3 +1,4 @@
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -203,7 +204,7 @@ TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
   EXPECT_FALSE(nvhttp::pairing::session_authorization(new_cert.get()).expired());
 }
 
-TEST_F(PairingPolicy, DisablingRevokesAnAlreadyEstablishedTlsConnection) {
+TEST_F(PairingPolicy, PausedTlsPeerGetsForbiddenAndRemovedPeerGetsUnauthorized) {
   using namespace std::chrono_literals;
   namespace asio = boost::asio;
   namespace beast_http = boost::beast::http;
@@ -211,47 +212,77 @@ TEST_F(PairingPolicy, DisablingRevokesAnAlreadyEstablishedTlsConnection) {
   const auto key_path = directory / "tls-key.pem";
   std::ofstream(certificate_path) << first.x509;
   std::ofstream(key_path) << first.pkey;
+
   web::Server<web::PairedHTTPS> server(certificate_path.string(), key_path.string());
   server.config.address = "127.0.0.1";
-  server.config.port = 0;
-  server.verify = [](SSL *ssl) {
-    crypto::x509_t certificate {
-#if OPENSSL_VERSION_MAJOR >= 3
-      SSL_get1_peer_certificate(ssl)
-#else
-      SSL_get_peer_certificate(ssl)
-#endif
-    };
-    return certificate && !nvhttp::pairing::verify_client_certificate(certificate.get(), true);
+  server.verify = [](SSL *ssl) { return nvhttp::pairing::verify_https_peer(ssl, true); };
+  server.identify = nvhttp::pairing::client_uuid_for_cert;
+  server.on_verify_failed = nvhttp::pairing::reject_https_peer;
+  std::atomic_int allowed_requests {0};
+  server.resource["^/probe$"]["GET"] = [&](auto response, auto request) {
+    ++allowed_requests;
+    response->write(request->client_uuid);
   };
-  server.identify = [](X509 *certificate) { return nvhttp::pairing::client_uuid_for_cert(certificate); };
-  server.resource["^/probe$"]["GET"] = [](auto response, auto) { response->write("allowed"); };
-  server.on_verify_failed = [](auto response, auto) { response->write(web::StatusCode::unauthorized, "denied"); };
   std::promise<unsigned short> ready;
   auto port = ready.get_future();
   std::thread listener([&]() { server.start([&](unsigned short value) { ready.set_value(value); }); });
   auto cleanup = util::fail_guard([&]() { server.stop(); listener.join(); });
   ASSERT_EQ(port.wait_for(10s), std::future_status::ready);
+  const auto bound_port = port.get();
+
   asio::io_context context;
   asio::ssl::context tls(asio::ssl::context::tls_client);
   tls.set_verify_mode(asio::ssl::verify_none);
   tls.use_certificate_chain_file(certificate_path.string());
   tls.use_private_key_file(key_path.string(), asio::ssl::context::pem);
-  asio::ssl::stream<asio::ip::tcp::socket> socket(context, tls);
-  socket.lowest_layer().connect({ asio::ip::make_address("127.0.0.1"), port.get() });
-  socket.handshake(asio::ssl::stream_base::client);
-  boost::beast::flat_buffer buffer;
-  const auto request = [&]() {
+  const auto connect = [&]() {
+    asio::ssl::stream<asio::ip::tcp::socket> socket(context, tls);
+    socket.lowest_layer().connect({ asio::ip::make_address("127.0.0.1"), bound_port });
+    socket.handshake(asio::ssl::stream_base::client);
+    return socket;
+  };
+  const auto request = [](auto &socket) {
     beast_http::request<beast_http::empty_body> message { beast_http::verb::get, "/probe", 11 };
     message.set(beast_http::field::host, "localhost");
     beast_http::write(socket, message);
-    beast_http::response<beast_http::string_body> response;
-    beast_http::read(socket, buffer, response);
-    return response.result_int();
   };
-  ASSERT_EQ(request(), 200U);
+  const auto response = [](auto &socket) {
+    boost::beast::flat_buffer buffer;
+    beast_http::response<beast_http::string_body> message;
+    beast_http::read(socket, buffer, message);
+    return message;
+  };
+  const auto verify_rejection = [&](auto &socket, const std::string &xml_status) {
+    const auto message = response(socket);
+    EXPECT_EQ(message.result(), beast_http::status::ok);
+    EXPECT_FALSE(message.keep_alive());
+    EXPECT_NE(message.body().find(xml_status), std::string::npos);
+  };
+
+  auto established = connect();
+  request(established);
+  ASSERT_EQ(response(established).body(), "first");
   ASSERT_TRUE(nvhttp::set_client_enabled("first", false));
-  EXPECT_EQ(request(), 401U);
+  request(established);
+  verify_rejection(established, R"(status_code="403")");
+
+  auto paused = connect();
+  const auto disabled = response(paused);
+  EXPECT_EQ(disabled.result(), beast_http::status::ok);
+  EXPECT_FALSE(disabled.keep_alive());
+  EXPECT_NE(disabled.body().find(R"(status_code="403")"), std::string::npos);
+  EXPECT_NE(disabled.body().find(R"(status_message="Client disabled")"), std::string::npos);
+
+  ASSERT_TRUE(nvhttp::set_client_enabled("first", true));
+  auto resumed = connect();
+  request(resumed);
+  ASSERT_EQ(response(resumed).body(), "first");
+  ASSERT_EQ(nvhttp::unpair_client("first"), 1);
+  request(resumed);
+  verify_rejection(resumed, R"(status_code="401")");
+  auto removed = connect();
+  verify_rejection(removed, R"(status_code="401")");
+  EXPECT_EQ(allowed_requests.load(), 2);
 }
 
 TEST_F(PairingPolicy, ClientFamilyEvidencePersistsWithoutChangingPairing) {
