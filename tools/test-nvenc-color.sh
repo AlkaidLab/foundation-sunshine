@@ -15,6 +15,7 @@ if ! NVENC_PROBE_COLOR_DUMP="${work}/direct.h264" \
      NVENC_PROBE_HLG_DUMP="${work}/hlg.hevc" \
      NVENC_PROBE_DYN_HDR_DUMP="${work}/dyn.hevc" \
      NVENC_PROBE_COLOR_601_DUMP="${work}/rec601.h264" \
+     NVENC_PROBE_COLOR_444_DUMP="${work}/rec444.hevc" \
      "${probe}" >"${work}/probe.log" 2>&1; then
   if grep -q "libcuda.so is not available\|is not available, skipping" "${work}/probe.log"; then
     echo "skipped: no usable NVENC device"
@@ -30,6 +31,7 @@ done
 for name in pq hlg; do
   ffmpeg -v error -y -f hevc -i "${work}/${name}.hevc" -pix_fmt yuv420p10le -f rawvideo "${work}/${name}.yuv"
 done
+ffmpeg -v error -y -f hevc -i "${work}/rec444.hevc" -pix_fmt yuv444p10le -f rawvideo "${work}/rec444.yuv"
 
 failed=0
 check_transfer() {
@@ -204,4 +206,34 @@ for name, (x, y), want in [
     if any(abs(a - b) > 6 for a, b in zip(got, want)):
         sys.exit(f"rec601 full-range {name}: got {got}, want {want}")
     print(f"ok rec601 full {name}: YUV {got}")
+PY
+
+rec444_vui="$(ffprobe -v error -select_streams v:0 -show_entries stream=profile,pix_fmt,color_space,color_range -of default=noprint_wrappers=1 "${work}/rec444.hevc")"
+for want in "profile=Rext" "pix_fmt=yuv444p10le" "color_space=bt709" "color_range=tv"; do
+  grep -qx "${want}" <<<"${rec444_vui}" || { echo "rec444: missing ${want}"; echo "${rec444_vui}"; exit 1; }
+done
+python3 - "${work}/rec444.yuv" <<'PY'
+import array
+import sys
+
+width, height = 640, 480
+with open(sys.argv[1], "rb") as handle:
+    samples = array.array("H")
+    samples.frombytes(handle.read())
+
+def sample(x, y):
+    index = y * width + x
+    return samples[index], samples[width * height + index], samples[2 * width * height + index]
+
+# 10-bit BT.709 limited equivalents of the 8-bit quadrants.
+for name, (x, y), want in [
+    ("white", (40, 40), (940, 512, 512)),
+    ("red", (600, 40), (252, 408, 960)),
+    ("green", (40, 440), (692, 168, 104)),
+    ("blue", (600, 440), (128, 960, 472)),
+]:
+    got = sample(x, y)
+    if any(abs(a - b) > 6 for a, b in zip(got, want)):
+        sys.exit(f"rec444 {name}: got {got}, want {want}")
+    print(f"ok rec444 {name}: YUV {got}")
 PY

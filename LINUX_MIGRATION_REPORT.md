@@ -610,6 +610,12 @@ Windows 的 NVENC 设备在 D3D11 里完成颜色转换，矩阵/range 直接进
   红 76/85/255、绿 150/43/21、蓝 29/255/107）。这一组与上面的 709 limited 一起，把
   `staged_colorspace` 的矩阵选择与 `videoFullRangeFlag` 两侧都钉住了——之前那两个 bug 都只会在其中一侧
   暴露。
+- **4:4:4 10-bit**：`NVENC_PROBE_COLOR_444_DUMP` 走 `yuv444p16` 设备 + HEVC `chromaSamplingType=3`，
+  脚本断言 `profile=Rext`、`yuv444p10le`、`bt709`、`tv`，四点与 8-bit limited 值的 10-bit 等价
+  （940/512/512、252/408/960、692/168/104、128/960/472，容差 ±6，实测 250/409/960 等偏差来自
+  swscale 舍入）。**一个硬件限制顺带被确认**：本机（RTX 3050，NVENC 13.0）H.264 **10-bit 编码不可用**
+  （`gpu doesn't support 10-bit encode, format: 1048576`），所以 4:4:4 10-bit 只能走 HEVC——与
+  `encoder_platform_formats_nvenc()` 暴露的 `ayuv`/`yuv444p16` 仅在 HEVC 下有效一致。
 - **动态元数据**：`NVENC_PROBE_DYN_HDR_DUMP` 让设备带上一份完整 `nvenc_hdr_metadata`（BT.2020 三原色、
   1000/0.005 nit mastering、目标 400 nit）和一份 `valid` 的 `hdr_frame_luminance_stats_t`（0/900/120 nit、
   九个 maxRGB 分位、`avg_maxrgb_pq` 等），再编一帧 P010/HEVC。脚本按 Annex B 拆 NAL、解析 prefix SEI，
