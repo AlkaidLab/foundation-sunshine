@@ -8,7 +8,7 @@
  * NVENC-capable hardware) it reports the reason and exits 0, like the other hardware probes.
  *
  * The `NVENC_PROBE_COLOR_DUMP` / `NVENC_PROBE_COLOR_RESIZE_DUMP` / `NVENC_PROBE_HDR_DUMP` /
- * `NVENC_PROBE_HLG_DUMP` environment variables dump colour and HDR streams for
+ * `NVENC_PROBE_HLG_DUMP` / `NVENC_PROBE_DYN_HDR_DUMP` environment variables dump colour and HDR streams for
  * `tools/test-nvenc-color.sh`, which decodes them and asserts the colour maths and VUI.
  */
 #include "src/nvenc/linux/nvenc_cuda.h"
@@ -422,6 +422,87 @@ main() {
     if (!run_hdr_dump(video::colorspace_e::bt2020hlg, dump_path)) {
       return 1;
     }
+  }
+
+  // Dynamic metadata (HDR10+ / HDR Vivid) is injected from the analyzer's luminance stats, so a
+  // frame encoded with valid stats must carry an ITU-T T.35 SEI next to the static mastering SEI.
+  if (const char *dump_path = std::getenv("NVENC_PROBE_DYN_HDR_DUMP")) {
+    nvenc::nvenc_device_t dyn_device(platf::pix_fmt_e::p010);
+    video::config_t dyn_config {};
+    dyn_config.width = 640;
+    dyn_config.height = 480;
+    dyn_config.framerate = 60;
+    dyn_config.bitrate = 8000;
+    dyn_config.videoFormat = 1;
+    dyn_config.chromaSamplingType = 2;
+    dyn_config.numRefFrames = 1;
+    dyn_config.slicesPerFrame = 1;
+    const video::sunshine_colorspace_t dyn_colorspace { video::colorspace_e::bt2020, false, 10 };
+    if (!dyn_device.init_encoder(dyn_config, dyn_colorspace, true)) {
+      std::printf("nvenc probe: dynamic HDR setup failed\n");
+      return 1;
+    }
+
+    nvenc::nvenc_hdr_metadata meta {};
+    meta.displayPrimaries[0] = { 35400, 14600 };  // BT.2020 R
+    meta.displayPrimaries[1] = { 8500, 39850 };   // G
+    meta.displayPrimaries[2] = { 6550, 2300 };    // B
+    meta.whitePoint = { 15635, 16450 };
+    meta.maxDisplayLuminance = 1000;
+    meta.minDisplayLuminance = 50;
+    meta.targetDisplayLuminance = 400;
+    meta.maxContentLightLevel = 1000;
+    meta.maxFrameAverageLightLevel = 300;
+    dyn_device.nvenc->set_hdr_metadata(meta);
+
+    platf::hdr_frame_luminance_stats_t stats {};
+    stats.min_maxrgb = 0.0f;
+    stats.max_maxrgb = 900.0f;
+    stats.avg_maxrgb = 120.0f;
+    stats.avg_maxrgb_pq = 0.55f;
+    stats.percentile_1_pq = 0.35f;
+    stats.near_black_fraction = 0.0f;
+    stats.near_black_stats_valid = true;
+    stats.percentile_10_pq = 0.45f;
+    stats.percentile_90_pq = 0.72f;
+    stats.percentile_99 = 700.0f;
+    for (std::size_t i = 0; i < platf::hdr_frame_luminance_stats_t::HDR10PLUS_PERCENTILES; ++i) {
+      stats.distribution_maxrgb[i] = 40.0f + static_cast<float>(i) * 90.0f;
+    }
+    stats.analysis_max_nits = 10000.0f;
+    stats.valid = true;
+    dyn_device.nvenc->set_luminance_stats(stats);
+
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(640) * 480 * 4);
+    for (std::size_t i = 0; i < pixels.size(); i += 4) {
+      pixels[i + 0] = 0x00;
+      pixels[i + 1] = 0x00;
+      pixels[i + 2] = 0x80;
+      pixels[i + 3] = 0xff;
+    }
+    probe_img_t dyn_image;
+    dyn_image.data = pixels.data();
+    dyn_image.width = 640;
+    dyn_image.height = 480;
+    dyn_image.pixel_pitch = 4;
+    dyn_image.row_pitch = 640 * 4;
+    if (dyn_device.convert(dyn_image) < 0) {
+      std::printf("nvenc probe: dynamic HDR convert failed\n");
+      return 1;
+    }
+    auto packet = dyn_device.nvenc->encode_frame(0, true);
+    if (packet.data.empty()) {
+      std::printf("nvenc probe: dynamic HDR encode failed\n");
+      return 1;
+    }
+    std::FILE *file = std::fopen(dump_path, "wb");
+    if (!file) {
+      std::printf("nvenc probe: cannot write the dynamic HDR dump to %s\n", dump_path);
+      return 1;
+    }
+    std::fwrite(packet.data.data(), 1, packet.data.size(), file);
+    std::fclose(file);
+    std::printf("nvenc probe: dynamic HDR dump %zu bytes -> %s\n", packet.data.size(), dump_path);
   }
 
   bool device_ok = check_device(platf::pix_fmt_e::nv12, { video::colorspace_e::rec709, false, 8 }, false);

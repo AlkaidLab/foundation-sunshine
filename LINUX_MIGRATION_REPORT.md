@@ -605,7 +605,14 @@ Windows 的 NVENC 设备在 D3D11 里完成颜色转换，矩阵/range 直接进
   `pix_fmt=yuv420p10le`，再把 10-bit 帧解成 `yuv420p10le` 断言亮度全部落在 limited 范围 `[64,940]`
   （实测 180..180）。VUI 来自共享的 `nvenc_base`，所以这同时证明了"客户端色彩空间 → `colorspace_t`
   → VUI"这条链没有在 Linux 上断掉。
-- 仍缺：HDR10+ / Dolby Vision 动态元数据的端到端断言（静态 VUI 已验证）、CUDA 纹理零拷贝、真机会话。Windows 的 `d3d_nvenc_device_t` 与这里的 `nvenc_device_t` 在"谁来转换/上传"上不同，其余
+- **动态元数据**：`NVENC_PROBE_DYN_HDR_DUMP` 让设备带上一份完整 `nvenc_hdr_metadata`（BT.2020 三原色、
+  1000/0.005 nit mastering、目标 400 nit）和一份 `valid` 的 `hdr_frame_luminance_stats_t`（0/900/120 nit、
+  九个 maxRGB 分位、`avg_maxrgb_pq` 等），再编一帧 P010/HEVC。脚本按 Annex B 拆 NAL、解析 prefix SEI，
+  断言既有 `payloadType 137`（mastering display）又有两条 `payloadType 4` 的 ITU-T T.35：一条
+  `b5 00 3c …`（HDR10+）与一条 `26 00 04 …`（HDR Vivid）。实测 355 字节的 IDR 帧里四条 SEI 齐全，
+  说明共享的 `dynamic_metadata.build()`（`video_hdr_bitstream.cpp`）与 `nvenc_base` 的 SEI 挂载在 Linux
+  上同样生效。
+- 仍缺：Dolby Vision RPU 的端到端断言（依赖 RPU 来源，本机无法生成）、CUDA 纹理零拷贝、真机会话。Windows 的 `d3d_nvenc_device_t` 与这里的 `nvenc_device_t` 在"谁来转换/上传"上不同，其余
   VUI 与编码参数走共享的 `nvenc_base`。
 
 ### 6.6 ABR 前台应用检测

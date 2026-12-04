@@ -13,6 +13,7 @@ if ! NVENC_PROBE_COLOR_DUMP="${work}/direct.h264" \
      NVENC_PROBE_COLOR_RESIZE_DUMP="${work}/resized.h264" \
      NVENC_PROBE_HDR_DUMP="${work}/pq.hevc" \
      NVENC_PROBE_HLG_DUMP="${work}/hlg.hevc" \
+     NVENC_PROBE_DYN_HDR_DUMP="${work}/dyn.hevc" \
      "${probe}" >"${work}/probe.log" 2>&1; then
   if grep -q "libcuda.so is not available\|is not available, skipping" "${work}/probe.log"; then
     echo "skipped: no usable NVENC device"
@@ -117,4 +118,59 @@ low, high = min(luma), max(luma)
 if low < 64 or high > 940:
     sys.exit(f"limited-range luma outside [64, 940]: {low}..{high}")
 print(f"ok pq: 10-bit limited-range luma {low}..{high}")
+PY
+
+python3 - "${work}/dyn.hevc" <<'PY'
+import sys
+
+with open(sys.argv[1], "rb") as handle:
+    data = handle.read()
+
+nals = []
+offset = 0
+while True:
+    start = data.find(b"\x00\x00\x01", offset)
+    if start < 0:
+        break
+    begin = start + 3
+    nxt = data.find(b"\x00\x00\x01", begin)
+    end = nxt if nxt > 0 else len(data)
+    if nxt > 0 and data[nxt - 1] == 0:
+        end -= 1
+    nals.append(data[begin:end])
+    offset = begin
+
+payloads = []
+for nal in nals:
+    if ((nal[0] >> 1) & 0x3F) != 39 or len(nal) < 3:
+        continue
+    body, pos = nal[2:], 0
+    while pos < len(body):
+        ptype = 0
+        while pos < len(body) and body[pos] == 0xFF:
+            ptype += 255
+            pos += 1
+        if pos >= len(body):
+            break
+        ptype += body[pos]
+        pos += 1
+        psize = 0
+        while pos < len(body) and body[pos] == 0xFF:
+            psize += 255
+            pos += 1
+        if pos >= len(body):
+            break
+        psize += body[pos]
+        pos += 1
+        payloads.append((ptype, body[pos:pos + psize]))
+        pos += psize
+
+if not any(p[0] == 137 for p in payloads):
+    sys.exit("no mastering-display SEI (payloadType 137)")
+t35 = [p for p in payloads if p[0] == 4]
+if not any(p[1].startswith(b"\xb5\x00\x3c") for p in t35):
+    sys.exit(f"no HDR10+ T.35 SEI: {[p[1][:3].hex() for p in t35]}")
+if not any(p[1].startswith(b"\x26\x00\x04") for p in t35):
+    sys.exit(f"no HDR Vivid T.35 SEI: {[p[1][:3].hex() for p in t35]}")
+print("ok dyn: mastering SEI + HDR10+ T.35 + HDR Vivid T.35")
 PY
