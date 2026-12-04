@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
-#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -161,14 +160,13 @@ TEST(FileMappingWsSessionCore, RejectsUnpairedHelloUuid) {
   EXPECT_TRUE(result.close);
 }
 
-TEST(FileMappingWsSessionCore, RejectsAuthorizationAtOrAfterTheDeadline) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds { 20 };
+TEST(FileMappingWsSessionCore, RejectsSuccessfulAuthorizationWithExpiredDeadline) {
+  const auto deadline = std::chrono::steady_clock::now() - std::chrono::seconds { 1 };
   bool authorized = false;
   file_mapping_ws::session_core_t session {
     "host",
     "client-uuid",
     [&](std::string_view) {
-      std::this_thread::sleep_until(deadline);
       authorized = true;
       return true;
     }
