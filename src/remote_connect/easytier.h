@@ -40,6 +40,9 @@ namespace remote_connect::easytier {
     available() const;
 
     bool
+    bundled_available() const;
+
+    bool
     running(std::string &error);
 
     // Starts the core in secure mode, showing `host_key` to devices, with

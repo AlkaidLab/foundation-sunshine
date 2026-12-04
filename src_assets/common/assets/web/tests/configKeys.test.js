@@ -21,7 +21,7 @@ const NO_CONTROL = Object.freeze({
   nvenc_lookahead_depth: 'commented out in the original UI',
   nvenc_lookahead_level: 'commented out in the original UI',
   nvenc_temporal_filter: 'commented out in the original UI',
-  remote_connect_enabled: 'explicit opt-in for a digest-pinned EasyTier preview, set in the config file',
+  remote_connect_enabled: 'automatic with the bundled strict EasyTier runtime, with a local config override',
   remote_connect_network_name: 'generated for the EasyTier preview at startup',
   remote_connect_network_secret: 'generated credential for the EasyTier preview, omitted from the UI',
   remote_connect_peer: 'optional administrator override for the preset discovery endpoints, set in the config file',
