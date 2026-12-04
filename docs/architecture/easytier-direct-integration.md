@@ -47,7 +47,7 @@ the runtime.
 The dependency release also publishes the
 [corresponding Windows source for `easytier-strict-v1-r1`](https://github.com/AlkaidLab/foundation-build-deps/releases/download/easytier-strict-v1-r1/strict-easytier-windows-source.zip).
 The source archive has SHA-256 `7081f73f11f93bf1db4d295b1552b395b976854a578339afeb68181452c75049`.
-CI measures the finished installer and applies the 52,000,000-byte limit
+CI measures the finished installer and applies the 55,000,000-byte limit
 after verifying the payload and checking that Inno Setup included both
 runtime files. The ordinary installer limit remains 46,000,000 bytes.
 

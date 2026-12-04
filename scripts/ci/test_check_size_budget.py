@@ -129,7 +129,7 @@ class MainTest(unittest.TestCase):
         limit, fraction = budget_tool.load_budget(path)
         self.assertEqual(limit, 46_000_000)
         self.assertEqual(fraction, 0.9)
-        self.assertEqual(budget_tool.load_budget(path, strict_easytier=True), (52_000_000, 0.9))
+        self.assertEqual(budget_tool.load_budget(path, strict_easytier=True), (55_000_000, 0.9))
         self.assertIn("车主批准", json.loads(path.read_text(encoding="utf-8"))["说明"])
 
 

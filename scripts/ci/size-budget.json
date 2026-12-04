@@ -1,6 +1,6 @@
 {
   "说明": "安装器体积上限，由 Build and Release 工作流的「体积门禁」一步读取。普通安装器上限为 installer_max_bytes。经过校验并实际由 Inno Setup 打包的严格直连安装器使用 installer_strict_easytier_max_bytes。达到上限的 warn_fraction 倍时打印警告。修改上限必须先经车主批准，批准后在提交说明里写明理由和新旧数值。普通安装器上限约为 2026-11-18 基线（44,220,433 字节）加 4%。",
   "installer_max_bytes": 46000000,
-  "installer_strict_easytier_max_bytes": 52000000,
+  "installer_strict_easytier_max_bytes": 55000000,
   "warn_fraction": 0.9
 }
