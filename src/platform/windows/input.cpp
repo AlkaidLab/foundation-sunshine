@@ -2085,7 +2085,7 @@ namespace platf {
 
     if (gamepad_mode == 4 && !ds5_available) {
       BOOST_LOG(warning) << "DualSense request unavailable ("sv << selection_source
-                         << "); DS4 fallback remains active"sv;
+                         << "), falling back to automatic gamepad selection"sv;
       gamepad_mode = 1;
     }
 
@@ -2101,7 +2101,7 @@ namespace platf {
         return 0;
       }
       BOOST_LOG(warning) << "DualSense allocation failed for "sv << selection_source
-                         << "; DS4 fallback remains active"sv;
+                         << ", falling back to automatic gamepad selection"sv;
       gamepad_mode = 1;
     }
 
