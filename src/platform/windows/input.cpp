@@ -23,6 +23,7 @@
 #include "dsu_server.h"
 #include "keylayout.h"
 #include "misc.h"
+#include "privacy_screen.h"
 #include "src/config.h"
 #include "src/ds5/tuning_runtime.h"
 #include "src/globals.h"
@@ -761,10 +762,17 @@ namespace platf {
     send_input(i);
   }
 
+  static bool
+  use_virtual_mouse(const input_raw_t &raw) {
+    // Virtual HID reports look like physical mouse input to the Windows hook.
+    return raw.vmouse_dev && raw.vmouse_dev->is_available() &&
+           current_mouse_mode.load(std::memory_order_relaxed) != 2 && !privacy_screen::active();
+  }
+
   void
   move_mouse(input_t &input, int deltaX, int deltaY) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       raw.vmouse_dev->move((int16_t) deltaX, (int16_t) deltaY);
       return;
     }
@@ -798,7 +806,7 @@ namespace platf {
   void
   button_mouse(input_t &input, int button, bool release) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       uint8_t mask = 0;
       switch (button) {
         case 1:
@@ -850,7 +858,7 @@ namespace platf {
   void
   scroll(input_t &input, int distance) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       // HID wheel uses notch units; distance is in WHEEL_DELTA (120) units.
       // Accumulate sub-notch deltas for high-resolution scrolling support.
       raw.vmouse_vscroll_accum += distance;
@@ -886,7 +894,7 @@ namespace platf {
   void
   hscroll(input_t &input, int distance) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       raw.vmouse_hscroll_accum += distance;
       while (raw.vmouse_hscroll_accum <= -WHEEL_DELTA ||
              raw.vmouse_hscroll_accum >= WHEEL_DELTA) {

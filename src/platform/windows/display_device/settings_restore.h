@@ -9,6 +9,10 @@ namespace display_device {
     std::string original_primary_display;
     device_display_mode_map_t original_modes;
     hdr_state_map_t original_hdr_states;
+    std::string privacy_primary;  // Restore after the original physical outputs are active again.
+
+    device_info_map_t artwork_devices(device_info_map_t connected) const;
+    void replace_vdd_id(const std::string &old_id, const std::string &new_id);
   };
 
   struct display_restore_result_t {

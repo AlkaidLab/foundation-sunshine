@@ -2326,6 +2326,10 @@ namespace rtsp_stream {
       respond(sock, session, &option, 403, "Client disabled or unpaired", req->sequenceNumber, {});
       return;
     }
+    if (session.privacy_lease && !session.privacy_lease->load()) {
+      respond(sock, session, &option, 503, "Privacy screen unavailable", req->sequenceNumber, {});
+      return;
+    }
     std::string announce_payload { payload };
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
@@ -2346,6 +2350,7 @@ namespace rtsp_stream {
     if (session.mat_live_selected) BOOST_LOG(info) << "Native live MAT negotiated: AEAD counter64; no finite replay";
     session.nvidia_vsync_lease.reset();
     session.touch_keyboard_lease.reset();
+    session.privacy_lease.reset();
 
     if (!session.client_cert_uuid.empty()) {
       family_observation.now = client_family::unix_now();

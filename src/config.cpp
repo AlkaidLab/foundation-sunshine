@@ -512,6 +512,8 @@ namespace config {
     false,  // vdd_headless_create_enabled
     false,  // vdd_reuse (default: recreate VDD for each client)
     true,  // vdd_vulkan_hdr_bridge (automatic for HDR VDD sessions)
+    false,  // vdd_privacy_screen
+    "privacy-screen/sunrise.jpg",  // vdd_privacy_image, relative to bundled assets
     {},  // nv_legacy
 
     {
@@ -838,6 +840,14 @@ namespace config {
       return std::make_pair(endl, std::nullopt);
     }
 
+    // Artwork paths that would be parsed as lists or comments are written as JSON strings.
+    if (std::string_view(begin, end_name) == "vdd_privacy_image" && *begin_val == '"') {
+      const auto path = nlohmann::json::parse(begin_val, endc, nullptr, false);
+      if (path.is_string()) {
+        return std::make_pair(endl, std::make_pair(std::string(begin, end_name), path.get<std::string>()));
+      }
+    }
+
     // Lists might contain newlines
     if (*begin_val == '[') {
       endl = skip_list(begin_val + 1, end);
@@ -855,6 +865,17 @@ namespace config {
     return std::make_pair(
       endl,
       std::make_pair(to_string(begin, end_name), to_string(begin_val, endl)));
+  }
+
+  static void
+  write_config_option(std::ostream &out, const std::string &key, const std::string &value) {
+    out << key << " = ";
+    if (key == "vdd_privacy_image" && (value.starts_with('[') || value.find('#') != std::string::npos)) {
+      out << nlohmann::json(value).dump();
+    } else {
+      out << value;
+    }
+    out << '\n';
   }
 
   std::unordered_map<std::string, std::string>
@@ -1528,6 +1549,8 @@ namespace config {
     bool_f(vars, "vdd_headless_create", video.vdd_headless_create_enabled);
     bool_f(vars, "vdd_reuse", video.vdd_reuse);
     bool_f(vars, "vdd_vulkan_hdr_bridge", video.vdd_vulkan_hdr_bridge);
+    bool_f(vars, "vdd_privacy_screen", video.vdd_privacy_screen);
+    string_f(vars, "vdd_privacy_image", video.vdd_privacy_image);
 
     // Whether to composite the host mouse cursor into the captured frames.
     // The runtime toggle Ctrl+Alt+Shift+N (handled in input.cpp) overrides this at runtime.
@@ -2121,7 +2144,7 @@ namespace config {
       std::stringstream configStream;
       for (const auto &[key, value] : configMap) {
         if (!value.empty() && (value != "null" || is_protected_round_trip_field(key))) {
-          configStream << key << " = " << value << std::endl;
+          write_config_option(configStream, key, value);
         }
       }
 
@@ -2289,7 +2312,7 @@ namespace config {
         // 按字母顺序写入配置文件
         std::stringstream configStream;
         for (const auto &[key, value] : resultMap) {
-          configStream << key << " = " << value << std::endl;
+          write_config_option(configStream, key, value);
         }
         const auto serialized = configStream.str();
         if (!preserves_protected_settings(resultMap, serialized)) return false;
@@ -2377,7 +2400,7 @@ namespace config {
         std::stringstream config_stream;
         for (const auto &[key, value] : config_map) {
           if (!value.empty() && value != "null") {
-            config_stream << key << " = " << value << std::endl;
+            write_config_option(config_stream, key, value);
           }
         }
 

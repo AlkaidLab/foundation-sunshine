@@ -47,11 +47,60 @@ namespace display_device {
 
   }  // namespace
 
+  device_info_map_t
+  display_restore_state_t::artwork_devices(device_info_map_t connected) const {
+    // A previous exclusive stream may have disabled outputs that should now show artwork.
+    for (const auto &group : topology.initial) {
+      for (const auto &id : group) {
+        auto device = connected.find(id);
+        if (device != connected.end() && device->second.device_state == device_state_e::inactive) {
+          device->second.device_state = device_state_e::active;
+        }
+      }
+    }
+    return connected;
+  }
+
+  void
+  display_restore_state_t::replace_vdd_id(const std::string &old_id, const std::string &new_id) {
+    if (privacy_primary == old_id) privacy_primary = new_id;
+    if (original_primary_display == old_id) original_primary_display = new_id;
+    // Replace in initial topology
+    for (auto &group : topology.initial) {
+      std::replace(group.begin(), group.end(), old_id, new_id);
+    }
+
+    // Replace in modified topology
+    for (auto &group : topology.modified) {
+      std::replace(group.begin(), group.end(), old_id, new_id);
+    }
+
+    // Replace VDD ID in HDR states map
+    if (auto it = original_hdr_states.find(old_id); it != original_hdr_states.end()) {
+      auto hdr_value = it->second;
+      original_hdr_states.erase(it);
+      original_hdr_states[new_id] = hdr_value;
+    }
+
+    // Replace VDD ID in display modes map
+    if (auto it = original_modes.find(old_id); it != original_modes.end()) {
+      auto mode_value = it->second;
+      original_modes.erase(it);
+      original_modes[new_id] = mode_value;
+    }
+  }
+
   display_restore_result_t
   restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified) {
+    if (!data.privacy_primary.empty() && !data.original_primary_display.empty()) {
+      // Earlier privacy snapshots also stored this in the working topology.
+      // It can only be made primary after re-enabling its physical output.
+      data.original_primary_display.clear();
+      data_modified = true;
+    }
     const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
     const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
-    if (!topology_changed && !restore_settings) {
+    if (!topology_changed && !restore_settings && data.privacy_primary.empty()) {
       return {};
     }
 
@@ -117,22 +166,26 @@ namespace display_device {
       }
     }
 
-    if (!topology_changed) {
-      return result;
-    }
-
-    if (is_topology_valid(restore_topology.initial)) {
-      BOOST_LOG(info) << "Changing display topology back to: " << to_string(restore_topology.initial);
-      if (switch_topology(restore_topology.initial)) {
-        data_modified = true;
+    if (topology_changed) {
+      if (is_topology_valid(restore_topology.initial)) {
+        BOOST_LOG(info) << "Changing display topology back to: " << to_string(restore_topology.initial);
+        if (switch_topology(restore_topology.initial)) {
+          data_modified = true;
+        }
+        else {
+          BOOST_LOG(error) << "Failed to switch back to the initial topology!";
+          result.success = false;
+        }
       }
       else {
-        BOOST_LOG(error) << "Failed to switch back to the initial topology!";
-        result.success = false;
+        BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
       }
     }
-    else {
-      BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
+    // SetDisplayConfig can choose a different primary when reinstating the group.
+    if (result.success && !data.privacy_primary.empty() &&
+        get_device_ids_from_topology(restore_topology.initial).contains(data.privacy_primary) &&
+        !is_primary_device(data.privacy_primary)) {
+      result.success = set_as_primary_device(data.privacy_primary);
     }
 
     return result;

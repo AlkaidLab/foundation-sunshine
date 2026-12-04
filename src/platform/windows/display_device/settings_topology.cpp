@@ -206,7 +206,7 @@ namespace display_device {
   }  // namespace
 
   std::unordered_set<std::string>
-  remove_vdd_from_topology(active_topology_t &topology) {
+  remove_vdd_from_topology(active_topology_t &topology, bool keep_existing_vdd) {
     std::unordered_set<std::string> removed_device_ids;
     
     // Get list of available devices (includes both active and inactive devices)
@@ -220,7 +220,7 @@ namespace display_device {
 
     for (auto &group : topology) {
       auto new_end = std::remove_if(group.begin(), group.end(),
-        [&removed_device_ids, &available_device_ids](const std::string &device_id) {
+        [&removed_device_ids, &available_device_ids, keep_existing_vdd](const std::string &device_id) {
           // First check if device exists in available devices
           // Note: available_devices includes inactive devices, so inactive devices will pass this check
           const bool device_exists = available_device_ids.count(device_id) > 0;
@@ -237,7 +237,7 @@ namespace display_device {
           // Device exists (could be active or inactive), check if it's VDD by friendly name
           // Only remove if it's VDD - inactive physical displays will be preserved
           const auto friendly_name = get_display_friendly_name(device_id);
-          if (friendly_name == ZAKO_NAME) {
+          if (!keep_existing_vdd && friendly_name == ZAKO_NAME) {
             BOOST_LOG(debug) << "Removing VDD device from topology: " << device_id;
             removed_device_ids.insert(device_id);  // Track removed ID
             return true;

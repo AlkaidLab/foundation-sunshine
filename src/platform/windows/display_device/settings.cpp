@@ -38,6 +38,7 @@ namespace display_device {
     [[nodiscard]] bool
     contains_modifications() const {
       return !is_topology_the_same(topology.initial, topology.modified) ||
+             !privacy_primary.empty() ||
              !original_primary_display.empty() ||
              !original_modes.empty() ||
              !original_hdr_states.empty() ||
@@ -55,6 +56,7 @@ namespace display_device {
       if (data.color_profile) {
         json["color_profile"] = *data.color_profile;
       }
+      if (!data.privacy_primary.empty()) json["privacy_primary"] = data.privacy_primary;
     }
 
     friend void
@@ -63,6 +65,7 @@ namespace display_device {
       json.at("original_primary_display").get_to(data.original_primary_display);
       json.at("original_modes").get_to(data.original_modes);
       json.at("original_hdr_states").get_to(data.original_hdr_states);
+      data.privacy_primary = json.value("privacy_primary", std::string {});
       if (const auto profile = json.find("color_profile"); profile != json.end() && !profile->is_null()) {
         data.color_profile = profile->get<win_color_profile::state_t>();
       }
@@ -688,8 +691,9 @@ namespace display_device {
 
       // Remove VDD devices from topology before reverting, as VDD may have been destroyed
       // This function now returns the IDs of removed devices
-      const auto vdd_ids_from_initial = remove_vdd_from_topology(restore_topology.initial);
-      const auto vdd_ids_from_modified = remove_vdd_from_topology(restore_topology.modified);
+      const bool keep_privacy_vdd = !data.privacy_primary.empty() && config::video.vdd_keep_enabled;
+      const auto vdd_ids_from_initial = remove_vdd_from_topology(restore_topology.initial, keep_privacy_vdd);
+      const auto vdd_ids_from_modified = remove_vdd_from_topology(restore_topology.modified, keep_privacy_vdd);
 
       // Merge VDD IDs from both topologies
       std::unordered_set<std::string> all_removed_vdd_ids = vdd_ids_from_initial;
@@ -713,7 +717,6 @@ namespace display_device {
       }
 
       auto result = restore_display_settings(data, restore_topology, data_modified);
-
       // Fix HDR states for newly enabled devices
       if (!result.newly_enabled_devices.empty()) {
         const auto current_hdr_states = get_current_hdr_states(get_device_ids_from_topology(result.active_topology));
@@ -748,7 +751,14 @@ namespace display_device {
       }
 
       try {
-        std::ofstream file(filepath, std::ios::out | std::ios::trunc);
+        // Keep the last complete restore snapshot across interrupted writes.
+        auto temporary = filepath;
+        temporary += L".tmp";
+        auto cleanup = util::fail_guard([&]() {
+          std::error_code ignored;
+          std::filesystem::remove(temporary, ignored);
+        });
+        std::ofstream file(temporary, std::ios::out | std::ios::trunc);
         if (!file.is_open()) {
           BOOST_LOG(error) << "Failed to open persistent display settings for writing: " << filepath;
           return false;
@@ -757,10 +767,12 @@ namespace display_device {
 
         // Write json with indentation
         file << std::setw(4) << json_data << std::endl;
-        if (!file) {
+        file.close();
+        if (!file || !MoveFileExW(temporary.c_str(), filepath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
           BOOST_LOG(error) << "Failed to write persistent display settings: " << filepath;
           return false;
         }
+        cleanup.disable();
         BOOST_LOG(debug) << "Saved persistent display settings:\n"
                          << json_data.dump(4);
         return true;
@@ -823,6 +835,48 @@ namespace display_device {
   settings_t::settings_t() = default;
 
   settings_t::~settings_t() = default;
+
+  bool
+  settings_t::save_privacy_baseline(device_info_map_t *artwork_devices) {
+    if (filepath.empty()) return false;
+    const auto topology = get_current_topology();
+    if (!persistent_data) persistent_data = load_settings(filepath);
+    if (topology.empty()) {
+      // A cold headless console has no original screen to save. An inaccessible CCD
+      // query or a nonempty set of paths we could not identify is a different result.
+      const auto active = w_utils::query_display_config(w_utils::ACTIVE_ONLY_DEVICES);
+      return active && active->paths.empty();
+    }
+    const auto devices = enum_available_devices_checked();
+    if (!devices) return false;
+    const auto primary = std::ranges::find_if(*devices, [](const auto &entry) {
+      return entry.second.device_state == device_state_e::primary;
+    });
+    if (primary == devices->end()) return false;
+
+    persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
+    if (snapshot.topology.initial.empty()) snapshot.topology.initial = topology;
+    snapshot.topology.modified = topology;
+    if (snapshot.privacy_primary.empty()) {
+      snapshot.privacy_primary = snapshot.original_primary_display.empty() ? primary->first : snapshot.original_primary_display;
+    }
+    // In exclusive mode this physical device becomes inactive. Replaying it as
+    // a working-layout primary during apply_config would make the launch fail.
+    snapshot.original_primary_display.clear();
+    if (!save_settings(filepath, snapshot)) return false;
+    if (artwork_devices) *artwork_devices = snapshot.artwork_devices(*devices);
+    persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
+    return true;
+  }
+
+  bool
+  settings_t::load_privacy_baseline() {
+    if (persistent_data) return !persistent_data->privacy_primary.empty();
+    auto saved = load_settings(filepath);
+    if (!saved || saved->privacy_primary.empty()) return false;
+    persistent_data = std::move(saved);
+    return true;
+  }
 
   void
   settings_t::capture_audio_sink() {
@@ -957,6 +1011,7 @@ namespace display_device {
       // was applied.
       persistent_data_t new_settings { { topology_result->pair } };
       persistent_data_t &current_settings { persistent_data ? *persistent_data : new_settings };
+      if (!current_settings.privacy_primary.empty()) current_settings.topology.modified = topology_result->pair.modified;
       const bool should_skip_new_vdd_only_persistence =
         is_vdd_mode &&
         !persistent_data &&
@@ -1017,7 +1072,7 @@ namespace display_device {
         // Error already logged
         return { apply_result_t::result_e::primary_display_fail };
       }
-      current_settings.original_primary_display = *original_primary_display;
+      if (current_settings.privacy_primary.empty()) current_settings.original_primary_display = *original_primary_display;
 
       const auto original_modes { handle_display_mode_configuration(config.resolution, config.refresh_rate, current_settings.original_modes, topology_result->metadata) };
       if (!original_modes) {
@@ -1133,6 +1188,12 @@ namespace display_device {
     if (persistent_data) {
       // 尝试恢复设置
       bool data_updated { false };
+      // A previous process may have exited between changing the layout and recording its final topology.
+      if (!persistent_data->privacy_primary.empty() && is_topology_the_same(persistent_data->topology.initial, persistent_data->topology.modified)) {
+        const auto live = get_current_topology();
+        if (live.empty()) return false;
+        persistent_data->topology.modified = live;
+      }
       bool success = try_revert_settings(*persistent_data, data_updated, skip_vdd_destroy);
       if (!success) {
         if (data_updated) {
@@ -1231,32 +1292,7 @@ namespace display_device {
       return;
     }
 
-    // Replace in initial topology
-    for (auto &group : persistent_data->topology.initial) {
-      std::replace(group.begin(), group.end(), old_id, new_id);
-    }
-
-    // Replace in modified topology
-    for (auto &group : persistent_data->topology.modified) {
-      std::replace(group.begin(), group.end(), old_id, new_id);
-    }
-
-    // Replace VDD ID in HDR states map
-    if (auto it = persistent_data->original_hdr_states.find(old_id); it != persistent_data->original_hdr_states.end()) {
-      auto hdr_value = it->second;
-      persistent_data->original_hdr_states.erase(it);
-      persistent_data->original_hdr_states[new_id] = hdr_value;
-      BOOST_LOG(debug) << "Replaced VDD ID in original_hdr_states: " << old_id << " -> " << new_id;
-    }
-
-    // Replace VDD ID in display modes map
-    if (auto it = persistent_data->original_modes.find(old_id); it != persistent_data->original_modes.end()) {
-      auto mode_value = it->second;
-      persistent_data->original_modes.erase(it);
-      persistent_data->original_modes[new_id] = mode_value;
-      BOOST_LOG(debug) << "Replaced VDD ID in original_modes: " << old_id << " -> " << new_id;
-    }
-
+    persistent_data->replace_vdd_id(old_id, new_id);
     // Save updated persistent data
     save_settings(filepath, *persistent_data);
   }

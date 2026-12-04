@@ -13,6 +13,7 @@ test('DS1: the settings of the old 音频/视频 are on 显示与视频 or on �
   const at = {
     hdr_prep: ['display', 'hdr'], hdr_luminance_analysis: ['display', 'hdr'], vdd_vulkan_hdr_bridge: ['display', 'hdr'], variable_refresh_rate: ['display', 'output'], fps: ['display', 'modes'], resolutions: ['display', 'modes'],
     adapter_name: ['display', 'advanced'], output_name: ['display', 'output'], display_device_prep: ['display', 'output'], resolution_change: ['display', 'modes'], refresh_rate_change: ['display', 'modes'],
+    vdd_privacy_screen: ['display', 'output'], vdd_privacy_image: ['display', 'output'],
     manual_resolution: ['display', 'modes'], manual_refresh_rate: ['display', 'modes'], dynamic_resolution_follow_display: ['display', 'modes'], vdd_reuse: ['display', 'virtual'], vdd_headless_create: ['display', 'output'],
     vdd_keep_enabled: ['display', 'virtual'], nvenc_vdd_force_vsync: ['display', 'advanced'], max_bitrate: ['display', 'encoders'], minimum_fps_target: ['display', 'advanced'],
     stream_audio: ['audio', 'sound'], audio_sink: ['audio', 'sound'], virtual_sink: ['audio', 'sound'], keep_sink_default: ['audio', 'sound'], install_steam_audio_drivers: ['audio', 'sound'],
