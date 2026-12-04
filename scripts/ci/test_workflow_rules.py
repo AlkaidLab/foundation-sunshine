@@ -246,6 +246,18 @@ class ShardTest(unittest.TestCase):
         self.assertLess(names.index("Fetch pinned installer inputs"), names.index("Configure Windows"))
         self.assertIn("./scripts/fetch-installer-inputs.ps1 -Destination $dest", step(shard, "Fetch pinned installer inputs")["run"])
 
+    def test_strict_easytier_uses_the_same_pins_in_the_shards_and_windows_package(self):
+        shard, build = (self.jobs[job] for job in ("shard", "build_win"))
+        fetch = "Fetch pinned installer inputs"
+        self.assertEqual(step(shard, fetch)["run"], step(build, fetch)["run"])
+        self.assertIn("-IncludeStrictEasyTier", step(build, fetch)["run"])
+        for job in (shard, build):
+            configure = step(job, "Configure Windows")["run"]
+            self.assertIn('if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then', configure)
+            self.assertIn('"-DSUNSHINE_STRICT_EASYTIER_DIR=$SUNSHINE_STRICT_EASYTIER_DIR"', configure)
+            self.assertIn('"-DSUNSHINE_STRICT_EASYTIER_DIGESTS=$SUNSHINE_STRICT_EASYTIER_DIGESTS"', configure)
+            self.assertIn('"${strict_easytier_options[@]}"', configure)
+
     def test_the_write_token_is_in_the_claim_step_and_nowhere_else_of_the_shard_job(self):
         import json
         for x in self.jobs["shard"]["steps"]:

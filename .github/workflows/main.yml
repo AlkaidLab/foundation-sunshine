@@ -635,15 +635,20 @@ jobs:
           unpinned: ${{ inputs.toolchain_probe == true }}
           toolchain: ${{ env.TOOLCHAIN }}
 
-      # The same pinned Panel bundle build_win uses (scripts/installer-inputs.json), so the configure
+      # The same pinned installer inputs build_win uses (scripts/installer-inputs.json), so the configure
       # downloads nothing ("latest") and needs no token. Nothing here reads a token: the configure step below must not see one.
       - name: Fetch pinned installer inputs
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $dest = "$env:RUNNER_TEMP/installer-inputs/pinned"
-          ./scripts/fetch-installer-inputs.ps1 -Destination $dest
+          ./scripts/fetch-installer-inputs.ps1 -Destination $dest -IncludeStrictEasyTier
           "GUI_BUNDLE_DIR=$dest/gui" >> $env:GITHUB_ENV
+          $strictPins = "$dest/strict-easytier-digests.txt"
+          if (Test-Path -LiteralPath $strictPins) {
+            "SUNSHINE_STRICT_EASYTIER_DIR=$dest/easytier-strict" >> $env:GITHUB_ENV
+            "SUNSHINE_STRICT_EASYTIER_DIGESTS=$(Get-Content -LiteralPath $strictPins)" >> $env:GITHUB_ENV
+          }
 
       # A run that arrives while another run of the same configuration is still compiling waits a little for that
       # run's cache instead of cold-compiling the same objects beside it. Bounded (five minutes) and it never
@@ -738,12 +743,17 @@ jobs:
             compiler=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld -DSUNSHINE_PRECOMPILED_HEADERS=ON)
           fi
           gui_options=(-DFETCH_GUI=OFF "-DGUI_DIR=$GUI_BUNDLE_DIR")
+          strict_easytier_options=()
+          if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then
+            strict_easytier_options=("-DSUNSHINE_STRICT_EASYTIER_DIR=$SUNSHINE_STRICT_EASYTIER_DIR" "-DSUNSHINE_STRICT_EASYTIER_DIGESTS=$SUNSHINE_STRICT_EASYTIER_DIGESTS")
+          fi
           cmake \
             -B build \
             -G Ninja \
             -S . \
             "${compiler[@]}" \
             "${gui_options[@]}" \
+            "${strict_easytier_options[@]}" \
             -DBUILD_DOCS=OFF \
             -DSUNSHINE_RTX_HDR="$SUNSHINE_RTX_HDR" \
             -DSUNSHINE_BUILD_MAT_CAPTURE=OFF \
@@ -1186,8 +1196,13 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $dest = "$env:RUNNER_TEMP/installer-inputs/pinned"
-          ./scripts/fetch-installer-inputs.ps1 -Destination $dest
+          ./scripts/fetch-installer-inputs.ps1 -Destination $dest -IncludeStrictEasyTier
           "GUI_BUNDLE_DIR=$dest/gui" >> $env:GITHUB_ENV
+          $strictPins = "$dest/strict-easytier-digests.txt"
+          if (Test-Path -LiteralPath $strictPins) {
+            "SUNSHINE_STRICT_EASYTIER_DIR=$dest/easytier-strict" >> $env:GITHUB_ENV
+            "SUNSHINE_STRICT_EASYTIER_DIGESTS=$(Get-Content -LiteralPath $strictPins)" >> $env:GITHUB_ENV
+          }
 
       - name: Fetch paired GUI artifact
         if: github.event_name == 'workflow_dispatch' && inputs.gui_run_id != ''
@@ -1253,12 +1268,17 @@ jobs:
           if [[ "$TOOLCHAIN" == clang ]]; then
             compiler=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld -DSUNSHINE_PRECOMPILED_HEADERS=ON)
           fi
+          strict_easytier_options=()
+          if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then
+            strict_easytier_options=("-DSUNSHINE_STRICT_EASYTIER_DIR=$SUNSHINE_STRICT_EASYTIER_DIR" "-DSUNSHINE_STRICT_EASYTIER_DIGESTS=$SUNSHINE_STRICT_EASYTIER_DIGESTS")
+          fi
           cmake \
             -B build \
             -G Ninja \
             -S . \
             "${compiler[@]}" \
             "${gui_options[@]}" \
+            "${strict_easytier_options[@]}" \
             -DBUILD_DOCS=OFF \
             -DSUNSHINE_RTX_HDR="$SUNSHINE_RTX_HDR" \
             -DBUILD_TESTS=ON \

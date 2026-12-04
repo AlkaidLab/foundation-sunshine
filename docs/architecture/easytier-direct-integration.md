@@ -36,6 +36,14 @@ each launch. Builds without the bundle stay off by default. An existing
 manually provisioned preview can still opt in with `remote_connect_enabled`
 and its four existing core, Packet, WinDivert, and Wintun pins.
 
+The Windows release workflow reads `strict_easytier` in
+`scripts/installer-inputs.json`. A release pin names a public GitHub
+`repository`, `tag`, and ZIP `asset`, plus the approved `sha256`,
+`core_sha256`, and `wintun_sha256`. The fetch step checks the ZIP before
+extracting it and checks both binaries before either Windows configure
+step receives the pins. A `null` pin leaves the Windows packages without
+the runtime.
+
 The next release plans to use `udp://discovery.alkaidlab.com:11010` as
 the stable, project-owned discovery address. Keep the old DreamLife
 address in the host preset during migration so saved configurations still
