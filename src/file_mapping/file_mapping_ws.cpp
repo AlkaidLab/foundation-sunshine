@@ -303,7 +303,9 @@ namespace file_mapping_ws {
       reply["mappings"] = nlohmann::json::array();
       for (const auto &mapping : current_mappings(operations_context_)) {
         if (mapping.clients.empty() || std::find(mapping.clients.begin(), mapping.clients.end(), peer_uuid_) != mapping.clients.end()) {
-          reply["mappings"].push_back(file_mapping::operations::mapping_to_json(mapping));
+          if (file_mapping::inspect_root(mapping).status == "ready") {
+            reply["mappings"].push_back(file_mapping::operations::mapping_to_json(mapping));
+          }
         }
       }
       return { true, false, {}, text_frame(std::move(reply)) };

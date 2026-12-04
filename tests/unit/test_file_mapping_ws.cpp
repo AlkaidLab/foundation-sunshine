@@ -208,12 +208,14 @@ TEST(FileMappingWsSessionCore, RejectsHostHelloEndpoint) {
   EXPECT_TRUE(result.close);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingWsSessionCore, HandlesControlAfterHello) {
   temp_ws_mapping_t tree;
   file_mapping::mapping_t mapping;
   mapping.id = "host-downloads";
   mapping.name = "Host Downloads";
   mapping.local_root = tree.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
 
   file_mapping::operations::execution_context_t context;
   context.mappings.push_back(std::move(mapping));
@@ -251,6 +253,7 @@ TEST(FileMappingWsSessionCore, CancelsKnownJob) {
   mapping.id = "host-downloads";
   mapping.name = "Host Downloads";
   mapping.local_root = tree.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
 
   file_mapping::operations::execution_context_t context;
   context.mappings.push_back(std::move(mapping));
@@ -271,6 +274,7 @@ TEST(FileMappingWsSessionCore, CancelsKnownJob) {
   EXPECT_EQ(cancel_reply["type"].get<std::string>(), "result");
   EXPECT_EQ(cancel_reply["job_id"].get<std::string>(), reply["job_id"].get<std::string>());
 }
+#endif
 
 TEST(FileMappingWsSessionCore, HandlesBinaryAfterHello) {
   file_mapping_ws::session_core_t session;

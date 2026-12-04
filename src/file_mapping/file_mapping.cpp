@@ -11,9 +11,24 @@
 
 #ifdef _WIN32
   #include <windows.h>
+#elif defined(__linux__)
+  #include <cerrno>
+  #include <cstdlib>
+  #include <fcntl.h>
+  #include <sys/stat.h>
+  #include <unistd.h>
 #endif
 
 namespace file_mapping {
+#ifdef __linux__
+  struct path_fd_t {
+    int fd = -1;
+
+    ~path_fd_t() {
+      if (fd >= 0) close(fd);
+    }
+  };
+#endif
   namespace {
     namespace fs = std::filesystem;
 
@@ -133,7 +148,87 @@ namespace file_mapping {
     fail(resolve_error_e error, std::string message) {
       return { false, error, {}, std::move(message) };
     }
+
+#ifdef __linux__
+    resolve_result_t
+    resolve_from_fd(std::shared_ptr<path_fd_t> current, const fs::path &relative, bool must_exist) {
+      fs::path missing_tail;
+      for (auto part = relative.begin(); part != relative.end(); ++part) {
+        auto next = std::make_shared<path_fd_t>();
+        next->fd = openat(current->fd, part->c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
+        if (next->fd < 0) {
+          if (errno != ENOENT) return fail(resolve_error_e::filesystem_error, "cannot open mapped path");
+          if (must_exist) return fail(resolve_error_e::not_found, "resolved path does not exist");
+          // Only prospective paths may have a missing suffix. All read-only RPCs require an existing target.
+          for (; part != relative.end(); ++part) missing_tail /= *part;
+          break;
+        }
+        struct stat st {};
+        if (fstat(next->fd, &st) < 0) return fail(resolve_error_e::filesystem_error, "cannot inspect mapped path");
+        if (S_ISLNK(st.st_mode)) return fail(resolve_error_e::reparse_point_blocked, "resolved path contains a symlink");
+        current = std::move(next);
+      }
+
+      // The existing stream and filesystem APIs can open this pinned object without looking up its original name.
+      fs::path path = fs::path("/proc/self/fd") / std::to_string(current->fd);
+      std::error_code ec;
+      if (!fs::exists(path, ec)) return fail(resolve_error_e::filesystem_error, "mapped descriptor is unavailable");
+      if (!missing_tail.empty()) path /= missing_tail;
+      return { true, resolve_error_e::none, std::move(path), {}, std::move(current) };
+    }
+#endif
   }  // namespace
+
+  root_info_t
+  inspect_root(const mapping_t &mapping) {
+    const auto &path = mapping.local_root;
+    std::error_code ec;
+    auto status = fs::symlink_status(path, ec);
+    if (status.type() == fs::file_type::not_found) return { "missing" };
+    if (ec || contains_reparse_point(path)) return { "unavailable" };
+    if (!fs::is_directory(status)) return { "not_directory" };
+
+    root_info_t info { "ready" };
+#ifdef _WIN32
+    // Hold the checked directory against rename/deletion until this request finishes using its path.
+    auto handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return { "unavailable" };
+    info.handle = std::shared_ptr<void>(handle, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION data {};
+    if (!GetFileInformationByHandle(handle, &data) || !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(data.nFileIndexHigh || data.nFileIndexLow)) return { "unavailable" };
+    info.id = std::to_string(data.dwVolumeSerialNumber) + ":" + std::to_string(data.nFileIndexHigh) + ":" + std::to_string(data.nFileIndexLow) +
+              ":" + std::to_string(data.ftCreationTime.dwHighDateTime) + ":" + std::to_string(data.ftCreationTime.dwLowDateTime);
+#elif defined(__linux__)
+    // A filesystem export handle identifies an incarnation of an inode. Get both
+    // the device and handle from the same directory, even if its path changes.
+    info.handle = std::make_shared<path_fd_t>();
+    const int fd = info.handle->fd = open(path.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return { "unavailable" };
+    struct stat data {};
+    auto handle = std::unique_ptr<struct file_handle, decltype(&std::free)>(
+      static_cast<struct file_handle *>(std::calloc(1, sizeof(struct file_handle) + MAX_HANDLE_SZ)), &std::free);
+    int mount_id = 0;
+    if (handle) handle->handle_bytes = MAX_HANDLE_SZ;
+    const bool identified = handle && fstat(fd, &data) == 0 &&
+                            name_to_handle_at(fd, ".", handle.get(), &mount_id, 0) == 0;
+    if (!identified || handle->handle_bytes == 0 || handle->handle_bytes > MAX_HANDLE_SZ) return { "unavailable" };
+
+    info.id = "linux-fh:" + std::to_string(data.st_dev) + ":" + std::to_string(handle->handle_type) + ":";
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned int i = 0; i < handle->handle_bytes; ++i) {
+      const auto byte = handle->f_handle[i];
+      info.id += hex[byte >> 4];
+      info.id += hex[byte & 15];
+    }
+#else
+    // A backend must keep filesystem operations bound to the verified directory before it can advertise a share.
+    return { "unavailable" };
+#endif
+    if (mapping.root_id != info.id) info.status = "needs_confirmation";
+    return info;
+  }
 
   bool
   is_valid_mapping_id(std::string_view id) {
@@ -253,6 +348,12 @@ namespace file_mapping {
       return fail(resolve_error_e::reparse_point_blocked, "mapping root contains a reparse point");
     }
 
+    auto inspected = inspect_root(mapping);
+    if (inspected.status != "ready") return fail(resolve_error_e::invalid_root, "mapping root is unavailable or requires confirmation");
+
+#ifdef __linux__
+    return resolve_from_fd(std::move(inspected.handle), make_relative_path(remote_path), must_exist);
+#else
     const auto root = fs::weakly_canonical(mapping.local_root, ec);
     if (ec) {
       return fail(resolve_error_e::filesystem_error, ec.message());
@@ -285,6 +386,7 @@ namespace file_mapping {
       return fail(resolve_error_e::reparse_point_blocked, "resolved path contains a reparse point");
     }
 
-    return { true, resolve_error_e::none, candidate, {} };
+    return { true, resolve_error_e::none, candidate, {}, std::move(inspected.handle) };
+#endif
   }
 }  // namespace file_mapping
