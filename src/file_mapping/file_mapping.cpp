@@ -17,8 +17,6 @@
   #include <fcntl.h>
   #include <sys/stat.h>
   #include <unistd.h>
-#elif defined(__APPLE__) || defined(__FreeBSD__)
-  #include <sys/stat.h>
 #endif
 
 namespace file_mapping {
@@ -224,18 +222,8 @@ namespace file_mapping {
       info.id += hex[byte >> 4];
       info.id += hex[byte & 15];
     }
-#elif defined(__APPLE__) || defined(__FreeBSD__)
-    struct stat data {};
-    if (lstat(path.c_str(), &data) || !S_ISDIR(data.st_mode)) return { "unavailable" };
-#ifdef __APPLE__
-    const auto born = data.st_birthtimespec;
 #else
-    const auto born = data.st_birthtim;
-#endif
-    if (data.st_gen == 0 && born.tv_sec == 0 && born.tv_nsec == 0) return { "unavailable" };
-    info.id = "bsd:" + std::to_string(data.st_dev) + ":" + std::to_string(data.st_ino) + ":" + std::to_string(data.st_gen) +
-              ":" + std::to_string(born.tv_sec) + ":" + std::to_string(born.tv_nsec);
-#else
+    // A backend must keep filesystem operations bound to the verified directory before it can advertise a share.
     return { "unavailable" };
 #endif
     if (mapping.root_id != info.id) info.status = "needs_confirmation";
