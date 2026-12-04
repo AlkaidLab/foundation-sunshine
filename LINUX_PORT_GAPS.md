@@ -1367,6 +1367,26 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 只有其行为等价物 |
 | — | RTX HDR / TrueHDR / DLSS NR、DS5 音频面、MAT、minidump、GUI Panel/launch splash、触摸键盘、nvprefs、虚拟鼠标、VDD 驱动直供 | 判定为 Windows 专属或不可移植（§三），不做 |
 
+### 14.5 验收矩阵（目标逐项 → 可复现证据）
+
+一行一项，第三列是"跑什么能证明"——以 `test_sunshine` 内 gtest 套件名（`Suite.*`）或独立 ctest 名标注。`ctest` 名在 `build/` 下执行；报告章节指 `LINUX_MIGRATION_REPORT.md`。
+
+| 目标项 | Windows 对应 | Linux 状态与证据 |
+|---|---|---|
+| P0 G22 启动门控 | `video.cpp` DV/启动 gate | 已落地；`test_sunshine` 的 `DolbyVisionInjector.ColdStartup*/StartupTimeout*` |
+| P0 静默失效显式化（9 处） | Windows 专属功能 advertised | 已落地；`/api/hdr-enhanced/config` 回 `supported:false`，`strip_unusable_pre_encode_filter` 运行期告警（AGENTS 已记录）；`test_sunshine` |
+| P0 doctor / system-load 真值 | NVML/系统计数器 | 已落地；`SystemLoad*` 用例 + `/api/runtime/system` 实测非零 |
+| P0 能力清单脚本 | —（Windows 无等价物） | `tools/audit-windows-inventory.py --strict`、`tools/audit-windows-parity.py` 0 未登记 0 泄漏 |
+| P1 音频归属恢复 | Windows sink 归属逻辑 | 已落地；`src/platform/linux/audio.cpp` 归属判断，REPORT §6.6 |
+| P1 ICC 持久化 | Windows ICC 注入 | 判定不可移植（§三），已记录 |
+| P1 帧节奏 group 补偿 | 时间戳相位 | 已落地；`FramePacing.*` 6 例 |
+| P1 HDR 判定扩展 | 输出 HDR 探测 | 已落地（kmsgrab + `drm_hdr_probe`，PQ/HLG/SDR）；`HdrEotf.*` 4 例 + HLG 分析用例（`test_hdr_analyzer.cpp`） |
+| P1 pen barrelRoll | `PenTablet` twist 轴 | **阻塞**：inputtino 的 `place_tool` 无 twist，需上游先暴露 |
+| P2 窗口级采集 | WGC | X11：`x11_window_lookup_integration`；Wayland：`portal_client_integration`（3 场景）、`pipewire_capture_integration`、`portal_frame_copy_unit_tests`；真机会话待用户观察（§6.46 步骤） |
+| P2 NVENC 原生 SDK | `src/nvenc/win` | 已接线；`nvenc_encoder_integration`、`nvenc_color_integration`（709/601/4:4:4/HDR 信令/动态元数据/DV）；剩 CUDA 纹理零拷贝与真硬件 DV 点亮 |
+| P2 虚拟麦克风 | UAC1 虚拟麦克风 | 行为等价物（null-sink + 默认 source 接管）+ 状态上报；`MicStateWord.*` 4 例 |
+| P3 不可移植项 | — | §三 逐条记录（RTX HDR/TrueHDR/DLSS NR、DS5 音频面、MAT、minidump、面板、触摸键盘、nvprefs、虚拟鼠标、VDD 驱动直供） |
+
 **重启判据**：P2 每项开始前先在任务树建 spike 子任务，spike 结论（能/不能、帧率、崩溃面）
 写回本节；不满足判据的项移入 §三，不再挂"待办"。
 
