@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <string>
@@ -329,6 +330,13 @@ namespace {
     const int replied = sd_bus_reply_method_return(message, "o", request_path.c_str());
     if (replied < 0) {
       return replied;
+    }
+
+    // STUB_PORTAL_REJECT_TOKEN models a portal that forgot the token (restarted, revoked): the
+    // request fails with code 2 and the client is expected to retry without it.
+    if (!select_options.restore_token.empty() && std::getenv("STUB_PORTAL_REJECT_TOKEN")) {
+      return sd_bus_emit_signal(sd_bus_message_get_bus(message), request_path.c_str(),
+        k_request_interface, "Response", "ua{sv}", static_cast<unsigned>(2), static_cast<unsigned>(0));
     }
 
     return emit_response(sd_bus_message_get_bus(message), request_path, {});

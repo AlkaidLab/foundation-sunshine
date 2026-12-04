@@ -116,6 +116,24 @@ namespace platf::linux_portal {
     start(std::string *error);
 
     /**
+     * @brief Create the session, select the sources and start it, falling back when a token is stale.
+     *
+     * A token persists across Sunshine restarts, so it can outlive the source it names: the portal
+     * may have restarted, or the user may have deleted the monitor. That first attempt then fails
+     * during SelectSources or Start; instead of giving up, this closes the session, creates a new
+     * one and asks again without the token, which makes the portal show its picker again.
+     *
+     * @param restore_token Token from a previous Start, empty for a fresh session.
+     * @param persist_mode Non-zero to ask the portal to hand back a token for next time.
+     * @param used_token Filled with the token that was actually passed to the portal (`""` when the
+     *        fallback ran), so the caller can forget a token the portal no longer accepts.
+     */
+    std::optional<start_result_t>
+    start_session(std::uint32_t types, std::uint32_t cursor_modes, bool multiple,
+      const std::string &restore_token, std::uint32_t persist_mode, std::string *used_token,
+      std::string *error);
+
+    /**
      * @brief Ask for a PipeWire remote fd the client can connect with.
      * @return A freshly dup'ed fd (caller closes), or -1.
      */

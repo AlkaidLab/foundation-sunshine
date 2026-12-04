@@ -266,7 +266,10 @@ User installs packages themselves (sudo needs a password).
   the token from the last `Start` back through `SelectSources` (`persist_mode = 2`), and
   `src/platform/linux/portal_token.{h,cpp}` keeps it in `<appdata>/portal_restore_token_monitor` /
   `_window` — file names come only from our own `[a-z0-9_-]` keys, tokens are validated (≤ 4096 bytes,
-  no control characters) and written atomically. A portal may still pop the picker; which monitor or
+  no control characters) and written atomically. `screencast_t::start_session()` owns the whole
+  create/select/start sequence and retries once without the token when the portal refuses it
+  (`used_token` reports which one was accepted, so the caller can forget a stale file); the stub
+  models that with `STUB_PORTAL_REJECT_TOKEN`, and the probe runs a second scenario for it. A portal may still pop the picker; which monitor or
   window is streamed is always the user's click, not something code can choose — never claim portal
   capture is end-to-end verified without a real session. Frame copying is `copy_frame_rows()` in `portal_capture.h` (padding trimmed,
   truncated rows zero-filled) with `portal_frame_copy_unit_tests`.

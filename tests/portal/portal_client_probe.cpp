@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "src/platform/linux/portal_screencast.h"
@@ -27,6 +28,29 @@ namespace {
 int
 main() {
   std::string error;
+
+  // The stub refuses any restore token when STUB_PORTAL_REJECT_TOKEN is set, which is how a portal
+  // that forgot the source behaves. start_session() must then retry without the token.
+  if (std::getenv("PORTAL_PROBE_TOKEN_FALLBACK")) {
+    auto fallback = screencast_t::open(&error);
+    if (!fallback) {
+      std::printf("FAIL open: %s\n", error.c_str());
+      return 1;
+    }
+    std::string used_token;
+    const auto started = fallback->start_session(source::monitor, cursor::embedded, false,
+      "stale-restore-token", 2, &used_token, &error);
+    if (!started) {
+      std::printf("FAIL fallback start_session: %s\n", error.c_str());
+      return 1;
+    }
+    if (!used_token.empty()) {
+      std::printf("FAIL fallback reported used_token '%s'\n", used_token.c_str());
+      return 1;
+    }
+    std::printf("ok token fallback node=%u\n", started->streams.front().pipewire_node);
+    return 0;
+  }
 
   auto client = screencast_t::open(&error);
   if (!client) {

@@ -86,15 +86,18 @@ namespace platf {
         const std::string source_key = window_capture ? "window" : "monitor";
         const auto restore_token = linux_portal::read_restore_token(source_key);
 
-        if (!screencast->select_sources(wanted, linux_portal::cursor::embedded, false, restore_token, 2, &reason)) {
-          BOOST_LOG(error) << "Could not select the ScreenCast sources: "sv << reason;
-          return -1;
-        }
-
-        auto started = screencast->start(&reason);
+        std::string used_token;
+        auto started = screencast->start_session(wanted, linux_portal::cursor::embedded, false,
+          restore_token, 2, &used_token, &reason);
         if (!started) {
           BOOST_LOG(error) << "The portal did not start the stream: "sv << reason;
           return -1;
+        }
+        if (!restore_token.empty() && used_token.empty()) {
+          // The portal no longer accepts the stored token, so drop it and say so once: the picker
+          // the user just saw was the price of that stale file.
+          linux_portal::clear_restore_token(source_key);
+          BOOST_LOG(warning) << "The stored portal restore token was refused; cleared it and asked again without it"sv;
         }
         if (started->streams.empty()) {
           BOOST_LOG(error) << "The portal started a session without any stream"sv;

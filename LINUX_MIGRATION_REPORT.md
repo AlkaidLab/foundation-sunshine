@@ -578,6 +578,14 @@ Wayland 窗口采集每次 `Start` 都会让门户弹选择器，用户每次串
   令牌回显进 Start 的结果，`portal_client_probe` 传 `probe-restore-token` 并断言拿回同一个值——两个方向都
   被覆盖；`tests/unit/test_portal_token.cpp` 覆盖令牌校验（空/超长/控制字符/`\0`/DEL 拒绝）与键的路径
   逃逸（`../etc/passwd`、`monitor/../../x`、大写、尾随空格全部拒绝）。
+- **令牌失效的回退**：令牌跨重启存活，因此可能比它命名的源活得更久（门户重启、显示器被删）。原先
+  `SelectSources`/`Start` 一旦失败就直接放弃，用户只剩"手动删令牌文件"这一条路。新增
+  `screencast_t::start_session()`：失败且带着令牌时 `close()` 掉半成品会话、重新 `create_session()`
+  并**不带令牌**再试一次（门户重新弹选择器），通过 `used_token` 告诉调用方实际用的是哪个令牌；
+  `portal_display.cpp` 看到"给了令牌却用了空令牌"就 `clear_restore_token()` 并打一条 warning。
+- **测试**：stub 增加 `STUB_PORTAL_REJECT_TOKEN`（带着令牌的 `SelectSources` 回 `code=2`），脚本在同一
+  套 d-bus/pipewire 环境里用第二次 stub 跑 `PORTAL_PROBE_TOKEN_FALLBACK=1` 的探针，断言回退成功且
+  `used_token` 为空——`ok token fallback node=42`。
 - **限制**：门户仍可自行重新弹框（例如选择器被策略禁止静默），令牌只是"尽量恢复"；令牌按 monitor/window
   分槽，同一类源之间不区分具体哪个显示器/窗口；真实桌面上的选择器静默恢复没有无头复现手段，实测需真机会话。
 

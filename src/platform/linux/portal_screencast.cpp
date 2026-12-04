@@ -465,6 +465,42 @@ namespace platf::linux_portal {
     return result;
   }
 
+  std::optional<start_result_t>
+  screencast_t::start_session(std::uint32_t types, std::uint32_t cursor_modes, bool multiple,
+    const std::string &restore_token, std::uint32_t persist_mode, std::string *used_token,
+    std::string *error) {
+    if (used_token) {
+      used_token->clear();
+    }
+
+    const auto attempt = [&](const std::string &token) -> std::optional<start_result_t> {
+      if (!create_session(error)) {
+        return std::nullopt;
+      }
+      if (!select_sources(types, cursor_modes, multiple, token, persist_mode, error)) {
+        return std::nullopt;
+      }
+      return start(error);
+    };
+
+    auto started = attempt(restore_token);
+    if (started || restore_token.empty()) {
+      if (started && used_token) {
+        *used_token = restore_token;
+      }
+      return started;
+    }
+
+    // The stored token is stale. Drop the half-built session, ask again without a token and let
+    // the caller forget the token it handed us.
+    close();
+    started = attempt({});
+    if (started && used_token) {
+      used_token->clear();
+    }
+    return started;
+  }
+
   int
   screencast_t::open_pipewire_remote(std::string *error) {
     if (impl->session_handle.empty()) {

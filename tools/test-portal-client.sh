@@ -55,3 +55,22 @@ if ! grep -q "stub: ready" "$tmp/stub.log" 2>/dev/null; then
 fi
 
 "$probe"
+
+# A portal that forgot the token: start_session() must fall back to a tokenless session.
+kill "$stub_pid" 2>/dev/null || true
+wait "$stub_pid" 2>/dev/null || true
+stub_pid=""
+
+STUB_PORTAL_REJECT_TOKEN=1 "$stub" > "$tmp/stub-fallback.log" 2>&1 &
+stub_pid=$!
+for _ in $(seq 1 50); do
+  if grep -q "stub: ready" "$tmp/stub-fallback.log" 2>/dev/null; then break; fi
+  sleep 0.1
+done
+if ! grep -q "stub: ready" "$tmp/stub-fallback.log" 2>/dev/null; then
+  echo "FAIL: the fallback stub portal did not start" >&2
+  cat "$tmp/stub-fallback.log" >&2
+  exit 1
+fi
+
+PORTAL_PROBE_TOKEN_FALLBACK=1 "$probe"
