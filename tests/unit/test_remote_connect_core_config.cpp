@@ -27,7 +27,7 @@ namespace {
     config.udp_ports = { "47998", "47999", "48000", "48010" };
     config.network_name = "remote-network";
     config.network_secret = "remote-secret";
-    config.peer = "udp://public.easytier.top:11010";
+    config.discovery_peers = { "udp://first.example:11010", "udp://second.example:11010" };
     config.host_private_key = "cHJpdmF0ZQ==";
     config.host_public_key = "cHVibGlj";
     config.credential_file = "C:/Users/Someone/AppData/Roaming/Sunshine/remote-credentials.json";
@@ -138,7 +138,8 @@ TEST(RemoteConnectCoreConfig, TheConfigTellsTheCoreToCheckDeviceKeys) {
 
   EXPECT_TRUE(line_of(config, "network_name = \"remote-network\"").has_value()) << config;
   EXPECT_TRUE(line_of(config, "network_secret = \"remote-secret\"").has_value()) << config;
-  EXPECT_TRUE(line_of(config, "uri = \"udp://public.easytier.top:11010\"").has_value()) << config;
+  EXPECT_NE(config.find("[[peer]]\nuri = \"udp://first.example:11010\"\n\n"
+                        "[[peer]]\nuri = \"udp://second.example:11010\"\n\n[flags]\n"), std::string::npos) << config;
 
   // Only Sunshine's own ports.
   EXPECT_TRUE(line_of(config, "tcp_whitelist = [\"47984\", \"47989\", \"48010\"]").has_value()) << config;

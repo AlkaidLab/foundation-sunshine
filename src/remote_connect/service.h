@@ -18,7 +18,7 @@ namespace remote_connect {
     std::string host_public_key;
     std::string host_virtual_ipv4;
     std::string client_virtual_ipv4;
-    std::string discovery_peer;
+    std::vector<std::string> discovery_peers;
     std::uint16_t http_port;
   };
 

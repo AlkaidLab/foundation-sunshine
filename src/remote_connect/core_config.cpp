@@ -152,12 +152,11 @@ namespace remote_connect::core_config {
     out += quoted(config.host_private_key);
     out += "\nlocal_public_key = ";
     out += quoted(config.host_public_key);
-    out += "\n\n"
-           "[[peer]]\n"
-           "uri = ";
-    out += quoted(config.peer);
-    out += "\n\n"
-           "[flags]\n"
+    out += "\n\n";
+    for (const auto &peer : config.discovery_peers) {
+      out += "[[peer]]\nuri = " + quoted(peer) + "\n\n";
+    }
+    out += "[flags]\n"
            "p2p_only = true\n"
            "enable_encryption = true\n"
            "disable_relay_data = true\n"

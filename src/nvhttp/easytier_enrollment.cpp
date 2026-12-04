@@ -4,6 +4,7 @@
  */
 #include "easytier_enrollment.h"
 
+#include <iterator>
 #include <string>
 #include <unordered_set>
 
@@ -21,8 +22,9 @@ namespace nvhttp::easytier_enrollment {
     };
 
     void
-    write_json(const resp_https_t &response, StatusCode status, const json &body) {
-      response->write(status, body.dump(), response_headers);
+    write_json(const resp_https_t &response, StatusCode status, const json &body,
+               const web::CaseInsensitiveMultimap &headers = response_headers) {
+      response->write(status, body.dump(), headers);
     }
 
     std::optional<remote_connect::lan_client_identity_t>
@@ -127,14 +129,19 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
+    const auto &peers = result->discovery_peers;
+    auto headers = response_headers;
+    for (auto peer = std::next(peers.begin()); peer != peers.end(); ++peer) {
+      headers.emplace("X-EasyTier-Discovery-Peer", *peer);
+    }
     write_json(response, StatusCode::ok, {
       { "version", 1 },
       { "network_name", result->network_name },
       { "host_public_key", result->host_public_key },
       { "host_virtual_ipv4", result->host_virtual_ipv4 },
       { "client_virtual_ipv4", result->client_virtual_ipv4 },
-      { "discovery_peer", result->discovery_peer },
+      { "discovery_peer", peers.front() },
       { "http_port", result->http_port },
-    });
+    }, headers);
   }
 }  // namespace nvhttp::easytier_enrollment

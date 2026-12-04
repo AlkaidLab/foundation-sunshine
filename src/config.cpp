@@ -82,7 +82,7 @@ namespace config {
       "file_mappings",
       "file_mapping_port",
       "remote_connect_enabled",
-      "remote_connect_profile",
+      "remote_connect_profile",  // Preserve this legacy preview key on local config round trips.
       "remote_connect_virtual_ip",
       "remote_connect_network_name",
       "remote_connect_network_secret",
@@ -621,7 +621,6 @@ namespace config {
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
     false,  // remote_connect_enabled
-    {},  // remote_connect_profile
     {},  // remote_connect_virtual_ip
     {},  // remote_connect_network_name
     {},  // remote_connect_network_secret
@@ -1590,7 +1589,7 @@ namespace config {
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
     bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
-    string_f(vars, "remote_connect_profile", nvhttp.remote_connect_profile);
+    vars.erase("remote_connect_profile");  // Accepted for compatibility with older preview configs.
     string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
     string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
     string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);

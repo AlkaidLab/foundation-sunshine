@@ -85,6 +85,7 @@ namespace {
   std::mutex start_keys_mutex;
   std::vector<std::vector<std::string>> start_keys_history;
   std::optional<host_key::public_key_t> last_started_host_key;
+  std::vector<std::string> last_started_discovery_peers;
 
   // The folder easytier::state_directory() answers with. One fresh folder
   // per test: the service adopts the device record once per location.
@@ -174,6 +175,7 @@ namespace {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.clear();
       last_started_host_key.reset();
+      last_started_discovery_peers.clear();
     }
     config::update_allowed.store(true);
     {
@@ -192,7 +194,6 @@ namespace {
     config::nvhttp = {};
     config::nvhttp.sunshine_name = "test-host";
     config::nvhttp.remote_connect_enabled = true;
-    config::nvhttp.remote_connect_profile = "host-profile";
     config::nvhttp.remote_connect_virtual_ip = "100.64.10.1";
     config::nvhttp.remote_connect_network_name = "remote-network";
     config::nvhttp.remote_connect_network_secret = "remote-secret";
@@ -258,7 +259,7 @@ namespace remote_connect::easytier {
 
   bool
   runtime_t::start(
-    const enrollment_t &,
+    const enrollment_t &enrollment,
     const host_key::key_pair_t &host_key,
     const std::vector<std::string> &authorized_client_keys,
     const std::string &,
@@ -273,6 +274,7 @@ namespace remote_connect::easytier {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.push_back(authorized_client_keys);
       last_started_host_key = host_key.public_key;
+      last_started_discovery_peers = enrollment.discovery_peers;
     }
     runtime_start_calls.fetch_add(1);
     state_->running = !runtime_exits_after_start;
@@ -290,6 +292,7 @@ namespace remote_connect::easytier {
 
 TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   configure_remote_connect();
+  config::nvhttp.remote_connect_peer.clear();
   remote_connect::start_if_enabled();
   ASSERT_GT(runtime_start_calls.load(), 0);
   lan_client_identity_t identity {"phone", {}};
@@ -336,6 +339,12 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   EXPECT_EQ(result->network_name, "remote-network");
   EXPECT_EQ(result->host_virtual_ipv4, "100.64.10.1");
   EXPECT_EQ(result->client_virtual_ipv4, "100.64.10." + std::to_string(lan_client_octet(identity.certificate_sha256)));
+  const std::vector<std::string> expected_discovery_peers {
+    "udp://dreamlife.indevs.in:11010",
+    "tcp://dreamlife.indevs.in:11010",
+  };
+  EXPECT_EQ(last_started_discovery_peers, expected_discovery_peers);
+  EXPECT_EQ(result->discovery_peers, last_started_discovery_peers);
   EXPECT_EQ(result->http_port, 47989);
   const auto stored = device_record_store::load(device_record_path());
   ASSERT_EQ(stored.record.active.size(), 1u);
@@ -362,15 +371,11 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   EXPECT_TRUE(start_keys().back().empty());
 }
 
-TEST(RemoteConnectService, MissingPeerDoesNotCreateCredentialsOrStartCore) {
+TEST(RemoteConnectService, ExplicitDiscoveryPeerReplacesPresets) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_peer.clear();
-  config::nvhttp.remote_connect_network_name.clear();
   start_if_enabled();
-  EXPECT_EQ(runtime_start_calls.load(), 0);
-  EXPECT_FALSE(std::filesystem::exists(host_key_path()));
-  EXPECT_FALSE(std::filesystem::exists(device_record_path()));
-  EXPECT_TRUE(config::nvhttp.remote_connect_network_name.empty());
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { config::nvhttp.remote_connect_peer });
   EXPECT_TRUE(config::last_update.empty());
 }
 
@@ -383,6 +388,26 @@ TEST(RemoteConnectService, MissingRuntimeDoesNotCreateHostKeyOrConfiguration) {
   EXPECT_FALSE(std::filesystem::exists(host_key_path()));
   EXPECT_TRUE(config::nvhttp.remote_connect_network_name.empty());
   EXPECT_TRUE(config::last_update.empty());
+}
+
+TEST(RemoteConnectService, FreshConfigurationPersistsOnlySettingsUsedByTheCore) {
+  configure_remote_connect();
+  config::nvhttp.remote_connect_virtual_ip.clear();
+  config::nvhttp.remote_connect_network_name.clear();
+  config::nvhttp.remote_connect_network_secret.clear();
+  config::nvhttp.remote_connect_peer.clear();
+  start_if_enabled();
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+
+  EXPECT_TRUE(config::nvhttp.remote_connect_network_name.starts_with("remote-"));
+  EXPECT_EQ(config::nvhttp.remote_connect_network_name.size(), 27u);
+  EXPECT_EQ(config::nvhttp.remote_connect_network_secret.size(), 64u);
+  const std::map<std::string, std::string> expected {
+    {"remote_connect_virtual_ip", config::nvhttp.remote_connect_virtual_ip},
+    {"remote_connect_network_name", config::nvhttp.remote_connect_network_name},
+    {"remote_connect_network_secret", config::nvhttp.remote_connect_network_secret},
+  };
+  EXPECT_EQ(config::last_update, expected);
 }
 
 TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime) {

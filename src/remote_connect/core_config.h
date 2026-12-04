@@ -35,7 +35,7 @@ namespace remote_connect::core_config {
     std::vector<std::string> udp_ports;
     std::string network_name;
     std::string network_secret;
-    std::string peer;
+    std::vector<std::string> discovery_peers;
     // Base64 X25519, the form the core reads.
     std::string host_private_key;
     std::string host_public_key;

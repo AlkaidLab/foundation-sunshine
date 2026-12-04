@@ -125,7 +125,7 @@ TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
   temporary_clients_config_t config_file;
   const std::map<std::string, std::string> local_settings {
     { "remote_connect_enabled", "false" },
-    { "remote_connect_profile", "manual" },
+    { "remote_connect_profile", "legacy-profile" },
     { "remote_connect_virtual_ip", "100.110.0.1" },
     { "remote_connect_network_name", "local-network" },
     { "remote_connect_network_secret", "fixture-only" },
@@ -134,6 +134,7 @@ TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
   ASSERT_TRUE(config::update_full_config({
     { "sunshine_name", "updated" },
     { "remote_connect_network_name", "different-name" },
+    { "remote_connect_profile", "different-profile" },
     { "remote_connect_peer", "udp://fixture.invalid:11010" },
   }));
   const auto saved = config::parse_config(config_file.read());

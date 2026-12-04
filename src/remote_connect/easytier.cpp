@@ -237,7 +237,7 @@ namespace remote_connect::easytier {
       config.udp_ports.push_back(std::to_string(net::map_port(stream::MIC_STREAM_PORT)));
       config.network_name = enrollment.network_name;
       config.network_secret = enrollment.network_secret;
-      config.peer = enrollment.peer;
+      config.discovery_peers = enrollment.discovery_peers;
       config.host_private_key = file_mapping::base64::encode(host_key.private_key.data(), host_key.private_key.size());
       config.host_public_key = file_mapping::base64::encode(host_key.public_key.data(), host_key.public_key.size());
       config.credential_file = std::move(credential_text);

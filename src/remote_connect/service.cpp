@@ -66,53 +66,46 @@ namespace remote_connect {
       throw std::runtime_error("Unable to find a remote virtual subnet that does not overlap an active local network");
     }
 
+    std::vector<std::string>
+    discovery_peers() {
+      if (!config::nvhttp.remote_connect_peer.empty()) {
+        return { config::nvhttp.remote_connect_peer };
+      }
+      return {
+        "udp://dreamlife.indevs.in:11010",
+        "tcp://dreamlife.indevs.in:11010",
+      };
+    }
+
     enrollment_t
     current_enrollment() {
       return {
-        config::nvhttp.remote_connect_profile,
         config::nvhttp.remote_connect_virtual_ip,
         config::nvhttp.remote_connect_network_name,
         config::nvhttp.remote_connect_network_secret,
-        config::nvhttp.remote_connect_peer,
+        discovery_peers(),
       };
     }
 
     void
     apply_enrollment(const enrollment_t &value) {
-      config::nvhttp.remote_connect_profile = value.profile;
       config::nvhttp.remote_connect_virtual_ip = value.virtual_ip;
       config::nvhttp.remote_connect_network_name = value.network_name;
       config::nvhttp.remote_connect_network_secret = value.network_secret;
-      config::nvhttp.remote_connect_peer = value.peer;
     }
 
     bool
     ensure_config_locked() {
-      if (config::nvhttp.remote_connect_peer.empty()) {
-        last_error = "Remote access requires an explicitly configured discovery peer";
-        return false;
-      }
       const auto previous = current_enrollment();
 
       std::map<std::string, std::string> updates;
       try {
-        std::optional<std::string> seed;
-        const auto get_seed = [&seed]() -> const std::string & {
-          if (!seed) seed = random_hex(16);
-          return *seed;
-        };
-        if (config::nvhttp.remote_connect_profile.empty()) {
-          const auto &seed = get_seed();
-          config::nvhttp.remote_connect_profile = "host-" + seed.substr(0, 16);
-          updates["remote_connect_profile"] = config::nvhttp.remote_connect_profile;
-        }
         if (config::nvhttp.remote_connect_virtual_ip.empty()) {
           config::nvhttp.remote_connect_virtual_ip = random_virtual_ip();
           updates["remote_connect_virtual_ip"] = config::nvhttp.remote_connect_virtual_ip;
         }
         if (config::nvhttp.remote_connect_network_name.empty()) {
-          const auto &seed = get_seed();
-          config::nvhttp.remote_connect_network_name = "remote-" + seed.substr(0, 20);
+          config::nvhttp.remote_connect_network_name = "remote-" + random_hex(10);
           updates["remote_connect_network_name"] = config::nvhttp.remote_connect_network_name;
         }
         if (config::nvhttp.remote_connect_network_secret.empty()) {
@@ -417,13 +410,13 @@ namespace remote_connect {
     const auto &host_ip = config::nvhttp.remote_connect_virtual_ip;
     const auto last_dot = host_ip.rfind('.');
     if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
-        config::nvhttp.remote_connect_network_name.empty() || config::nvhttp.remote_connect_peer.empty()) return std::nullopt;
+        config::nvhttp.remote_connect_network_name.empty()) return std::nullopt;
     return lan_enrollment_result_t {
       config::nvhttp.remote_connect_network_name,
       core_config::key_hex(*running_host_key),
       host_ip,
       host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
-      config::nvhttp.remote_connect_peer,
+      discovery_peers(),
       net::map_port(nvhttp::PORT_HTTP),
     };
   }
@@ -486,11 +479,6 @@ namespace remote_connect {
     {
       std::lock_guard lock(service_mutex);
       if (!config::nvhttp.remote_connect_enabled) return;
-      if (config::nvhttp.remote_connect_peer.empty()) {
-        last_error = "Remote access requires an explicitly configured discovery peer";
-        BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
-        return;
-      }
     }
     if (!ensure_devices_adopted()) {
       std::string message;
