@@ -588,6 +588,11 @@ Wayland 窗口采集每次 `Start` 都会让门户弹选择器，用户每次串
   `used_token` 为空——`ok token fallback node=42`。
 - **限制**：门户仍可自行重新弹框（例如选择器被策略禁止静默），令牌只是"尽量恢复"；令牌按 monitor/window
   分槽，同一类源之间不区分具体哪个显示器/窗口；真实桌面上的选择器静默恢复没有无头复现手段，实测需真机会话。
+- **真机验证步骤**（本机 Wayland 会话，`capture_target = window`）：启动 sunshine → 客户端连上后
+  `grep "Streaming the portal" sunshine.log` 应看到 `window` 或 `monitor`；首次串流门户弹一次选择器，
+  之后重启 Sunshine 再连应**不再弹**（令牌恢复）；`rm ~/.config/sunshine/portal_restore_token_window`
+  或换一个已关闭的窗口后再连，应看到 `Stored a new portal restore token` 或
+  `stored portal restore token was refused` 的 warning，并按提示回退到整屏而不是卡住。
 
 ### 6.47 NVENC 颜色往返验证与 swscale 重建分支修复（2026-12-05）
 
