@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { hostData } from '../composables/hostData.js'
 import { useConfig } from '../composables/useConfig.js'
 import { PATH_KEYS, configFileName, configLines, configText, differences, importPlan, parseConfigText } from '../utils/configBackup.js'
+import { SEARCH_INDEX } from '../config/settingsData/index.js'
+import { SETTING_META } from 'foundation-ui/settings/index.js'
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => readFileSync(join(WEB, p), 'utf8')
@@ -44,6 +46,18 @@ test('the differences from the defaults name the place of each setting, in the o
   assert.equal(port.value, '57989')
   assert.ok(!rows.some((r) => r.key === 'min_log_level' && r.value === 'info' && r.def === 'info'), 'a value equal to its default is not a difference')
   assert.deepEqual(differences({}), [])
+})
+
+test('a backup from a newer host only offers edits and links for settings this WebUI ships', () => {
+  const indexed = new Set(SEARCH_INDEX.map(({ id }) => id))
+  const unavailable = Object.keys(SETTING_META).filter(key => !indexed.has(key))
+  const lines = Object.fromEntries([...unavailable, 'unrecognized_setting'].map(key => [key, '1']))
+  lines.port = '57989'
+
+  const plan = importPlan(lines)
+  assert.deepEqual(plan.changes.map(({ key }) => key), ['port'])
+  assert.deepEqual(plan.other.sort(), [...unavailable, 'unrecognized_setting'].sort())
+  assert.deepEqual(differences(lines).map(({ key }) => key), ['port'])
 })
 
 test('the configuration difference list uses the NVENC defaults filled by the settings page', async (t) => {
