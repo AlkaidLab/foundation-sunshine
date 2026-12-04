@@ -47,13 +47,14 @@ namespace nvenc {
     SwsContext *sws = nullptr;
     AVFrame *staging = nullptr;
     AVPixelFormat staging_format = AV_PIX_FMT_NONE;
+    ::video::sunshine_colorspace_t staged_colorspace {};
     int encoded_width = 0;
     int encoded_height = 0;
   };
 
   /**
    * @brief Create the Linux platform encode device for a negotiated pixel format.
-   * @return `nullptr` for formats the CUDA-linear path does not carry (YUV444 8-bit).
+   * @return `nullptr` for formats the CUDA-linear path does not carry.
    */
   std::unique_ptr<platf::nvenc_encode_device_t>
   make_nvenc_device(platf::pix_fmt_e format);

@@ -581,6 +581,28 @@ Wayland 窗口采集每次 `Start` 都会让门户弹选择器，用户每次串
 - **限制**：门户仍可自行重新弹框（例如选择器被策略禁止静默），令牌只是"尽量恢复"；令牌按 monitor/window
   分槽，同一类源之间不区分具体哪个显示器/窗口；真实桌面上的选择器静默恢复没有无头复现手段，实测需真机会话。
 
+### 6.47 NVENC 颜色往返验证与 swscale 重建分支修复（2026-12-05）
+
+Windows 的 NVENC 设备在 D3D11 里完成颜色转换，矩阵/range 直接进 NVENC 的 VUI；Linux 版本换成 swscale
+（BGRA → NV12/P010/YUV444P/YUV444P16）再 `cuMemcpy2D` 上传，所以"转换是否正确"必须实测量化。
+
+- **验证方法**：`tools/nvenc_encoder_probe.cpp` 新增 `NVENC_PROBE_COLOR_DUMP` / `NVENC_PROBE_COLOR_RESIZE_DUMP`
+  两个钩子——前者把 640×480 的四象限色块（白/红/绿/蓝）经生产设备类编码成 Annex B 写盘，后者把
+  1280×720 的同色块喂给 640×480 的编码器，从而走到 `convert()` 里的重建分支。`tools/test-nvenc-color.sh`
+  用 ffmpeg 解码成 `yuv420p`，按 BT.709 limited 公式算期望 YUV 并断言（容差 ±6），ctest 名为
+  `nvenc_color_integration`（只在有 ffmpeg 的机器注册）。
+- **实测**：两条路径的四点全部命中公式值，无偏差——白 `(235,128,128)`、红 `(63,102,240)`、
+  绿 `(173,42,26)`、蓝 `(32,240,118)`。这同时证明了 swscale 的矩阵/range 设置与 NVENC 写入流的 VUI 一致。
+- **发现并修复的真 bug**：`convert()` 的"图像尺寸与编码尺寸不一致"分支原先硬编码 `SWS_CS_ITU709`，且
+  读的是基类 `encode_device_t::colorspace`——生产路径由 `make_encode_device()` 赋值所以看不出来，但设备类
+  单独使用（探针、未来的 CUDA 采集后端）时该成员未初始化，实测 `full_range` 读出 160，转换退化成
+  **全范围 YUV**（白 255、红 54/98/255）。修复：`prepare_conversion()` 把协商好的
+  `sunshine_colorspace_t` 存进设备的 `staged_colorspace`，两个分支都用它选矩阵与 range。修后重建分支
+  输出与直接分支完全相同（脚本里 `resized` 组从 4 个 BAD 变为全 ok）。
+- 仍缺：10-bit/HDR 的端到端验证（P010/HEVC 已能编码，但没有解码侧断言 HLG/PQ 元数据）、CUDA 纹理零拷贝、
+  真机会话。Windows 的 `d3d_nvenc_device_t` 与这里的 `nvenc_device_t` 在"谁来转换/上传"上不同，其余
+  VUI 与编码参数走共享的 `nvenc_base`。
+
 ### 6.6 ABR 前台应用检测
 
 `src/platform/linux/foreground_app.cpp`（463 行）。

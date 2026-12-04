@@ -25,7 +25,7 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline 2026-11-30: 117 suites, 116 pass. Inside test_sunshine the
+cd build && ctest          # baseline 2026-12-05: 118 suites, 117 pass. Inside test_sunshine the
                            # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
                            # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
                            # -j or the shared Logging tests also lose a race.
@@ -211,7 +211,13 @@ User installs packages themselves (sudo needs a password).
   backend with. Probe (`nvenc_encoder_probe`, ctest `nvenc_encoder_integration`) links the sources
   standalone, so it needs the `log_severity_stub.cpp` / `config_globals_stub.cpp` stand-ins,
   `-no-pie` (BOOST_LOG emits PC32 relocations) and the ffmpeg libraries (the HDR10+ metadata code
-  calls `av_dynamic_hdr_plus_to_t35`). `use_external_context()` lets a caller own the CUDA context
+  calls `av_dynamic_hdr_plus_to_t35`). Colour correctness is checked end-to-end by the probe's
+  `NVENC_PROBE_COLOR_DUMP` / `NVENC_PROBE_COLOR_RESIZE_DUMP` hooks plus `tools/test-nvenc-color.sh`
+  (ctest `nvenc_color_integration`): a four-quadrant BGRA pattern is encoded and the decoded YUV is
+  asserted against BT.709 limited-range maths. The device keeps the negotiated colourspace in
+  `staged_colorspace` — use that in `convert()`, never the base class `encode_device_t::colorspace`
+  (only `make_encode_device()` fills it; a standalone device otherwise converts as full range).
+  `use_external_context()` lets a caller own the CUDA context
   (that is how a future CUDA capture backend will share FFmpeg's `AVCUDADeviceContext::cuda_ctx`);
   the owner must keep it alive until the encoder is destructed, because the destructor pushes it
   again to unregister the surface — the probe covers both orders.

@@ -21,6 +21,7 @@ extern "C" {
 #include <dlfcn.h>
 
 #include <cstdio>
+#include <cstdlib>
 
 namespace {
 
@@ -289,6 +290,76 @@ main() {
     std::printf("nvenc probe: device(%s) frame 2 -> %zu bytes\n", ten_bit ? "p010" : "nv12", again.data.size());
     return !again.data.empty();
   };
+
+  // Colour round trip: a known BGRA pattern must come back as Rec.709 limited-range video. The
+  // optional resize dump feeds a larger image so the swscale rebuild branch is exercised too.
+  auto run_color_dump = [&](int image_width, int image_height, const char *dump_path) -> bool {
+    const int color_width = 640;
+    const int color_height = 480;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(image_width) * image_height * 4);
+    auto paint = [&](int x0, int y0, int x1, int y1, std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+      for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+          auto *pixel = &pixels[(static_cast<std::size_t>(y) * image_width + x) * 4];
+          pixel[0] = blue;
+          pixel[1] = green;
+          pixel[2] = red;
+          pixel[3] = 0xff;
+        }
+      }
+    };
+    paint(0, 0, image_width / 2, image_height / 2, 255, 255, 255);
+    paint(image_width / 2, 0, image_width, image_height / 2, 255, 0, 0);
+    paint(0, image_height / 2, image_width / 2, image_height, 0, 255, 0);
+    paint(image_width / 2, image_height / 2, image_width, image_height, 0, 0, 255);
+
+    probe_img_t color_image;
+    color_image.data = pixels.data();
+    color_image.width = image_width;
+    color_image.height = image_height;
+    color_image.pixel_pitch = 4;
+    color_image.row_pitch = image_width * 4;
+
+    nvenc::nvenc_device_t color_device(platf::pix_fmt_e::nv12);
+    video::config_t color_config {};
+    color_config.width = color_width;
+    color_config.height = color_height;
+    color_config.framerate = 60;
+    color_config.bitrate = 8000;
+    color_config.videoFormat = 0;
+    color_config.numRefFrames = 1;
+    color_config.slicesPerFrame = 1;
+    const video::sunshine_colorspace_t color_colorspace { video::colorspace_e::rec709, false, 8 };
+    if (!color_device.init_encoder(color_config, color_colorspace, true) || color_device.convert(color_image) < 0) {
+      std::printf("nvenc probe: color round trip setup failed\n");
+      return false;
+    }
+    auto packet = color_device.nvenc->encode_frame(0, true);
+    if (packet.data.empty()) {
+      std::printf("nvenc probe: color round trip encode failed\n");
+      return false;
+    }
+    std::FILE *file = std::fopen(dump_path, "wb");
+    if (!file) {
+      std::printf("nvenc probe: cannot write the color dump to %s\n", dump_path);
+      return false;
+    }
+    std::fwrite(packet.data.data(), 1, packet.data.size(), file);
+    std::fclose(file);
+    std::printf("nvenc probe: color dump %zu bytes -> %s\n", packet.data.size(), dump_path);
+    return true;
+  };
+
+  if (const char *dump_path = std::getenv("NVENC_PROBE_COLOR_DUMP")) {
+    if (!run_color_dump(640, 480, dump_path)) {
+      return 1;
+    }
+  }
+  if (const char *dump_path = std::getenv("NVENC_PROBE_COLOR_RESIZE_DUMP")) {
+    if (!run_color_dump(1280, 720, dump_path)) {
+      return 1;
+    }
+  }
 
   bool device_ok = check_device(platf::pix_fmt_e::nv12, { video::colorspace_e::rec709, false, 8 }, false);
   device_ok = device_ok && check_device(platf::pix_fmt_e::p010, { video::colorspace_e::bt2020, false, 10 }, true);

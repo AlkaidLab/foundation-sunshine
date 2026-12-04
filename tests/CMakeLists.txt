@@ -353,6 +353,12 @@ if (UNIX AND NOT APPLE)
     target_link_options(nvenc_encoder_probe PRIVATE -no-pie)
     add_test(NAME nvenc_encoder_integration COMMAND nvenc_encoder_probe)
     set_tests_properties(nvenc_encoder_integration PROPERTIES TIMEOUT 120)
+    find_program(FFMPEG_EXECUTABLE ffmpeg)
+    if (FFMPEG_EXECUTABLE)
+      add_test(NAME nvenc_color_integration
+              COMMAND ${CMAKE_SOURCE_DIR}/tools/test-nvenc-color.sh $<TARGET_FILE:nvenc_encoder_probe>)
+      set_tests_properties(nvenc_color_integration PROPERTIES TIMEOUT 120)
+    endif ()
 endif ()
 
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)

@@ -97,6 +97,7 @@ namespace nvenc {
   nvenc_device_t::prepare_conversion(int width, int height, const ::video::sunshine_colorspace_t &colorspace) {
     encoded_width = width;
     encoded_height = height;
+    staged_colorspace = colorspace;
     staging_format = staging_format_for(format);
     if (staging_format == AV_PIX_FMT_NONE || !encoder) {
       BOOST_LOG(error) << "NvEnc: no staging pixel format for the negotiated input format";
@@ -130,8 +131,8 @@ namespace nvenc {
       BOOST_LOG(error) << "NvEnc: couldn't create the conversion context";
       return false;
     }
-    const int *coefficients = sws_getCoefficients(matrix_coefficients(colorspace.colorspace));
-    sws_setColorspaceDetails(sws, coefficients, 1, coefficients, colorspace.full_range ? 1 : 0, 0, 1 << 16, 1 << 16);
+    const int *coefficients = sws_getCoefficients(matrix_coefficients(staged_colorspace.colorspace));
+    sws_setColorspaceDetails(sws, coefficients, 1, coefficients, staged_colorspace.full_range ? 1 : 0, 0, 1 << 16, 1 << 16);
     return true;
   }
 
@@ -173,8 +174,8 @@ namespace nvenc {
         BOOST_LOG(error) << "NvEnc: couldn't recreate the conversion context for " << img.width << 'x' << img.height;
         return -1;
       }
-      const int *coefficients = sws_getCoefficients(SWS_CS_ITU709);
-      sws_setColorspaceDetails(sws, coefficients, 1, coefficients, colorspace.full_range ? 1 : 0, 0, 1 << 16, 1 << 16);
+      const int *coefficients = sws_getCoefficients(matrix_coefficients(staged_colorspace.colorspace));
+      sws_setColorspaceDetails(sws, coefficients, 1, coefficients, staged_colorspace.full_range ? 1 : 0, 0, 1 << 16, 1 << 16);
     }
 
     if (av_frame_make_writable(staging) < 0) {
