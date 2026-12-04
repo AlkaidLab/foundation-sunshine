@@ -1543,6 +1543,21 @@ nullopt）在 `test_sunshine` 里通过；logind 调用在真机上用 busctl �
 真实"关屏→客户端重连→`/resume` 点亮"的完整回路，需要用户在自己的 KDE Wayland 会话里跑一次
 （`/sleep` 用 away 模式）。
 
+### 6.49 睡眠/休眠改走 run_logged，并先退出 Away Mode（2026-12-05）
+
+`system_sleep()` / `system_hibernate()` 原来直接 `std::system("systemctl suspend")`。两个问题：
+`std::system` 走 `/bin/sh`，子进程会继承我们的监听 socket（AGENTS 里 `popen` 那条坑的同类），
+而且没有超时——logind 卡住时调用线程就永远挂着，端口还被占着。Windows 侧还有一个语义差异：
+它在 `SetSuspendState` 之前先 `exit_away_mode()`，否则 Away Mode 的 `ES_AWAYMODE_REQUIRED` 会把
+这次挂起拦住。
+
+现在两个函数共用 `systemd_sleep_verb(verb)`：先 `exit_away_mode()`（若 active），再用
+`display_device::vdd_utils::run_logged("systemctl <verb>", 30s)`——fork/exec、关闭全部 fd、
+超时 SIGKILL，失败时把退出码和输出写进日志，`/sleep` 因此能正确回 500 而不是假装成功。
+
+**未验证**：真正挂起/休眠没有在开发机执行（会打断会话），只验证了编译与失败路径的日志格式；
+真实调用得由用户在需要时触发。
+
 ## 七、功能可用性矩阵
 
 > 2026-11-30 复核后重写。口径：✅ 只收"Linux 端到端有实现"；Windows 有而 Linux 收窄或代价高的进

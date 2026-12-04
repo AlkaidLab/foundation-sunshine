@@ -34,6 +34,7 @@
 #include "src/config.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
+#include "src/display_device/vdd_utils.h"
 #include "src/platform/linux/portal_display.h"
 #include "src/platform/common.h"
 #include "src/platform/run_command.h"
@@ -368,25 +369,39 @@ namespace platf {
     return away_mode::active();
   }
 
+  namespace {
+    /**
+     * @brief Ask systemd to go to sleep, bounded and without handing it our sockets.
+     * @details Windows calls SetSuspendState(); the Linux equivalent is a systemd verb. It goes
+     *          through run_logged() rather than std::system(): the child must not inherit the
+     *          listening sockets and it must not block forever when logind is wedged.
+     *          Away Mode is dropped first the same way Windows does it — an active idle inhibitor
+     *          would otherwise be the very reason the system refuses the transition.
+     */
+    bool
+    systemd_sleep_verb(const char *verb) {
+      if (away_mode::active()) {
+        exit_away_mode();
+      }
+
+      const std::string command = std::string { "systemctl " } + verb;
+      const auto run = display_device::vdd_utils::run_logged(command, std::chrono::milliseconds { 30'000 });
+      if (run.exit_code != 0) {
+        BOOST_LOG(error) << command << " failed ("sv << run.exit_code << "): "sv << run.output;
+        return false;
+      }
+      return true;
+    }
+  }  // namespace
+
   bool
   system_sleep() {
-    // Use systemd: systemctl suspend
-    auto ret = std::system("systemctl suspend");
-    if (ret != 0) {
-      BOOST_LOG(error) << "systemctl suspend failed with code: "sv << ret;
-      return false;
-    }
-    return true;
+    return systemd_sleep_verb("suspend");
   }
 
   bool
   system_hibernate() {
-    auto ret = std::system("systemctl hibernate");
-    if (ret != 0) {
-      BOOST_LOG(error) << "systemctl hibernate failed with code: "sv << ret;
-      return false;
-    }
-    return true;
+    return systemd_sleep_verb("hibernate");
   }
 
   void
