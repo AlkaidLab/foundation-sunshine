@@ -624,6 +624,13 @@ Windows 的 NVENC 设备在 D3D11 里完成颜色转换，矩阵/range 直接进
   swscale 舍入）。**一个硬件限制顺带被确认**：本机（RTX 3050，NVENC 13.0）H.264 **10-bit 编码不可用**
   （`gpu doesn't support 10-bit encode, format: 1048576`），所以 4:4:4 10-bit 只能走 HEVC——与
   `encoder_platform_formats_nvenc()` 暴露的 `ayuv`/`yuv444p16` 仅在 HEVC 下有效一致。
+- **Dolby Vision Profile 8.1**：`NVENC_PROBE_DV_DUMP` 在原生 NVENC 产出的 HEVC 访问单元上调用共享
+  `dolby_vision::rpu_injector_t`（与 `video.cpp:3110` 的 nvenc 会话同一条路径）：`configure()` → `stage()` →
+  `inject()`，实测 `RPU +152 bytes`。脚本断言文件里恰有一个 UNSPEC 62 NAL（`(byte>>1)==62`）、其 RPU 以
+  `0x01 0x19` 前缀开头，且 ffmpeg 仍按普通 HDR10 解码（RPU 是可忽略 NAL，VUI 仍是 `smpte2084`）。这样
+  "DV 在 Linux 可用"就不再只靠 Windows 代码路径推断——写入器/注入器的独立解析器单测
+  （`DolbyVisionRpu.*` / `DolbyVisionInjector.*`）本来就在 `test_sunshine` 里跑，本项补的是"它确实能拼进
+  Linux 原生编码器吐出的 Annex B 码流"。真实杜比客户端能否点亮 DV 仍需硬件，归为外部条件。
 - **动态元数据**：`NVENC_PROBE_DYN_HDR_DUMP` 让设备带上一份完整 `nvenc_hdr_metadata`（BT.2020 三原色、
   1000/0.005 nit mastering、目标 400 nit）和一份 `valid` 的 `hdr_frame_luminance_stats_t`（0/900/120 nit、
   九个 maxRGB 分位、`avg_maxrgb_pq` 等），再编一帧 P010/HEVC。脚本按 Annex B 拆 NAL、解析 prefix SEI，

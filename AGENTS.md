@@ -217,6 +217,10 @@ User installs packages themselves (sudo needs a password).
   asserted against BT.709 limited-range maths. The device keeps the negotiated colourspace in
   `staged_colorspace` — use that in `convert()`, never the base class `encode_device_t::colorspace`
   (only `make_encode_device()` fills it; a standalone device otherwise converts as full range).
+  Dolby Vision is verified the same way: `NVENC_PROBE_DV_DUMP` splices the shared
+  `dolby_vision::rpu_injector_t` into a native NVENC access unit (+152 bytes, one UNSPEC 62 NAL with
+  the `0x01 0x19` prefix), which is also why the probe links `src/video_dolby_vision.cpp`; whether a
+  Dolby-capable client actually lights up still needs real hardware.
   `use_external_context()` lets a caller own the CUDA context
   (that is how a future CUDA capture backend will share FFmpeg's `AVCUDADeviceContext::cuda_ctx`);
   the owner must keep it alive until the encoder is destructed, because the destructor pushes it

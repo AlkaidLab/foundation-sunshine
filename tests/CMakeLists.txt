@@ -341,6 +341,7 @@ if (UNIX AND NOT APPLE)
             ${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.cpp
             ${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp
             ${CMAKE_SOURCE_DIR}/src/video_hdr_bitstream.cpp
+            ${CMAKE_SOURCE_DIR}/src/video_dolby_vision.cpp
             ${CMAKE_SOURCE_DIR}/src/video_hdr_metadata.cpp
             ${CMAKE_SOURCE_DIR}/tests/nvenc/config_globals_stub.cpp)
     target_include_directories(nvenc_encoder_probe PRIVATE "${CMAKE_SOURCE_DIR}")

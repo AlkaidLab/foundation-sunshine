@@ -9,10 +9,12 @@
  *
  * The `NVENC_PROBE_COLOR_DUMP` / `NVENC_PROBE_COLOR_RESIZE_DUMP` / `NVENC_PROBE_HDR_DUMP` /
  * `NVENC_PROBE_COLOR_601_DUMP` / `NVENC_PROBE_COLOR_444_DUMP` / `NVENC_PROBE_HLG_DUMP` /
- * `NVENC_PROBE_DYN_HDR_DUMP` environment variables dump colour and HDR streams for
+ * `NVENC_PROBE_DYN_HDR_DUMP` / `NVENC_PROBE_DV_DUMP` environment variables dump colour, HDR and
+ * Dolby Vision streams for
  * `tools/test-nvenc-color.sh`, which decodes them and asserts the colour maths and VUI.
  */
 #include "src/nvenc/linux/nvenc_cuda.h"
+#include "src/video_dolby_vision.h"
 #include "src/nvenc/linux/nvenc_device.h"
 
 #include <vector>
@@ -380,7 +382,7 @@ main() {
   }
 
   // HDR signalling: a P010/HEVC stream must carry the VUI its colourspace implies.
-  auto run_hdr_dump = [&](video::colorspace_e colorspace, const char *dump_path) -> bool {
+  auto run_hdr_dump = [&](video::colorspace_e colorspace, const char *dump_path, bool inject_dv = false) -> bool {
     std::vector<std::uint8_t> pixels(static_cast<std::size_t>(640) * 480 * 4);
     for (std::size_t i = 0; i < pixels.size(); i += 4) {
       pixels[i + 0] = 0x00;
@@ -415,6 +417,36 @@ main() {
       std::printf("nvenc probe: HDR dump encode failed\n");
       return false;
     }
+
+    if (inject_dv) {
+      // Same path video.cpp takes for a Dolby Vision session: the shared injector splices an
+      // UNSPEC 62 NAL into the access unit our native NVENC path produced.
+      video::dolby_vision::rpu_injector_t injector;
+      if (!injector.configure(video::dolby_vision::session_config_t { 1000, 1, 0, 0 })) {
+        std::printf("nvenc probe: Dolby Vision injector refused the config\n");
+        return false;
+      }
+      platf::hdr_frame_luminance_stats_t stats {};
+      stats.valid = true;
+      stats.max_maxrgb = 900;
+      stats.avg_maxrgb = 120;
+      stats.avg_maxrgb_pq = 0.55f;
+      stats.percentile_1_pq = 0.35f;
+      stats.percentile_10_pq = 0.45f;
+      stats.percentile_90_pq = 0.72f;
+      stats.percentile_99 = 700;
+      stats.distribution_maxrgb[0] = 12;
+      stats.distribution_maxrgb[8] = 900;
+      stats.analysis_max_nits = 10000;
+      injector.prepare_frame(stats, std::chrono::steady_clock::now());
+      injector.stage(0, stats);
+      const auto before = packet.data.size();
+      if (!injector.inject(0, packet.data)) {
+        std::printf("nvenc probe: Dolby Vision RPU was refused\n");
+        return false;
+      }
+      std::printf("nvenc probe: Dolby Vision RPU +%zu bytes\n", packet.data.size() - before);
+    }
     std::FILE *file = std::fopen(dump_path, "wb");
     if (!file) {
       std::printf("nvenc probe: cannot write the HDR dump to %s\n", dump_path);
@@ -429,6 +461,11 @@ main() {
 
   if (const char *dump_path = std::getenv("NVENC_PROBE_HDR_DUMP")) {
     if (!run_hdr_dump(video::colorspace_e::bt2020, dump_path)) {
+      return 1;
+    }
+  }
+  if (const char *dump_path = std::getenv("NVENC_PROBE_DV_DUMP")) {
+    if (!run_hdr_dump(video::colorspace_e::bt2020, dump_path, true)) {
       return 1;
     }
   }

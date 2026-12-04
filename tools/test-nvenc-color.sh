@@ -16,6 +16,7 @@ if ! NVENC_PROBE_COLOR_DUMP="${work}/direct.h264" \
      NVENC_PROBE_DYN_HDR_DUMP="${work}/dyn.hevc" \
      NVENC_PROBE_COLOR_601_DUMP="${work}/rec601.h264" \
      NVENC_PROBE_COLOR_444_DUMP="${work}/rec444.hevc" \
+     NVENC_PROBE_DV_DUMP="${work}/dv.hevc" \
      "${probe}" >"${work}/probe.log" 2>&1; then
   if grep -q "libcuda.so is not available\|is not available, skipping" "${work}/probe.log"; then
     echo "skipped: no usable NVENC device"
@@ -28,7 +29,7 @@ fi
 for name in direct resized rec601; do
   ffmpeg -v error -y -f h264 -i "${work}/${name}.h264" -pix_fmt yuv420p -f rawvideo "${work}/${name}.yuv"
 done
-for name in pq hlg; do
+for name in pq hlg dv; do
   ffmpeg -v error -y -f hevc -i "${work}/${name}.hevc" -pix_fmt yuv420p10le -f rawvideo "${work}/${name}.yuv"
 done
 ffmpeg -v error -y -f hevc -i "${work}/rec444.hevc" -pix_fmt yuv444p10le -f rawvideo "${work}/rec444.yuv"
@@ -48,9 +49,11 @@ check_transfer() {
 }
 check_transfer "${work}/pq.hevc" smpte2084
 check_transfer "${work}/hlg.hevc" arib-std-b67
+check_transfer "${work}/dv.hevc" smpte2084
 [ "${failed}" -eq 0 ] || exit 1
 echo "ok pq: bt2020nc / smpte2084 / tv / yuv420p10le"
 echo "ok hlg: bt2020nc / arib-std-b67 / tv / yuv420p10le"
+echo "ok dv: bt2020nc / smpte2084 / tv / yuv420p10le (RPU spliced, decoder ignores it)"
 
 python3 - "${work}/direct.yuv" "${work}/resized.yuv" <<'PY'
 import sys
@@ -236,4 +239,27 @@ for name, (x, y), want in [
     if any(abs(a - b) > 6 for a, b in zip(got, want)):
         sys.exit(f"rec444 {name}: got {got}, want {want}")
     print(f"ok rec444 {name}: YUV {got}")
+PY
+
+# The RPU is an UNSPEC 62 NAL, so check the splice structurally: ffmpeg decodes the stream as
+# plain HDR10 (it ignores the RPU) and a scan finds exactly one NAL 62 whose RPU starts with 0x19.
+python3 - "${work}/dv.hevc" <<'PY'
+import sys
+
+data = open(sys.argv[1], "rb").read()
+rpUs = 0
+index = 0
+while index < len(data) - 4:
+    if data[index:index + 4] == b"\x00\x00\x00\x01":
+        header = data[index + 4]
+        if header >> 1 == 62:
+            rpUs += 1
+            if data[index + 5:index + 7] != b"\x01\x19":
+                sys.exit(f"RPU NAL at {index} does not start with the DV prefix: {data[index + 5:index + 7].hex()}")
+        index += 5
+    else:
+        index += 1
+if rpUs != 1:
+    sys.exit(f"expected one RPU NAL in the Dolby Vision stream, found {rpus}".replace("rpus", "RPUs"))
+print("ok dv: one UNSPEC 62 NAL, RPU prefix 0x19")
 PY
