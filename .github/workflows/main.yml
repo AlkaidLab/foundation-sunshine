@@ -1561,6 +1561,7 @@ jobs:
 
       - name: Package Windows
         if: needs.changes.outputs.package == 'true'
+        id: package_windows
         shell: msys2 {0}
         env:
           RTX_VIDEO_ADAPTER_BUILT: ${{ steps.configure_windows.outputs.rtx_hdr }}
@@ -1568,7 +1569,7 @@ jobs:
           SYMBOLS_TAG: ${{ needs.setup_release.outputs.release_tag }}.杂鱼
           SYMBOLS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          set -o pipefail
+          set -eo pipefail
           mkdir -p artifacts
           cd build
 
@@ -1638,6 +1639,12 @@ jobs:
           grep -E 'licenses[/\\]vigembus[/\\]LICENSE' inno-build.log
           grep -E 'licenses[/\\]usbip-win2[/\\]LICENSE' inno-build.log
           grep -E 'licenses[/\\]zako-virtual-mouse[/\\]LICENSE' inno-build.log
+          if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then
+            # The staging verifier checked the pins, and the Inno compiler must have consumed those bytes.
+            grep -E 'tools[/\\]EasyTier-Strict[/\\]easytier-core\.exe' inno-build.log
+            grep -E 'tools[/\\]EasyTier-Strict[/\\]wintun\.dll' inno-build.log
+            echo 'verified_strict_easytier=true' >> "$GITHUB_OUTPUT"
+          fi
           
           # Generate the portable ZIP. CPack's ZIP generator is the measured
           # winner for this payload: it is smaller and faster than the
@@ -1772,17 +1779,21 @@ jobs:
           $r = Probe (Join-Path $env:USERPROFILE 'Foundation Sunshine')
           Expect $r 'error' $r.error ''; Expect $r 'warning' $r.warning 'user'; Expect $r 'safe' $r.safe $default
 
-      # 体积门禁：安装器超过 scripts/ci/size-budget.json 的上限就失败，超过上限的 90% 打印警告。便携包、sunshine.exe、
+      # 体积门禁：按完整安装器测量，只有打包了已校验的严格直连组件才使用该版本的上限。超过上限的 90% 打印警告。便携包、sunshine.exe、
       # sunshine-gui.exe 只记录大小，写进 job summary，方便看趋势。上限由车主批准后才能改。
       - name: Installer size budget
         if: needs.changes.outputs.package == 'true'
         shell: pwsh
         run: |
           $env:PYTHONUTF8 = '1'
+          $strictBudget = @()
+          if ('${{ steps.package_windows.outputs.verified_strict_easytier }}' -eq 'true') {
+            $strictBudget += '--verified-strict-easytier'
+          }
           python scripts/ci/check-size-budget.py --installer artifacts/sunshine-windows-installer.exe `
             --measure "便携包 sunshine-windows-portable.zip=artifacts/sunshine-windows-portable.zip" `
             --measure-zip "sunshine.exe（便携包内，解压后）=artifacts/sunshine-windows-portable.zip::Sunshine/sunshine.exe" `
-            --measure-zip "sunshine-gui.exe（便携包内，解压后）=artifacts/sunshine-windows-portable.zip::Sunshine/assets/gui/sunshine-gui.exe"
+            --measure-zip "sunshine-gui.exe（便携包内，解压后）=artifacts/sunshine-windows-portable.zip::Sunshine/assets/gui/sunshine-gui.exe" @strictBudget
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check unattended install and uninstall

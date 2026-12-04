@@ -39,7 +39,8 @@ class MainTest(unittest.TestCase):
         self.root = pathlib.Path(self.dir.name)
         self.addCleanup(self.dir.cleanup)
         self.budget = self.root / "budget.json"
-        self.budget.write_text(json.dumps({"installer_max_bytes": 1000, "warn_fraction": 0.9}), encoding="utf-8")
+        self.budget.write_text(json.dumps({"installer_max_bytes": 1000, "installer_strict_easytier_max_bytes": 1200,
+                                           "warn_fraction": 0.9}), encoding="utf-8")
         self.summary = self.root / "summary.md"
 
     def file(self, name, size):
@@ -89,6 +90,14 @@ class MainTest(unittest.TestCase):
         self.assertIn("::error::", out)
         self.assertIn("失败", self.summary.read_text(encoding="utf-8"))
 
+    def test_extra_budget_requires_the_verified_strict_bundle(self):
+        installer = self.file("strict-candidate.exe", 1100)
+        self.assertEqual(self.run_tool(installer=installer)[0], 1)
+        code, out = self.run_tool("--verified-strict-easytier", installer=installer)
+        self.assertEqual(code, 0)
+        self.assertIn("上限 1,200", out)
+        self.assertEqual(self.run_tool("--verified-strict-easytier", installer=self.file("over.exe", 1201))[0], 1)
+
     def test_a_missing_installer_is_an_error_not_a_pass(self):
         code, out = self.run_tool(installer=str(self.root / "nope.exe"))
         self.assertEqual(code, 2)
@@ -120,6 +129,7 @@ class MainTest(unittest.TestCase):
         limit, fraction = budget_tool.load_budget(path)
         self.assertEqual(limit, 46_000_000)
         self.assertEqual(fraction, 0.9)
+        self.assertEqual(budget_tool.load_budget(path, strict_easytier=True), (52_000_000, 0.9))
         self.assertIn("车主批准", json.loads(path.read_text(encoding="utf-8"))["说明"])
 
 

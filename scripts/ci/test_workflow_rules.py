@@ -367,6 +367,16 @@ class SizeBudgetTest(unittest.TestCase):
         # a failing script must fail the step: pwsh does not stop on a native exit code by itself
         self.assertIn("exit $LASTEXITCODE", gate["run"])
 
+    def test_the_extra_installer_budget_requires_a_verified_strict_payload(self):
+        package = step(self.build, "Package Windows")
+        recipe = package["run"]
+        output = "echo 'verified_strict_easytier=true'"
+        self.assertLess(recipe.index("verify-strict-easytier-package.cmake"), recipe.index(output))
+        self.assertLess(recipe.index("easytier-core\\.exe"), recipe.index(output))
+        self.assertLess(recipe.index("wintun\\.dll"), recipe.index(output))
+        gate = step(self.build, "Installer size budget")["run"]
+        self.assertIn(f"steps.{package['id']}.outputs.verified_strict_easytier", gate)
+        self.assertIn("--verified-strict-easytier", gate)
 
     def test_the_symbols_of_every_build_are_kept_as_an_artifact_of_their_own(self):
         # a pre-release (and its Symbols-x64.zip) is deleted once two newer ones exist: the artifact outlives it by name

@@ -44,6 +44,13 @@ extracting it and checks both binaries before either Windows configure
 step receives the pins. A `null` pin leaves the Windows packages without
 the runtime.
 
+The dependency release also publishes the
+[corresponding Windows source for `easytier-strict-v1-r1`](https://github.com/AlkaidLab/foundation-build-deps/releases/download/easytier-strict-v1-r1/strict-easytier-windows-source.zip).
+The source archive has SHA-256 `7081f73f11f93bf1db4d295b1552b395b976854a578339afeb68181452c75049`.
+CI measures the finished installer and applies the 52,000,000-byte limit
+after verifying the payload and checking that Inno Setup included both
+runtime files. The ordinary installer limit remains 46,000,000 bytes.
+
 The next release plans to use `udp://discovery.alkaidlab.com:11010` as
 the stable, project-owned discovery address. Keep the old DreamLife
 address in the host preset during migration so saved configurations still
