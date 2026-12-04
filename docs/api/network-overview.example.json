@@ -132,7 +132,7 @@
           "scope": "ula"
         },
         {
-          "address": "fe80::5c7c:5871:9711:84",
+          "address": "fe80::x",
           "deprecated": false,
           "family": "ipv6",
           "lifetime": "stable",
@@ -159,7 +159,7 @@
       "description": "",
       "egress": false,
       "mesh": "none",
-      "name": "br-48e27b925fa5",
+      "name": "br-example",
       "up": true,
       "virtual": true
     }
