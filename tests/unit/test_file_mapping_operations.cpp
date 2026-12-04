@@ -37,6 +37,7 @@ namespace {
     mapping.id = "host-test";
     mapping.name = "Host Test";
     mapping.local_root = root;
+    mapping.root_id = file_mapping::inspect_root(mapping).id;
     mapping.clients = { "client-uuid" };
 
     file_mapping::operations::execution_context_t context;

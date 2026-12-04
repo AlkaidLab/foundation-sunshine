@@ -214,6 +214,7 @@ TEST(FileMappingWsSessionCore, HandlesControlAfterHello) {
   mapping.id = "host-downloads";
   mapping.name = "Host Downloads";
   mapping.local_root = tree.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
 
   file_mapping::operations::execution_context_t context;
   context.mappings.push_back(std::move(mapping));
@@ -251,6 +252,7 @@ TEST(FileMappingWsSessionCore, CancelsKnownJob) {
   mapping.id = "host-downloads";
   mapping.name = "Host Downloads";
   mapping.local_root = tree.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
 
   file_mapping::operations::execution_context_t context;
   context.mappings.push_back(std::move(mapping));

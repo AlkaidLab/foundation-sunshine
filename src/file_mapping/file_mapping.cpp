@@ -11,6 +11,8 @@
 
 #ifdef _WIN32
   #include <windows.h>
+#else
+  #include <sys/stat.h>
 #endif
 
 namespace file_mapping {
@@ -135,6 +137,36 @@ namespace file_mapping {
     }
   }  // namespace
 
+  root_info_t
+  inspect_root(const mapping_t &mapping) {
+    const auto &path = mapping.local_root;
+    std::error_code ec;
+    auto status = fs::symlink_status(path, ec);
+    if (status.type() == fs::file_type::not_found) return { "missing" };
+    if (ec || contains_reparse_point(path)) return { "unavailable" };
+    if (!fs::is_directory(status)) return { "not_directory" };
+
+    root_info_t info { "ready" };
+#ifdef _WIN32
+    // Hold the checked directory against rename/deletion until this request finishes using its path.
+    auto handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return { "unavailable" };
+    info.handle = std::shared_ptr<void>(handle, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION data {};
+    if (!GetFileInformationByHandle(handle, &data) || !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(data.nFileIndexHigh || data.nFileIndexLow)) return { "unavailable" };
+    info.id = std::to_string(data.dwVolumeSerialNumber) + ":" + std::to_string(data.nFileIndexHigh) + ":" + std::to_string(data.nFileIndexLow) +
+              ":" + std::to_string(data.ftCreationTime.dwHighDateTime) + ":" + std::to_string(data.ftCreationTime.dwLowDateTime);
+#else
+    struct stat data {};
+    if (lstat(path.c_str(), &data) || !S_ISDIR(data.st_mode)) return { "unavailable" };
+    info.id = std::to_string(data.st_dev) + ":" + std::to_string(data.st_ino);
+#endif
+    if (mapping.root_id != info.id) info.status = "needs_confirmation";
+    return info;
+  }
+
   bool
   is_valid_mapping_id(std::string_view id) {
     if (id.empty() || id.size() > 64) {
@@ -253,6 +285,9 @@ namespace file_mapping {
       return fail(resolve_error_e::reparse_point_blocked, "mapping root contains a reparse point");
     }
 
+    auto inspected = inspect_root(mapping);
+    if (inspected.status != "ready") return fail(resolve_error_e::invalid_root, "mapping root is unavailable or requires confirmation");
+
     const auto root = fs::weakly_canonical(mapping.local_root, ec);
     if (ec) {
       return fail(resolve_error_e::filesystem_error, ec.message());
@@ -285,6 +320,6 @@ namespace file_mapping {
       return fail(resolve_error_e::reparse_point_blocked, "resolved path contains a reparse point");
     }
 
-    return { true, resolve_error_e::none, candidate, {} };
+    return { true, resolve_error_e::none, candidate, {}, std::move(inspected.handle) };
   }
 }  // namespace file_mapping

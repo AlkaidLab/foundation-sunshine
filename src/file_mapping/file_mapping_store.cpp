@@ -143,7 +143,9 @@ namespace file_mapping_store {
     auto mappings = snapshot();
     nlohmann::json out = nlohmann::json::array();
     for (const auto &mapping : mappings) {
-      out.push_back(mapping_to_config_json(mapping));
+      auto entry = mapping_to_config_json(mapping);
+      entry["status"] = file_mapping::inspect_root(mapping).status;
+      out.push_back(std::move(entry));
     }
     return out;
   }
@@ -161,19 +163,22 @@ namespace file_mapping_store {
       return { false, {}, ec.message() };
     }
 
+    file_mapping::mapping_t mapping;
+    mapping.local_root = canonical;
+    auto inspected = file_mapping::inspect_root(mapping);
+    if (inspected.id.empty()) return { false, {}, "cannot identify shared directory" };
+    mapping.root_id = inspected.id;
     std::scoped_lock lock { mutex_ };
-    auto existing = std::find_if(mappings_.begin(), mappings_.end(), [&](const file_mapping::mapping_t &mapping) {
-      std::error_code mapping_ec;
-      return fs::weakly_canonical(normalize_incoming_path(mapping.local_root), mapping_ec) == canonical && !mapping_ec;
+    auto existing = std::find_if(mappings_.begin(), mappings_.end(), [&](const file_mapping::mapping_t &entry) {
+      return normalize_incoming_path(entry.local_root).lexically_normal() == canonical;
     });
     if (existing != mappings_.end()) {
+      existing->root_id = mapping.root_id;
       return { true, *existing, {} };
     }
 
-    file_mapping::mapping_t mapping;
     mapping.id = make_unique_id_locked(canonical);
     mapping.name = canonical.filename().empty() ? mapping.id : canonical.filename().generic_string();
-    mapping.local_root = canonical;
     mapping.mode = file_mapping::access_mode_e::read;
     mapping.allow_delete = false;
     mapping.allow_execute = false;
@@ -308,6 +313,7 @@ namespace file_mapping_store {
       { "id", mapping.id },
       { "name", mapping.name },
       { "path", mapping.local_root.generic_string() },
+      { "root_id", mapping.root_id },
       { "mode", mapping.mode == file_mapping::access_mode_e::read ? "read" : "readwrite" },
       { "allow_delete", mapping.allow_delete },
       { "allow_execute", mapping.allow_execute },

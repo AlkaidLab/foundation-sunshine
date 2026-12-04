@@ -33,6 +33,7 @@ namespace {
       out.id = "host-downloads";
       out.name = "Downloads";
       out.local_root = root;
+      out.root_id = file_mapping::inspect_root(out).id;
       return out;
     }
 

@@ -3,6 +3,7 @@
  * @brief Test src/file_mapping_store.*.
  */
 #include <src/file_mapping/file_mapping_store.h>
+#include <src/file_mapping/file_mapping_config.h>
 
 #include <filesystem>
 #include <fstream>
@@ -44,6 +45,27 @@ TEST(FileMappingStore, QuickShareCreatesSafeDefaults) {
   EXPECT_FALSE(result.mapping.follow_reparse_points);
   EXPECT_EQ(result.mapping.max_file_size, 0);
   EXPECT_TRUE(result.mapping.clients.empty());
+}
+
+TEST(FileMappingStore, KeepsUnavailableShareAndRequiresConsentForReplacement) {
+  temp_store_tree_t tree;
+  file_mapping_store::store_t store;
+  const auto path = tree.root / "Downloads";
+  const auto share = store.add_quick_share(path);
+  ASSERT_TRUE(share.ok);
+  fs::rename(path, tree.root / "original");
+  EXPECT_EQ(store.to_json()[0]["status"], "missing");
+  std::ofstream(path) << "not a directory";
+  EXPECT_EQ(store.to_json()[0]["status"], "not_directory");
+  EXPECT_FALSE(file_mapping::resolve_path(share.mapping, "").ok);
+  fs::remove(path);
+  fs::create_directory(path);
+  store.replace(file_mapping_config::parse_mappings_json(file_mapping_store::serialize_config_value(store.snapshot())).mappings);
+  EXPECT_EQ(store.to_json()[0]["status"], "needs_confirmation");
+  EXPECT_FALSE(file_mapping::resolve_path(store.snapshot().at(0), "").ok);
+  ASSERT_TRUE(store.add_quick_share(path).ok);
+  EXPECT_EQ(store.snapshot().at(0).id, share.mapping.id);
+  EXPECT_TRUE(file_mapping::resolve_path(store.snapshot().at(0), "").ok);
 }
 
 TEST(FileMappingStore, QuickShareIsIdempotentForSamePath) {
