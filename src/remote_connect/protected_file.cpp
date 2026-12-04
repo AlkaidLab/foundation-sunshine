@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <new>
 #include <string>
@@ -14,20 +13,85 @@
   #include <aclapi.h>
   #include <sddl.h>
   #include <openssl/rand.h>
+#else
+  #include <algorithm>
+  #include <cerrno>
+  #include <cstdio>
+  #include <fcntl.h>
+  #include <sys/random.h>
+  #include <unistd.h>
 #endif
 
 namespace remote_connect::protected_file {
   namespace {
 #ifndef _WIN32
     bool
-    write_all(const std::filesystem::path &path, std::string_view contents) {
-      std::ofstream out(path, std::ios::binary | std::ios::trunc);
-      if (!out.is_open()) return false;
-      out.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-      out.flush();
-      const bool written = out.good();
-      out.close();
-      return written && !out.fail();
+    write_all(int file, std::string_view contents) {
+      const auto max_write = static_cast<std::size_t>((std::numeric_limits<ssize_t>::max)());
+      while (!contents.empty()) {
+        const auto written = ::write(file, contents.data(), std::min(contents.size(), max_write));
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return false;
+        contents.remove_prefix(static_cast<std::size_t>(written));
+      }
+      return true;
+    }
+
+    bool
+    sync_descriptor(int descriptor) {
+      int result;
+      do {
+        result = ::fsync(descriptor);
+      } while (result < 0 && errno == EINTR);
+      return result == 0;
+    }
+
+    bool
+    sync_file(int file) {
+#ifdef __APPLE__
+      int result;
+      do {
+        result = ::fcntl(file, F_FULLFSYNC);
+      } while (result < 0 && errno == EINTR);
+      return result == 0;
+#else
+      return sync_descriptor(file);
+#endif
+    }
+
+    bool
+    store_posix(const std::filesystem::path &path, std::string_view contents) {
+      unsigned char random[16];
+      if (::getentropy(random, sizeof(random)) != 0) return false;
+      constexpr char hex[] = "0123456789abcdef";
+      std::string temporary = ".sunshine-remote-";
+      for (const auto value : random) {
+        temporary += hex[value >> 4];
+        temporary += hex[value & 15];
+      }
+
+      const auto parent = path.parent_path();
+      const auto filename = path.filename();
+      // Anchor temporary creation, publication and the sync to one directory.
+      const int directory = ::open(parent.empty() ? "." : parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (directory < 0) return false;
+
+      bool durable = false;
+      const int file = ::openat(directory, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      if (file >= 0) {
+        const bool replaced = write_all(file, contents) && sync_file(file) &&
+                              ::renameat(directory, temporary.c_str(), directory, filename.c_str()) == 0;
+        if (!replaced) ::unlinkat(directory, temporary.c_str(), 0);
+        durable = replaced && sync_descriptor(directory);
+#ifdef __APPLE__
+        // Flush the drive again after the directory update has been sent to it.
+        durable = durable && sync_file(file);
+#endif
+        const bool closed = ::close(file) == 0;
+        durable = durable && closed;
+      }
+      const bool closed = ::close(directory) == 0;
+      return durable && closed;
     }
 #endif
 
@@ -114,17 +178,9 @@ namespace remote_connect::protected_file {
       }
       return CloseHandle(file) != 0;
     }
-#endif
-
     bool
     replace(const std::filesystem::path &temporary, const std::filesystem::path &path) {
-#ifdef _WIN32
       return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-      std::error_code error;
-      std::filesystem::rename(temporary, path, error);
-      return !error;
-#endif
     }
 
     void
@@ -132,6 +188,7 @@ namespace remote_connect::protected_file {
       std::error_code ignored;
       std::filesystem::remove(temporary, ignored);
     }
+#endif
   }  // namespace
 
   bool
@@ -139,19 +196,14 @@ namespace remote_connect::protected_file {
 #ifdef _WIN32
     const auto temporary = temporary_path(path);
     if (temporary.empty() || !write_restricted(temporary, contents)) return false;
-#else
-    auto temporary = path;
-    temporary += ".tmp";
-    if (!write_all(temporary, contents)) {
-      discard(temporary);
-      return false;
-    }
-#endif
     if (!replace(temporary, path)) {
       discard(temporary);
       return false;
     }
     return true;
+#else
+    return store_posix(path, contents);
+#endif
   }
 
 #ifdef _WIN32
