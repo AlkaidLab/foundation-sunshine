@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 // local includes
+#include "away_mode.h"
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
@@ -346,19 +347,25 @@ namespace platf {
 
   void
   enter_away_mode() {
-    // TODO: Linux implementation could use DPMS to turn off display
-    // and inhibit systemd sleep via org.freedesktop.login1.Manager.Inhibit
-    BOOST_LOG(info) << "Away Mode is not yet implemented on Linux"sv;
+    std::string reason;
+    const auto status = away_mode::enter(reason);
+    BOOST_LOG(info) << "Away Mode: "sv << reason;
+    (void) status;
   }
 
   void
   exit_away_mode() {
-    // No-op on Linux for now
+    if (!away_mode::active()) {
+      return;
+    }
+
+    away_mode::exit();
+    BOOST_LOG(info) << "Away Mode off - display restored"sv;
   }
 
   bool
   is_away_mode_active() {
-    return false;
+    return away_mode::active();
   }
 
   bool

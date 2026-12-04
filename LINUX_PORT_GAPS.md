@@ -1382,6 +1382,7 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 | P1 帧节奏 group 补偿 | 时间戳相位 | 已落地；`FramePacing.*` 6 例 |
 | P1 HDR 判定扩展 | 输出 HDR 探测 | 已落地（kmsgrab + `drm_hdr_probe`，PQ/HLG/SDR）；`HdrEotf.*` 4 例 + HLG 分析用例（`test_hdr_analyzer.cpp`） |
 | P1 pen barrelRoll | `PenTablet` twist 轴 | **阻塞**：inputtino 的 `place_tool` 无 twist，需上游先暴露 |
+| P1 Away Mode（`/sleep` 的 away 分支） | `SetThreadExecutionState` + `SC_MONITORPOWER` | 已落地（`src/platform/linux/away_mode.{h,cpp}`：logind `Inhibit("idle")` 持有 fd + KDE `kscreen-doctor --dpms off/on`；X11/niri 只抑制挂起并告警）；`AwayModePowerCommand.*` 2 例 + busctl 实测 Inhibit 返回 `h 5` |
 | P2 窗口级采集 | WGC | X11：`x11_window_lookup_integration`；Wayland：`portal_client_integration`（3 场景）、`pipewire_capture_integration`、`portal_frame_copy_unit_tests`；真机会话待用户观察（§6.46 步骤） |
 | P2 NVENC 原生 SDK | `src/nvenc/win` | 已接线；`nvenc_encoder_integration`、`nvenc_color_integration`（709/601/4:4:4/HDR 信令/动态元数据/DV）；剩 CUDA 纹理零拷贝与真硬件 DV 点亮 |
 | P2 虚拟麦克风 | UAC1 虚拟麦克风 | 行为等价物（null-sink + 默认 source 接管）+ 状态上报；`MicStateWord.*` 4 例 |

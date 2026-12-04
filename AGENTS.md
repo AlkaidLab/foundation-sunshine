@@ -303,6 +303,11 @@ User installs packages themselves (sudo needs a password).
 - Upstream #1498's first-DV-RPU gate covers all three sessions now: nvenc/amf in their
   `encode_frame`, avcodec in `encode_avcodec()` before `dolby_vision_.stage()` (hold drops the
   frame, idr/timed_out forces an I frame, a missing RPU disables DV for the session).
+- Away Mode (`/sleep` with `sleep_mode=away`) is real on Linux now: `src/platform/linux/away_mode.cpp`
+  holds a logind `Inhibit("idle")` fd for the whole time and switches the display with
+  `kscreen-doctor --dpms off/on` — KDE Wayland only, because X11 would need `xset` (not installed)
+  and niri has no helper. Sessions without either keep the system awake and log what they skipped;
+  `/sleep` still answers 200, so check the "Away Mode: …" line for what actually happened.
 - Default-sink ownership is ownership-aware (`src/platform/linux/audio.cpp`): restore only when
   the controller still owns the default sink; a user's mid-stream choice wins.
 - `/api/runtime/system` is real on Linux (`src/platform/linux/system_load_linux.cpp`); GPU fields

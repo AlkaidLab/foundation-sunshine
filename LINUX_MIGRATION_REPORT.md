@@ -1515,6 +1515,34 @@ Xvfb + xmessage 时注册，1.1 s）。**尚未验证**的是"真的把该窗口
 本沙箱没有带 cookie 的 X 会话，需要用户在自己的 X11 桌面上用 `capture_target=window` 跑一次；
 Wayland 单窗口仍需 portal（❌，§14.4）。
 
+### 6.48 Away Mode 在 Linux 上落地（2026-12-05）
+
+Windows 的 Away Mode 是 `/sleep` 请求里 `sleep_mode = away` 的分支：`enter_away_mode()` 用
+`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED)` 让系统
+"请求睡眠也不睡"、再 `SC_MONITORPOWER 2` 关屏，`/resume` 时清标志、`ES_DISPLAY_REQUIRED` 并模拟
+一次鼠标移动唤醒显示。Linux 侧此前是**空实现**：`enter_away_mode()` 只打一行
+"Away Mode is not yet implemented on Linux"，`exit_away_mode()` 与 `is_away_mode_active()` 全是
+no-op/false，于是 `/sleep` 照样回 200（`enter` 返回 void，`sleep()` 只看 `system_sleep` 的返回值），
+客户端以为主机进入 Away Mode，实际桌面亮着、系统还会按 idle 超时挂起。
+
+新 `src/platform/linux/away_mode.{h,cpp}` 把语义补齐：
+
+- **系统保持唤醒**：`org.freedesktop.login1.Manager.Inhibit("idle", "sunshine", …, "block")`，
+  返回的 fd 用 `dup()` 留一份并持有到 `exit()`（sd-bus 会关掉它交出的那份）。这台机器实测
+  `busctl call … Inhibit ssss idle sunshine … block` 返回 `h 5`，即 logind 接受无 polkit 交互的
+  idle 抑制。
+- **关屏**：`display_power_command(on, wayland)` 给出 `kscreen-doctor --dpms off/on`（KDE
+  Wayland 才有；本机 `kscreen-doctor --help` 确认 `--dpms off|on` 存在，且注明 wayland only）。
+  X11 需要 `xset dpms force off`，但本机无 `xset`（xrandr 关不掉输出），niri 也没有等价工具——
+  这两种会话只做唤醒抑制并打 warning，`/sleep` 的响应仍是 200，日志说明实际做到了哪一半。
+- `misc.cpp` 的 `enter_away_mode()/exit_away_mode()/is_away_mode_active()` 改为调用它，
+  `nvhttp.cpp:866` 的"收到 resume 就退出 Away Mode"与 `:1110` 的 sleep 分支无需改动。
+
+**验证**：`AwayModePowerCommand` 两例单测（Wayland 给出 `kscreen-doctor --dpms off/on`、X11 返回
+nullopt）在 `test_sunshine` 里通过；logind 调用在真机上用 busctl 验证过返回值。**未验证**的是
+真实"关屏→客户端重连→`/resume` 点亮"的完整回路，需要用户在自己的 KDE Wayland 会话里跑一次
+（`/sleep` 用 away 模式）。
+
 ## 七、功能可用性矩阵
 
 > 2026-11-30 复核后重写。口径：✅ 只收"Linux 端到端有实现"；Windows 有而 Linux 收窄或代价高的进
