@@ -11,7 +11,12 @@
 
 #ifdef _WIN32
   #include <windows.h>
-#else
+#elif defined(__linux__)
+  #include <cstdlib>
+  #include <fcntl.h>
+  #include <sys/stat.h>
+  #include <unistd.h>
+#elif defined(__APPLE__) || defined(__FreeBSD__)
   #include <sys/stat.h>
 #endif
 
@@ -158,10 +163,41 @@ namespace file_mapping {
         (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(data.nFileIndexHigh || data.nFileIndexLow)) return { "unavailable" };
     info.id = std::to_string(data.dwVolumeSerialNumber) + ":" + std::to_string(data.nFileIndexHigh) + ":" + std::to_string(data.nFileIndexLow) +
               ":" + std::to_string(data.ftCreationTime.dwHighDateTime) + ":" + std::to_string(data.ftCreationTime.dwLowDateTime);
-#else
+#elif defined(__linux__)
+    // A filesystem export handle identifies an incarnation of an inode. Get both
+    // the device and handle from the same directory, even if its path changes.
+    const int fd = open(path.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return { "unavailable" };
+    struct stat data {};
+    auto handle = std::unique_ptr<struct file_handle, decltype(&std::free)>(
+      static_cast<struct file_handle *>(std::calloc(1, sizeof(struct file_handle) + MAX_HANDLE_SZ)), &std::free);
+    int mount_id = 0;
+    if (handle) handle->handle_bytes = MAX_HANDLE_SZ;
+    const bool identified = handle && fstat(fd, &data) == 0 &&
+                            name_to_handle_at(fd, ".", handle.get(), &mount_id, 0) == 0;
+    close(fd);
+    if (!identified || handle->handle_bytes == 0 || handle->handle_bytes > MAX_HANDLE_SZ) return { "unavailable" };
+
+    info.id = "linux-fh:" + std::to_string(data.st_dev) + ":" + std::to_string(handle->handle_type) + ":";
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned int i = 0; i < handle->handle_bytes; ++i) {
+      const auto byte = handle->f_handle[i];
+      info.id += hex[byte >> 4];
+      info.id += hex[byte & 15];
+    }
+#elif defined(__APPLE__) || defined(__FreeBSD__)
     struct stat data {};
     if (lstat(path.c_str(), &data) || !S_ISDIR(data.st_mode)) return { "unavailable" };
-    info.id = std::to_string(data.st_dev) + ":" + std::to_string(data.st_ino);
+#ifdef __APPLE__
+    const auto born = data.st_birthtimespec;
+#else
+    const auto born = data.st_birthtim;
+#endif
+    if (data.st_gen == 0 && born.tv_sec == 0 && born.tv_nsec == 0) return { "unavailable" };
+    info.id = "bsd:" + std::to_string(data.st_dev) + ":" + std::to_string(data.st_ino) + ":" + std::to_string(data.st_gen) +
+              ":" + std::to_string(born.tv_sec) + ":" + std::to_string(born.tv_nsec);
+#else
+    return { "unavailable" };
 #endif
     if (mapping.root_id != info.id) info.status = "needs_confirmation";
     return info;
