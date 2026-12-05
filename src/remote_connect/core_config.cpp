@@ -161,7 +161,8 @@ namespace remote_connect::core_config {
            "enable_encryption = true\n"
            "disable_relay_data = true\n"
            "latency_first = false\n"
-           "enable_ipv6 = false\n"
+           // Allow IPv6 peer transports alongside IPv4. The enrolled overlay stays IPv4.
+           "enable_ipv6 = true\n"
            "enable_exit_node = false\n"
            "proxy_forward_by_system = false\n"
            "enable_kcp_proxy = false\n"

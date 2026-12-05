@@ -147,6 +147,9 @@ TEST(RemoteConnectCoreConfig, TheConfigTellsTheCoreToCheckDeviceKeys) {
   EXPECT_TRUE(line_of(config, "ipv4 = \"100.64.10.1/24\"").has_value()) << config;
   EXPECT_TRUE(line_of(config, "hostname = \"Sunshine\"").has_value()) << config;
 
+  EXPECT_TRUE(line_of(config, "enable_ipv6 = true").has_value()) << config;
+  EXPECT_TRUE(line_of(config, "listeners = [\"tcp://0.0.0.0:0\", \"udp://0.0.0.0:0\"]").has_value()) << config;
+
   // Nothing may be relayed for another node, and nothing is proxied by the
   // operating system.
   EXPECT_TRUE(line_of(config, "p2p_only = true").has_value()) << config;
