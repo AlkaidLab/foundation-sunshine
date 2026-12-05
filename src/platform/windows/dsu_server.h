@@ -101,6 +101,9 @@ namespace platf {
     void
     send_motion_data(uint32_t controller_id, motion_type_e type, float x, float y, float z);
 
+    void
+    remove_controller(uint32_t controller_id);
+
     std::optional<boost::asio::ip::udp::endpoint>
     local_endpoint() const;
     size_t
@@ -114,15 +117,35 @@ namespace platf {
     static constexpr size_t max_clients = 32;
     static constexpr auto subscription_timeout = std::chrono::seconds(20);
 
+    using lease_array_t = std::array<clock_t::time_point, slot_count>;
+    static constexpr auto no_lease = clock_t::time_point::min();
+    static constexpr auto empty_leases = [] {
+      lease_array_t leases {};
+      leases.fill(no_lease);
+      return leases;
+    }();
+
     struct subscription_t {
       uint32_t client_id = 0;
-      clock_t::time_point all_slots_until = clock_t::time_point::min();
-      std::array<clock_t::time_point, slot_count> slots_until {
-        clock_t::time_point::min(), clock_t::time_point::min(),
-        clock_t::time_point::min(), clock_t::time_point::min()
-      };
+      uint32_t packet_counter = 0;
+      clock_t::time_point all_slots_until = no_lease;
+      lease_array_t slots_until = empty_leases;
+      lease_array_t mac_slots_until = empty_leases;
     };
 
+    struct controller_t {
+      uint32_t id;
+      dsu_motion_data motion {};
+    };
+
+    std::optional<uint8_t>
+    find_slot(uint32_t controller_id) const;
+    std::optional<uint8_t>
+    assign_slot(uint32_t controller_id);
+    dsu_shared_response
+    describe_slot(uint8_t slot, uint32_t message_type) const;
+    void
+    send_controller_data(uint8_t slot, const dsu_motion_data *motion, clock_t::time_point now);
     void
     server_loop();
     void
@@ -144,9 +167,8 @@ namespace platf {
     udp::socket socket_ { io_context_ };
     std::thread server_thread_;
     std::map<udp::endpoint, subscription_t> clients_;
-    std::map<uint32_t, dsu_motion_data> motion_data_;
+    std::array<std::optional<controller_t>, slot_count> controllers_ {};
     bool running_ = false;
-    uint32_t packet_counter_ = 0;
     const uint16_t port_;
   };
 

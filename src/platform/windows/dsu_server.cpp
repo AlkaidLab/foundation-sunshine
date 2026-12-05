@@ -8,7 +8,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
-#include <limits>
 
 #include <boost/crc.hpp>
 
@@ -33,8 +32,15 @@ namespace platf {
     constexpr size_t max_datagram_size = 100;
     constexpr uint8_t subscribe_by_slot = 1;
     constexpr uint8_t subscribe_by_mac = 2;
-    // Keep the virtual controller identity previously advertised in INFO.
-    constexpr std::array<uint8_t, 6> virtual_mac { 1, 0, 0, 0, 0, 0 };
+    using mac_address_t = std::array<uint8_t, 6>;
+
+    mac_address_t
+    controller_mac(uint32_t id) {
+      // Preserve the legacy identity for controller zero. Other virtual
+      // controllers use a locally administered address derived from their ID.
+      if (id == 0) return { 1, 0, 0, 0, 0, 0 };
+      return { 2, 0, uint8_t(id >> 24), uint8_t(id >> 16), uint8_t(id >> 8), uint8_t(id) };
+    }
 
     static_assert(std::endian::native == std::endian::little);
     static_assert(sizeof(dsu_header) == 16);
@@ -126,8 +132,7 @@ namespace platf {
     boost::system::error_code ignored;
     socket_.close(ignored);
     clients_.clear();
-    motion_data_.clear();
-    packet_counter_ = 0;
+    controllers_ = {};
   }
 
   std::optional<boost::asio::ip::udp::endpoint>
@@ -219,29 +224,29 @@ namespace platf {
   dsu_server_t::send_info(const udp::endpoint &peer, uint32_t client_id, uint8_t slot) {
     dsu_info_response packet {};
     packet.header = { server_magic, protocol_version, sizeof(packet) - sizeof(dsu_header), 0, client_id };
-    packet.shared.message_type = info_message;
-    packet.shared.slot = slot;
-    packet.shared.slot_state = 2;
-    packet.shared.device_model = 2;
-    packet.shared.connection_type = 2;
-    packet.shared.battery_status = 2;
-    std::ranges::copy(virtual_mac, packet.shared.mac_address);
-
+    packet.shared = describe_slot(slot, info_message);
     packet.header.crc32 = packet_crc({ reinterpret_cast<const uint8_t *>(&packet), sizeof(packet) });
     send_reply(peer, &packet, sizeof(packet));
   }
 
   void
   dsu_server_t::update_subscription(const udp::endpoint &peer, uint32_t client_id, std::span<const uint8_t> payload) {
-    if (payload.size() != 2 + virtual_mac.size()) return;
+    if (payload.size() != 2 + mac_address_t {}.size()) return;
     const auto flags = payload[0];
     const auto slot = payload[1];
     const bool by_slot = (flags & subscribe_by_slot) != 0;
     if ((flags & ~(subscribe_by_slot | subscribe_by_mac)) != 0 || (by_slot && slot >= slot_count)) return;
-    const bool all_slots = flags == 0 ||
-                           ((flags & subscribe_by_mac) != 0 && std::ranges::equal(payload.subspan(2), virtual_mac));
-    if (!all_slots && !by_slot) return;
-
+    const bool all_slots = flags == 0;
+    std::optional<uint8_t> mac_slot;
+    if ((flags & subscribe_by_mac) != 0) {
+      for (uint8_t i = 0; i < slot_count; ++i) {
+        if (controllers_[i] && std::ranges::equal(payload.subspan(2), controller_mac(controllers_[i]->id))) {
+          mac_slot = i;
+          break;
+        }
+      }
+    }
+    if (!all_slots && !by_slot && !mac_slot) return;
     const auto now = clock_t::now();
     expire_subscriptions(now);
     auto found = clients_.find(peer);
@@ -257,6 +262,7 @@ namespace platf {
     }
     if (all_slots) client.all_slots_until = now + subscription_timeout;
     if (by_slot) client.slots_until[slot] = now + subscription_timeout;
+    if (mac_slot) client.mac_slots_until[*mac_slot] = now + subscription_timeout;
   }
 
   void
@@ -270,22 +276,78 @@ namespace platf {
 
   void
   dsu_server_t::expire_subscriptions(clock_t::time_point now) {
-    std::erase_if(clients_, [now](const auto &entry) {
+    const auto expired = [now](auto until) { return until <= now; };
+    std::erase_if(clients_, [now, expired](const auto &entry) {
       const auto &client = entry.second;
       return client.all_slots_until <= now &&
-             std::ranges::none_of(client.slots_until, [now](auto until) { return until > now; });
+             std::ranges::all_of(client.slots_until, expired) &&
+             std::ranges::all_of(client.mac_slots_until, expired);
     });
+  }
+
+  std::optional<uint8_t>
+  dsu_server_t::find_slot(uint32_t controller_id) const {
+    for (uint8_t slot = 0; slot < slot_count; ++slot) {
+      if (controllers_[slot] && controllers_[slot]->id == controller_id) return slot;
+    }
+    return std::nullopt;
+  }
+
+  std::optional<uint8_t>
+  dsu_server_t::assign_slot(uint32_t controller_id) {
+    if (const auto slot = find_slot(controller_id)) return slot;
+    // Prefer the original index when possible, but never evict a live pad.
+    if (controller_id < slot_count && !controllers_[controller_id]) {
+      controllers_[controller_id] = controller_t { controller_id };
+      return static_cast<uint8_t>(controller_id);
+    }
+    for (uint8_t slot = 0; slot < slot_count; ++slot) {
+      if (!controllers_[slot]) {
+        controllers_[slot] = controller_t { controller_id };
+        return slot;
+      }
+    }
+    return std::nullopt;
+  }
+
+  dsu_shared_response
+  dsu_server_t::describe_slot(uint8_t slot, uint32_t message_type) const {
+    dsu_shared_response response {};
+    response.message_type = message_type;
+    response.slot = slot;
+    if (controllers_[slot]) {
+      response.slot_state = 2;
+      response.device_model = 2;
+      response.connection_type = 1;
+      std::ranges::copy(controller_mac(controllers_[slot]->id), response.mac_address);
+    }
+    return response;
+  }
+
+  void
+  dsu_server_t::remove_controller(uint32_t controller_id) {
+    std::lock_guard lock { state_mutex_ };
+    const auto slot = find_slot(controller_id);
+    if (!slot) return;
+    controllers_[*slot].reset();
+    send_controller_data(*slot, nullptr, clock_t::now());
+    // A MAC subscription belongs to the old controller, not its replacement.
+    for (auto &[peer, client] : clients_) {
+      client.mac_slots_until[*slot] = no_lease;
+    }
   }
 
   void
   dsu_server_t::send_motion_data(uint32_t controller_id, motion_type_e type, float x, float y, float z) {
     std::lock_guard lock { state_mutex_ };
-    if (!running_ || clients_.empty() || controller_id > std::numeric_limits<uint8_t>::max()) return;
+    if (!running_) return;
+    const auto slot = assign_slot(controller_id);
+    if (!slot) return;
 
     const auto now = clock_t::now();
-    auto &motion = motion_data_[controller_id];
+    auto &motion = controllers_[*slot]->motion;
     motion.motion_timestamp = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-    // Preserve the DSU axes used by the emulators while accepting zero samples.
+    // Cache samples even without a subscriber so INFO can discover the pad.
     if (type == motion_type_e::accelerometer) {
       motion.accelerometer_x = -x;
       motion.accelerometer_y = -z;
@@ -293,27 +355,33 @@ namespace platf {
     }
     else {
       motion.gyroscope_pitch = x;
-      motion.gyroscope_yaw = -z;
-      motion.gyroscope_roll = y;
+      motion.gyroscope_yaw = -y;
+      motion.gyroscope_roll = z;
     }
 
+    send_controller_data(*slot, &motion, now);
+  }
+
+  void
+  dsu_server_t::send_controller_data(uint8_t slot, const dsu_motion_data *motion, clock_t::time_point now) {
+    if (clients_.empty()) return;
     dsu_data_packet packet {};
     packet.header = { server_magic, protocol_version, sizeof(packet) - sizeof(dsu_header), 0, 0 };
-    packet.shared.message_type = data_message;
-    packet.shared.slot = static_cast<uint8_t>(controller_id);
-    packet.shared.slot_state = 2;
-    packet.shared.device_model = 2;
-    packet.shared.connection_type = 1;
-    std::ranges::copy(virtual_mac, packet.shared.mac_address);
-    packet.connected = 1;
-    packet.motion = motion;
+    packet.shared = describe_slot(slot, data_message);
+    packet.left_stick_xy = 0x8080;
+    packet.right_stick_xy = 0x8080;
+    if (motion) {
+      packet.connected = 1;
+      packet.motion = *motion;
+    }
 
-    for (const auto &[peer, client] : clients_) {
+    for (auto &[peer, client] : clients_) {
       if (client.all_slots_until <= now &&
-          (controller_id >= slot_count || client.slots_until[controller_id] <= now)) continue;
+          client.slots_until[slot] <= now &&
+          client.mac_slots_until[slot] <= now) continue;
 
       packet.header.client_id = client.client_id;
-      packet.packet_id = ++packet_counter_;
+      packet.packet_id = ++client.packet_counter;
       packet.header.crc32 = packet_crc({ reinterpret_cast<const uint8_t *>(&packet), sizeof(packet) });
       send_reply(peer, &packet, sizeof(packet));
     }

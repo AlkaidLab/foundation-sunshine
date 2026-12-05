@@ -600,6 +600,12 @@ namespace platf {
       dsu_server->send_motion_data(motion.id.globalIndex, type, motion.x, motion.y, motion.z);
     }
 
+    void
+    remove_dsu_controller(uint32_t controller_id) {
+      std::lock_guard lock { dsu_mutex };
+      if (dsu_server) dsu_server->remove_controller(controller_id);
+    }
+
     bool
     dsu_available() const {
       std::lock_guard lock { dsu_mutex };
@@ -2162,6 +2168,7 @@ namespace platf {
   void
   free_gamepad(input_t &input, int nr) {
     auto raw = (input_raw_t *) input.get();
+    raw->remove_dsu_controller(nr);
 
     if (raw->ds5_native && raw->ds5_native->owns(nr)) {
       raw->ds5_native->free(nr);

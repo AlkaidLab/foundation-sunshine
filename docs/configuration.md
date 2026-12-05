@@ -496,6 +496,9 @@ for an emulated DualShock 4 controller. In the emulator, use `127.0.0.1` and the
 does not authenticate clients. Change setups that used the host's LAN address to use
 `127.0.0.1`, and restart Sunshine after changing the DSU settings.
 
+DSU exposes up to four motion-capable controllers. It assigns a slot on the first motion
+sample and keeps that slot until the controller disconnects.
+
 ### [touchpad_as_ds4](https://localhost:47990/config/#touchpad_as_ds4)
 
 <table>

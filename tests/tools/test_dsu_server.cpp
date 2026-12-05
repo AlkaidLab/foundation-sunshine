@@ -91,6 +91,12 @@ namespace {
       ASSERT_EQ(socket_.send(asio::buffer(packet)), packet.size());
     }
 
+    bytes_t
+    info(uint8_t slot) {
+      send(request(info_message, std::array<uint8_t, 5> { 1, 0, 0, 0, slot }));
+      return read();
+    }
+
     void
     subscribe(uint8_t flags, uint8_t slot, uint32_t id = client_id) {
       const std::array<uint8_t, 8> payload { flags, slot };
@@ -173,24 +179,40 @@ TEST_F(DsuServer, ReturnsOneInfoReplyPerRequestedSlot) {
   EXPECT_EQ(server.get_client_count(), 0u);
 }
 
-TEST_F(DsuServer, InvalidHeaderOrPayloadDoesNotRegisterAClient) {
+TEST_F(DsuServer, RejectsServerDirectionEvenWithValidCrc) {
   peer_t peer { address };
-  const auto valid = request(data_message, std::array<uint8_t, 8> {});
-  auto bad_crc = valid;
+  auto wrong_sender = request(data_message, std::array<uint8_t, 8> {});
+  wrong_sender[3] = 'S';
+  store_number<uint32_t>(wrong_sender.data() + 8, 0);
+  store_number<uint32_t>(wrong_sender.data() + 8, crc(wrong_sender));
+  peer.send(wrong_sender);
+  peer.sync();
+  EXPECT_EQ(server.get_client_count(), 0u);
+}
+
+TEST_F(DsuServer, RejectsInvalidCrcWithClientDirection) {
+  peer_t peer { address };
+  auto bad_crc = request(data_message, std::array<uint8_t, 8> {});
   bad_crc[8] ^= 1;
   peer.send(bad_crc);
-  auto incomplete = valid;
+  peer.sync();
+  EXPECT_EQ(server.get_client_count(), 0u);
+}
+
+TEST_F(DsuServer, RejectsTruncatedRequest) {
+  peer_t peer { address };
+  auto incomplete = request(data_message, std::array<uint8_t, 8> {});
   incomplete.pop_back();
   peer.send(incomplete);
-  auto wrong_sender = valid;
-  wrong_sender[3] = 'S';
-  peer.send(wrong_sender);
+  peer.sync();
+  EXPECT_EQ(server.get_client_count(), 0u);
+}
+
+TEST_F(DsuServer, RejectsSubscriptionOutsideAdvertisedSlots) {
+  peer_t peer { address };
   peer.subscribe(1, 4);
   peer.sync();
-
   EXPECT_EQ(server.get_client_count(), 0u);
-  server.send_motion_data(0, dsu_server_t::motion_type_e::gyroscope, 3, 4, 5);
-  EXPECT_TRUE(peer.read(50ms).empty());
 }
 
 TEST_F(DsuServer, KeepsMultipleSlotsAndForwardsZeroMotionSamples) {
@@ -206,17 +228,19 @@ TEST_F(DsuServer, KeepsMultipleSlotsAndForwardsZeroMotionSamples) {
   server.send_motion_data(2, gyro, 3, 4, 5);
   server.send_motion_data(0, gyro, 0, 0, 0);
 
-  for (const auto slot : { 0, 2, 0 }) {
+  constexpr std::array<uint8_t, 3> slots { 0, 2, 0 };
+  for (size_t i = 0; i < slots.size(); ++i) {
     const auto reply = peer.read();
     ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
     expect_reply(reply, data_message);
-    EXPECT_EQ(reply[20], slot);
+    EXPECT_EQ(reply[20], slots[i]);
     platf::dsu_data_packet packet {};
     std::memcpy(&packet, reply.data(), sizeof(packet));
-    const auto was_zero = packet.packet_id == 3;
+    EXPECT_EQ(uint32_t(packet.packet_id), i + 1);
+    const bool was_zero = i == 2;
     EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_pitch), was_zero ? 0.0f : 3.0f);
-    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_yaw), was_zero ? 0.0f : -5.0f);
-    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_roll), was_zero ? 0.0f : 4.0f);
+    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_yaw), was_zero ? 0.0f : -4.0f);
+    EXPECT_FLOAT_EQ(float(packet.motion.gyroscope_roll), was_zero ? 0.0f : 5.0f);
   }
   EXPECT_TRUE(peer.read(50ms).empty());
 }
@@ -236,16 +260,22 @@ TEST_F(DsuServer, ANewClientOnTheSameSocketDoesNotInheritOldSlots) {
   EXPECT_TRUE(peer.read(50ms).empty());
 }
 
-TEST_F(DsuServer, RecognizesTheAdvertisedVirtualControllerMac) {
+TEST_F(DsuServer, MacSubscriptionFollowsOnlyTheAdvertisedController) {
   peer_t peer { address };
-  peer.send(request(info_message, std::array<uint8_t, 5> { 1, 0, 0, 0, 0 }));
-  const auto info_reply = peer.read();
-  ASSERT_EQ(info_reply.size(), sizeof(platf::dsu_info_response));
-  platf::dsu_info_response controller {};
-  std::memcpy(&controller, info_reply.data(), sizeof(controller));
+  const auto gyro = dsu_server_t::motion_type_e::gyroscope;
+  server.send_motion_data(4, gyro, 1, 2, 3);
+  server.send_motion_data(2, gyro, 4, 5, 6);
+  const auto target = peer.info(0);
+  const auto other = peer.info(2);
+  ASSERT_EQ(target.size(), sizeof(platf::dsu_info_response));
+  ASSERT_EQ(other.size(), sizeof(platf::dsu_info_response));
+  ASSERT_EQ(target[21], 2);
+  ASSERT_EQ(other[21], 2);
 
+  const auto mac = std::span(target).subspan(24, 6);
+  EXPECT_FALSE(std::ranges::equal(mac, std::span(other).subspan(24, 6)));
   std::array<uint8_t, 8> payload { 2 };
-  std::ranges::copy(controller.shared.mac_address, payload.data() + 2);
+  std::ranges::copy(mac, payload.begin() + 2);
   auto unrelated_mac = payload;
   unrelated_mac[2] ^= 1;
   peer.send(request(data_message, unrelated_mac));
@@ -255,12 +285,98 @@ TEST_F(DsuServer, RecognizesTheAdvertisedVirtualControllerMac) {
   peer.send(request(data_message, payload));
   peer.sync();
   ASSERT_EQ(server.get_client_count(), 1u);
-  server.send_motion_data(0, dsu_server_t::motion_type_e::gyroscope, 1, 2, 3);
+  peer_t all_slots { address };
+  all_slots.subscribe(0, 0);
+  all_slots.sync();
+  ASSERT_EQ(server.get_client_count(), 2u);
+  server.send_motion_data(2, gyro, 1, 2, 3);
+  server.send_motion_data(4, gyro, 1, 2, 3);
   const auto reply = peer.read();
   ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
-  platf::dsu_data_packet motion {};
-  std::memcpy(&motion, reply.data(), sizeof(motion));
-  EXPECT_TRUE(std::ranges::equal(motion.shared.mac_address, controller.shared.mac_address));
+  expect_reply(reply, data_message);
+  EXPECT_EQ(reply[20], 0);
+  EXPECT_TRUE(std::ranges::equal(mac, std::span(reply).subspan(24, 6)));
+  EXPECT_TRUE(peer.read(50ms).empty());
+  for (const uint8_t slot : { 2, 0 }) {
+    const auto any_reply = all_slots.read();
+    ASSERT_EQ(any_reply.size(), sizeof(platf::dsu_data_packet));
+    EXPECT_EQ(any_reply[20], slot);
+  }
+
+  server.remove_controller(4);
+  const auto released = peer.read();
+  ASSERT_EQ(released.size(), sizeof(platf::dsu_data_packet));
+  EXPECT_EQ(released[20], 0);
+  EXPECT_EQ(released[21], 0);
+  EXPECT_EQ(released[31], 0);
+  server.send_motion_data(8, gyro, 1, 2, 3);
+  EXPECT_TRUE(peer.read(50ms).empty());
+}
+
+TEST_F(DsuServer, RemapsHighIndicesAndReusesFreedSlotsWithoutStaleMotion) {
+  const auto gyro = dsu_server_t::motion_type_e::gyroscope;
+  const auto accel = dsu_server_t::motion_type_e::accelerometer;
+  peer_t peer { address };
+  const auto empty = peer.info(0);
+  ASSERT_EQ(empty.size(), sizeof(platf::dsu_info_response));
+  EXPECT_EQ(empty[21], 0);
+
+  for (uint32_t controller : { 4, 5, 6, 7 }) {
+    server.send_motion_data(controller, gyro, 3, 4, 5);
+  }
+  const auto first = peer.info(0);
+  ASSERT_EQ(first.size(), sizeof(platf::dsu_info_response));
+  ASSERT_EQ(first[21], 2);
+  peer.subscribe(1, 0);
+  peer.sync();
+  server.send_motion_data(4, gyro, 3, 4, 5);
+  const auto first_sample = peer.read();
+  ASSERT_EQ(first_sample.size(), sizeof(platf::dsu_data_packet));
+  EXPECT_EQ(first_sample[20], 0);
+  EXPECT_TRUE(std::ranges::equal(std::span(first_sample).subspan(24, 6), std::span(first).subspan(24, 6)));
+
+  peer.subscribe(0, 0);
+  peer.sync();
+  server.send_motion_data(8, gyro, 9, 9, 9);
+  EXPECT_TRUE(peer.read(50ms).empty());
+
+  server.remove_controller(4);
+  const auto released = peer.read();
+  ASSERT_EQ(released.size(), sizeof(platf::dsu_data_packet));
+  EXPECT_EQ(released[20], 0);
+  EXPECT_EQ(released[31], 0);
+  const auto freed = peer.info(0);
+  ASSERT_EQ(freed.size(), sizeof(platf::dsu_info_response));
+  EXPECT_EQ(freed[21], 0);
+
+  server.send_motion_data(8, accel, 1, 2, 3);
+  const auto replacement = peer.read();
+  ASSERT_EQ(replacement.size(), sizeof(platf::dsu_data_packet));
+  EXPECT_EQ(replacement[20], 0);
+  EXPECT_EQ(replacement[31], 1);
+  EXPECT_FALSE(std::ranges::equal(std::span(replacement).subspan(24, 6), std::span(first).subspan(24, 6)));
+  EXPECT_FLOAT_EQ(load_number<float>(replacement.data() + 88), 0.0f);
+  EXPECT_FLOAT_EQ(load_number<float>(replacement.data() + 92), 0.0f);
+  EXPECT_FLOAT_EQ(load_number<float>(replacement.data() + 96), 0.0f);
+}
+
+TEST_F(DsuServer, MotionOnlyDataHasNeutralSticksAndIndependentClientSequences) {
+  peer_t first { address };
+  peer_t second { address };
+  first.subscribe(0, 0);
+  first.sync();
+  second.subscribe(0, 0);
+  second.sync();
+  for (uint32_t seq : { 1, 2 }) {
+    server.send_motion_data(0, dsu_server_t::motion_type_e::accelerometer, 1, 2, 3);
+    for (auto *peer : { &first, &second }) {
+      const auto reply = peer->read();
+      ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
+      expect_reply(reply, data_message);
+      EXPECT_EQ(load_number<uint32_t>(reply.data() + 32), seq);
+      for (size_t i = 40; i < 44; ++i) EXPECT_EQ(reply[i], 128);
+    }
+  }
 }
 
 TEST_F(DsuServer, KeepsExistingClientsAtTheSubscriptionLimit) {
