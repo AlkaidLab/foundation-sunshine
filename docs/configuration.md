@@ -487,6 +487,19 @@ provide the desktop of a separate RDP session.
     </tr>
 </table>
 
+### Windows DSU motion server
+
+On Windows, set `enable_dsu_server` to `enabled` to provide CemuHook motion data to an emulator
+running on the Sunshine host. The DSU server starts when Sunshine receives a motion sample
+for an emulated DualShock 4 controller. In the emulator, use `127.0.0.1` and the configured
+`dsu_server_port` (default UDP port `26760`). The server binds to IPv4 loopback because CemuHook
+does not authenticate clients. Change setups that used the host's LAN address to use
+`127.0.0.1`, and restart Sunshine after changing the DSU settings.
+
+DSU exposes up to four motion-capable controllers. It assigns a slot on the first motion
+sample and keeps that slot until the controller disconnects. Each connection gets a new
+virtual MAC address. MAC-based clients need to rediscover the controller after it reconnects.
+
 ### [touchpad_as_ds4](https://localhost:47990/config/#touchpad_as_ds4)
 
 <table>
