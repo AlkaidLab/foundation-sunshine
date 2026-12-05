@@ -1284,7 +1284,7 @@ namespace rtsp_stream {
         caps |= platf::platform_caps::host_session_state;
       }
       caps |= platf::platform_caps::bitrate_callback;
-      if (stream::client_resolution_change_enabled(config::video, session.enable_sops)) {
+      if (stream::client_resolution_change_enabled(config::video, session)) {
         caps |= platf::platform_caps::client_resolution_change;
       }
       ss << "a=x-ss-general.featureFlags:" << caps << std::endl;

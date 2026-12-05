@@ -192,17 +192,24 @@ namespace stream {
   }
 
   bool
-  client_resolution_change_enabled([[maybe_unused]] const config::video_t &video_config, [[maybe_unused]] bool session_enable_sops) {
+  client_resolution_change_enabled([[maybe_unused]] const config::video_t &video_config, [[maybe_unused]] bool session_enable_sops, [[maybe_unused]] bool privacy_screen_held) {
 #ifdef _WIN32
     return video_config.allow_client_resolution_change &&
            video_config.dynamic_resolution_follow_display &&
            video_config.resolution_change == static_cast<int>(display_device::parsed_config_t::resolution_change_e::automatic) &&
            video_config.capture_target != "window" &&
-           session_enable_sops;
+           session_enable_sops &&
+           !privacy_screen_held;
 #else
     // Live display mode switching is only implemented on Windows.
     return false;
 #endif
+  }
+
+  bool
+  client_resolution_change_enabled(const config::video_t &video_config, const rtsp_stream::launch_session_t &launch_session) {
+    // Held, not valid: a revoked lease still pins the display until its streams end.
+    return client_resolution_change_enabled(video_config, launch_session.enable_sops, static_cast<bool>(launch_session.privacy_lease));
   }
 
   std::optional<std::pair<int, int>>
@@ -2203,7 +2210,13 @@ namespace stream {
     // (dynamic_resolution_follow_display), re-initializes the encoder and notifies the client (0x5507).
     auto handle_resolution_change = [](session_t *session, int requested_width, int requested_height) {
       // Re-validated here: the feature flag was computed at DESCRIBE and the config may have changed since.
-      if (!client_resolution_change_enabled(config::video, session->enable_sops)) {
+      const bool privacy_screen_held = static_cast<bool>(session->privacy_lease);
+      if (!client_resolution_change_enabled(config::video, session->enable_sops, privacy_screen_held)) {
+        if (privacy_screen_held) {
+          BOOST_LOG(info) << "Ignoring client resolution change request to " << requested_width << "x" << requested_height
+                          << ": the privacy screen holds the display for this stream";
+          return;
+        }
         BOOST_LOG(info) << "Ignoring client resolution change request to " << requested_width << "x" << requested_height
                         << ": requires allow_client_resolution_change, dynamic_resolution_follow_display, automatic resolution_change"
                         << " and a session started with \"Optimize game settings\"";

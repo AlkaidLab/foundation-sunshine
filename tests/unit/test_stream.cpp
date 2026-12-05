@@ -17,6 +17,7 @@
 
 #include <src/config.h>
 #include <src/display_device/parsed_config.h>
+#include <src/rtsp.h>
 #include <src/stream.h>
 
 namespace stream {
@@ -121,34 +122,58 @@ namespace {
 
 TEST(ClientResolutionChangeTests, EnabledOnlyWithOptInFollowDisplayAutomaticResolutionChangeAndSops) {
 #ifdef _WIN32
-  EXPECT_TRUE(stream::client_resolution_change_enabled(client_resolution_change_config(), true));
+  EXPECT_TRUE(stream::client_resolution_change_enabled(client_resolution_change_config(), true, false));
 #else
   // Live display mode switching is Windows-only, so the feature flag is never advertised elsewhere.
-  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), true, false));
 #endif
 
-  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), false));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), false, false));
 
   auto video = client_resolution_change_config();
   video.allow_client_resolution_change = false;
-  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true, false));
 
   video = client_resolution_change_config();
   video.dynamic_resolution_follow_display = false;
-  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true, false));
 
   video = client_resolution_change_config();
   video.resolution_change = static_cast<int>(display_device::parsed_config_t::resolution_change_e::manual);
-  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true, false));
   video.resolution_change = static_cast<int>(display_device::parsed_config_t::resolution_change_e::no_operation);
-  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true, false));
 }
 
 TEST(ClientResolutionChangeTests, NotEnabledForWindowCapture) {
   // Window capture never follows the display, so a client-requested display size would never reach the stream.
   auto video = client_resolution_change_config();
   video.capture_target = "window";
-  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(video, true, false));
+}
+
+TEST(ClientResolutionChangeTests, NotEnabledWhileThePrivacyScreenHoldsTheDisplay) {
+  // The display session refuses to reconfigure the display while a privacy screen lease is held,
+  // so the handler refuses the request before calling it.
+  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), true, true));
+#ifdef _WIN32
+  EXPECT_TRUE(stream::client_resolution_change_enabled(client_resolution_change_config(), true, false));
+#endif
+}
+
+TEST(ClientResolutionChangeTests, DescribeOmitsTheFlagWhileTheLaunchSessionHoldsAPrivacyLease) {
+  rtsp_stream::launch_session_t launch_session {};
+  launch_session.enable_sops = true;
+#ifdef _WIN32
+  EXPECT_TRUE(stream::client_resolution_change_enabled(client_resolution_change_config(), launch_session));
+#endif
+
+  launch_session.privacy_lease = std::make_shared<std::atomic_bool>(true);
+  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), launch_session));
+
+  // A revoked lease still pins the display until its streams end.
+  launch_session.privacy_lease->store(false);
+  EXPECT_FALSE(stream::client_resolution_change_enabled(client_resolution_change_config(), launch_session));
 }
 
 TEST(ClientResolutionChangeTests, EnabledByDefault) {
@@ -156,11 +181,11 @@ TEST(ClientResolutionChangeTests, EnabledByDefault) {
   EXPECT_TRUE(config::video.allow_client_resolution_change);
 #ifdef _WIN32
   // The other defaults (follow display, automatic resolution change) allow it too
-  EXPECT_TRUE(stream::client_resolution_change_enabled(config::video, true));
+  EXPECT_TRUE(stream::client_resolution_change_enabled(config::video, true, false));
 #else
-  EXPECT_FALSE(stream::client_resolution_change_enabled(config::video, true));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(config::video, true, false));
 #endif
-  EXPECT_FALSE(stream::client_resolution_change_enabled(config::video, false));
+  EXPECT_FALSE(stream::client_resolution_change_enabled(config::video, false, false));
 }
 
 TEST(ClientResolutionChangeTests, NormalizeKeepsValidEvenSizes) {

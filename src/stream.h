@@ -69,11 +69,18 @@ namespace stream {
    * resizes the encoder and notifies the client (0x5507) when it follows the host display, and
    * client-driven sizes are only exact when the launch mode was applied 1:1 (automatic resolution
    * change with SOPS); otherwise its fixed scale ratio distorts them. Window capture never follows
-   * the display, so it is excluded too.
+   * the display, so it is excluded too. While a privacy screen lease holds the display, the display
+   * session refuses to reconfigure it mid-stream, so such a session is excluded as well.
    * Always false off Windows, where live display mode switching is not implemented.
    */
   bool
-  client_resolution_change_enabled(const config::video_t &video_config, bool session_enable_sops);
+  client_resolution_change_enabled(const config::video_t &video_config, bool session_enable_sops, bool privacy_screen_held);
+
+  /**
+   * @brief The same decision for a launch session, as the RTSP DESCRIBE feature flag sees it.
+   */
+  bool
+  client_resolution_change_enabled(const config::video_t &video_config, const rtsp_stream::launch_session_t &launch_session);
 
   /**
    * @brief Validate a client-requested stream resolution.
