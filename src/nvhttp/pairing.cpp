@@ -111,6 +111,7 @@ namespace nvhttp {
       std::int64_t last_session_ended { 0 };
       // The pairing owns the authorization. Existing sessions only hold weak references.
       std::shared_ptr<const client_session::authorization_t> session_authorization;
+      std::chrono::steady_clock::time_point fresh_pairing_until {};
     };
 
     struct client_t {
@@ -317,6 +318,7 @@ namespace nvhttp {
           }
         }
         else {
+          named_cert.fresh_pairing_until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
           client_root.named_devices.emplace_back(std::move(named_cert));
         }
       }
@@ -1109,6 +1111,16 @@ namespace nvhttp {
   }
 
   bool
+  consume_recent_pairing(const std::string &uuid) {
+    std::unique_lock lock { client_state_mutex };
+    const auto client = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(),
+      [&](const auto &entry) { return entry.uuid == uuid && entry.enabled; });
+    if (client == client_root.named_devices.end() || client->fresh_pairing_until <= std::chrono::steady_clock::now()) return false;
+    client->fresh_pairing_until = {};
+    return true;
+  }
+
+  bool
   set_client_enabled(const std::string &uuid, bool enabled) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     std::unique_lock lock { client_state_mutex };
@@ -1128,7 +1140,10 @@ namespace nvhttp {
     for (const auto &client : client_root.named_devices) {
       if (client.enabled) cert_chain.add(crypto::x509(client.cert));
     }
-    if (!enabled) found->session_authorization.reset();
+    if (!enabled) {
+      found->session_authorization.reset();
+      found->fresh_pairing_until = {};
+    }
     return true;
   }
 

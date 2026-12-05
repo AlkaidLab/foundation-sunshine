@@ -57,7 +57,8 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
   }
 
   const persistedClient = (client) => {
-    const { hdrBrightnessRuntime: _runtime, enabled: _enabled, streaming: _streaming, deviceSizeSet: _sizeSet, ...settings } = client
+    const { hdrBrightnessRuntime: _runtime, enabled: _enabled, streaming: _streaming,
+      remoteEnrollment: _remoteEnrollment, deviceSizeSet: _sizeSet, ...settings } = client
     return settings
   }
 
@@ -120,6 +121,17 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
       return false
     } finally {
       updating.value.delete(uuid)
+    }
+  }
+
+  const approveRemoteEnrollment = async (uuid, requestId) => {
+    try {
+      const data = await apiPostJson('/api/clients/approve-remote-enrollment', { uuid, request_id: requestId })
+      if (!isSuccessfulStatus(data.status)) return false
+      await refreshClients()
+      return true
+    } catch (_) {
+      return false
     }
   }
 
@@ -270,6 +282,7 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
     clientError,
     listError,
     setClientEnabled,
+    approveRemoteEnrollment,
     pairClient,
     refreshClients,
     unpairAll,

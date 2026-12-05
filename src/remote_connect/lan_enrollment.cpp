@@ -13,6 +13,7 @@ namespace remote_connect {
   namespace {
     constexpr auto challenge_lifetime = std::chrono::seconds(30);
     constexpr std::size_t max_pending = 32;
+    constexpr auto approval_lifetime = std::chrono::minutes(3);
     constexpr char proof_label[] = "SUNSHINE-VPLUS-LAN-ENROLL-V1";
     using key_t = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
     using context_t = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
@@ -89,6 +90,54 @@ namespace remote_connect {
     for (auto it = pending_.begin(); it != pending_.end();) {
       if (it->second->expires_at <= now) it = pending_.erase(it);
       else ++it;
+    }
+    std::erase_if(approvals_, [&](const auto &entry) { return entry.second.expires_at <= now; });
+  }
+
+  std::optional<lan_approval_t>
+  lan_enrollment_t::request_approval(const proven_lan_device_t &device, const lan_bytes_t &request_id) {
+    std::lock_guard lock(mutex_);
+    const auto now = now_();
+    prune_locked(now);
+    const auto existing = approvals_.find(device.identity().uuid);
+    if (existing != approvals_.end()) {
+      const auto &request = existing->second.request;
+      if (!same_identity(request.identity, device.identity()) || request.public_key != device.public_key()) return std::nullopt;
+      return request;
+    }
+    if (approvals_.size() >= max_pending) return std::nullopt;
+    lan_approval_t request { device.identity(), device.public_key(), request_id };
+    approvals_.emplace(request.identity.uuid, approval_entry_t { request, now + approval_lifetime });
+    return request;
+  }
+
+  std::optional<lan_approval_t>
+  lan_enrollment_t::pending_approval(std::string_view uuid) {
+    std::lock_guard lock(mutex_);
+    prune_locked(now_());
+    const auto entry = approvals_.find(uuid);
+    if (entry == approvals_.end() || entry->second.request.approved) return std::nullopt;
+    return entry->second.request;
+  }
+
+  bool
+  lan_enrollment_t::approve(std::string_view uuid, const lan_bytes_t &request_id) {
+    std::lock_guard lock(mutex_);
+    prune_locked(now_());
+    const auto entry = approvals_.find(uuid);
+    if (entry == approvals_.end() || entry->second.request.request_id != request_id) return false;
+    entry->second.request.approved = true;
+    return true;
+  }
+
+  void
+  lan_enrollment_t::clear_approvals(std::optional<std::string_view> uuid) {
+    std::lock_guard lock(mutex_);
+    if (!uuid) {
+      approvals_.clear();
+    }
+    else if (const auto entry = approvals_.find(*uuid); entry != approvals_.end()) {
+      approvals_.erase(entry);
     }
   }
 

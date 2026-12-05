@@ -105,10 +105,11 @@ test('saving display settings never serializes authorization or streaming status
   try {
     const pin = usePin()
     pin.config.value = { clients: '[]' }
-    pin.clients.value = [{ uuid: 'client-1', name: 'Device', enabled: false, streaming: false, hdrProfile: '' }]
+    pin.clients.value = [{ uuid: 'client-1', name: 'Device', enabled: false, streaming: false, hdrProfile: '', remoteEnrollment: { requestId: 'request-1' } }]
     assert.equal(await pin.saveClient('client-1'), true)
     assert.equal(Object.hasOwn(stored, 'enabled'), false)
     assert.equal(Object.hasOwn(stored, 'streaming'), false)
+    assert.equal(Object.hasOwn(stored, 'remoteEnrollment'), false)
   } finally { globalThis.fetch = originalFetch }
 })
 

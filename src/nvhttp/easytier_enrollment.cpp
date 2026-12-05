@@ -93,11 +93,14 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
+    auto headers = response_headers;
+    headers.emplace("X-EasyTier-Enrollment-Approval", "1");
     write_json(response, StatusCode::ok, {
-      { "version", 1 },
-      { "challenge", remote_connect::format_lan_hex(issued->challenge) },
-      { "host_ephemeral_public_key", remote_connect::format_lan_hex(issued->host_ephemeral_public_key) },
-    });
+                                           { "version", 1 },
+                                           { "challenge", remote_connect::format_lan_hex(issued->challenge) },
+                                           { "host_ephemeral_public_key", remote_connect::format_lan_hex(issued->host_ephemeral_public_key) },
+                                         },
+      headers);
   }
 
   void
@@ -123,7 +126,14 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
-    const auto result = remote_connect::complete_lan_enrollment(*identity, *challenge_bytes, *device_key, *proof);
+    std::string approval_code;
+    const auto result = remote_connect::complete_lan_enrollment(*identity, *challenge_bytes, *device_key, *proof, approval_code);
+    if (!approval_code.empty()) {
+      auto headers = response_headers;
+      headers.emplace("X-EasyTier-Approval-Code", approval_code);
+      write_json(response, StatusCode::conflict, { { "error", "approval_required" } }, headers);
+      return;
+    }
     if (!result) {
       write_json(response, StatusCode::forbidden, { { "error", "enrollment_rejected" } });
       return;

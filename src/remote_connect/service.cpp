@@ -359,6 +359,7 @@ namespace remote_connect {
     revoke_lan_pairings(std::optional<std::string_view> client_uuid) {
       std::lock_guard pairing_lock(pairing_mutex);
       if (!ensure_devices_adopted()) return false;
+      lan_enrollment.clear_approvals(client_uuid);
       auto grants = authorizer->devices();
       if (client_uuid) {
         std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
@@ -395,7 +396,7 @@ namespace remote_connect {
 
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(const lan_client_identity_t &identity, const lan_bytes_t &challenge,
-                          const lan_bytes_t &client_public_key, const lan_bytes_t &proof) {
+    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
         !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
@@ -408,8 +409,21 @@ namespace remote_connect {
     if (!candidate) return std::nullopt;
     // Pairing mutations and this commit use the same outer lock. Both the
     // mTLS identity and enabled pairing were rechecked above under that lock.
+    const auto devices = authorizer->devices();
+    const bool already_enrolled = std::any_of(devices.begin(), devices.end(), [&](const auto &device) {
+      return device.id == identity.uuid;
+    });
+    if (!already_enrolled && !nvhttp::consume_recent_pairing(identity.uuid)) {
+      const auto request = lan_enrollment.request_approval(*candidate, challenge);
+      if (!request) return std::nullopt;
+      if (!request->approved) {
+        approval_code = format_lan_hex(request->request_id).substr(0, 8);
+        return std::nullopt;
+      }
+    }
     const auto authorized = authorizer->authorize_proven_lan(*candidate);
     if (!authorized.success) return std::nullopt;
+    lan_enrollment.clear_approvals(identity.uuid);
     std::lock_guard lock(service_mutex);
     std::string ignored;
     if (!enabled_locked() || !running_host_key || !runtime.running(ignored)) return std::nullopt;
@@ -427,9 +441,25 @@ namespace remote_connect {
     };
   }
 
+  std::optional<lan_approval_t>
+  pending_lan_approval(std::string_view uuid) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    const auto pending = lan_enrollment.pending_approval(uuid);
+    if (!pending || !nvhttp::client_certificate_matches(pending->identity.uuid, pending->identity.certificate_sha256)) return std::nullopt;
+    return pending;
+  }
+
+  bool
+  approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    const auto pending = pending_lan_approval(uuid);
+    return pending && pending->request_id == request_id && lan_enrollment.approve(uuid, request_id);
+  }
+
   pairing_update_e
   set_lan_pairing_enabled(const std::string &client_uuid, bool enabled) {
     std::lock_guard pairing_lock(pairing_mutex);
+    if (!enabled) lan_enrollment.clear_approvals(client_uuid);
     const auto update = [&](bool restore = false) {
       const bool saved = nvhttp::set_client_enabled(client_uuid, enabled);
       const bool restored = !restore || restart_with_current_pairings();
@@ -475,6 +505,7 @@ namespace remote_connect {
     std::lock_guard lock(service_mutex);
     restore_pending = false;
     bundled_runtime_available = false;
+    lan_enrollment.clear_approvals();
     if (!stop_locked()) return false;
     devices_adopted = false;
     return true;

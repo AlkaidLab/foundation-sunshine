@@ -23,8 +23,8 @@ namespace {
   struct client_t {
     lan_bytes_t private_key {};
     lan_bytes_t public_key {};
-    client_t() {
-      private_key.fill(0x57);
+    explicit client_t(std::uint8_t seed = 0x57) {
+      private_key.fill(seed);
       key_t key(EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, private_key.data(), private_key.size()), EVP_PKEY_free);
       std::size_t size = public_key.size();
       if (!key || EVP_PKEY_get_raw_public_key(key.get(), public_key.data(), &size) != 1 || size != public_key.size()) {
@@ -109,4 +109,42 @@ TEST(RemoteConnectLanEnrollment, StrictHexAndStableAddressAssignment) {
   EXPECT_GE(lan_client_octet(value), 2);
   EXPECT_LE(lan_client_octet(value), 254);
   EXPECT_EQ(lan_client_octet(value), lan_client_octet(value));
+}
+
+TEST(RemoteConnectLanEnrollment, ApprovalIsBoundToProvenKeyAndExpires) {
+  auto now = lan_enrollment_t::clock_t::time_point {};
+  lan_enrollment_t sessions([&] { return now; });
+  const auto id = identity();
+  client_t original;
+  client_t copy(0x6f);
+  const auto challenge = sessions.issue(id);
+  const auto other_challenge = sessions.issue(id);
+  ASSERT_TRUE(challenge);
+  ASSERT_TRUE(other_challenge);
+  const auto proven = sessions.complete(id, challenge->challenge, original.public_key, original.proof(*challenge));
+  const auto other = sessions.complete(id, other_challenge->challenge, copy.public_key, copy.proof(*other_challenge));
+  ASSERT_TRUE(proven);
+  ASSERT_TRUE(other);
+
+  const auto waiting = sessions.request_approval(*proven, challenge->challenge);
+  ASSERT_TRUE(waiting);
+  EXPECT_FALSE(waiting->approved);
+  EXPECT_FALSE(sessions.approve(id.uuid, other_challenge->challenge));
+  EXPECT_FALSE(sessions.request_approval(*other, other_challenge->challenge));
+
+  ASSERT_TRUE(sessions.approve(id.uuid, waiting->request_id));
+  EXPECT_FALSE(sessions.pending_approval(id.uuid));
+  const auto retry = sessions.request_approval(*proven, other_challenge->challenge);
+  ASSERT_TRUE(retry);
+  EXPECT_EQ(retry->request_id, waiting->request_id);
+  EXPECT_TRUE(retry->approved);
+  EXPECT_FALSE(sessions.request_approval(*other, other_challenge->challenge));
+
+  now += std::chrono::minutes(3);
+  EXPECT_FALSE(sessions.approve(id.uuid, waiting->request_id));
+  const auto fresh = sessions.request_approval(*other, other_challenge->challenge);
+  ASSERT_TRUE(fresh);
+  EXPECT_FALSE(fresh->approved);
+  sessions.clear_approvals(id.uuid);
+  EXPECT_FALSE(sessions.approve(id.uuid, fresh->request_id));
 }
