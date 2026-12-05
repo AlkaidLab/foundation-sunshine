@@ -505,6 +505,23 @@ namespace confighttp::clients {
     }
 
     void
+    approveRemoteEnrollment(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      bool approved = false;
+      if (input.is_object() && input.size() == 2 && input.contains("uuid") && input["uuid"].is_string() &&
+          input.contains("request_id") && input["request_id"].is_string()) {
+        const auto &uuid = input["uuid"].get_ref<const std::string &>();
+        const auto id = remote_connect::parse_lan_hex(input["request_id"].get_ref<const std::string &>());
+        if (!uuid.empty() && uuid.size() <= 64 && id) approved = remote_connect::approve_lan_enrollment(uuid, *id);
+      }
+      send_response(response, json { { "status", approved } });
+    }
+
+    void
     listClients(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
 
@@ -516,6 +533,10 @@ namespace confighttp::clients {
         const auto uuid = client.value("uuid", std::string {});
         const auto name = client.value("name", std::string {});
         client["streaming"] = false;
+        if (const auto pending = remote_connect::pending_lan_approval(uuid)) {
+          const auto id = remote_connect::format_lan_hex(pending->request_id);
+          client["remoteEnrollment"] = { { "requestId", id }, { "code", id.substr(0, 8) } };
+        }
         const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto &candidate) {
           return (!uuid.empty() && candidate.client_uuid == uuid) ||
                  (uuid.empty() && !name.empty() && candidate.client_name == name);
@@ -612,6 +633,7 @@ namespace confighttp::clients {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/rename$"]["POST"] = renameClient;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = approveRemoteEnrollment;
   }
 
 }  // namespace confighttp::clients

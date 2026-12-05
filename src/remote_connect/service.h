@@ -23,9 +23,15 @@ namespace remote_connect {
   };
 
   std::optional<lan_challenge_t> issue_lan_challenge(const lan_client_identity_t &identity);
-  std::optional<lan_enrollment_result_t> complete_lan_enrollment(
+  std::optional<lan_enrollment_result_t>
+  complete_lan_enrollment(
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
-    const lan_bytes_t &client_public_key, const lan_bytes_t &proof);
+    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code);
+
+  std::optional<lan_approval_t>
+  pending_lan_approval(std::string_view uuid);
+  bool
+  approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id);
 
   enum class pairing_update_e { success, update_failed, close_failed, restore_failed };
 

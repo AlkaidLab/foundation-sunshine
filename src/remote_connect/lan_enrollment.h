@@ -45,6 +45,13 @@ namespace remote_connect {
     lan_bytes_t host_ephemeral_public_key {};
   };
 
+  struct lan_approval_t {
+    lan_client_identity_t identity;
+    lan_bytes_t public_key;
+    lan_bytes_t request_id;
+    bool approved = false;
+  };
+
   // Strict lowercase hex makes alternate encodings and ambiguous request
   // identities impossible. A caller must reject nullopt, not replace it.
   std::optional<lan_bytes_t> parse_lan_hex(std::string_view input);
@@ -67,11 +74,26 @@ namespace remote_connect {
                                                 const lan_bytes_t &client_public_key,
                                                 const lan_bytes_t &proof);
 
+    // One expiring request per pairing, bound to a device key with a verified proof.
+    std::optional<lan_approval_t>
+    request_approval(const proven_lan_device_t &device, const lan_bytes_t &request_id);
+    std::optional<lan_approval_t>
+    pending_approval(std::string_view uuid);
+    bool
+    approve(std::string_view uuid, const lan_bytes_t &request_id);
+    void
+    clear_approvals(std::optional<std::string_view> uuid = std::nullopt);
+
   private:
+    struct approval_entry_t {
+      lan_approval_t request;
+      clock_t::time_point expires_at;
+    };
     struct pending_t;
     void prune_locked(clock_t::time_point now);
     std::mutex mutex_;
     clock_source_t now_;
     std::map<lan_bytes_t, std::unique_ptr<pending_t>> pending_;
+    std::map<std::string, approval_entry_t, std::less<>> approvals_;
   };
 }  // namespace remote_connect
