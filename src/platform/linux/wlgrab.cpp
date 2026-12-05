@@ -6,12 +6,17 @@
 
 #include "src/platform/common.h"
 
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/video.h"
 
+#include "frame_pacing.h"
+
 #include "cuda.h"
+#include "drm_hdr_probe.h"
 #include "vaapi.h"
 #include "wayland.h"
+#include "../../nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
 namespace wl {
@@ -27,9 +32,14 @@ namespace wl {
 
   class wlr_t: public platf::display_t {
   public:
+    std::string streamed_output_name;
     int
     init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       delay = std::chrono::nanoseconds { 1s } / config.framerate;
+
+      if (config::video.capture_target == "window") {
+        BOOST_LOG(warning) << "Window capture is not implemented for Wayland sessions; streaming the whole display"sv;
+      }
       mem_type = hwdevice_type;
 
       if (display.init()) {
@@ -65,6 +75,9 @@ namespace wl {
       display.roundtrip();
 
       output = monitor->output;
+      // The compositor's output name is the DRM connector name here, which is
+      // what the shared probe matches against HDR_OUTPUT_METADATA.
+      streamed_output_name = monitor->name;
 
       offset_x = monitor->viewport.offset_x;
       offset_y = monitor->viewport.offset_y;
@@ -80,6 +93,11 @@ namespace wl {
       BOOST_LOG(debug) << "Desktop Resolution: "sv << env_width << 'x' << env_height;
 
       return 0;
+    }
+
+    bool
+    is_hdr() override {
+      return drm_hdr::connector_hdr_enabled(streamed_output_name);
     }
 
     int
@@ -127,26 +145,29 @@ namespace wl {
   public:
     platf::capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto next_frame = std::chrono::steady_clock::now();
+      frame_pacing::pacer_t pacer { delay };
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         auto now = std::chrono::steady_clock::now();
-
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
+        if (const auto target = pacer.wait_target(now)) {
+          std::this_thread::sleep_for(*target - now);
+          sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay;
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
         }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        // Group pacing: anchor the next slot to this frame's presentation time
+        // so a late frame starts a new group instead of shifting the cadence.
+        if (status == platf::capture_e::ok && img_out) {
+          pacer.observe(img_out->frame_timestamp);
+        }
+        else {
+          pacer.reset();
+        }
+
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
@@ -225,7 +246,17 @@ namespace wl {
       return 0;
     }
 
+    std::unique_ptr<platf::nvenc_encode_device_t>
+
+    make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+      return nvenc::make_nvenc_device(pix_fmt);
+
+    }
+
+
     std::unique_ptr<platf::avcodec_encode_device_t>
+
     make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {
@@ -262,26 +293,29 @@ namespace wl {
   public:
     platf::capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto next_frame = std::chrono::steady_clock::now();
+      frame_pacing::pacer_t pacer { delay };
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         auto now = std::chrono::steady_clock::now();
-
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
+        if (const auto target = pacer.wait_target(now)) {
+          std::this_thread::sleep_for(*target - now);
+          sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
-        }
-
-        next_frame += delay;
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
         }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        // Group pacing: anchor the next slot to this frame's presentation time
+        // so a late frame starts a new group instead of shifting the cadence.
+        if (status == platf::capture_e::ok && img_out) {
+          pacer.observe(img_out->frame_timestamp);
+        }
+        else {
+          pacer.reset();
+        }
+
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
@@ -348,7 +382,17 @@ namespace wl {
       return img;
     }
 
+    std::unique_ptr<platf::nvenc_encode_device_t>
+
+    make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+      return nvenc::make_nvenc_device(pix_fmt);
+
+    }
+
+
     std::unique_ptr<platf::avcodec_encode_device_t>
+
     make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == platf::mem_type_e::vaapi) {

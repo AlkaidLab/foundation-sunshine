@@ -45,6 +45,7 @@ set(SUNSHINE_HOST_SOURCES
     src/cbs.cpp
     src/client_family.cpp src/client_family.h
     src/client_fingerprint.cpp src/client_fingerprint.h
+    src/vdd_client_identity.cpp src/vdd_client_identity.h
     src/config.cpp src/config.h
     src/entry_handler.cpp src/entry_handler.h
     src/endpoint_refresh.h
@@ -212,6 +213,9 @@ set(SUNSHINE_HOST_SOURCES
     src/nvhttp/pairing_pending.cpp src/nvhttp/pairing_pending.h
     src/nvhttp/preset_pin.cpp
     src/nvhttp/sessions.cpp src/nvhttp/sessions.h
+
+    # src/dsu_server: cemuhook DSU motion broadcaster, fed by client motion
+    src/dsu_server.cpp src/dsu_server.h
 
     # src/streaming
     src/streaming/abr.cpp src/streaming/abr.h

@@ -754,7 +754,7 @@ namespace telemetry {
     clean(const prop_spec_t &spec, const json &value) {
       switch (spec.type) {
         case type_e::boolean:
-          if (value.is_boolean()) return value;
+          if (value.is_boolean()) return std::optional<json> { value };
           return std::nullopt;
         case type_e::integer: {
           if (!value.is_number()) return std::nullopt;

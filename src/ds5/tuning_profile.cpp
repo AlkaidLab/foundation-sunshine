@@ -448,7 +448,7 @@ namespace ds5::tuning {
       state.gyro_yaw_offset_deg.store(number(71, 0.0f), std::memory_order_release);
       state.gyro_pitch_offset_deg.store(number(72, 0.0f), std::memory_order_release);
       state.gyro_roll_offset_deg.store(number(73, 0.0f), std::memory_order_release);
-      state.motion_report_rate_hz.store(std::clamp<std::uint32_t>(unsigned_value(101, 250), 30u, 1000u), std::memory_order_release);
+      state.motion_report_rate_hz.store(std::clamp<std::uint32_t>(unsigned_value(101, runtime::default_motion_report_rate_hz()), 30u, 1000u), std::memory_order_release);
       runtime::notify_published();
     }
 

@@ -1,8 +1,6 @@
 #include "vdd_capability.h"
 
-#ifdef _WIN32
-  #include "vdd_utils.h"
-#endif
+#include "vdd_utils.h"
 
 namespace display_device::vdd_capability {
 
@@ -14,9 +12,9 @@ namespace display_device::vdd_capability {
   detail_t
   query_detail() {
     detail_t detail;
-#ifndef _WIN32
-    detail.state = state_e::unsupported_platform;
-#else
+    // Windows asks the ZakoVDD driver; Linux maps the external virtual
+    // display helper (sunshineVD daemon) onto the same status surface, so
+    // clients may request a virtual display when the helper is running.
     const auto status = vdd_utils::get_vdd_status();
     detail.control_available = status.control_available;
     if (!status.installed) {
@@ -30,7 +28,6 @@ namespace display_device::vdd_capability {
       detail.state = state_e::driver_unreachable;
       detail.unreachable = classify_unreachable(status.running, status.problem_code_valid, status.problem_code);
     }
-#endif
     return detail;
   }
 

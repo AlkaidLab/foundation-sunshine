@@ -23,6 +23,7 @@
   #include <winsvc.h>
 #else
   #include <cerrno>
+  #include <cstdlib>
   #include <cstring>
   #include <unistd.h>
   #ifdef __linux__
@@ -475,16 +476,56 @@ namespace doctor::os {
 
   audio_endpoints_t
   audio_endpoints() {
-    return {};
+    // The render endpoints live in PulseAudio/PipeWire, and reading them needs a
+    // client library this file deliberately does not link. Reporting checked=false
+    // with the reason keeps the panel honest instead of showing "no device" for a
+    // platform whose audio path is the session server's default sink.
+    audio_endpoints_t result;
+    result.checked = false;
+    result.error = "audio endpoint enumeration is Windows-only; Sunshine streams through PulseAudio/PipeWire";
+    return result;
   }
 
   usbip_t
   usbip() {
-    return {};
+    usbip_t result;
+    result.supported = true;
+
+    if (const char *path = std::getenv("PATH")) {
+      std::string dirs(path);
+      std::size_t start = 0;
+      while (start <= dirs.size()) {
+        const auto end = dirs.find(':', start);
+        const auto dir = dirs.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!dir.empty()) {
+          std::error_code ec;
+          const auto candidate = fs::path(dir) / "usbip";
+          if (fs::is_regular_file(candidate, ec) && !ec) {
+            result.tool_found = true;
+            result.tool_path = candidate.string();
+            break;
+          }
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+      }
+    }
+
+    // The kernel side is the vhci_hcd platform device; its absence is still a
+    // readable answer (the modules are loaded on demand by usbip/sunshine).
+    std::error_code ec;
+    result.driver_checked = true;
+    result.driver_found = fs::exists("/sys/devices/platform/vhci_hcd.0", ec) && !ec;
+    if (result.driver_found) {
+      result.driver = "vhci_hcd";
+    }
+    return result;
   }
 
   std::string
   vdd_driver_version() {
+    // No display driver backs the virtual display on Linux: it is a DRM connector
+    // created through sysfs/debugfs, so there is no version to report.
     return {};
   }
 

@@ -12,11 +12,16 @@
 #include "src/confighttp/common.h"
 #include "src/confighttp/usbip_root_helper.h"
 #include "src/display_device/session.h"
+#include "src/display_device/vdd_utils.h"
 #include "src/entry_handler.h"
 #include "src/file_handler.h"
 #include "src/logging.h"
+#include "src/platform/common.h"
 #include "src/rtsp.h"
 #include "src/spatial_audio/mat_live_status.h"
+#ifndef _WIN32
+  #include "src/platform/linux/mic_status.h"
+#endif
 #ifdef _WIN32
   #include "src/spatial_audio/mat_capture_process.h"
 #endif
@@ -32,7 +37,6 @@
 #include <filesystem>
 #include <fstream>
 #ifdef _WIN32
-  #include "src/display_device/vdd_utils.h"
   #include "src/platform/windows/mic_write.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/vulkan_hdr_bridge_session.h"
@@ -402,12 +406,28 @@ namespace confighttp::diagnostics {
                                 { "input_frames", status.input_frames },
                               });
 #else
+      const auto status = platf::linux_mic_redirect_status();
       send_response(response, nlohmann::json {
                                 { "success", true },
-                                { "configured_backend", "disabled" },
-                                { "active_backend", "" },
-                                { "state", "unsupported" },
-                                { "component_available", false },
+                                { "configured_backend", status.configured_backend },
+                                { "active_backend", status.active_backend },
+                                { "fallback_reason", status.fallback_reason },
+                                { "component_available", status.component_available },
+                                { "online", status.online },
+                                { "device_created", status.device_created },
+                                { "host_streaming", status.host_streaming },
+                                { "generation", 0 },
+                                { "state", status.state },
+                                { "buffered_bytes", status.buffered_frames * 2 },
+                                { "buffered_capacity", status.buffered_capacity },
+                                { "underruns", 0 },
+                                { "dropped_frames", status.dropped_frames },
+                                { "submit_errors", 0 },
+                                { "last_error", status.last_error },
+                                { "error_code", status.error_code },
+                                { "input_peak", 0.0 },
+                                { "input_active_ms", status.input_active_ms },
+                                { "input_frames", status.input_frames },
                               });
 #endif
     }
@@ -606,6 +626,7 @@ namespace confighttp::diagnostics {
       running.open = false;
       return result;
     }
+#endif
 
     void
     getVddStatus(resp_https_t response, req_https_t request) {
@@ -624,7 +645,6 @@ namespace confighttp::diagnostics {
                                 { "version_supported", false },
                               });
     }
-#endif
 
 #ifdef _WIN32
     void
@@ -720,8 +740,10 @@ namespace confighttp::diagnostics {
     server.resource["^/api/microphone/status$"]["GET"] = getMicrophoneStatus;
     server.resource["^/api/audio/devices$"]["GET"] = getAudioDevices;
     server.resource["^/api/mat/status$"]["GET"] = getMatLiveStatus;
-#ifdef _WIN32
+    // Virtual display status is cross-platform (the Linux backend reports
+    // its own readiness); the Vulkan HDR bridge stays Windows-only.
     server.resource["^/api/vdd/status$"]["GET"] = getVddStatus;
+#ifdef _WIN32
     server.resource["^/api/usbip-root/status$"]["GET"] = getUsbipRootStatus;
     server.resource["^/api/usbip-root/repair$"]["POST"] = repairUsbipRoot;
 #endif

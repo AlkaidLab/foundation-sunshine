@@ -231,7 +231,7 @@ namespace telemetry {
       { "usage", c.usage },
       { "errors", c.errors },
     };
-    return j;
+    return std::optional<json> { j };
   }
 
   void

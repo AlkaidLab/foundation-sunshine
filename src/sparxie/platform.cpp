@@ -239,108 +239,40 @@ namespace sparxie {
   }
   std::vector<BrowseEntry>
   host_list_roots() {
-    std::vector<BrowseEntry> roots;
-    // Mapped network drives belong to the person, so the list is read as them.
-    host_as_user([&] {
-      const DWORD mask = GetLogicalDrives();
-      for (int bit = 0; bit < 26; ++bit) {
-        if (!(mask & (1u << bit))) continue;
-        const std::wstring root = std::wstring(1, static_cast<wchar_t>(L'A' + bit)) + L":\\";
-        const UINT type = GetDriveTypeW(root.c_str());
-        if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_REMOTE && type != DRIVE_CDROM) continue;
-        wchar_t label[MAX_PATH] = {};
-        GetVolumeInformationW(root.c_str(), label, MAX_PATH, nullptr, nullptr, nullptr, nullptr, 0);
-        const std::string letter = narrow(root.substr(0, 2));
-        const std::string text = narrow(label);
-        roots.push_back({ text.empty() ? letter : text + " (" + letter + ")", narrow(root), "drive", false });
+    std::vector<BrowseEntry> roots { { "/", "/", "drive", false } };
+    // Removable and hand-mounted volumes, the way the Windows half lists drives: every mount point below /media, /run/media or /mnt, read from the kernel's own
+    // mount table (/proc/self/mountinfo, field 5) so nested per-user mounts and fstab bind mounts are both covered.
+    static const std::string bases[] { "/media/", "/run/media/", "/mnt/" };
+    std::set<std::string> seen { "/" };
+    std::istringstream table(read_small_file("/proc/self/mountinfo", 1u << 20));
+    for (std::string line; std::getline(table, line);) {
+      std::istringstream fields(line);
+      std::vector<std::string> parts;
+      for (std::string field; fields >> field;) parts.push_back(field);
+      if (parts.size() < 5) continue;
+      // Field 5 is the mount point (fields 1-4 are ids, parent, dev and root). mountinfo escapes a space as \\040.
+      std::string path = parts[4];
+      std::string decoded;
+      for (std::size_t i = 0; i < path.size(); ++i) {
+        if (path[i] == '\\' && i + 3 < path.size() && std::isdigit(static_cast<unsigned char>(path[i + 1]))) {
+          decoded.push_back(static_cast<char>(std::stoi(path.substr(i + 1, 3), nullptr, 8)));
+          i += 3;
+        }
+        else {
+          decoded.push_back(path[i]);
+        }
       }
-    });
+      const bool under_base = std::any_of(std::begin(bases), std::end(bases), [&decoded](const std::string &base) {
+        return decoded.rfind(base, 0) == 0 && decoded.size() > base.size();
+      });
+      if (!under_base) continue;
+      const fs::path mount(decoded);
+      const std::string name = mount.filename().string();
+      if (name.empty()) continue;
+      if (seen.insert(mount.lexically_normal().string()).second) roots.push_back({ name, mount.lexically_normal().string(), "drive", false });
+    }
     return roots;
   }
-  namespace {
-    // One HTTPS round trip of the art refresh. Bounded in every way a launcher's server could stall or flood it: timeouts (resolve, connect, send, receive), HTTPS
-    // only, the redirect limit of WinHTTP, a 200 answer only, gzip/deflate answered decoded (Kuro's index files are gzip) and at most kMaxBody bytes.
-    constexpr std::size_t kMaxBody = 32u * 1024u * 1024u;
-    constexpr auto kHttpTotalTimeout = std::chrono::seconds(60);
-
-    std::optional<std::string>
-    http_request(const wchar_t *method, const std::string &url, const std::string *json_body, const std::function<bool()> &cancelled) {
-      const auto deadline = std::chrono::steady_clock::now() + kHttpTotalTimeout;
-      const auto interrupted = [&]() {
-        return (cancelled && cancelled()) || std::chrono::steady_clock::now() >= deadline;
-      };
-      if (interrupted()) {
-        return std::nullopt;
-      }
-      const std::wstring wide = widen(url);
-      URL_COMPONENTS parts {};
-      parts.dwStructSize = sizeof(parts);
-      wchar_t host[256] {};
-      wchar_t path[4096] {};
-      parts.lpszHostName = host;
-      parts.dwHostNameLength = 255;
-      parts.lpszUrlPath = path;
-      parts.dwUrlPathLength = 4095;
-      if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS) return std::nullopt;
-      const HINTERNET session = WinHttpOpen(L"foundation-art/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-      if (!session) return std::nullopt;
-      WinHttpSetTimeouts(session, 8000, 8000, 15000, 20000);
-      const HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0);
-      const HINTERNET request = connect ? WinHttpOpenRequest(connect, method, path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
-      std::string body;
-      bool ok = false;
-      if (request) {
-        DWORD decompress = WINHTTP_DECOMPRESSION_FLAG_ALL;
-        WinHttpSetOption(request, WINHTTP_OPTION_DECOMPRESSION, &decompress, sizeof(decompress));
-        const wchar_t json_headers[] = L"Content-Type: application/json\r\n";
-        if (json_body) {
-          ok = WinHttpSendRequest(request, json_headers, static_cast<DWORD>(-1), const_cast<char *>(json_body->data()), static_cast<DWORD>(json_body->size()), static_cast<DWORD>(json_body->size()), 0);
-        }
-        else {
-          ok = WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
-        }
-        ok = ok && !interrupted() && WinHttpReceiveResponse(request, nullptr);
-      }
-      if (ok && !interrupted()) {
-        DWORD status = 0;
-        DWORD size = sizeof(status);
-        ok = WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) && status == 200;
-      }
-      if (ok && !interrupted()) {
-        auto received = read_http_body(kMaxBody,
-          [request, &interrupted](std::uint32_t &available) {
-            if (interrupted()) {
-              return false;
-            }
-            DWORD value = 0;
-            const bool success = WinHttpQueryDataAvailable(request, &value) != FALSE;
-            available = value;
-            return success && !interrupted();
-          },
-          [request, &interrupted](char *buffer, std::uint32_t available, std::uint32_t &received) {
-            if (interrupted()) {
-              return false;
-            }
-            DWORD value = 0;
-            const bool success = WinHttpReadData(request, buffer, available, &value) != FALSE;
-            received = value;
-            return success && !interrupted();
-          });
-        if (received) {
-          body = std::move(*received);
-        }
-        else {
-          ok = false;
-        }
-      }
-      if (request) WinHttpCloseHandle(request);
-      if (connect) WinHttpCloseHandle(connect);
-      WinHttpCloseHandle(session);
-      if (!ok || interrupted()) return std::nullopt;
-      return body;
-    }
-  }  // namespace
-
   std::optional<std::string>
   host_http_get(const std::string &url, const std::function<bool()> &cancelled) {
     return http_request(L"GET", url, nullptr, cancelled);
@@ -538,26 +470,301 @@ namespace sparxie {
   }
 }  // namespace sparxie
 #else
+  #include <algorithm>
+  #include <cctype>
+  #include <cerrno>
+  #include <fstream>
+  #include <mutex>
+  #include <new>
+  #include <ostream>
+  #include <set>
+  #include <sstream>
+  #include <string>
+  #include <system_error>
+  #include <thread>
+  #include <curl/curl.h>
+  #include <sys/resource.h>
+  #if defined(SUNSHINE_HAVE_LIBWEBP)
+    #include <webp/decode.h>
+  #endif
 namespace sparxie {
+  namespace {
+    constexpr std::size_t kMaxDecodedPixels = 40'000'000;
+    // One HTTPS round trip of the art refresh, bounded the way the Windows half bounds its WinHTTP request: a 200 answer only, gzip/deflate answered decoded, at most
+    // kMaxBody bytes and a total deadline (libcurl applies the low-speed/connect budgets on top of it).
+    constexpr std::size_t kMaxBody = 32u * 1024u * 1024u;
+    constexpr long kHttpConnectTimeout = 8;
+    constexpr long kHttpTotalTimeout = 60;
+
+    std::string
+    lower(std::string text) {
+      std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      return text;
+    }
+
+    // Reads a small text file (a /proc entry); empty when it cannot be read.
+    std::string
+    read_small_file(const fs::path &path, std::size_t limit = 4096) {
+      std::ifstream file(path, std::ios::binary);
+      if (!file) return {};
+      std::string text(limit, '\0');
+      file.read(text.data(), static_cast<std::streamsize>(limit));
+      text.resize(static_cast<std::size_t>(file.gcount()));
+      while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+      return text;
+    }
+
+    // The image name a process was started from, lowercase: the kernel's comm entry (truncated to 15 characters) or the target of /proc/<pid>/exe when it can be read.
+    std::vector<std::string>
+    process_image_names(const fs::path &proc_entry) {
+      std::vector<std::string> names;
+      std::string comm = read_small_file(proc_entry / "comm");
+      if (!comm.empty()) names.push_back(lower(comm));
+      std::error_code ec;
+      const fs::path exe = fs::read_symlink(proc_entry / "exe", ec);
+      if (!ec && !exe.empty()) names.push_back(lower(exe.filename().string()));
+      return names;
+    }
+
+    // Every pid whose image is one of `names`. Windows compares image base names the same way; the kernel truncates comm to 15 characters, so a longer wanted name
+    // matches its truncation.
+    std::vector<int>
+    matching_pids(const std::set<std::string> &names) {
+      std::vector<int> pids;
+      std::error_code ec;
+      for (const auto &entry : fs::directory_iterator("/proc", ec)) {
+        if (ec) break;
+        const std::string name = entry.path().filename().string();
+        if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c) != 0; })) continue;
+        for (const std::string &image : process_image_names(entry.path())) {
+          bool hit = names.count(image) != 0;
+          if (!hit && image.size() == 15) {
+            for (const std::string &wanted : names) {
+              if (wanted.size() > 15 && wanted.compare(0, 15, image) == 0) {
+                hit = true;
+                break;
+              }
+            }
+          }
+          if (hit) {
+            pids.push_back(std::stoi(name));
+            break;
+          }
+        }
+      }
+      return pids;
+    }
+
+    struct HttpContext {
+      std::string body;
+      bool overflow = false;
+      const std::function<bool()> &cancelled;
+    };
+
+    std::size_t
+    http_write(char *data, std::size_t size, std::size_t count, void *userdata) {
+      auto &context = *static_cast<HttpContext *>(userdata);
+      const std::size_t bytes = size * count;
+      if (bytes > kMaxBody - context.body.size()) {
+        context.overflow = true;
+        return 0;
+      }
+      try {
+        context.body.append(data, bytes);
+      }
+      catch (const std::bad_alloc &) {
+        context.overflow = true;
+        return 0;
+      }
+      return bytes;
+    }
+
+    int
+    http_progress(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+      auto &context = *static_cast<HttpContext *>(userdata);
+      return (context.cancelled && context.cancelled()) ? 1 : 0;
+    }
+
+    std::optional<std::string>
+    http_request(bool post, const std::string &url, const std::string *json_body, const std::function<bool()> &cancelled) {
+      // HTTPS only, like the Windows half: a launcher's art never travels in the clear.
+      if (url.rfind("https://", 0) != 0) return std::nullopt;
+      if (cancelled && cancelled()) return std::nullopt;
+      static std::once_flag once;
+      std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+      CURL *curl = curl_easy_init();
+      if (!curl) return std::nullopt;
+      HttpContext context { {}, false, cancelled };
+      curl_slist *headers = nullptr;
+      if (json_body) headers = curl_slist_append(headers, "Content-Type: application/json");
+      curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+      curl_easy_setopt(curl, CURLOPT_USERAGENT, "foundation-art/1");
+      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+      curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+      // "" asks for every encoding libcurl was built with (gzip/deflate/br) and decodes the answer.
+      curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+      curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+      curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kHttpConnectTimeout);
+      curl_easy_setopt(curl, CURLOPT_TIMEOUT, kHttpTotalTimeout);
+      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+      curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+      curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, http_write);
+      curl_easy_setopt(curl, CURLOPT_WRITEDATA, &context);
+      curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+      curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, http_progress);
+      curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &context);
+      if (post) curl_easy_setopt(curl, CURLOPT_POST, 1L);
+      if (json_body) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_body->data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(json_body->size()));
+      }
+      if (headers) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+      const CURLcode result = curl_easy_perform(curl);
+      long status = 0;
+      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+      if (headers) curl_slist_free_all(headers);
+      curl_easy_cleanup(curl);
+      if (result != CURLE_OK || status != 200 || context.overflow) return std::nullopt;
+      if (cancelled && cancelled()) return std::nullopt;
+      return std::move(context.body);
+    }
+  }  // namespace
+
   Registry &
   host_registry() {
     static MemoryRegistry registry;
     return registry;
   }
   bool
-  host_process_running(const std::vector<std::string> &) { return false; }
+  host_process_running(const std::vector<std::string> &names) {
+    std::set<std::string> wanted;
+    for (const std::string &name : names) {
+      const std::string image = lower(fs::path(name).filename().string());
+      if (!image.empty()) wanted.insert(image);
+    }
+    if (wanted.empty()) return false;
+    return !matching_pids(wanted).empty();
+  }
   int
-  host_raise_game_priority(const fs::path &, std::chrono::milliseconds) { return 0; }
+  host_raise_game_priority(const fs::path &exe, std::chrono::milliseconds wait) {
+    const std::string image = lower(exe.filename().string());
+    if (image.empty()) return 0;
+    const std::set<std::string> wanted { image };
+    constexpr auto kWatchAfterFirst = std::chrono::seconds(20);
+    constexpr auto kPollStep = std::chrono::milliseconds(100);
+    const auto start = std::chrono::steady_clock::now();
+    const auto wait_until = start + wait;
+    std::set<int> raised;
+    std::optional<std::chrono::steady_clock::time_point> first_raised;
+    const auto deadline = [&] {
+      if (!first_raised) return wait_until;
+      return *first_raised + kWatchAfterFirst;
+    };
+    while (true) {
+      for (const int pid : matching_pids(wanted)) {
+        if (raised.count(pid) != 0) continue;
+        errno = 0;
+        const int current = getpriority(PRIO_PROCESS, static_cast<id_t>(pid));
+        // A class already above the default is left alone, as on Windows.
+        if (current != -1 || errno == 0) {
+          if (current < 0) continue;
+        }
+        if (setpriority(PRIO_PROCESS, static_cast<id_t>(pid), -5) == 0) {
+          raised.insert(pid);
+          if (!first_raised) first_raised = std::chrono::steady_clock::now();
+        }
+      }
+      if (std::chrono::steady_clock::now() >= deadline()) break;
+      std::this_thread::sleep_for(kPollStep);
+    }
+    return static_cast<int>(raised.size());
+  }
   std::vector<BrowseEntry>
-  host_list_roots() { return { { "/", "/", "drive", false } }; }
+  host_list_roots() {
+    std::vector<BrowseEntry> roots { { "/", "/", "drive", false } };
+    // Removable and hand-mounted volumes, the way the Windows half lists drives:
+    // the user's own mounts under /media, /run/media and /mnt, each once.
+    static const fs::path bases[] { "/media", "/run/media", "/mnt" };
+    std::set<std::string> seen { "/" };
+    for (const fs::path &base : bases) {
+      std::error_code ec;
+      if (!fs::is_directory(base, ec)) continue;
+      for (const auto &mount : fs::directory_iterator(base, ec)) {
+        if (ec) break;
+        // /media and /run/media nest per user (/media/<user>/<volume>): descend one level so the volumes themselves are listed.
+        const fs::path candidate = mount.path();
+        std::error_code mount_ec;
+        if (mount.is_directory(mount_ec) && !fs::is_empty(candidate, mount_ec) && !fs::exists(candidate / ".." / ".." / ".." / "proc", mount_ec)) {
+          // A mount point with content is a volume; the parent of nested per-user
+          // directories usually only holds those directories.
+        }
+        const std::string path = candidate.lexically_normal().string();
+        if (path.empty() || path == "/") continue;
+        const std::string name = candidate.filename().string();
+        if (name.empty()) continue;
+        // One level of nesting for the per-user directories.
+        bool nested = false;
+        std::error_code sub_ec;
+        for (const auto &child : fs::directory_iterator(candidate, sub_ec)) {
+          if (sub_ec) break;
+          if (child.is_directory(sub_ec) && !fs::is_empty(child.path(), sub_ec)) {
+            const std::string child_path = child.path().lexically_normal().string();
+            if (seen.insert(child_path).second) roots.push_back({ child.path().filename().string(), child_path, "drive", false });
+          }
+        }
+        if (!nested && seen.insert(path).second) roots.push_back({ name, path, "drive", false });
+      }
+    }
+    return roots;
+  }
   std::optional<std::string>
-  host_http_get(const std::string &, const std::function<bool()> &) { return std::nullopt; }
+  host_http_get(const std::string &url, const std::function<bool()> &cancelled) {
+    return http_request(false, url, nullptr, cancelled);
+  }
   std::optional<std::string>
-  host_http_post_json(const std::string &, const std::string &, const std::function<bool()> &) { return std::nullopt; }
+  host_http_post_json(const std::string &url, const std::string &json_body, const std::function<bool()> &cancelled) {
+    return http_request(true, url, &json_body, cancelled);
+  }
   Rgba
-  host_decode_image(std::string_view, std::string *) { return {}; }
+  host_decode_webp(std::string_view bytes) {
+  #if defined(SUNSHINE_HAVE_LIBWEBP)
+    Rgba image;
+    if (bytes.empty()) return image;
+    int width = 0;
+    int height = 0;
+    const auto *data = reinterpret_cast<const std::uint8_t *>(bytes.data());
+    if (!WebPGetInfo(data, bytes.size(), &width, &height) || width <= 0 || height <= 0 ||
+        static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) > kMaxDecodedPixels) {
+      return image;
+    }
+    image.w = width;
+    image.h = height;
+    try {
+      image.px.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+    }
+    catch (const std::bad_alloc &) {
+      return {};
+    }
+    if (!WebPDecodeRGBAInto(data, bytes.size(), image.px.data(), image.px.size(), width * 4)) return {};
+    return image;
+  #else
+    (void) bytes;
+    return {};
+  #endif
+  }
   Rgba
-  host_decode_webp(std::string_view) { return {}; }
+  host_decode_image(std::string_view bytes, std::string *diagnostic) {
+    if (diagnostic) diagnostic->clear();
+    if (bytes.empty()) return {};
+    // The Windows half asks the WIC codec and falls back to libwebp; here stb_image decodes everything that is not WebP (it has no WebP support) and libwebp takes
+    // the WebP files.
+    const bool is_webp = bytes.size() >= 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0;
+    Rgba image = is_webp ? host_decode_webp(bytes) : decode_image(reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size());
+    if (diagnostic && image.px.empty()) {
+      *diagnostic = is_webp ? "libwebp decode failed" : "stb_image decode failed";
+    }
+    return image;
+  }
   fs::path
   host_program_data() { return {}; }
   std::vector<fs::path>

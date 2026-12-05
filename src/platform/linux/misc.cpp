@@ -9,6 +9,9 @@
 #endif
 
 // standard includes
+#include <cstdlib>
+#include <cstring>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 
@@ -25,11 +28,14 @@
 #include <unistd.h>
 
 // local includes
+#include "away_mode.h"
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
+#include "src/display_device/vdd_utils.h"
+#include "src/platform/linux/portal_display.h"
 #include "src/platform/common.h"
 #include "src/platform/run_command.h"
 #include "vaapi.h"
@@ -91,6 +97,31 @@ namespace dyn {
 }  // namespace dyn
 namespace platf {
   using ifaddr_t = util::safe_ptr<ifaddrs, freeifaddrs>;
+
+  std::vector<std::string>
+  adapter_names() {
+    // One entry per GPU model, keyed by the kernel driver backing the DRM
+    // card (nvidia / amdgpu / i915 / ...). The Windows implementation lists
+    // DXGI adapters at the same granularity.
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (const auto &entry : fs::directory_iterator { "/sys/class/drm", ec }) {
+      const auto name = entry.path().filename().string();
+      if (name.rfind("card", 0) != 0 || name.find('-') != std::string::npos) {
+        continue;
+      }
+      std::error_code link_ec;
+      const auto driver = fs::read_symlink(entry.path() / "device" / "driver", link_ec);
+      if (link_ec) {
+        continue;
+      }
+      const std::string adapter = driver.filename().string();
+      if (std::find(names.begin(), names.end(), adapter) == names.end()) {
+        names.emplace_back(adapter);
+      }
+    }
+    return names;
+  }
 
   ifaddr_t
   get_ifaddrs() {
@@ -317,40 +348,60 @@ namespace platf {
 
   void
   enter_away_mode() {
-    // TODO: Linux implementation could use DPMS to turn off display
-    // and inhibit systemd sleep via org.freedesktop.login1.Manager.Inhibit
-    BOOST_LOG(info) << "Away Mode is not yet implemented on Linux"sv;
+    std::string reason;
+    const auto status = away_mode::enter(reason);
+    BOOST_LOG(info) << "Away Mode: "sv << reason;
+    (void) status;
   }
 
   void
   exit_away_mode() {
-    // No-op on Linux for now
+    if (!away_mode::active()) {
+      return;
+    }
+
+    away_mode::exit();
+    BOOST_LOG(info) << "Away Mode off - display restored"sv;
   }
 
   bool
   is_away_mode_active() {
-    return false;
+    return away_mode::active();
   }
+
+  namespace {
+    /**
+     * @brief Ask systemd to go to sleep, bounded and without handing it our sockets.
+     * @details Windows calls SetSuspendState(); the Linux equivalent is a systemd verb. It goes
+     *          through run_logged() rather than std::system(): the child must not inherit the
+     *          listening sockets and it must not block forever when logind is wedged.
+     *          Away Mode is dropped first the same way Windows does it — an active idle inhibitor
+     *          would otherwise be the very reason the system refuses the transition.
+     */
+    bool
+    systemd_sleep_verb(const char *verb) {
+      if (away_mode::active()) {
+        exit_away_mode();
+      }
+
+      const std::string command = std::string { "systemctl " } + verb;
+      const auto run = display_device::vdd_utils::run_logged(command, std::chrono::milliseconds { 30'000 });
+      if (run.exit_code != 0) {
+        BOOST_LOG(error) << command << " failed ("sv << run.exit_code << "): "sv << run.output;
+        return false;
+      }
+      return true;
+    }
+  }  // namespace
 
   bool
   system_sleep() {
-    // Use systemd: systemctl suspend
-    auto ret = std::system("systemctl suspend");
-    if (ret != 0) {
-      BOOST_LOG(error) << "systemctl suspend failed with code: "sv << ret;
-      return false;
-    }
-    return true;
+    return systemd_sleep_verb("suspend");
   }
 
   bool
   system_hibernate() {
-    auto ret = std::system("systemctl hibernate");
-    if (ret != 0) {
-      BOOST_LOG(error) << "systemctl hibernate failed with code: "sv << ret;
-      return false;
-    }
-    return true;
+    return systemd_sleep_verb("hibernate");
   }
 
   void
@@ -363,6 +414,20 @@ namespace platf {
     }
     executable[len] = '\0';
 
+    // A package upgrade replaces the versioned binary file we were started
+    // from; exec the stable launcher path (argv[0]) instead so a restart
+    // picks up the new build rather than failing on the deleted inode.
+    if (access(executable, X_OK) != 0) {
+      char **argv = lifetime::get_argv();
+      const char *fallback = (argv && argv[0]) ? argv[0] : nullptr;
+      if (!fallback || std::strchr(fallback, '/') == nullptr || access(fallback, X_OK) != 0) {
+        BOOST_LOG(fatal) << "Cannot restart: executable ["sv << executable << "] is gone and no usable fallback path"sv;
+        _exit(EXIT_FAILURE);
+      }
+      BOOST_LOG(warning) << "Executable ["sv << executable << "] was replaced by an upgrade; restarting via ["sv << fallback << "]"sv;
+      std::snprintf(executable, sizeof(executable), "%s", fallback);
+    }
+
     // ASIO doesn't use O_CLOEXEC, so we have to close all fds ourselves
     int openmax = (int) sysconf(_SC_OPEN_MAX);
     for (int fd = STDERR_FILENO + 1; fd < openmax; fd++) {
@@ -372,7 +437,9 @@ namespace platf {
     // Re-exec ourselves with the same arguments
     if (execv(executable, lifetime::get_argv()) < 0) {
       BOOST_LOG(fatal) << "execv() failed: "sv << errno;
-      return;
+      // Returning would unwind through static destruction, which hangs;
+      // exit immediately and let the service manager restart us.
+      _exit(errno);
     }
   }
 
@@ -440,6 +507,7 @@ namespace platf {
   bool
   send_batch(batched_send_info_t &send_info) {
     auto sockfd = (int) send_info.native_socket;
+    send_info.would_block = false;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -561,20 +629,13 @@ namespace platf {
         // actual failures and return to the caller.
         auto bytes_sent = sendmsg(sockfd, &msg, 0);
         if (bytes_sent < 0) {
-          // If there's no send buffer space, wait for some to be available
-          if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
-            }
-
-            // Try to send again
-            continue;
+          // Local backpressure: the sockets are non-blocking, so report the drop
+          // instead of waiting. The broadcast thread already consumed this
+          // frame's time slot; stalling it here is what the paced sender must
+          // never do.
+          if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            send_info.would_block = true;
+            return false;
           }
 
           BOOST_LOG(verbose) << "sendmsg() failed: "sv << errno;
@@ -622,20 +683,10 @@ namespace platf {
       while (blocks_sent < send_info.block_count) {
         int msgs_sent = sendmmsg(sockfd, &msgs[blocks_sent], send_info.block_count - blocks_sent, 0);
         if (msgs_sent < 0) {
-          // If there's no send buffer space, wait for some to be available
-          if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
-              break;
-            }
-
-            // Try to send again
-            continue;
+          // Same as the GSO path: backpressure is a drop, not a wait.
+          if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            send_info.would_block = true;
+            return false;
           }
 
           BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
@@ -654,6 +705,7 @@ namespace platf {
   bool
   send(send_info_t &send_info) {
     auto sockfd = (int) send_info.native_socket;
+    send_info.would_block = false;
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -730,23 +782,13 @@ namespace platf {
 
     auto bytes_sent = sendmsg(sockfd, &msg, 0);
 
-    // If there's no send buffer space, wait for some to be available
-    while (bytes_sent < 0 && errno == EAGAIN) {
-      struct pollfd pfd;
-
-      pfd.fd = sockfd;
-      pfd.events = POLLOUT;
-
-      if (poll(&pfd, 1, -1) != 1) {
-        BOOST_LOG(warning) << "poll() failed: "sv << errno;
-        break;
-      }
-
-      // Try to send again
-      bytes_sent = sendmsg(sockfd, &msg, 0);
-    }
-
     if (bytes_sent < 0) {
+      // Local backpressure on a non-blocking socket is a transient drop the
+      // caller accounts for; waiting here would stall the broadcast thread.
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        send_info.would_block = true;
+        return false;
+      }
       BOOST_LOG(warning) << "sendmsg() failed: "sv << errno;
       return false;
     }
@@ -966,6 +1008,37 @@ namespace platf {
 
   std::shared_ptr<display_t>
   display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    // Window-level capture on Linux is an X11 crop: KMS, NvFBC and Wayland only
+    // hand out whole outputs. Keep the Wayland preference when a Wayland session
+    // is running; wlgrab warns and streams the display instead.
+    if (config::video.capture_target == "window") {
+#ifdef SUNSHINE_BUILD_WAYLAND
+      const bool wayland_session = sources[source::WAYLAND];
+#else
+      const bool wayland_session = false;
+#endif
+      if (!wayland_session) {
+#ifdef SUNSHINE_BUILD_X11
+        if (sources[source::X11]) {
+          BOOST_LOG(info) << "Screencasting with X11 (window capture)"sv;
+          return x11_display(hwdevice_type, display_name, config);
+        }
+#endif
+        BOOST_LOG(warning) << "Window capture needs an X11 session on Linux; streaming the whole display"sv;
+      }
+      else if (platf::portal_display_available()) {
+        BOOST_LOG(info) << "Screencasting with the ScreenCast portal (window capture)"sv;
+        auto portal = portal_display(hwdevice_type, display_name, config);
+        if (portal) {
+          return portal;
+        }
+        BOOST_LOG(warning) << "The ScreenCast portal could not start; streaming the whole display"sv;
+      }
+      else {
+        BOOST_LOG(warning) << "Window capture is not available on Wayland sessions without a ScreenCast portal; streaming the whole display"sv;
+      }
+    }
+
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;

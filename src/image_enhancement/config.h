@@ -60,6 +60,22 @@ namespace image_enhancement {
     std::string runtime_digest;
   };
 
+  /**
+   * @brief Whether any vendor enhancement backend was compiled into this build.
+   *
+   * The settings page is served on every platform, but only the Windows build
+   * links the RTX Video HDR / DLSS NR adapters; on Linux the configuration is
+   * inert and the API says so instead of pretending a backend exists.
+   */
+  constexpr bool
+  backends_compiled() {
+#if defined(SUNSHINE_RTX_VIDEO_ADAPTER) || defined(SUNSHINE_DLSSNR_ADAPTER)
+    return true;
+#else
+    return false;
+#endif
+  }
+
   struct result_t {
     int status = 200;
     std::string error;

@@ -5,6 +5,7 @@
 #include "src/platform/common.h"
 
 #include <fstream>
+#include <optional>
 #include <thread>
 
 #include <X11/X.h>
@@ -23,11 +24,17 @@
 #include "src/task_pool.h"
 #include "src/video.h"
 
+#include "frame_pacing.h"
+
 #include "cuda.h"
+#include "drm_hdr_probe.h"
 #include "graphics.h"
+#include "x11_output_lookup.h"
+#include "x11_window_lookup.h"
 #include "misc.h"
 #include "vaapi.h"
 #include "x11grab.h"
+#include "../../nvenc/linux/nvenc_device.h"
 
 using namespace std::literals;
 
@@ -57,6 +64,40 @@ namespace platf {
         Display * display,
         Window w,
         XWindowAttributes *window_attributes_return));
+
+    _FN(InternAtom, Atom, (Display * display, const char *name, Bool only_if_exists));
+    _FN(GetWindowProperty, int,
+      (
+        Display * display,
+        Window w,
+        Atom property,
+        long long_offset,
+        long long_length,
+        Bool delete_property,
+        Atom req_type,
+        Atom *actual_type_return,
+        int *actual_format_return,
+        unsigned long *nitems_return,
+        unsigned long *bytes_after_return,
+        unsigned char **prop_return));
+    _FN(QueryTree, Status,
+      (
+        Display * display,
+        Window w,
+        Window *root_return,
+        Window *parent_return,
+        Window **children_return,
+        unsigned int *nchildren_return));
+    _FN(TranslateCoordinates, Bool,
+      (
+        Display * display,
+        Window src_w,
+        Window dest_w,
+        int src_x,
+        int src_y,
+        int *dest_x_return,
+        int *dest_y_return,
+        Window *child_return));
 
     _FN(CloseDisplay, int, (Display * display));
     _FN(Free, int, (void *data));
@@ -150,6 +191,10 @@ namespace platf {
         { (dyn::apiproc *) &GetImage, "XGetImage" },
         { (dyn::apiproc *) &OpenDisplay, "XOpenDisplay" },
         { (dyn::apiproc *) &GetWindowAttributes, "XGetWindowAttributes" },
+        { (dyn::apiproc *) &InternAtom, "XInternAtom" },
+        { (dyn::apiproc *) &GetWindowProperty, "XGetWindowProperty" },
+        { (dyn::apiproc *) &QueryTree, "XQueryTree" },
+        { (dyn::apiproc *) &TranslateCoordinates, "XTranslateCoordinates" },
         { (dyn::apiproc *) &Free, "XFree" },
         { (dyn::apiproc *) &CloseDisplay, "XCloseDisplay" },
         { (dyn::apiproc *) &InitThreads, "XInitThreads" },
@@ -382,14 +427,23 @@ namespace platf {
     }
   }
 
+
+  // Window lookup lives in x11_window_lookup.{h,cpp} so tools/x11_lookup_probe.cpp
+  // can exercise it against a real X server.
+
   struct x11_attr_t: public display_t {
     std::chrono::nanoseconds delay;
+    std::string streamed_output_name;
 
     x11::xdisplay_t xdisplay;
     Window xwindow;
     XWindowAttributes xattr;
 
     mem_type_e mem_type;
+
+    /** Non-zero when capture_target=window crops this window instead of a display. */
+    Window captured_window {};
+    linux_x11::window_rect_t captured_window_rect {};
 
     /**
      * Last X (NOT the streamed monitor!) size.
@@ -414,6 +468,12 @@ namespace platf {
       xwindow = DefaultRootWindow(xdisplay.get());
 
       refresh();
+
+      if (config::video.capture_target == "window" && resolve_window(display_name)) {
+        env_width = xattr.width;
+        env_height = xattr.height;
+        return 0;
+      }
 
       int streamedMonitor = -1;
       if (!display_name.empty()) {
@@ -444,6 +504,7 @@ namespace platf {
 
         if (result->crtc) {
           crtc_info_t crt_info { x11::rr::GetCrtcInfo(xdisplay.get(), screenr.get(), result->crtc) };
+          streamed_output_name = result->name;
           BOOST_LOG(info)
             << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
@@ -466,6 +527,17 @@ namespace platf {
       env_width = xattr.width;
       env_height = xattr.height;
 
+      // Whole-desktop capture never learns which monitor it is streaming, so HDR
+      // had no output name to probe. Resolve the RandR output at the root origin;
+      // multi-head desktops report the primary one, which is the honest answer for
+      // a capture area that spans outputs.
+      if (streamed_output_name.empty()) {
+        if (const auto name = linux_x11::output_name_at(xdisplay.get(), 0, 0)) {
+          streamed_output_name = *name;
+          BOOST_LOG(info) << "Capturing the desktop; probing HDR on output "sv << streamed_output_name;
+        }
+      }
+
       return 0;
     }
 
@@ -477,28 +549,106 @@ namespace platf {
       x11::GetWindowAttributes(xdisplay.get(), xwindow, &xattr);  // Update xattr's
     }
 
+    /**
+     * @brief Resolve capture_target=window to a root-relative crop area.
+     *
+     * Retries like display_wgc.cpp's initializer (20 x 250 ms) because the user
+     * often starts the app and the stream at nearly the same time.
+     *
+     * @return true when a window was found and the capture area is set.
+     */
+    bool
+    resolve_window(const std::string &display_name) {
+      std::string want = config::video.window_title;
+      if (want.empty() && display_name.rfind("window:", 0) == 0) {
+        want = display_name.substr(7);
+      }
+
+      if (want.empty()) {
+        BOOST_LOG(warning) << "capture_target=window but window_title is empty; streaming the whole display"sv;
+        return false;
+      }
+
+      constexpr int kAttempts = 20;
+      for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        if (const auto rect = linux_x11::find_window_by_title(xdisplay.get(), want)) {
+          captured_window = rect->id;
+          captured_window_rect = *rect;
+          offset_x = rect->x;
+          offset_y = rect->y;
+          width = rect->width;
+          height = rect->height;
+          BOOST_LOG(info)
+            << "Streaming window: "sv << linux_x11::window_title(xdisplay.get(), rect->id)
+            << " ("sv << width << 'x' << height << " at "sv << offset_x << 'x' << offset_y
+            << ", searched for "sv << want << ')';
+          return true;
+        }
+        if (attempt + 1 < kAttempts) {
+          std::this_thread::sleep_for(250ms);
+        }
+      }
+
+      BOOST_LOG(warning)
+        << "Window not found after "sv << kAttempts << " attempts: "sv << want
+        << ". Falling back to display capture."sv;
+      captured_window = 0;
+      return false;
+    }
+
+    /**
+     * @brief True when the tracked window vanished, moved or resized.
+     *
+     * The session then returns capture_e::reinit so the crop area is resolved
+     * again, the same way a display size change is handled.
+     */
+    bool
+    window_area_changed() {
+      if (!captured_window) {
+        return false;
+      }
+
+      const auto rect = linux_x11::window_rect(xdisplay.get(), captured_window);
+      if (!rect) {
+        return true;
+      }
+
+      return rect->x != captured_window_rect.x ||
+             rect->y != captured_window_rect.y ||
+             rect->width != captured_window_rect.width ||
+             rect->height != captured_window_rect.height;
+    }
+
     capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto next_frame = std::chrono::steady_clock::now();
+      frame_pacing::pacer_t pacer { delay };
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         auto now = std::chrono::steady_clock::now();
-
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
+        if (const auto target = pacer.wait_target(now)) {
+          std::this_thread::sleep_for(*target - now);
+          sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
-        next_frame += delay;
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
+        if (window_area_changed()) {
+          BOOST_LOG(info) << "Captured window moved or closed; reinitializing the capture area"sv;
+          return capture_e::reinit;
         }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        // Group pacing: anchor the next slot to this frame's presentation time
+        // so a late frame starts a new group instead of shifting the cadence.
+        if (status == platf::capture_e::ok && img_out) {
+          pacer.observe(img_out->frame_timestamp);
+        }
+        else {
+          pacer.reset();
+        }
+
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
@@ -560,7 +710,17 @@ namespace platf {
       return std::make_shared<x11_img_t>();
     }
 
+    std::unique_ptr<platf::nvenc_encode_device_t>
+
+    make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+
+      return nvenc::make_nvenc_device(pix_fmt);
+
+    }
+
+
     std::unique_ptr<avcodec_encode_device_t>
+
     make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
       if (mem_type == mem_type_e::vaapi) {
@@ -575,6 +735,11 @@ namespace platf {
 #endif
 
       return std::make_unique<avcodec_encode_device_t>();
+    }
+
+    bool
+    is_hdr() override {
+      return drm_hdr::connector_hdr_enabled(streamed_output_name);
     }
 
     int
@@ -624,26 +789,34 @@ namespace platf {
 
     capture_e
     capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto next_frame = std::chrono::steady_clock::now();
+      frame_pacing::pacer_t pacer { delay };
 
       sleep_overshoot_logger.reset();
 
       while (true) {
         auto now = std::chrono::steady_clock::now();
-
-        if (next_frame > now) {
-          std::this_thread::sleep_for(next_frame - now);
-          sleep_overshoot_logger.first_point(next_frame);
+        if (const auto target = pacer.wait_target(now)) {
+          std::this_thread::sleep_for(*target - now);
+          sleep_overshoot_logger.first_point(*target);
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
-        next_frame += delay;
-        if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
+        if (window_area_changed()) {
+          BOOST_LOG(info) << "Captured window moved or closed; reinitializing the capture area"sv;
+          return capture_e::reinit;
         }
 
         std::shared_ptr<platf::img_t> img_out;
         auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        // Group pacing: anchor the next slot to this frame's presentation time
+        // so a late frame starts a new group instead of shifting the cadence.
+        if (status == platf::capture_e::ok && img_out) {
+          pacer.observe(img_out->frame_timestamp);
+        }
+        else {
+          pacer.reset();
+        }
+
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:

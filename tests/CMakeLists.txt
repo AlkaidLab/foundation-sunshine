@@ -218,6 +218,150 @@ target_link_libraries(video_pacing_unit_tests PRIVATE gtest_main sunshine_projec
 set_target_properties(video_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME video_pacing_unit_tests COMMAND video_pacing_unit_tests)
 
+if (UNIX AND NOT APPLE)
+    # The group pacer is a Linux source; it has no Windows counterpart to test there.
+    add_executable(frame_pacing_unit_tests
+            ${CMAKE_SOURCE_DIR}/src/platform/linux/frame_pacing.cpp
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_frame_pacing.cpp)
+    target_include_directories(frame_pacing_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(frame_pacing_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(frame_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME frame_pacing_unit_tests COMMAND frame_pacing_unit_tests)
+
+    # HDR EOTF mapping and the microphone state word: both header-only, so the
+    # suites link nothing beyond gtest.
+    add_executable(hdr_eotf_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_eotf.cpp)
+    target_include_directories(hdr_eotf_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(hdr_eotf_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(hdr_eotf_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME hdr_eotf_unit_tests COMMAND hdr_eotf_unit_tests)
+
+    add_executable(mic_status_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_mic_status.cpp)
+    target_include_directories(mic_status_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(mic_status_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(mic_status_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME mic_status_unit_tests COMMAND mic_status_unit_tests)
+    # Rows copied out of a portal frame into an image buffer (header-only, no pipewire needed).
+    add_executable(portal_frame_copy_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_portal_frame_copy.cpp)
+    target_include_directories(portal_frame_copy_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(portal_frame_copy_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(portal_frame_copy_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME portal_frame_copy_unit_tests COMMAND portal_frame_copy_unit_tests)
+
+    # The X11 window picker's title scorer, also Linux-only.
+    add_executable(window_title_match_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/unit/test_window_title_match.cpp)
+    target_include_directories(window_title_match_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(window_title_match_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+    set_target_properties(window_title_match_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME window_title_match_unit_tests COMMAND window_title_match_unit_tests)
+
+    # The lookup against a real X server, headless: only registered where Xvfb and
+    # xmessage exist, so a machine without them skips it instead of failing.
+    if (X11_FOUND)
+        add_executable(x11_lookup_probe
+                ${CMAKE_SOURCE_DIR}/tools/x11_lookup_probe.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/x11_window_lookup.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/x11_output_lookup.cpp)
+        target_include_directories(x11_lookup_probe PRIVATE "${CMAKE_SOURCE_DIR}/src/platform/linux")
+        target_link_libraries(x11_lookup_probe PRIVATE X11::X11 ${CMAKE_DL_LIBS})
+        set_target_properties(x11_lookup_probe PROPERTIES CXX_STANDARD 23)
+
+        find_program(XVFB_EXECUTABLE Xvfb)
+        find_program(XMESSAGE_EXECUTABLE xmessage)
+        if (XVFB_EXECUTABLE AND XMESSAGE_EXECUTABLE)
+            add_test(NAME x11_window_lookup_integration
+                    COMMAND ${CMAKE_SOURCE_DIR}/tools/test-x11-window-capture.sh $<TARGET_FILE:x11_lookup_probe>)
+            set_tests_properties(x11_window_lookup_integration PROPERTIES TIMEOUT 120)
+        endif ()
+    endif ()
+
+    # The ScreenCast client against a stub portal on a private session bus: headless, and it
+    # never touches the user's own bus or shows a picker.
+    if (LIBSYSTEMD_FOUND)
+        add_executable(portal_stub
+                ${CMAKE_SOURCE_DIR}/tests/portal/stub_portal.cpp)
+        target_include_directories(portal_stub PRIVATE "${CMAKE_SOURCE_DIR}")
+        target_compile_definitions(portal_stub PRIVATE SUNSHINE_HAVE_SDBUS)
+        target_link_libraries(portal_stub PRIVATE ${LIBSYSTEMD_LIBRARIES})
+        set_target_properties(portal_stub PROPERTIES CXX_STANDARD 23)
+
+        add_executable(portal_client_probe
+                ${CMAKE_SOURCE_DIR}/tests/portal/portal_client_probe.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/portal_screencast.cpp)
+        target_include_directories(portal_client_probe PRIVATE "${CMAKE_SOURCE_DIR}")
+        target_compile_definitions(portal_client_probe PRIVATE SUNSHINE_HAVE_SDBUS)
+        target_link_libraries(portal_client_probe PRIVATE ${LIBSYSTEMD_LIBRARIES})
+        set_target_properties(portal_client_probe PROPERTIES CXX_STANDARD 23)
+
+        find_program(DBUS_DAEMON_EXECUTABLE dbus-daemon)
+        if (DBUS_DAEMON_EXECUTABLE)
+            add_test(NAME portal_client_integration
+                    COMMAND ${CMAKE_SOURCE_DIR}/tools/test-portal-client.sh
+                            $<TARGET_FILE:portal_client_probe>
+                            $<TARGET_FILE:portal_stub>)
+            set_tests_properties(portal_client_integration PROPERTIES TIMEOUT 60)
+        endif ()
+    endif ()
+
+    # The PipeWire frame consumer against a private daemon; needs libpipewire at build time and
+    # pipewire + wireplumber at run time (a session manager is what links the two streams).
+    if (PIPEWIRE_FOUND)
+        add_executable(pipewire_capture_probe
+                ${CMAKE_SOURCE_DIR}/tests/portal/pipewire_capture_probe.cpp
+                ${CMAKE_SOURCE_DIR}/src/platform/linux/portal_capture.cpp)
+        target_include_directories(pipewire_capture_probe PRIVATE "${CMAKE_SOURCE_DIR}"
+                ${PIPEWIRE_INCLUDE_DIRS})
+        target_compile_definitions(pipewire_capture_probe PRIVATE SUNSHINE_HAVE_PIPEWIRE)
+        target_link_libraries(pipewire_capture_probe PRIVATE ${PIPEWIRE_LIBRARIES})
+        set_target_properties(pipewire_capture_probe PROPERTIES CXX_STANDARD 23)
+
+        find_program(PIPEWIRE_EXECUTABLE pipewire)
+        find_program(WIREPLUMBER_EXECUTABLE wireplumber)
+        if (PIPEWIRE_EXECUTABLE AND WIREPLUMBER_EXECUTABLE)
+            add_test(NAME pipewire_capture_integration
+                    COMMAND ${CMAKE_SOURCE_DIR}/tools/test-pipewire-capture.sh
+                            $<TARGET_FILE:pipewire_capture_probe>)
+            set_tests_properties(pipewire_capture_integration PROPERTIES TIMEOUT 90)
+        endif ()
+    endif ()
+
+    # The native NVENC encoder, exercised through the production class. It dlopen()s the driver, so
+    # a machine without the NVIDIA driver reports "skipping" instead of failing.
+    add_executable(nvenc_encoder_probe
+            ${CMAKE_SOURCE_DIR}/tools/nvenc_encoder_probe.cpp
+            ${CMAKE_SOURCE_DIR}/tests/nvenc/log_severity_stub.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_cuda.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/linux/nvenc_device.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_base.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/common_impl/nvenc_utils.cpp
+            ${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.cpp
+            ${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp
+            ${CMAKE_SOURCE_DIR}/src/video_hdr_bitstream.cpp
+            ${CMAKE_SOURCE_DIR}/src/video_dolby_vision.cpp
+            ${CMAKE_SOURCE_DIR}/src/video_hdr_metadata.cpp
+            ${CMAKE_SOURCE_DIR}/tests/nvenc/config_globals_stub.cpp)
+    target_include_directories(nvenc_encoder_probe PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(nvenc_encoder_probe PRIVATE sunshine_project_options sunshine::host_headers sunshine::tls
+            Boost::boost Boost::log Boost::filesystem Boost::property_tree Boost::asio Boost::beast Boost::regex
+            Boost::format Boost::process ${FFMPEG_LIBRARIES} ${CMAKE_DL_LIBS})
+    set_target_properties(nvenc_encoder_probe PROPERTIES CXX_STANDARD 23)
+    # BOOST_LOG emits relocations against glibc's severity symbols; the static boost log build the
+    # project uses only links as a non-PIE executable.
+    target_link_options(nvenc_encoder_probe PRIVATE -no-pie)
+    add_test(NAME nvenc_encoder_integration COMMAND nvenc_encoder_probe)
+    set_tests_properties(nvenc_encoder_integration PROPERTIES TIMEOUT 120)
+    find_program(FFMPEG_EXECUTABLE ffmpeg)
+    if (FFMPEG_EXECUTABLE)
+      add_test(NAME nvenc_color_integration
+              COMMAND ${CMAKE_SOURCE_DIR}/tools/test-nvenc-color.sh $<TARGET_FILE:nvenc_encoder_probe>)
+      set_tests_properties(nvenc_color_integration PROPERTIES TIMEOUT 120)
+    endif ()
+endif ()
+
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)
 target_include_directories(expected_failures_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(expected_failures_unit_tests PRIVATE gtest_main Boost::asio sunshine_project_options sunshine_coverage)
@@ -312,9 +456,10 @@ target_include_directories(poster_unit_tests PRIVATE
         "${CMAKE_SOURCE_DIR}"
         "${CMAKE_BINARY_DIR}")  # generated version.h
 # poster.cpp uses host headers and Boost header-only components. The stub supplies the loggers, appdata directory and
-# UTF-8 path conversion used by this standalone target.
+# UTF-8 path conversion used by this standalone target. src/platform/common.h pulls boost/process/v1.hpp through the
+# host headers, so that component has to be on the include path on platforms that do not ship it system-wide.
 target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto Boost::format Boost::log Boost::thread
-        Boost::property_tree
+        Boost::property_tree Boost::process Boost::system
         sunshine::host_headers sunshine_project_options sunshine_coverage)
 target_compile_definitions(poster_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
 set_target_properties(poster_unit_tests PROPERTIES CXX_STANDARD 23)
@@ -1211,8 +1356,14 @@ endif ()
 
 add_executable(system_load_unit_tests
         ${CMAKE_SOURCE_DIR}/src/system_load.cpp
-        ${CMAKE_SOURCE_DIR}/src/system_load_stub.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_system_load.cpp)
+if (UNIX AND NOT APPLE)
+    # The Linux backend is the only one on this platform; the stub covers the rest.
+    target_sources(system_load_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/linux/system_load_linux.cpp)
+    target_link_libraries(system_load_unit_tests PRIVATE ${CMAKE_DL_LIBS})
+else ()
+    target_sources(system_load_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/system_load_stub.cpp)
+endif ()
 target_include_directories(system_load_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(system_load_unit_tests PRIVATE gtest_main nlohmann_json::nlohmann_json
         sunshine_project_options sunshine_coverage)
@@ -1237,7 +1388,9 @@ add_executable(pyrowave_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/tools/pyrowave_test_stubs.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_pyrowave.cpp)
 target_include_directories(pyrowave_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
-target_link_libraries(pyrowave_unit_tests PRIVATE Boost::log Boost::format gtest_main
+# src/platform/common.h includes boost/process/v1.hpp; the test compiles it through
+# the host headers, so the component must be on the include path here too.
+target_link_libraries(pyrowave_unit_tests PRIVATE Boost::log Boost::format Boost::process gtest_main
         sunshine_project_options sunshine_coverage)
 target_link_libraries(pyrowave_unit_tests PRIVATE sunshine::host_headers)
 target_compile_options(pyrowave_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
@@ -1671,6 +1824,11 @@ file(GLOB_RECURSE TEST_SOURCES CONFIGURE_DEPENDS
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/tools/")
 # The Sparxie host tests have their own target (tests/sparxie/CMakeLists.txt: sparxie_unit_tests, with the fixtures directory it needs); the aggregate executable cannot compile them.
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/sparxie/")
+# tests/portal and tests/nvenc hold standalone programs and shared stand-ins, not
+# GoogleTest cases: they define their own main()/file-scope globals and are linked
+# only into the probe targets below.
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/portal/")
+list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/nvenc/")
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_calibration.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_devices.cpp)
@@ -1747,6 +1905,49 @@ if (WIN32)
             ${HDR_ENCODING_TEST_SOURCE}
             ${PRE_ENCODE_FILTER_TEST_SOURCE}
             ${TRUEHDR_ADAPTER_LOADER_TEST_SOURCE})
+    # vdd_edid, foreground_app and mic_queue are Linux-only target files (EDID
+    # synthesis for the KMS virtual display, compositor focus producers, the
+    # PulseAudio staging queue); their tests have nothing to link on Windows.
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_vdd_edid\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_vdd_instances\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_vdd_primary_plan\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_foreground_app\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_mic_queue\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_display_device_enum\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_edid\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_compositor_output\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_kscreen_modes\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_kscreen_backend\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_niri_ipc\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_mutter_display\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_xrandr_display\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_wlr_randr\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_display_backend\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_kwin_input_device\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_mirror_plan\.cpp")
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "test_video_hdr_analyzer\.cpp")
+else ()
+    # Windows-host test sources must not reach non-Windows builds.
+    list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/unit/platform/windows/")
+
+    # test_ds5_button_map.cpp drives the vendored DS5 core C library and runs in
+    # its own ds5_button_map_unit_tests target, whose link line carries that
+    # library's include directory. The aggregate suite only links the DS5 core
+    # libraries on Windows (see the WIN32 block above), so keep the single copy.
+    list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_ds5_button_map.cpp)
+    # test_ds5_tuning.cpp asserts the native-path key table, which needs
+    # DS5_TUNING_TEST_NATIVE_PATH; ds5_tuning_unit_tests defines it. The
+    # aggregate host build compiles tuning_profile.cpp without a native DS5
+    # path on Linux (tuning_runtime.h returns false there), so its copy would
+    # only ever see the analysis keys and fail every store case.
+    list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_ds5_tuning.cpp)
+
+    # The Mutter codec test builds sd-bus messages by hand, so it needs the
+    # session-bus headers. Without libsystemd the backend under test is the
+    # inert half, and there is nothing to assert.
+    if (NOT LIBSYSTEMD_FOUND)
+        list(FILTER TEST_SOURCES EXCLUDE REGEX "test_mutter_display\\.cpp")
+    endif ()
 endif ()
 
 if(SUNSHINE_SHARED_HOST_OBJECTS_ENABLED)
