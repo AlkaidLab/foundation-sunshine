@@ -32,6 +32,7 @@ boost::log::sources::severity_logger<int> error;
 namespace nvhttp {
   std::map<std::string, remote_connect::lan_bytes_t> paired_certificates;
   std::set<std::string> disabled_clients;
+  std::set<std::string> recently_paired_clients;
   bool save_pairing_allowed = true;
 
   bool is_client_enabled(const std::string &uuid) {
@@ -40,6 +41,10 @@ namespace nvhttp {
 
   bool client_certificate_matches(const std::string &uuid, const remote_connect::lan_bytes_t &sha256) {
     return is_client_enabled(uuid) && paired_certificates.at(uuid) == sha256;
+  }
+
+  bool consume_recent_pairing(const std::string &uuid) {
+    return is_client_enabled(uuid) && recently_paired_clients.erase(uuid) != 0;
   }
 
   bool set_client_enabled(const std::string &uuid, bool enabled) {
@@ -165,6 +170,7 @@ namespace {
       {"tablet", device("tablet", 0x22, 0x65).gamestream_certificate_sha256},
     };
     nvhttp::disabled_clients.clear();
+    nvhttp::recently_paired_clients.clear();
     nvhttp::save_pairing_allowed = true;
     runtime_available = true;
     bundled_runtime_available = false;
@@ -297,13 +303,19 @@ namespace remote_connect::easytier {
   }
 }  // namespace remote_connect::easytier
 
-TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
+class RemoteConnectLanEnrollment: public testing::TestWithParam<bool> {};
+
+TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   configure_remote_connect();
   config::nvhttp.remote_connect_peer.clear();
   remote_connect::start_if_enabled();
   ASSERT_GT(runtime_start_calls.load(), 0);
   lan_client_identity_t identity {"phone", {}};
   identity.certificate_sha256.fill(0x43);
+  const bool just_paired = GetParam();
+  if (just_paired) {
+    nvhttp::recently_paired_clients.insert(identity.uuid);
+  }
   const auto challenge = issue_lan_challenge(identity);
   ASSERT_TRUE(challenge);
   lan_bytes_t private_key {};
@@ -316,6 +328,7 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   std::size_t length = public_key.size();
   ASSERT_EQ(EVP_PKEY_get_raw_public_key(client.get(), public_key.data(), &length), 1);
   ASSERT_EQ(length, public_key.size());
+  std::string approval_code;
   const auto enroll = [&](const lan_challenge_t &current, std::optional<lan_enrollment_result_t> &result) {
     key_t host(EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, current.host_ephemeral_public_key.data(), 32), EVP_PKEY_free);
     ctx_t derive(EVP_PKEY_CTX_new(client.get(), nullptr), EVP_PKEY_CTX_free);
@@ -335,11 +348,25 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
     unsigned int produced = 0;
     ASSERT_NE(HMAC(EVP_sha256(), shared.data(), static_cast<int>(shared.size()), transcript.data(), transcript.size(), proof.data(), &produced), nullptr);
     ASSERT_EQ(produced, proof.size());
-    result = complete_lan_enrollment(identity, current.challenge, public_key, proof);
+    approval_code.clear();
+    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code);
   };
   std::optional<lan_enrollment_result_t> result;
   enroll(*challenge, result);
+  if (!just_paired) {
+    ASSERT_FALSE(result);
+    EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+    const auto pending = pending_lan_approval(identity.uuid);
+    ASSERT_TRUE(pending);
+    EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
+    ASSERT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
+    const auto approved_challenge = issue_lan_challenge(identity);
+    ASSERT_TRUE(approved_challenge);
+    enroll(*approved_challenge, result);
+  }
   ASSERT_TRUE(result);
+  EXPECT_TRUE(approval_code.empty());
+  EXPECT_FALSE(pending_lan_approval(identity.uuid));
   const auto active_host_key = started_host_key();
   ASSERT_TRUE(active_host_key);
   EXPECT_EQ(result->host_public_key, format_lan_hex(*active_host_key));
@@ -377,6 +404,10 @@ TEST(RemoteConnectService, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
   EXPECT_TRUE(start_keys().back().empty());
 }
+
+INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment, testing::Bool(), [](const auto &info) {
+  return info.param ? "RecentPin" : "HostConfirmation";
+});
 
 TEST(RemoteConnectService, ExplicitDiscoveryPeerReplacesPresets) {
   configure_remote_connect();

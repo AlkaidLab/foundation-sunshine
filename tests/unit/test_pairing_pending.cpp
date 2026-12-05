@@ -465,6 +465,9 @@ TEST_F(PairingPending, PairingTheSameCertificateAgainKeepsOneEntryAndItsUuid) {
   ASSERT_EQ(nvhttp::get_all_clients().size(), 1U);
   const auto uuid = nvhttp::get_all_clients().at(0).at("uuid").get<std::string>();
 
+  ASSERT_TRUE(nvhttp::consume_recent_pairing(uuid));
+  EXPECT_FALSE(nvhttp::consume_recent_pairing(uuid));
+
   client_family::record_t mac;
   mac.family = client_family::family_e::moonlight_macos_enhanced;
   mac.os = "macos";
@@ -474,6 +477,8 @@ TEST_F(PairingPending, PairingTheSameCertificateAgainKeepsOneEntryAndItsUuid) {
   EXPECT_EQ(nvhttp::get_all_clients().at(0).at("uuid"), uuid);
   EXPECT_EQ(nvhttp::get_all_clients().at(0).at("name"), "Living room");
   EXPECT_EQ(nvhttp::get_all_clients().at(0).at("family"), "moonlight-macos-enhanced");
+  EXPECT_TRUE(nvhttp::consume_recent_pairing(uuid));
+  EXPECT_FALSE(nvhttp::consume_recent_pairing(uuid));
 
   // A pairing that observed nothing about the family does not erase what the entry already knows.
   nvhttp::add_paired_client_for_test("Living room", "CERT-A", {});
