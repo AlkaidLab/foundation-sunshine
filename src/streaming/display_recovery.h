@@ -6,6 +6,13 @@
 #include <vector>
 
 namespace streaming {
+  inline bool
+  apply_display_switch(int requested, std::size_t display_count, bool pinned, int &display_index) {
+    if (pinned || !display_count) return false;
+    display_index = std::clamp(requested, 0, static_cast<int>(display_count) - 1);
+    return true;
+  }
+
   template <class Sessions, class IsStopped, class GetTarget>
   std::string
   recovery_session_target(const Sessions &sessions, const std::string &requested, IsStopped &&is_stopped, GetTarget &&get_target) {

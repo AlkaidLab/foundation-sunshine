@@ -234,7 +234,10 @@ view_json() {
     }
   }
   j += "]";
-  const char *failure = v.failure == fail_kind::driver ? "driver" : v.failure == fail_kind::service ? "service" : "generic";
+  const char *failure = v.failure == fail_kind::driver   ? "driver"
+                        : v.failure == fail_kind::service ? "service"
+                        : v.failure == fail_kind::old_nsis ? "old_nsis"
+                                                          : "generic";
   j += ",\"failure\":" + (v.page == pg::failed ? "\"" + std::string(failure) + "\"" : std::string("null"));
   j += ",\"exitCode\":" + std::to_string(v.exit_code);
   j += ",\"runId\":" + json_text(utf8(g_run.id));

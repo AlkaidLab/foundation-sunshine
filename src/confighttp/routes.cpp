@@ -25,6 +25,7 @@
 #include "src/confighttp/sparxie.h"
 #include "src/confighttp/systeminfo.h"
 #include "src/confighttp/telemetry.h"
+#include "src/confighttp/ui_layout.h"
 #include "src/file_mapping/config_http.h"
 #include "src/file_transfer/file_transfer_http.h"
 #include "src/network.h"
@@ -53,6 +54,7 @@ namespace confighttp {
     confighttp::network::register_routes(server);
     confighttp::systeminfo::register_routes(server);
     confighttp::telemetry_api::register_routes(server);
+    confighttp::ui_layout::register_routes(server);
     confighttp::proxies::register_routes(server);
     file_mapping::config_http::register_routes(server);
     ai::http::register_routes(server);

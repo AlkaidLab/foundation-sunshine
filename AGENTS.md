@@ -25,7 +25,8 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   -DCMAKE_CUDA_COMPILER_LAUNCHER=sccache -DBUILD_TESTS=ON
 ninja -C build sunshine
-cd build && ctest          # baseline 2026-12-05: 118 suites, 117 pass. Inside test_sunshine the
+cd build && ctest          # baseline 2026-12-05 (after the 8ed90a9f sync): 119 suites, 118 pass.
+                           # Inside test_sunshine the
                            # headless-only failures are NvhttpApps (needs /usr/share/sunshine/assets)
                            # and EncoderVariants' SetUpTestSuite (needs cap_sys_admin); run it without
                            # -j or the shared Logging tests also lose a race.
@@ -297,6 +298,15 @@ User installs packages themselves (sudo needs a password).
   they have a name to probe too. The remaining hole is the **X11 HDR switch**
   (`display_device.cpp:1819-1836` refuses; XRandR has no HDR property to write) — never claim
   the Linux side can turn HDR on for X11.
+- Physical-screen privacy modes (`physicalScreenMode=off|artwork`, `vdd_privacy_screen`) are Windows-only:
+  `read_physical_screen_mode()` turns anything but `follow_host` into a 400 on Linux, and
+  `creencast`-unrelated `FoundationPhysicalScreenModes` is only advertised under `#ifdef _WIN32`
+  (`src/nvhttp.cpp`). `warn_unsupported_platform_options()` warns when the config keys are set —
+  implement the Linux "turn physical outputs off" path only with a proven recovery path, a crash
+  must not leave the user's screen dark. `src/remote_connect/` (EasyTier) compiles on Linux and its
+  routes exist, but `runtime_t::start()` returns `installation_required_error` because the bundled
+  core is a Windows package; `remote_connect_enabled` defaults to `bundled_runtime_available`
+  (false here), so never claim remote-connect works on Linux.
 - Capture loops pace with `frame_pacing::pacer_t` (`src/platform/linux/frame_pacing.h`): the group
   is anchored to the first frame's `frame_timestamp`, keeps the absolute phase `start + n*period`,
   and is dropped on a missed slot. Do not reintroduce `next_frame = now + delay` re-anchoring.

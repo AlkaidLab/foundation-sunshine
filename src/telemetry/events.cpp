@@ -990,6 +990,7 @@ namespace telemetry {
         { "min_log_level", { "0", "1", "2", "3", "4", "5", "6", "verbose", "debug", "info", "warning", "error", "fatal", "none" } },
         { "gamepad", { "auto", "x360", "ds4", "ds5", "switch", "xone" } },
         { "stop_on_last_video_session", { "enabled", "disabled", "true", "false" } },
+        { "stop_and_terminate_on_last_video_session", { "enabled", "disabled", "true", "false" } },
         { "mat_live", { "enabled", "disabled", "true", "false" } },
         { "vdd_keep_enabled", { "enabled", "disabled", "true", "false" } },
         { "vdd_reuse", { "enabled", "disabled", "true", "false" } },

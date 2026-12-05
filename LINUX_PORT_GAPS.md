@@ -1445,3 +1445,40 @@ portal 实际返回值核对（`matches=yes`）——`Response` 是单播且可�
 我们自己的键生成，令牌校验长度与字符、临时文件 + rename 落盘）。无头验证：stub 门户回显客户端令牌，
 `portal_client_probe` 断言往返一致；`tests/unit/test_portal_token.cpp` 覆盖校验与路径逃逸。限制：门户仍可能
 重新弹框，且真实会话的"静默恢复"没有无头复现手段——仍按 §14.4 的口径，不称端到端已验证。
+
+---
+
+## 十六、2026-12-05 上游同步（`132befce..8ed90a9f`，51 个提交，**已合并**）
+
+合并完成，tag `v0.9.31-linux-upstream-sync`；区间 151 文件 +10320/−694，零 `src/platform/linux/`
+冲突（上游第一次改 Linux：UDP 发送路径与两个捕获后端的一行签名）。
+
+### §16.1 Linux 侧实际所得
+
+- **UDP 发送修复**（#1590 未绑定源地址时 `PKTINFO` 的 CMSG 位置、GSO 分支；#1565 `submitted_prefix`
+  反馈）：`src/platform/linux/misc.cpp` 被上游直接改写，本分支自动继承——这是区间内对 Linux 最实的一笔。
+- 共享层（配对、会话、路由、`/api/ui/home-layout`、文件映射目录身份校验、断开时是否结束应用）随合并自动生效，
+  唯一新增的共享配置项 `stream.stop_and_terminate_on_last_video_session` 在 Linux 走 `proc::proc.terminate()`，
+  可用。
+
+### §16.2 新出现的 Windows 专属能力与 Linux 处置
+
+| 能力 | 上游提交 | Linux 行为 | 处置 |
+|---|---|---|---|
+| 隐私屏：串流时关实体屏 / 显示海报 | #1580 | `physicalScreenMode=off\|artwork` 在 `nvhttp.cpp` 被降级为 400 `Unsupported or ambiguous physicalScreenMode`；`vdd_privacy_screen` 配置项原本会被静默忽略 | 启动时为 `vdd_privacy_screen` / `vdd_privacy_image` 各发一条 `warn_unsupported_platform_options()` 告警；`FoundationPhysicalScreenModes` 不进 Linux 的 serverinfo 广告 |
+| remote-connect（EasyTier 直连配对） | #1608/#1614/#1618 | `src/remote_connect/` 全量进共享宿主源、路由存在、POSIX 撤权持久化也已实现；但 `runtime_t::start()` 非 Windows 返回 `installation_required_error`，`remote_connect_enabled` 默认取 `bundled_runtime_available`（Linux false） | 记为"接口在、平台后端无、失败明确"；显式打开该选项时启动告警一条 |
+| 安装器/NSIS、面板 pin、启动画面、Windows 会话通知、PyroWave 版本 | 多个 | 不参与 Linux 构建 | 无动作 |
+
+### §16.3 结论与仍缺
+
+本区间**没有引入必须移植的 Linux 缺口**；严格说不算缺口的两个新能力（隐私屏、remote-connect）都满足
+"要么明确报错、要么启动告警"的口径。真正还缺的一项目前挂在 §14.4：**隐私屏的 Linux 实现**
+（用现有 display 后端关实体输出 + 还原），需要实机会话验证，且崩溃后可能留下黑屏，风险不在代码而在恢复路径。
+
+### §16.4 验证数据
+
+- `ninja sunshine` 无 error（CUDA ON，`-DCMAKE_CUDA_ARCHITECTURES=86`，`/opt/cuda` 13.x）。
+- 全量 ctest **119 套件 / 118 通过**；唯一失败 `test_sunshine` 内两个已知环境项
+  （`NvhttpApps` 缺 `/usr/share/sunshine/assets`、`EncoderVariants` SetUpTestSuite 需 `cap_sys_admin`）；
+  `./tests/test_sunshine --gtest_filter=-NvhttpApps.*:EncoderVariants/*` → 1677 passed。
+- `audit-windows-parity.py`：39 Linux-only 源，0 未登记 0 泄漏；`audit-windows-inventory.py --strict` 通过。

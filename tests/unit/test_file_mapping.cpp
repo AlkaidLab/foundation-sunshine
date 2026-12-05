@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 
 namespace {
   namespace fs = std::filesystem;
@@ -17,7 +18,7 @@ namespace {
     void
     SetUp() override {
       const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
-      root = fs::temp_directory_path() / ("sunshine_file_mapping_test_" + std::to_string(suffix));
+      root = fs::canonical(fs::temp_directory_path()) / ("sunshine_file_mapping_test_" + std::to_string(suffix));
       fs::remove_all(root);
       fs::create_directories(root / "folder");
     }
@@ -33,6 +34,7 @@ namespace {
       out.id = "host-downloads";
       out.name = "Downloads";
       out.local_root = root;
+      out.root_id = file_mapping::inspect_root(out).id;
       return out;
     }
 
@@ -69,17 +71,54 @@ TEST(FileMappingHelpers, SafeRelativePathValidation) {
   EXPECT_FALSE(file_mapping::is_safe_relative_path("folder/trailing."));
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST_F(FileMappingTests, ResolvesRootAndChildPaths) {
   auto m = mapping();
 
   auto root_result = file_mapping::resolve_path(m, "");
   ASSERT_TRUE(root_result.ok) << root_result.message;
-  EXPECT_EQ(root_result.resolved_path, fs::weakly_canonical(root));
+  EXPECT_TRUE(fs::equivalent(root_result.resolved_path, root));
 
   auto child_result = file_mapping::resolve_path(m, "folder/new-file.txt");
   ASSERT_TRUE(child_result.ok) << child_result.message;
-  EXPECT_EQ(child_result.resolved_path, fs::weakly_canonical(root / "folder" / "new-file.txt"));
+  EXPECT_EQ(fs::weakly_canonical(child_result.resolved_path), fs::weakly_canonical(root / "folder" / "new-file.txt"));
 }
+#else
+TEST_F(FileMappingTests, RejectsRootWithoutBindingBackend) {
+  const auto m = mapping();
+  EXPECT_EQ(file_mapping::inspect_root(m).status, "unavailable");
+  EXPECT_TRUE(m.root_id.empty());
+  for (const auto path : { "", "folder", "folder/missing.txt" }) {
+    const auto result = file_mapping::resolve_path(m, path, true);
+    EXPECT_FALSE(result.ok) << path;
+    EXPECT_EQ(result.error, file_mapping::resolve_error_e::invalid_root) << path;
+  }
+}
+#endif
+
+#ifdef __linux__
+TEST_F(FileMappingTests, ResolvedObjectsStayBoundAcrossRename) {
+  auto share = mapping();
+  share.local_root = root / "folder";
+  share.root_id = file_mapping::inspect_root(share).id;
+  ASSERT_FALSE(share.root_id.empty());
+  std::ofstream(share.local_root / "note") << "original";
+
+  auto directory = file_mapping::resolve_path(share, "", true);
+  auto file = file_mapping::resolve_path(share, "note", true);
+  ASSERT_TRUE(directory.ok) << directory.message;
+  ASSERT_TRUE(file.ok) << file.message;
+  fs::rename(share.local_root, root / "moved");
+  fs::rename(root / "moved" / "note", root / "moved" / "renamed");
+
+  EXPECT_TRUE(fs::equivalent(directory.resolved_path, root / "moved"));
+  EXPECT_EQ(fs::directory_iterator(directory.resolved_path)->path().filename(), "renamed");
+  EXPECT_EQ(fs::file_size(file.resolved_path), 8);
+  std::string content;
+  std::ifstream(file.resolved_path) >> content;
+  EXPECT_EQ(content, "original");
+}
+#endif
 
 TEST_F(FileMappingTests, RejectsUnsafePaths) {
   auto m = mapping();
@@ -97,6 +136,7 @@ TEST_F(FileMappingTests, RejectsUnsafePaths) {
   EXPECT_EQ(reserved.error, file_mapping::resolve_error_e::reserved_name);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST_F(FileMappingTests, MustExistRejectsMissingPath) {
   auto result = file_mapping::resolve_path(mapping(), "folder/missing.txt", true);
   EXPECT_FALSE(result.ok);
@@ -116,3 +156,4 @@ TEST_F(FileMappingTests, RejectsReparsePointBeforeCanonicalization) {
   EXPECT_FALSE(result.ok);
   EXPECT_EQ(result.error, file_mapping::resolve_error_e::reparse_point_blocked);
 }
+#endif

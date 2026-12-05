@@ -672,3 +672,24 @@ may consider it more useful to permit linking proprietary applications with
 the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
+
+------------------------------------------------------------------------
+
+Foundation Sunshine
+Copyright (C) 2026 AlkaidLab and Foundation Sunshine contributors
+https://github.com/AlkaidLab/foundation-sunshine
+
+Foundation Sunshine is a fork of SunshineStream/Sunshine (GPL-3.0) and
+carries the copyright of its upstream contributors. Modifications and
+new modules created by this project are copyright of AlkaidLab and the
+project's contributors, as recorded in the repository history. See the
+NOTICE file for attribution details.
+
+The GNU General Public License above covers the source code only.
+The project name "Foundation Sunshine", the logo, and other branding
+are not licensed under it; using them to identify your distribution
+requires separate permission from AlkaidLab. Distributing a modified
+version does not allow removing this copyright notice, the license
+text, or the attribution in NOTICE, and requires that you license the
+modified version under GPL-3.0 and provide its Corresponding Source to
+recipients as required by sections 4-6 of the license.

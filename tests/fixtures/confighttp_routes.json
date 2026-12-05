@@ -646,5 +646,13 @@
   {
     "pattern": "^/api/telemetry/status$",
     "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "PUT"
   }
 ]

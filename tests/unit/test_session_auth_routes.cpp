@@ -6,6 +6,7 @@
 #include "src/config.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/local_auth_token.h"
+#include "src/confighttp/ui_layout.h"
 #include "src/crypto.h"
 #include "src/file_handler.h"
 #include "src/http/client.h"
@@ -32,11 +33,24 @@
 #ifdef _WIN32
   #include "src/platform/windows/misc.h"
   #include <aclapi.h>
+  #include <wtsapi32.h>
 
 namespace {
   std::atomic_bool local_auth_test_as_system { false };
   std::atomic_bool local_auth_invalid_user_token { false };
+  std::atomic_bool local_auth_no_interactive_user { false };
+  std::atomic_uint local_auth_owner_queries { 0 };
   std::atomic_uint local_auth_gui_token_requests { 0 };
+
+  template<class Condition>
+  bool wait_for_token_state(Condition condition, std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    do {
+      if (condition()) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return condition();
+  }
 }  // namespace
 
 // The local credential code asks the platform who it runs as.  This test links
@@ -64,6 +78,21 @@ namespace platf {
       return nullptr;
     }
     return token;
+  }
+
+  bool
+  query_local_credential_owner(bool &system, HANDLE &token) {
+    ++local_auth_owner_queries;
+    system = local_auth_test_as_system.load();
+    if (system) {
+      if (local_auth_no_interactive_user.load()) {
+        token = nullptr;
+        return true;
+      }
+      token = retrieve_interactive_users_token(false);
+      return token != nullptr;
+    }
+    return OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE;
   }
 }  // namespace platf
 #endif
@@ -239,6 +268,7 @@ namespace {
       std::ofstream(directory / "key.pem") << credentials.pkey;
       server = std::make_unique<confighttp::https_server_t>((directory / "cert.pem").string(), (directory / "key.pem").string());
       confighttp::auth::register_routes(*server);
+      confighttp::ui_layout::register_routes(*server);
 
       server->resource["^/api/test-auth-required$"]["GET"] = [](auto response, auto request) {
         request->remote.address(boost::asio::ip::make_address("192.0.2.1"));
@@ -337,6 +367,24 @@ namespace {
   };
 }  // namespace
 
+TEST_F(SessionAuthRoutes, FolderSharingRequiresTheLocalPanelCredential) {
+  server->resource["^/api/test-panel-sharing$"]["GET"] = [](auto response, auto request) {
+    if (confighttp::authenticate_file_mapping_panel(response, request)) response->write("ok");
+  };
+  auto client = connect();
+  const std::string path = "/api/test-panel-sharing";
+  const std::string header = "X-Sunshine-Local-Token";
+  const auto token = local_token();
+  ASSERT_EQ(token.size(), 64u);
+  const auto cookies = cookies_from(*login(*client, "route-user", "route-password"));
+  EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "200 OK");
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", cookie_header(cookies) } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { header, "invalid" } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { header, token }, { "Forwarded", "for=localhost" } })->status_code, "403 Forbidden");
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "403 Forbidden");
+}
+
 TEST_F(SessionAuthRoutes, LoginSetsHostOnlyCookiesAndSessionEndpointReportsState) {
   auto client = connect();
   auto response = login(*client, "route-user", "route-password");
@@ -399,8 +447,77 @@ TEST_F(SessionAuthRoutes, RememberMeSurvivesRestartAndRotatesThePersistentCookie
   EXPECT_NE(resumed_body["session_id"], old_body["session_id"]);
   EXPECT_EQ(resumed->header.count("Set-Cookie"), 2u);
 
+  // The previous identifier keeps authenticating for a short grace window so
+  // requests that were already in flight when the rotation landed survive it.
   const auto old_session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
-  EXPECT_FALSE(json::parse(old_session->content.string())["authenticated"]);
+  EXPECT_TRUE(json::parse(old_session->content.string())["authenticated"]);
+}
+
+TEST_F(SessionAuthRoutes, RequestsInFlightAcrossARotationKeepAuthenticating) {
+  // The Web UI fires a batch of API calls around the session check. A rotation
+  // that lands in the middle of that batch must not turn the calls that still
+  // carry the previous cookie into 401s, or the shell bounces between the home
+  // page and /login forever (issue #1561).
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password", true);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  const auto session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(session->status_code, "200 OK");
+  const auto rotated = cookies_from(*session);
+  EXPECT_NE(rotated.session, cookies.session);
+
+  // A call that left the browser before the rotation landed still carries the
+  // previous cookie and is honored for the grace window.
+  const auto in_flight = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(in_flight->status_code, "200 OK") << in_flight->content.string();
+
+  // The replacement cookie authenticates as well.
+  const auto with_new = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(rotated) } });
+  EXPECT_EQ(with_new->status_code, "200 OK") << with_new->content.string();
+}
+
+TEST_F(SessionAuthRoutes, HomeLayoutDocumentRoundTrip) {
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  // Nothing saved yet: the contract's answer is 204 and the client keeps its local copy.
+  const auto empty = client->request("GET", "/api/ui/home-layout", "", { { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(empty->status_code, "204 No Content");
+
+  const std::string document = R"({"v":1,"at":42,"layout":{"tiles":[{"key":"host","size":"M"}]},"stacks":{"members":[]}})";
+  const auto saved = client->request("PUT", "/api/ui/home-layout", document,
+    { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  ASSERT_EQ(saved->status_code, "200 OK");
+
+  const auto read = client->request("GET", "/api/ui/home-layout", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(read->status_code, "200 OK");
+  EXPECT_EQ(json::parse(read->content.string()), json::parse(document));
+
+  // A document outside the contract is refused instead of stored.
+  const auto invalid = client->request("PUT", "/api/ui/home-layout", R"({"v":2,"at":42,"layout":{}})",
+    { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  EXPECT_EQ(invalid->status_code, "400 Bad Request");
+
+  // A state change without the CSRF header is refused like every other write.
+  const auto without_csrf = client->request("PUT", "/api/ui/home-layout", document,
+    { { "Content-Type", "application/json" }, { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(without_csrf->status_code, "403 Forbidden");
+
+  // A stored document whose stacks is not an object is outside the contract: 204, not 200.
+  {
+    std::ofstream stored(directory / "ui-home-layout.json", std::ios::binary | std::ios::trunc);
+    stored << R"({"v":1,"at":42,"layout":{},"stacks":[]})";
+  }
+  const auto mismatched = client->request("GET", "/api/ui/home-layout", "", { { "Cookie", cookie_header(cookies) } });
+  EXPECT_EQ(mismatched->status_code, "204 No Content");
+
+  // A request without a session sees 401, never the document.
+  const auto denied = client->request("GET", "/api/ui/home-layout", "", {});
+  EXPECT_EQ(denied->status_code, "401 Unauthorized");
 }
 
 TEST_F(SessionAuthRoutes, CookieNamesAreScopedToTheServicePort) {
@@ -705,6 +822,46 @@ TEST_F(SessionAuthRoutes, LocalTokenRotationInvalidatesThePreviousValue) {
 }
 
 #ifdef _WIN32
+TEST_F(SessionAuthRoutes, UserModeCredentialDoesNotPollItsOwner) {
+  const auto stop = util::fail_guard([] { confighttp::local_auth_token::stop_monitor(); });
+  const auto token = local_token();
+  const auto queries = local_auth_owner_queries.load();
+  confighttp::local_auth_token::start_monitor();
+  std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+  EXPECT_TRUE(confighttp::local_auth_token::matches(token));
+  EXPECT_EQ(local_auth_owner_queries.load(), queries);
+}
+
+TEST_F(SessionAuthRoutes, StaleSystemIdentityIsCheckedBeforeAcceptingTheToken) {
+  local_auth_test_as_system.store(true);
+  const auto reset = util::fail_guard([] {
+    confighttp::local_auth_token::stop_monitor();
+    local_auth_no_interactive_user.store(false);
+    local_auth_test_as_system.store(false);
+  });
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  const auto previous = local_token();
+  const auto queries = local_auth_owner_queries.load();
+  local_auth_no_interactive_user.store(true);
+  // No monitor notification: only a matching request should trigger a WTS check.
+  std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+  EXPECT_FALSE(confighttp::local_auth_token::matches("invalid"));
+  EXPECT_EQ(local_auth_owner_queries.load(), queries);
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
+  EXPECT_EQ(local_auth_owner_queries.load(), queries + 1);
+  // The test runner is an ordinary user and cannot publish a SYSTEM-only
+  // file on every machine. Either way the old value must stay revoked. Once
+  // the user returns, the monitor must publish a usable, different value.
+  local_auth_no_interactive_user.store(false);
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
+  confighttp::local_auth_token::start_monitor();
+  EXPECT_TRUE(wait_for_token_state([&] {
+    const auto current = local_token();
+    return current != previous && confighttp::local_auth_token::matches(current);
+  }));
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
+}
+
 TEST_F(SessionAuthRoutes, LocalTokenRecoversAfterIdentityQueryFailure) {
   local_auth_test_as_system.store(true);
   const auto reset = util::fail_guard([] {
@@ -717,22 +874,39 @@ TEST_F(SessionAuthRoutes, LocalTokenRecoversAfterIdentityQueryFailure) {
   local_auth_invalid_user_token.store(true);
   confighttp::local_auth_token::start_monitor();
 
-  const auto wait_until = [](const auto &condition) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (condition()) {
-        return true;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return false;
-  };
-  ASSERT_TRUE(wait_until([&] { return !confighttp::local_auth_token::matches(previous); }));
+  ASSERT_TRUE(wait_for_token_state([&] { return !confighttp::local_auth_token::matches(previous); }));
   local_auth_invalid_user_token.store(false);
-  ASSERT_TRUE(wait_until([&] {
+  ASSERT_TRUE(wait_for_token_state([&] {
     const auto current = local_token();
     return current != previous && confighttp::local_auth_token::matches(current);
   }));
+}
+
+TEST_F(SessionAuthRoutes, SessionNotificationRechecksTheOwnerBeforeThePollingInterval) {
+  local_auth_test_as_system.store(true);
+  const auto reset = util::fail_guard([] {
+    confighttp::local_auth_token::stop_monitor();
+    local_auth_test_as_system.store(false);
+  });
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  const auto previous = local_token();
+  const auto before_start = local_auth_owner_queries.load();
+  confighttp::local_auth_token::start_monitor();
+  ASSERT_TRUE(wait_for_token_state([&] { return local_auth_owner_queries.load() > before_start; }));
+
+  HWND window = nullptr;
+  DWORD pid = 0;
+  do {
+    window = FindWindowExW(HWND_MESSAGE, window, L"SunshineLocalCredentialMonitor", nullptr);
+    ASSERT_NE(window, nullptr);
+    GetWindowThreadProcessId(window, &pid);
+  } while (pid != GetCurrentProcessId());
+  const auto queries = local_auth_owner_queries.load();
+  ASSERT_TRUE(PostMessageW(window, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, 0));
+  EXPECT_TRUE(wait_for_token_state([&] { return local_auth_owner_queries.load() > queries; }, std::chrono::seconds(2)));
+  EXPECT_TRUE(confighttp::local_auth_token::matches(previous));
+  confighttp::local_auth_token::stop_monitor();
+  EXPECT_FALSE(confighttp::local_auth_token::matches(previous));
 }
 
 TEST_F(SessionAuthRoutes, SystemHostGrantsTheInteractiveGuiUserAccessToTheLocalToken) {
@@ -940,6 +1114,27 @@ TEST_F(SessionAuthRoutes, CookieAuthenticatedStateChangeRequiresCsrfHeader) {
 
   const auto listed = client->request("GET", "/api/auth/sessions", "", { { "Cookie", cookie_header(cookies) } });
   EXPECT_EQ(listed->status_code, "401 Unauthorized");
+}
+
+TEST_F(SessionAuthRoutes, InFlightWriteAfterARotationKeepsItsCsrfVerifier) {
+  // A write that left the browser just before a rotation carries both the
+  // previous cookie and the previous CSRF token; the grace window must honor
+  // both, otherwise writes start failing while the page still authenticates.
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password", true);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+
+  const auto session = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(cookies) } });
+  ASSERT_EQ(session->status_code, "200 OK");
+
+  const auto rejected = client->request("POST", "/api/auth/logout", "",
+    { { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", std::string(64, 'b') } });
+  EXPECT_EQ(rejected->status_code, "403 Forbidden");
+
+  const auto accepted = client->request("POST", "/api/auth/logout", "",
+    { { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf } });
+  EXPECT_EQ(accepted->status_code, "200 OK") << accepted->content.string();
 }
 
 TEST_F(SessionAuthRoutes, FiveFailuresThenRateLimit) {

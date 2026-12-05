@@ -1558,6 +1558,51 @@ nullopt）在 `test_sunshine` 里通过；logind 调用在真机上用 busctl �
 **未验证**：真正挂起/休眠没有在开发机执行（会打断会话），只验证了编译与失败路径的日志格式；
 真实调用得由用户在需要时触发。
 
+### 6.50 上游同步 `132befce..8ed90a9f`（51 提交，已合并）
+
+2026-12-05 合并（merge commit 见 `git log --merges -1`），tag `v0.9.31-linux-upstream-sync`。
+区间 151 文件 +10320/−694，三个子模块 pin：`moonlight-common-c` → `0bebe7a1`、`pyrowave` → `b4b0446f`、
+面板子模块 → `5d232f13`（面板只进 Windows 安装包，未重跑 `npm ci`）。
+
+**这是上游第一次改动 `src/platform/linux/`**：`misc.cpp` 的 UDP 发送路径（#1590 未绑定源地址时
+`PKTINFO` 的 CMSG 位置算错、GSO 分支；#1565 的 `submitted_prefix` 反馈）、`kmsgrab.cpp`/`wlgrab.cpp`
+各一行签名跟进——都是 Linux 侧的实质修复，自动继承。
+
+冲突共 4 个文件，逐个的判据：
+
+- `src/nvhttp.cpp`：上游把 `FoundationPhysicalScreenModes` 与 `VddCapabilityVersion` 一起放进
+  `#ifdef _WIN32`，非 Windows 版本号报 0。本分支的 Linux VDD（sunshineVD helper）是真实实现的，
+  所以保留"Linux 也报真实能力号"，只把 `FoundationPhysicalScreenModes` 留在 Windows 分支——否则
+  Linux 会向客户端广告一个接受了却什么都不做的模式。
+- `src/display_device/session.cpp`（4 处）：上游的隐私基线保护（`pending_restore_ && load_privacy_baseline()`
+  时跳过销毁）与本分支的"按 identifier 销毁自己那块 VDD"合并；拓扑快照的 `pre_saved_initial_topology`
+  + `pre_saved_topology_is_pre_vdd` 跟踪保留（上游直接在 `pending_vdd_` 上用），延迟回调同时捕获
+  `vdd_owner`、`pre_saved_initial_topology` 与上游新增的 `initial_topology`。
+- `src/display_device/session.h`：`<string_view>` / `<boost/atomic.hpp>` 与本分支一致，并接上上游新增的
+  `privacy_session.h`。
+- `.gitignore`：两边条目都保留（makepkg 产物 + `docs/architecture/`）。
+
+**新出现的 Windows 专属能力与 Linux 的处置**（已加运行期告警，见下）：
+
+- 隐私屏（#1580）：`physicalScreenMode=off|artwork` + `vdd_privacy_screen`。上游在
+  `read_physical_screen_mode()` 里对非 Windows 把请求降级成 400
+  `Unsupported or ambiguous physicalScreenMode`，是诚实的；但**配置项本身**在 Linux 会被读取并忽略，
+  所以补了 `warn_unsupported_platform_options()` 里的两条告警（`vdd_privacy_screen`、`vdd_privacy_image`）。
+  用我们现有的 display 后端实现"关掉实体屏"技术上可行，但要实机会话验证、且崩溃后可能留下黑屏，
+  按风险留作独立项（GAPS §十四）。
+- remote-connect（#1608/#1614/#1618，EasyTier 直连）：整个 `src/remote_connect/` 进共享宿主源，Linux
+  能编译、路由在、POSIX 撤权是持久化实现；但 `runtime_t::start()` 在非 Windows 直接返回
+  `installation_required_error`（捆绑的 EasyTier core 只有 Windows 包），`remote_connect_enabled`
+  默认也取 `bundled_runtime_available`（Linux 为 false）。属"接口在、平台后端无、失败明确"，
+  另在启动时对显式打开该选项的配置加一条告警。
+- 其余（安装器/NSIS、面板、启动画面、Windows 会话通知、PyroWave 子模块）都是 Windows 侧，
+  Linux 不参与。
+
+**验证**：`ninja sunshine` 无 error；全量 ctest **119 套件 / 118 通过**，唯一失败仍是 `test_sunshine`
+里的两个已知环境项（`NvhttpApps` 缺 `/usr/share/sunshine/assets`、`EncoderVariants` SetUpTestSuite 需
+`cap_sys_admin`）；单独跑 `test_sunshine --gtest_filter=-NvhttpApps.*:EncoderVariants/*` 是
+1677 passed。`audit-windows-parity.py` / `audit-windows-inventory.py` 见 §6.50 末尾的数据。
+
 ## 七、功能可用性矩阵
 
 > 2026-11-30 复核后重写。口径：✅ 只收"Linux 端到端有实现"；Windows 有而 Linux 收窄或代价高的进

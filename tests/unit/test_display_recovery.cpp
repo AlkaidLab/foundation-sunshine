@@ -1,7 +1,83 @@
 #include "src/streaming/display_recovery.h"
+#include "src/display_device/privacy_session.h"
 
 #include <gtest/gtest.h>
+#include <map>
 #include <memory>
+
+using physical_screen_mode_e = display_device::physical_screen_mode_e;
+
+TEST(PhysicalScreenMode, LaunchAndResumeAcceptOnlyOneKnownValueAndOmissionFollowsHost) {
+  std::multimap<std::string, std::string> query;
+  EXPECT_EQ(display_device::parse_physical_screen_mode(query), physical_screen_mode_e::follow_host);
+  query.emplace("physicalScreenMode", "off");
+  EXPECT_EQ(display_device::parse_physical_screen_mode(query), physical_screen_mode_e::off);
+  query.emplace("physicalScreenMode", "artwork");
+  EXPECT_FALSE(display_device::parse_physical_screen_mode(query));
+  query.clear();
+  query.emplace("physicalScreenMode", "artwork");
+  EXPECT_EQ(display_device::parse_physical_screen_mode(query), physical_screen_mode_e::artwork);
+  for (const auto *invalid : { "", "follow_host", "unknown" }) {
+    query.clear();
+    query.emplace("physicalScreenMode", invalid);
+    EXPECT_FALSE(display_device::parse_physical_screen_mode(query));
+  }
+}
+
+TEST(PhysicalScreenMode, ExplicitChoicesOverrideBothHostDefaults) {
+  for (const bool host_artwork : { false, true }) {
+    EXPECT_EQ(display_device::use_physical_screen_artwork(physical_screen_mode_e::follow_host, host_artwork), host_artwork);
+    EXPECT_TRUE(display_device::use_physical_screen_artwork(physical_screen_mode_e::artwork, host_artwork));
+    EXPECT_FALSE(display_device::use_physical_screen_artwork(physical_screen_mode_e::off, host_artwork));
+  }
+}
+
+TEST(PhysicalScreenMode, ConcurrentClientsMayFollowOrShareTheVerifiedModeWithoutChangingIt) {
+  display_device::privacy_session_t session;
+  for (auto mode : { physical_screen_mode_e::off, physical_screen_mode_e::artwork }) {
+    ASSERT_FALSE(session.allows(mode));
+    auto ticket = session.begin(mode, [](auto) {});
+    EXPECT_TRUE(session.allows(physical_screen_mode_e::follow_host));
+    EXPECT_EQ(session.allows(physical_screen_mode_e::off), mode == physical_screen_mode_e::off);
+    EXPECT_EQ(session.allows(physical_screen_mode_e::artwork), mode == physical_screen_mode_e::artwork);
+    EXPECT_TRUE(ticket->load());
+    session.revoke();
+  }
+}
+
+TEST(PrivacySession, ExpiredHandshakeReleasesDisplayAndMediaHoldsItThroughHandoff) {
+  display_device::privacy_session_t session;
+  std::vector<std::uint64_t> released;
+  auto record = [&](auto generation) { released.push_back(generation); };
+  auto ticket = session.begin(physical_screen_mode_e::artwork, record);
+  const auto abandoned = session.generation();
+  ticket.reset();
+  ASSERT_EQ(released, (std::vector<std::uint64_t> { abandoned }));
+  EXPECT_TRUE(session.owns(abandoned));
+  EXPECT_FALSE(session.acquire());
+
+  session.revoke();
+  ticket = session.begin(physical_screen_mode_e::artwork, record);
+  const auto active = session.generation();
+  EXPECT_FALSE(session.owns(abandoned)); // A queued timeout must not restore the new client's display.
+  auto stream = session.acquire();
+  auto second_stream = session.acquire();
+  ticket.reset();
+  stream.reset();
+  EXPECT_EQ(released.size(), 1u);
+  second_stream.reset();
+  EXPECT_EQ(released, (std::vector<std::uint64_t> { abandoned, active }));
+}
+
+TEST(PrivacySession, ARevokedHandshakeCannotStartEvenAfterAnotherGenerationOpens) {
+  display_device::privacy_session_t session;
+  auto ticket = session.begin(physical_screen_mode_e::artwork, [](auto) {});
+  auto queued_announce = ticket;
+  session.revoke();
+  auto next_ticket = session.begin(physical_screen_mode_e::off, [](auto) {});
+  EXPECT_FALSE(queued_announce->load());
+  EXPECT_TRUE(next_ticket->load());
+}
 
 TEST(DisplayRecovery, VirtualTargetWaitsUntilItsNewDisplayAppears) {
   const std::vector<std::string> absent { "physical" };
@@ -15,6 +91,14 @@ TEST(DisplayRecovery, PhysicalFallbackAndManualSwitchRemainAvailable) {
   const std::vector<std::string> displays { "physical", "other" };
   EXPECT_EQ(streaming::select_recovery_display(displays, "missing", "physical", false), "physical");
   EXPECT_EQ(streaming::select_recovery_display(displays, "other", "physical", false), "other");
+}
+
+TEST(DisplayRecovery, PrivacyPinConsumesPhysicalSwitchWithoutChangingTheTarget) {
+  int index = 1;
+  EXPECT_FALSE(streaming::apply_display_switch(0, 2, true, index));
+  EXPECT_EQ(index, 1);
+  EXPECT_TRUE(streaming::apply_display_switch(0, 2, false, index));
+  EXPECT_EQ(index, 0);
 }
 
 TEST(DisplayRecovery, FailedOrSkippedConfigurationDoesNotCommit) {

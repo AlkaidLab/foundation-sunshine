@@ -43,6 +43,12 @@ namespace platf {
   retrieve_interactive_users_token(bool) {
     return nullptr;
   }
+
+  bool
+  query_local_credential_owner(bool &system, HANDLE &token) {
+    system = false;
+    return OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE;
+  }
 #endif
 
   std::filesystem::path

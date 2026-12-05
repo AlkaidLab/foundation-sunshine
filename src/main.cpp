@@ -900,7 +900,7 @@ main(int argc, char *argv[]) {
   system_tray::end_tray();
 #endif
   try {
-    display_device::session_t::get().restore_state();
+    display_device::session_t::get().restore_state(true);
   }
   catch (...) {
   }

@@ -64,7 +64,7 @@ const STATIC_DEFAULT_KEYS = new Set([
 // receives no property. The visible Web UI uses an empty option for that state.
 const HOST_DEFAULTS = Object.freeze({
   locale: 'en', sunshine_name: null, min_log_level: 2, sleep_mode: '0', notify_pre_releases: false, pin_prompt: 'fullscreen', system_tray: true,
-  stop_on_last_video_session: false, launch_splash: true, controller: true, gamepad: 'auto', usb_forwarding_enabled: false,
+  stop_on_last_video_session: false, stop_and_terminate_on_last_video_session: false, launch_splash: true, controller: true, gamepad: 'auto', usb_forwarding_enabled: false,
   usb_wired_streaming_enabled: false,
   usb_forwarding_port: 0, ds4_back_as_touchpad_click: true, motion_as_ds4: true, touchpad_as_ds4: true,
   enable_dsu_server: false, dsu_server_port: 26760, back_button_timeout: -1, keyboard: true, key_repeat_delay: 500,
@@ -74,6 +74,7 @@ const HOST_DEFAULTS = Object.freeze({
   install_steam_audio_drivers: true, stream_audio: true, mat_live: false, stream_mic: true, max_bitrate: 0,
   output_name: null, vdd_keep_enabled: false, vdd_headless_create: false, vdd_reuse: false, variable_refresh_rate: false,
   minimum_fps_target: 0, microphone_redirect_backend: 'auto', display_device_prep: 'no_operation', resolution_change: 'automatic',
+  vdd_privacy_screen: false, vdd_privacy_image: 'privacy-screen/sunrise.jpg',
   manual_resolution: null, refresh_rate_change: 'automatic', manual_refresh_rate: null, hdr_prep: 'automatic',
   dynamic_resolution_follow_display: true, hdr_luminance_analysis: 'auto', nvenc_vdd_force_vsync: false,
   vdd_vulkan_hdr_bridge: true, mdns_broadcast: true, upnp: false, address_family: 'ipv4', bind_address: null,

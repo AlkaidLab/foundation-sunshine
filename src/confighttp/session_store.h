@@ -107,7 +107,10 @@ namespace confighttp::sessions {
     /**
      * Resume a remember-me session after the browser presents its cookie.
      * The token and CSRF verifier are rotated and the new cookie values are
-     * returned. Browser-session records return nullopt.
+     * returned. The previous identifier keeps authenticating for a short
+     * grace window, so requests that were already in flight when the rotation
+     * landed survive it, writes included. Browser-session records return
+     * nullopt.
      */
     std::optional<resumed_session_t>
     resume(std::string_view token, std::string_view credential_fingerprint);
@@ -173,6 +176,15 @@ namespace confighttp::sessions {
     find_locked(std::string_view token_hash, std::string_view credential_fingerprint, time_point_t at);
 
     void
+    purge_grace_locked(time_point_t at);
+
+    std::optional<session_t>
+    lookup_legacy_locked(const std::string_view token_hash, const std::string_view credential_fingerprint, time_point_t at);
+
+    bool
+    csrf_matches_legacy_locked(const std::string_view token_hash, const std::string_view header_hash, time_point_t at) const;
+
+    void
     enforce_capacity_locked();
 
     void
@@ -188,5 +200,26 @@ namespace confighttp::sessions {
     bool persistence_loaded_ = false;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, record_t> records_;
+
+    // Identifiers that were rotated away seconds ago, honored only while
+    // requests that left the browser before the rotation are still arriving;
+    // each identifier carries its own rotation time and expires shortly after
+    // it, so later rotations never extend an earlier identifier's window.
+    // Keyed by the session's current token hash: retiring the current token
+    // retires the whole chain, including identifiers from earlier rotations.
+    struct legacy_identifier_t {
+      std::string token_hash;
+      std::string csrf_hash;
+      time_point_t rotated_at;
+    };
+    struct rotation_grace_t {
+      std::vector<legacy_identifier_t> legacy;
+      std::string credential_hash;
+      time_point_t absolute_expires_at;
+      time_point_t idle_expires_at;
+      time_point_t rotated_at;
+    };
+    static constexpr std::chrono::seconds rotation_grace { std::chrono::seconds { 10 } };
+    std::unordered_map<std::string, rotation_grace_t> rotation_grace_;
   };
 }  // namespace confighttp::sessions

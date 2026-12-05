@@ -1,0 +1,6 @@
+if(@SUNSHINE_BUNDLED_STRICT_EASYTIER@)
+    include("@CMAKE_SOURCE_DIR@/cmake/packaging/strict-easytier-bundle.cmake")
+    sunshine_verify_strict_easytier_bundle(
+        "${SUNSHINE_PACKAGE_ROOT}/tools/EasyTier-Strict"
+        "@SUNSHINE_STRICT_EASYTIER_DIGESTS@")
+endif()

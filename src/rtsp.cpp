@@ -11,6 +11,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <moonlight-common-c/src/Limelight-internal.h>
+#include <moonlight-common-c/src/RtpCcfb.h>
 #include <moonlight-common-c/src/Rtsp.h>
 }
 
@@ -1232,6 +1233,14 @@ namespace rtsp_stream {
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
+  static bool
+  supports_video_ccfb(const launch_session_t &session) {
+#ifdef _WIN32
+    if (session.direct_usb_video) return false;
+#endif
+    return !session.control_only;
+  }
+
   void
   cmd_describe(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
     OPTION_ITEM option {};
@@ -1349,6 +1358,9 @@ namespace rtsp_stream {
 
     ss << "a=x-ss-general.encryptionSupported:" << encryption_flags_supported << std::endl;
     ss << "a=x-ss-video[0].fecControlVersion:1" << std::endl;
+    if (supports_video_ccfb(session)) {
+      ss << "a=" CCFB_HOST_ATTRIBUTE ":1" << std::endl;
+    }
     ss << "a=x-ss-general.encryptionRequested:" << encryption_flags_requested << std::endl;
 
     // 记录加密请求状态用于调试
@@ -1918,6 +1930,10 @@ namespace rtsp_stream {
       config.audioQosType = getArg("x-nv-aqos.qosTrafficType"sv);
       config.videoQosType = getArg("x-nv-vqos[0].qosTrafficType"sv);
       config.encryptionFlagsEnabled = getArg("x-ss-general.encryptionEnabled"sv);
+      const auto ccfb = args.find(CCFB_CLIENT_ATTRIBUTE);
+      config.video_ccfb = supports_video_ccfb(session) && session.setup_video && config.controlProtocolType == 13 &&
+                          (config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) &&
+                          ccfb != args.end() && ccfb->second == "1";
       const auto fec_summary = args.find("x-ml-video.fecSummaryVersion"sv);
       config.fec_feedback = fec_summary != args.end() && fec_summary->second == "1" && config.controlProtocolType == 13;
       if (const auto requested = args.find("x-ml-video.fecPercentage"sv); requested != args.end()) {
@@ -2326,6 +2342,10 @@ namespace rtsp_stream {
       respond(sock, session, &option, 403, "Client disabled or unpaired", req->sequenceNumber, {});
       return;
     }
+    if (session.privacy_lease && !session.privacy_lease->load()) {
+      respond(sock, session, &option, 503, "Privacy screen unavailable", req->sequenceNumber, {});
+      return;
+    }
     std::string announce_payload { payload };
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
@@ -2346,6 +2366,7 @@ namespace rtsp_stream {
     if (session.mat_live_selected) BOOST_LOG(info) << "Native live MAT negotiated: AEAD counter64; no finite replay";
     session.nvidia_vsync_lease.reset();
     session.touch_keyboard_lease.reset();
+    session.privacy_lease.reset();
 
     if (!session.client_cert_uuid.empty()) {
       family_observation.now = client_family::unix_now();

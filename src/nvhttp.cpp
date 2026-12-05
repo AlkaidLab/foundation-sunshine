@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
@@ -70,11 +71,13 @@
 #include "nvhttp/display_control.h"
 #include "nvhttp/display_scale.h"
 #include "nvhttp/dynamic_params.h"
+#include "nvhttp/easytier_enrollment.h"
 #include "nvhttp/network_probe.h"
 #include "nvhttp/pairing.h"
 #include "nvhttp/sessions.h"
 #include "nvhttp_stream_start.h"
 #include "platform/common.h"
+#include "remote_connect/service.h"
 #include "platform/run_command.h"
 #include "process.h"
 #include "remote_usb/reverse_tunnel_service.h"
@@ -110,6 +113,9 @@ namespace nvhttp {
   using http_server_t = web::Server<web::HTTP>;
 
   using args_t = web::CaseInsensitiveMultimap;
+  // Both HTTPS handlers can run on different workers. Publish the first ticket
+  // before another request decides whether it may change the host's topology.
+  static std::mutex stream_start_mutex;
   using resp_https_t = std::shared_ptr<typename web::ServerBase<SunshineHTTPS>::Response>;
   using req_https_t = std::shared_ptr<typename web::ServerBase<SunshineHTTPS>::Request>;
   using resp_http_t = std::shared_ptr<typename web::ServerBase<web::HTTP>::Response>;
@@ -206,8 +212,22 @@ namespace nvhttp {
   }
 #endif
 
+  std::optional<display_device::physical_screen_mode_e>
+  read_physical_screen_mode(const args_t &args, pt::ptree &tree, const char *result_node) {
+    auto mode = display_device::parse_physical_screen_mode(args);
+#ifndef _WIN32
+    if (mode != display_device::physical_screen_mode_e::follow_host) mode.reset();
+#endif
+    if (!mode) {
+      tree.put(result_node, 0);
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "Unsupported or ambiguous physicalScreenMode");
+    }
+    return mode;
+  }
+
   std::shared_ptr<rtsp_stream::launch_session_t>
-  make_launch_session(bool host_audio, const args_t &args) {
+  make_launch_session(bool host_audio, const args_t &args, display_device::physical_screen_mode_e physical_screen_mode) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
     launch_session->id = ++session_id_counter;
@@ -262,6 +282,13 @@ namespace nvhttp {
     }
     launch_session->use_vdd = util::from_view(get_arg(args, "useVdd", "0"));
     launch_session->custom_screen_mode = util::from_view(get_arg(args, "customScreenMode", "-1"));
+    launch_session->physical_screen_mode = physical_screen_mode;
+#ifdef _WIN32
+    if (physical_screen_mode != display_device::physical_screen_mode_e::follow_host) {
+      launch_session->use_vdd = true;
+      launch_session->custom_screen_mode = static_cast<int>(display_device::parsed_config_t::device_prep_e::ensure_only_display);
+    }
+#endif
     // Client-declared touch-keyboard intent (Sunshine protocol extension).
     // -1 undeclared: fall back to the per-client server profile; 0 and 1
     // request that the GUI suppress or enable auto-invoke for the session.
@@ -297,6 +324,9 @@ namespace nvhttp {
 
     // Get display_name from query parameter if provided
     std::string display_name = get_arg(args, "display_name", "");
+#ifdef _WIN32
+    if (physical_screen_mode != display_device::physical_screen_mode_e::follow_host) display_name = VDD_NAME;
+#endif
     if (!display_name.empty()) {
       launch_session->env["SUNSHINE_CLIENT_DISPLAY_NAME"] = display_name;
       BOOST_LOG(info) << "Launch session will use specified display: " << display_name;
@@ -366,9 +396,23 @@ namespace nvhttp {
   }
 
   bool
+  bind_physical_screen(pt::ptree &tree, rtsp_stream::launch_session_t &launch_session, std::string_view result_node) {
+#ifdef _WIN32
+    if (!display_device::session_t::get().bind_privacy_screen(launch_session)) {
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", "The current stream cannot share the requested physical screen mode. Disconnect it before changing modes.");
+      tree.put(std::string { "root." } + std::string { result_node }, 0);
+      return false;
+    }
+#endif
+    return true;
+  }
+
+  bool
   register_launch_ticket(pt::ptree &tree,
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
     std::string_view result_node) {
+    if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -443,6 +487,7 @@ namespace nvhttp {
         "continuousAudio"sv,
         "corever"sv,
         "customScreenMode"sv,
+        "physicalScreenMode"sv,
         "display_name"sv,
         "gamepad"sv,
         "gcmap"sv,
@@ -619,8 +664,14 @@ namespace nvhttp {
     // AI capability: inform client if AI proxy is available
     tree.put("root.AiCapability", ai::isAiEnabled() ? 1 : 0);
 
-    // The Linux virtual display backend (sunshineVD helper) implements the
-    // same session semantics, so advertise the real protocol version there.
+#ifdef _WIN32
+    tree.put("root.FoundationPhysicalScreenModes", 1);
+#else
+    // The Linux virtual display backend (sunshineVD helper) implements the same
+    // session semantics, so advertise the real protocol version there. The
+    // physical-screen modes (off / privacy artwork) have no Linux backend, so
+    // FoundationPhysicalScreenModes stays unset.
+#endif
     tree.put("root.VddCapabilityVersion", display_device::vdd_capability::capability_version);
 
     std::ostringstream data;
@@ -631,6 +682,7 @@ namespace nvhttp {
 
   void
   launch(bool &host_audio, resp_https_t response, req_https_t request) {
+    std::lock_guard start_lock { stream_start_mutex };
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
@@ -675,6 +727,8 @@ namespace nvhttp {
     }
 
     auto appid = util::from_view(get_arg(args, "appid"));
+    const auto physical_screen_mode = read_physical_screen_mode(args, tree, "root.gamesession");
+    if (!physical_screen_mode) return;
 
     auto current_appid = proc::proc.running();
     if (current_appid > 0) {
@@ -710,7 +764,8 @@ namespace nvhttp {
     });
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
-    const auto launch_session = make_launch_session(host_audio, args);
+    const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode);
     if (!launch_session) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 500);
@@ -718,6 +773,7 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
+    if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "gamesession")) return;
     launch_session->rtsp_peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
     const auto fingerprint_match = client_fingerprint::match_client(args);
     launch_session->highly_suspected_unknown_client = fingerprint_match.suspicious;
@@ -750,7 +806,7 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
-    if (rtsp_stream::session_count() == 0) {
+    if (no_active_sessions) {
       // We want to prepare display only if there are no active sessions at
       // the moment. This should to be done before probing encoders as it could
       // change display device's state.
@@ -858,6 +914,7 @@ namespace nvhttp {
 
   void
   resume(bool &host_audio, resp_https_t response, req_https_t request) {
+    std::lock_guard start_lock { stream_start_mutex };
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
@@ -926,8 +983,10 @@ namespace nvhttp {
     // A session whose ticket is published but whose RTSP handshake is not done yet (or whose launch is still being
     // prepared) is not in session_count() yet, but it owns the display: preparing it again here destroys the virtual display
     // that client is about to capture (a second client's resume did exactly that on 2026-11-12 15:10).
-    const bool session_starting { rtsp_stream::session_starting_or_active() && rtsp_stream::session_count() == 0 };
-    const bool no_active_sessions { rtsp_stream::session_count() == 0 && !session_starting };
+    const auto physical_screen_mode = read_physical_screen_mode(args, tree, "root.resume");
+    if (!physical_screen_mode) return;
+    const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
+    const bool session_starting = !no_active_sessions && rtsp_stream::session_count() == 0;
     if (session_starting) {
       BOOST_LOG(info) << "Resume while another session is starting: keeping its display and encoder setup"sv;
     }
@@ -939,7 +998,7 @@ namespace nvhttp {
     if (args.find("appid"s) == std::end(args)) {
       args.emplace("appid", std::to_string(current_appid));
     }
-    const auto launch_session = make_launch_session(host_audio, args);
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode);
     if (!launch_session) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 500);
@@ -947,6 +1006,7 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
+    if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
       BOOST_LOG(warning) << "Resume request has no usable mode; keeping the current display resolution and refresh rate for compatibility. "sv
                             "Update Moonlight-Switch to a version that sends mode on Resume when one is available."sv;
@@ -1157,6 +1217,10 @@ namespace nvhttp {
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
+    remote_connect::start_if_enabled();
+    auto remote_cleanup = util::fail_guard([]() {
+      remote_connect::stop();
+    });
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio
@@ -1228,6 +1292,7 @@ namespace nvhttp {
         tunnel_config.verify_client_cert = [](X509 *cert) {
           return pairing::verify_client_certificate(cert, false) == nullptr;
         };
+        tunnel_config.authorization_for_cert = pairing::session_authorization;
         // Optional USB forwarding must never claim a core TCP listener first.
         const auto tunnel_port = tunnel_config.port;
         const bool reserved_port = tunnel_port == port_http || tunnel_port == port_https ||
@@ -1250,63 +1315,18 @@ namespace nvhttp {
     https_server_t https_server { config::nvhttp.cert, config::nvhttp.pkey };
     http_server_t http_server;
 
-    // Verify certificates after establishing connection
-    https_server.verify = [close_verify_safe](SSL *ssl) {
-      crypto::x509_t x509 {
-#if OPENSSL_VERSION_MAJOR >= 3
-        SSL_get1_peer_certificate(ssl)
-#else
-        SSL_get_peer_certificate(ssl)
-#endif
-      };
-      if (!x509) {
-        BOOST_LOG(info) << "SSL client unknown -- denied"sv;
-        return 0;
-      }
-
-      int verified = 0;
-
-      auto fg = util::fail_guard([&]() {
-        char subject_name[256];
-
-        X509_NAME_oneline(X509_get_subject_name(x509.get()), subject_name, sizeof(subject_name));
-
-        BOOST_LOG(debug) << subject_name << " -- "sv << (verified ? "verified"sv : "denied"sv);
-      });
-
-      const char *err_str = pairing::verify_client_certificate(x509.get(), close_verify_safe);
-      if (err_str) {
-        BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
-
-        return verified;
-      }
-
-      verified = 1;
-
-      return verified;
-    };
-
-    https_server.identify = [](X509 *cert) { return pairing::client_uuid_for_cert(cert); };
-
-    https_server.on_verify_failed = [](resp_https_t resp, req_https_t req) {
-      pt::ptree tree;
-      auto g = util::fail_guard([&]() {
-        std::ostringstream data;
-
-        pt::write_xml(data, tree);
-        resp->write(data.str());
-        resp->close_connection_after_response = true;
-      });
-
-      tree.put("root.<xmlattr>.status_code"s, 401);
-      tree.put("root.<xmlattr>.query"s, req->path);
-      tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
-    };
+    https_server.verify = [close_verify_safe](SSL *ssl) { return pairing::verify_https_peer(ssl, close_verify_safe); };
+    https_server.identify = pairing::client_uuid_for_cert;
+    https_server.on_verify_failed = pairing::reject_https_peer;
 
     https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
     https_server.resource["^/pair$"]["GET"] = pairing::pair_https;
     https_server.resource["^/applist$"]["GET"] = apps::list;
+    if (remote_connect::enabled()) {
+      https_server.resource["^/api/v1/easytier-enrollment/challenge$"]["POST"] = easytier_enrollment::challenge;
+      https_server.resource["^/api/v1/easytier-enrollment/complete$"]["POST"] = easytier_enrollment::complete;
+    }
     https_server.resource["^/api/v1/usb-forwarding$"]["GET"] =
       [&](resp_https_t resp, req_https_t req) {
         const web::CaseInsensitiveMultimap headers {

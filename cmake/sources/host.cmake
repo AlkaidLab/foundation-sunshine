@@ -208,6 +208,7 @@ set(SUNSHINE_HOST_SOURCES
     src/nvhttp/dynamic_params.cpp src/nvhttp/dynamic_params.h
     src/nvhttp/network_probe.cpp src/nvhttp/network_probe.h
     src/nvhttp/network_probe_limiter.cpp src/nvhttp/network_probe_limiter.h
+    src/nvhttp/easytier_enrollment.cpp src/nvhttp/easytier_enrollment.h
     src/nvhttp/pairing.cpp src/nvhttp/pairing.h
     src/nvhttp/pairing_pending.cpp src/nvhttp/pairing_pending.h
     src/nvhttp/preset_pin.cpp
@@ -222,6 +223,19 @@ set(SUNSHINE_HOST_SOURCES
     src/streaming/fec.cpp src/streaming/fec.h
     src/streaming/perf_recorder.cpp src/streaming/perf_recorder.h
     src/streaming/frame_rate_tracker.h
+
+    # src/remote_connect
+    src/remote_connect/core_config.cpp src/remote_connect/core_config.h
+    src/remote_connect/credential_transaction.cpp src/remote_connect/credential_transaction.h
+    src/remote_connect/device_authorization.cpp src/remote_connect/device_authorization.h
+    src/remote_connect/device_record_store.cpp src/remote_connect/device_record_store.h
+    src/remote_connect/easytier.cpp src/remote_connect/easytier.h
+    src/remote_connect/host_key.cpp src/remote_connect/host_key.h
+    src/remote_connect/lan_access.cpp src/remote_connect/lan_access.h
+    src/remote_connect/lan_enrollment.cpp src/remote_connect/lan_enrollment.h
+    src/remote_connect/protected_file.cpp src/remote_connect/protected_file.h
+    src/remote_connect/service.cpp src/remote_connect/service.h
+    src/remote_connect/types.h
 
     # src/confighttp
     src/confighttp/common.cpp src/confighttp/common.h
@@ -307,6 +321,7 @@ set(SUNSHINE_HOST_SOURCES
     third-party/puff/puff.c third-party/puff/puff.h
     src/confighttp/sparxie.cpp src/confighttp/sparxie.h
     src/confighttp/telemetry.cpp src/confighttp/telemetry.h
+    src/confighttp/ui_layout.cpp src/confighttp/ui_layout.h
 )
 if(WIN32)
     list(APPEND SUNSHINE_HOST_SOURCES

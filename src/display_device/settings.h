@@ -228,6 +228,12 @@ namespace display_device {
     bool
     has_persistent_data() const;
 
+#ifdef _WIN32
+    // Persist before Windows can move the primary or reassign outputs during VDD creation.
+    bool save_privacy_baseline(device_info_map_t *artwork_devices);
+    bool load_privacy_baseline();
+#endif
+
     /**
      * @brief Check if VDD is in the initial topology.
      * @returns True if VDD is in the initial topology, false otherwise.

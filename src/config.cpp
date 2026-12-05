@@ -3,6 +3,7 @@
  * @brief Definitions for the configuration of Sunshine.
  */
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -76,6 +77,38 @@ namespace config {
     }
     std::mutex config_file_mutex;
     std::unordered_map<std::string, std::string> command_line_config_overrides;
+
+    constexpr std::array protected_round_trip_fields {
+      "file_mappings",
+      "file_mapping_port",
+      "remote_connect_enabled",
+      "remote_connect_profile",  // Preserve this legacy preview key on local config round trips.
+      "remote_connect_virtual_ip",
+      "remote_connect_network_name",
+      "remote_connect_network_secret",
+      "remote_connect_peer",
+    };
+
+    bool
+    is_protected_round_trip_field(std::string_view key) {
+      return std::ranges::find(protected_round_trip_fields, key) != protected_round_trip_fields.end();
+    }
+
+    // The on-disk format permits multiline lists. A value submitted for another
+    // setting must never change a local-only setting when the file is parsed.
+    bool
+    preserves_protected_settings(const std::map<std::string, std::string> &expected, const std::string &serialized) {
+      const auto parsed = parse_config(serialized);
+      for (const auto key : protected_round_trip_fields) {
+        const auto saved = expected.find(key);
+        const auto actual = parsed.find(key);
+        if (saved == expected.end()) {
+          if (actual != parsed.end()) return false;
+        }
+        else if (actual == parsed.end() || saved->second != actual->second) return false;
+      }
+      return true;
+    }
 
     std::optional<std::string>
     read_config_file_contents() {
@@ -479,6 +512,8 @@ namespace config {
     false,  // vdd_headless_create_enabled
     false,  // vdd_reuse (default: recreate VDD for each client)
     true,  // vdd_vulkan_hdr_bridge (automatic for HDR VDD sessions)
+    false,  // vdd_privacy_screen
+    "privacy-screen/sunrise.jpg",  // vdd_privacy_image, relative to bundled assets
     {},  // nv_legacy
 
     {
@@ -560,6 +595,7 @@ namespace config {
   stream_t stream {
     10s,  // ping_timeout
     false,  // stop_on_last_video_session
+    false,  // stop_and_terminate_on_last_video_session
     true,  // launch_splash
 
     APPS_JSON_PATH,
@@ -586,6 +622,11 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
+    {},  // remote_connect_enabled: automatic with the bundled strict runtime
+    {},  // remote_connect_virtual_ip
+    {},  // remote_connect_network_name
+    {},  // remote_connect_network_secret
+    {},  // remote_connect_peer
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
@@ -799,6 +840,14 @@ namespace config {
       return std::make_pair(endl, std::nullopt);
     }
 
+    // Artwork paths that would be parsed as lists or comments are written as JSON strings.
+    if (std::string_view(begin, end_name) == "vdd_privacy_image" && *begin_val == '"') {
+      const auto path = nlohmann::json::parse(begin_val, endc, nullptr, false);
+      if (path.is_string()) {
+        return std::make_pair(endl, std::make_pair(std::string(begin, end_name), path.get<std::string>()));
+      }
+    }
+
     // Lists might contain newlines
     if (*begin_val == '[') {
       endl = skip_list(begin_val + 1, end);
@@ -816,6 +865,17 @@ namespace config {
     return std::make_pair(
       endl,
       std::make_pair(to_string(begin, end_name), to_string(begin_val, endl)));
+  }
+
+  static void
+  write_config_option(std::ostream &out, const std::string &key, const std::string &value) {
+    out << key << " = ";
+    if (key == "vdd_privacy_image" && (value.starts_with('[') || value.find('#') != std::string::npos)) {
+      out << nlohmann::json(value).dump();
+    } else {
+      out << value;
+    }
+    out << '\n';
   }
 
   std::unordered_map<std::string, std::string>
@@ -1261,9 +1321,10 @@ namespace config {
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
     for (auto &[name, val] : vars) {
-      const auto log_value = (name == "file_mappings" || name == "widget_token") && !val.empty() ? "<redacted>"s : val;
+      const bool sensitive = name == "file_mappings" || name == "widget_token" || name == "remote_connect_network_secret";
+      const auto log_value = sensitive && !val.empty() ? "<redacted>"s : val;
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << log_value;
-      modified_config_settings[name] = val;
+      modified_config_settings[name] = log_value;
     }
 
     int_f(vars, "qp", video.qp);
@@ -1488,6 +1549,8 @@ namespace config {
     bool_f(vars, "vdd_headless_create", video.vdd_headless_create_enabled);
     bool_f(vars, "vdd_reuse", video.vdd_reuse);
     bool_f(vars, "vdd_vulkan_hdr_bridge", video.vdd_vulkan_hdr_bridge);
+    bool_f(vars, "vdd_privacy_screen", video.vdd_privacy_screen);
+    string_f(vars, "vdd_privacy_image", video.vdd_privacy_image);
 
     // Whether to composite the host mouse cursor into the captured frames.
     // The runtime toggle Ctrl+Alt+Shift+N (handled in input.cpp) overrides this at runtime.
@@ -1548,6 +1611,12 @@ namespace config {
       BOOST_LOG(warning) << "Ignoring invalid usb_forwarding_port: expected 0 or 1024-65535";
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
+    bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
+    vars.erase("remote_connect_profile");  // Accepted for compatibility with older preview configs.
+    string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
+    string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
+    string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);
+    string_f(vars, "remote_connect_peer", nvhttp.remote_connect_peer);
 
     // Must be run after "file_state"
     config::sunshine.credentials_file = config::nvhttp.file_state;
@@ -1639,6 +1708,7 @@ namespace config {
       stream.ping_timeout = std::chrono::milliseconds(to);
     }
     bool_f(vars, "stop_on_last_video_session", stream.stop_on_last_video_session);
+    bool_f(vars, "stop_and_terminate_on_last_video_session", stream.stop_and_terminate_on_last_video_session);
     bool_f(vars, "launch_splash", stream.launch_splash);
 
     int_between_f(vars, "lan_encryption_mode", stream.lan_encryption_mode, { 0, 2 });
@@ -1859,6 +1929,13 @@ namespace config {
     if (config::audio.mat_live) warn("mat_live", "there is no MAT capture helper");
     if (config::nvhttp.usb_wired_streaming_enabled) warn("usb_wired_streaming_enabled", "USB over usbmux is a Windows client transport");
     if (config::video.wgc_disable_secure_desktop) warn("wgc_disable_secure_desktop", "there is no Desktop Duplication/WGC capture");
+    if (config::video.vdd_privacy_screen) {
+      warn("vdd_privacy_screen", "turning the physical screen off or showing privacy artwork has no Linux backend; the physical screen stays on");
+      warn("vdd_privacy_image", "there is no privacy-screen compositor on Linux");
+    }
+    if (config::nvhttp.remote_connect_enabled.value_or(false)) {
+      warn("remote_connect_enabled", "the bundled EasyTier runtime is Windows-only; enrollment replies with an installation error");
+    }
     if (config::sunshine.pin_prompt != "fullscreen") warn("pin_prompt", "the control panel is a Windows tray app");
   }
 #endif
@@ -2094,12 +2171,14 @@ namespace config {
       // 按字母顺序写入配置文件
       std::stringstream configStream;
       for (const auto &[key, value] : configMap) {
-        if (!value.empty() && value != "null") {
-          configStream << key << " = " << value << std::endl;
+        if (!value.empty() && (value != "null" || is_protected_round_trip_field(key))) {
+          write_config_option(configStream, key, value);
         }
       }
 
-      if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
+      const auto serialized = configStream.str();
+      if (!preserves_protected_settings(configMap, serialized)) return false;
+      if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
         BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
         return false;
       }
@@ -2190,13 +2269,17 @@ namespace config {
       };
 
       // 受保护的字段：由系统托盘控制，需要保留本地配置文件中的原有值
-      const std::set<std::string> protectedFields = {
-        "session_binding",
-        "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
-        "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
-        "tray_locale",  // 由系统托盘控制，不通过Web UI修改
-        "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
-      };
+      static const auto protectedFields = [] {
+        std::set<std::string> fields {
+          "session_binding",
+          "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
+          "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
+          "tray_locale",  // 由系统托盘控制，不通过Web UI修改
+          "widget_token",  // Game Bar 小部件令牌：手动/配对流程写入，不经Web UI修改
+        };
+        fields.insert(protected_round_trip_fields.begin(), protected_round_trip_fields.end());
+        return fields;
+      }();
 
       const auto original_file_content = read_config_file_contents();
       if (!original_file_content) {
@@ -2247,7 +2330,7 @@ namespace config {
       // 添加受保护字段（使用本地配置文件中的原有值）
       for (const auto &field : protectedFields) {
         auto it = originalMap.find(field);
-        if (it != originalMap.end() && !it->second.empty() && it->second != "null") {
+        if (it != originalMap.end() && (is_protected_round_trip_field(field) || (!it->second.empty() && it->second != "null"))) {
           resultMap[field] = it->second;
         }
       }
@@ -2257,9 +2340,11 @@ namespace config {
         // 按字母顺序写入配置文件
         std::stringstream configStream;
         for (const auto &[key, value] : resultMap) {
-          configStream << key << " = " << value << std::endl;
+          write_config_option(configStream, key, value);
         }
-        if (file_handler::write_file(sunshine.config_file.c_str(), configStream.str()) != 0) {
+        const auto serialized = configStream.str();
+        if (!preserves_protected_settings(resultMap, serialized)) return false;
+        if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
           BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
           return false;
         }
@@ -2343,7 +2428,7 @@ namespace config {
         std::stringstream config_stream;
         for (const auto &[key, value] : config_map) {
           if (!value.empty() && value != "null") {
-            config_stream << key << " = " << value << std::endl;
+            write_config_option(config_stream, key, value);
           }
         }
 

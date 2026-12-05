@@ -11,6 +11,7 @@
 
 #include <boost/smart_ptr/shared_ptr.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -217,6 +218,7 @@ namespace video {
     bool pyrowave_dynamic_hdr_mapping = false;
     std::shared_ptr<streaming::bitrate_budget_t> bitrate_budget;
     std::shared_ptr<streaming::capture_target_t> capture_target;
+    bool pin_display = false;  // Require the prepared monitor identity for every capture and recovery.
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {
@@ -510,6 +512,16 @@ namespace video {
   extern encoder_t videotoolbox;
 #endif
 
+  // Only the video broadcaster updates sent and presentation_time. The prefix
+  // and its self-contained completion share this state across queue replacement.
+  struct pyrowave_prefix_t {
+    std::size_t bytes;
+    std::size_t frame_bytes;
+    std::atomic_bool cancelled {false};
+    bool sent = false;
+    std::optional<std::chrono::steady_clock::time_point> presentation_time;
+  };
+
   struct packet_raw_t {
     virtual ~packet_raw_t() = default;
 
@@ -539,6 +551,7 @@ namespace video {
     std::uint64_t channel_data = 0;
     // Only independent PyroWave frames opt into replacing a pending frame.
     bool pyrowave_pending_replace = false;
+    std::shared_ptr<pyrowave_prefix_t> pyrowave_prefix;
     bool after_ref_frame_invalidation = false;
     unsigned fec_percentage = 0;  // Protection budget when this frame was submitted.
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;

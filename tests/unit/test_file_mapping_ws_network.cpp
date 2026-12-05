@@ -175,6 +175,7 @@ namespace {
   };
 }  // namespace
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingWsNetwork, LoopbackHelloListReadAndRevoke) {
   temp_ws_smoke_t temp;
 
@@ -182,6 +183,7 @@ TEST(FileMappingWsNetwork, LoopbackHelloListReadAndRevoke) {
   mapping.id = "host-test";
   mapping.name = "Host Test";
   mapping.local_root = temp.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
   mapping.clients = { "client-uuid" };
 
   file_mapping::operations::execution_context_t operations_context;
@@ -277,6 +279,7 @@ TEST(FileMappingWsNetwork, LoopbackHelloListReadAndRevoke) {
 
   EXPECT_TRUE(client_result);
 }
+#endif
 
 TEST(FileMappingWsNetwork, IncompleteAuthenticationReleasesTheConnection) {
   using namespace std::chrono_literals;
@@ -310,6 +313,7 @@ TEST(FileMappingWsNetwork, IncompleteAuthenticationReleasesTheConnection) {
   EXPECT_TRUE(disconnected);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST_F(FileMappingWsListener, FollowsTheFirstAndLastMapping) {
   service.start(service_config());
   EXPECT_EQ(capability().at("port"), 0);
@@ -409,3 +413,4 @@ TEST_F(FileMappingWsListener, CancelsPendingBindOnClearingMappingsOrStopping) {
     EXPECT_EQ(capability().at("listening"), false);
   }
 }
+#endif

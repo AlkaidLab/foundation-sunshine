@@ -2,6 +2,36 @@
 
 add_compile_definitions(SUNSHINE_PLATFORM="windows")
 
+set(SUNSHINE_STRICT_EASYTIER_DIGESTS "" CACHE STRING
+    "Concatenated lowercase SHA-256 pins for the audited strict EasyTier runtime")
+set(SUNSHINE_STRICT_EASYTIER_DIR "" CACHE PATH
+    "Reviewed strict EasyTier bundle to include in Windows packages")
+set(SUNSHINE_BUNDLED_STRICT_EASYTIER 0)
+if(SUNSHINE_STRICT_EASYTIER_DIR)
+    include("${CMAKE_MODULE_PATH}/packaging/strict-easytier-bundle.cmake")
+    sunshine_verify_strict_easytier_bundle("${SUNSHINE_STRICT_EASYTIER_DIR}" "${SUNSHINE_STRICT_EASYTIER_DIGESTS}")
+    foreach(license EasyTier-LICENSE.txt GPL-3.0.txt Wintun-LICENSE.txt)
+        set(license_path "${SUNSHINE_STRICT_EASYTIER_DIR}/${license}")
+        if(NOT EXISTS "${license_path}" OR IS_DIRECTORY "${license_path}" OR IS_SYMLINK "${license_path}")
+            message(FATAL_ERROR "Missing strict EasyTier distribution license: ${license}")
+        endif()
+        list(APPEND SUNSHINE_STRICT_EASYTIER_LICENSES "${license_path}")
+    endforeach()
+    set(SUNSHINE_BUNDLED_STRICT_EASYTIER 1)
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/remote_connect/easytier.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS SUNSHINE_BUNDLED_STRICT_EASYTIER=1)
+elseif(NOT SUNSHINE_STRICT_EASYTIER_DIGESTS STREQUAL "")
+    # Preserve the manual preview layout.
+    string(LENGTH "${SUNSHINE_STRICT_EASYTIER_DIGESTS}" strict_easytier_digest_length)
+    if(NOT strict_easytier_digest_length EQUAL 256 OR NOT SUNSHINE_STRICT_EASYTIER_DIGESTS MATCHES "^[0-9a-f]+$")
+        message(FATAL_ERROR "The manual strict EasyTier runtime requires four lowercase SHA-256 pins in core, Packet, WinDivert, Wintun order")
+    endif()
+endif()
+if(NOT SUNSHINE_STRICT_EASYTIER_DIGESTS STREQUAL "")
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/remote_connect/easytier.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS SUNSHINE_STRICT_EASYTIER_DIGESTS="${SUNSHINE_STRICT_EASYTIER_DIGESTS}")
+endif()
+
 enable_language(RC)
 
 # Crash-dump symbols (scripts/ci/make-symbols.py). The MinGW toolchain makes no PDB, so a crash report could name only
@@ -165,6 +195,16 @@ endif()
 
 configure_file("${CMAKE_SOURCE_DIR}/src/platform/windows/windows.rc.in" windows.rc @ONLY)
 
+# windres converts the .rc bytes with the system ANSI code page and ignores -c/--codepage for that
+# conversion, so a non-ASCII version suffix arrived in the VERSIONINFO as the misread characters of
+# the build machine's locale. Rewrite the non-ASCII characters as wide-char escapes (windres parses
+# \xNNNN inside L"..." strings) to keep the compiled resource identical on every build machine.
+find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/escape_rc_non_ascii.py"
+        "${PROJECT_BINARY_DIR}/windows.rc"
+        COMMAND_ERROR_IS_FATAL ANY)
+
 if(SUNSHINE_ENABLE_TRAY AND SUNSHINE_ENABLE_LEGACY_TRAY)
     set(SUNSHINE_TRAY 1)
     set(SUNSHINE_GUI_TRAY 0)
@@ -188,6 +228,10 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/win_dark_mode.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/win_dark_mode.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen_input.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/privacy_screen_layout.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ds5/ds5_attach_policy.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ds5/ds5_native_client.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ds5/ds5_native_client.cpp"

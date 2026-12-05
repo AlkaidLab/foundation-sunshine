@@ -128,3 +128,6 @@ logs_archive/
 build-cuda/
 build-nols/
 test_sunshine.log*
+
+# Architecture drafts stay local until finalized.
+docs/architecture/
