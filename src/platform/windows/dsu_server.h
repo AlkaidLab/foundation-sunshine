@@ -133,11 +133,15 @@ namespace platf {
       lease_array_t mac_slots_until = empty_leases;
     };
 
+    using mac_address_t = std::array<uint8_t, 6>;
     struct controller_t {
       uint32_t id;
+      mac_address_t mac_address;
       dsu_motion_data motion {};
     };
 
+    mac_address_t
+    allocate_controller_mac();
     std::optional<uint8_t>
     find_slot(uint32_t controller_id) const;
     std::optional<uint8_t>
@@ -168,6 +172,7 @@ namespace platf {
     std::thread server_thread_;
     std::map<udp::endpoint, subscription_t> clients_;
     std::array<std::optional<controller_t>, slot_count> controllers_ {};
+    std::optional<uint64_t> next_mac_id_;
     bool running_ = false;
     const uint16_t port_;
   };

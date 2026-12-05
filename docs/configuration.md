@@ -497,7 +497,8 @@ does not authenticate clients. Change setups that used the host's LAN address to
 `127.0.0.1`, and restart Sunshine after changing the DSU settings.
 
 DSU exposes up to four motion-capable controllers. It assigns a slot on the first motion
-sample and keeps that slot until the controller disconnects.
+sample and keeps that slot until the controller disconnects. Each connection gets a new
+virtual MAC address. MAC-based clients need to rediscover the controller after it reconnects.
 
 ### [touchpad_as_ds4](https://localhost:47990/config/#touchpad_as_ds4)
 

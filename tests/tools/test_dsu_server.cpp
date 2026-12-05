@@ -313,6 +313,48 @@ TEST_F(DsuServer, MacSubscriptionFollowsOnlyTheAdvertisedController) {
   EXPECT_TRUE(peer.read(50ms).empty());
 }
 
+TEST_F(DsuServer, MacSubscriptionDoesNotFollowAReusedControllerIndex) {
+  constexpr uint32_t controller_id = 0;
+  constexpr auto gyro = dsu_server_t::motion_type_e::gyroscope;
+  peer_t peer { address };
+  const auto subscribe_mac = [&peer](std::span<const uint8_t> mac) {
+    std::array<uint8_t, 8> payload { 2 };
+    std::ranges::copy(mac, payload.begin() + 2);
+    peer.send(request(data_message, payload));
+    peer.sync();
+  };
+
+  server.send_motion_data(controller_id, gyro, 1, 2, 3);
+  const auto original = peer.info(0);
+  ASSERT_EQ(original.size(), sizeof(platf::dsu_info_response));
+  const auto original_mac = std::span(original).subspan(24, 6);
+  subscribe_mac(original_mac);
+
+  server.remove_controller(controller_id);
+  const auto disconnected = peer.read();
+  ASSERT_EQ(disconnected.size(), sizeof(platf::dsu_data_packet));
+  EXPECT_EQ(disconnected[31], 0);
+
+  server.send_motion_data(controller_id, gyro, 4, 5, 6);
+  const auto replacement = peer.info(0);
+  ASSERT_EQ(replacement.size(), sizeof(platf::dsu_info_response));
+  const auto replacement_mac = std::span(replacement).subspan(24, 6);
+  EXPECT_FALSE(std::ranges::equal(original_mac, replacement_mac));
+  EXPECT_EQ(replacement_mac.front() & 0x03, 0x02);
+
+  subscribe_mac(original_mac);
+  server.send_motion_data(controller_id, gyro, 7, 8, 9);
+  EXPECT_TRUE(peer.read(50ms).empty());
+
+  subscribe_mac(replacement_mac);
+  server.send_motion_data(controller_id, gyro, 10, 11, 12);
+  const auto reply = peer.read();
+  ASSERT_EQ(reply.size(), sizeof(platf::dsu_data_packet));
+  expect_reply(reply, data_message);
+  EXPECT_EQ(reply[31], 1);
+  EXPECT_TRUE(std::ranges::equal(replacement_mac, std::span(reply).subspan(24, 6)));
+}
+
 TEST_F(DsuServer, RemapsHighIndicesAndReusesFreedSlotsWithoutStaleMotion) {
   const auto gyro = dsu_server_t::motion_type_e::gyroscope;
   const auto accel = dsu_server_t::motion_type_e::accelerometer;

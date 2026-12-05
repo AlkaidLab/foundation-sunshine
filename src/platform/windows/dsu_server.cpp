@@ -8,6 +8,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <random>
 
 #include <boost/crc.hpp>
 
@@ -32,15 +33,6 @@ namespace platf {
     constexpr size_t max_datagram_size = 100;
     constexpr uint8_t subscribe_by_slot = 1;
     constexpr uint8_t subscribe_by_mac = 2;
-    using mac_address_t = std::array<uint8_t, 6>;
-
-    mac_address_t
-    controller_mac(uint32_t id) {
-      // Preserve the legacy identity for controller zero. Other virtual
-      // controllers use a locally administered address derived from their ID.
-      if (id == 0) return { 1, 0, 0, 0, 0, 0 };
-      return { 2, 0, uint8_t(id >> 24), uint8_t(id >> 16), uint8_t(id >> 8), uint8_t(id) };
-    }
 
     static_assert(std::endian::native == std::endian::little);
     static_assert(sizeof(dsu_header) == 16);
@@ -105,6 +97,12 @@ namespace platf {
       socket_.bind({ boost::asio::ip::address_v4::loopback(), port_ });
       socket_.non_blocking(true);
       endpoint = socket_.local_endpoint();
+      if (!next_mac_id_) {
+        // Randomize the starting address for each server instance.
+        std::random_device entropy;
+        const auto upper_bits = uint64_t(entropy()) << 32;
+        next_mac_id_ = upper_bits | entropy();
+      }
       running_ = true;
       server_thread_ = std::thread(&dsu_server_t::server_loop, this);
     }
@@ -240,7 +238,7 @@ namespace platf {
     std::optional<uint8_t> mac_slot;
     if ((flags & subscribe_by_mac) != 0) {
       for (uint8_t i = 0; i < slot_count; ++i) {
-        if (controllers_[i] && std::ranges::equal(payload.subspan(2), controller_mac(controllers_[i]->id))) {
+        if (controllers_[i] && std::ranges::equal(payload.subspan(2), controllers_[i]->mac_address)) {
           mac_slot = i;
           break;
         }
@@ -285,6 +283,14 @@ namespace platf {
     });
   }
 
+  dsu_server_t::mac_address_t
+  dsu_server_t::allocate_controller_mac() {
+    const auto id = (*next_mac_id_)++;
+    // Use the 46 available bits of a locally administered unicast address.
+    const auto first = uint8_t((((id >> 40) & 0x3f) << 2) | 0x02);
+    return { first, uint8_t(id >> 32), uint8_t(id >> 24), uint8_t(id >> 16), uint8_t(id >> 8), uint8_t(id) };
+  }
+
   std::optional<uint8_t>
   dsu_server_t::find_slot(uint32_t controller_id) const {
     for (uint8_t slot = 0; slot < slot_count; ++slot) {
@@ -298,12 +304,12 @@ namespace platf {
     if (const auto slot = find_slot(controller_id)) return slot;
     // Prefer the original index when possible, but never evict a live pad.
     if (controller_id < slot_count && !controllers_[controller_id]) {
-      controllers_[controller_id] = controller_t { controller_id };
+      controllers_[controller_id] = controller_t { controller_id, allocate_controller_mac() };
       return static_cast<uint8_t>(controller_id);
     }
     for (uint8_t slot = 0; slot < slot_count; ++slot) {
       if (!controllers_[slot]) {
-        controllers_[slot] = controller_t { controller_id };
+        controllers_[slot] = controller_t { controller_id, allocate_controller_mac() };
         return slot;
       }
     }
@@ -319,7 +325,7 @@ namespace platf {
       response.slot_state = 2;
       response.device_model = 2;
       response.connection_type = 1;
-      std::ranges::copy(controller_mac(controllers_[slot]->id), response.mac_address);
+      std::ranges::copy(controllers_[slot]->mac_address, response.mac_address);
     }
     return response;
   }
