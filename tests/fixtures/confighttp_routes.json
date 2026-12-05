@@ -441,6 +441,10 @@
     "method": "POST"
   },
   {
+    "pattern": "^/api/clients/approve-remote-enrollment$",
+    "method": "POST"
+  },
+  {
     "pattern": "^/api/network/listeners$",
     "method": "GET"
   },
