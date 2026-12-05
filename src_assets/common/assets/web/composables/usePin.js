@@ -127,11 +127,10 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
   const approveRemoteEnrollment = async (uuid, requestId) => {
     try {
       const data = await apiPostJson('/api/clients/approve-remote-enrollment', { uuid, request_id: requestId })
-      if (!isSuccessfulStatus(data.status)) return false
       await refreshClients()
-      return true
+      return isSuccessfulStatus(data.status)
     } catch (_) {
-      return false
+      return null
     }
   }
 

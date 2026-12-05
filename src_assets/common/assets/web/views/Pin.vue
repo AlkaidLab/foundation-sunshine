@@ -327,7 +327,13 @@ const performAction = async () => {
     if (action.type === 'disable') success = await setClientEnabled(action.client.uuid, false)
     else if (action.type === 'unpair') success = await unpairSingle(action.client.uuid)
     else if (action.type === 'remote-approval') {
-      success = await approveRemoteEnrollment(action.client.uuid, action.client.remoteEnrollment.requestId)
+      const result = await approveRemoteEnrollment(action.client.uuid, action.client.remoteEnrollment.requestId)
+      if (result === false) {
+        confirmAction.value = null
+        say(t('connections.remote_enrollment_expired'))
+        return
+      }
+      success = result === true
     }
     else success = await unpairAll()
     if (success) {

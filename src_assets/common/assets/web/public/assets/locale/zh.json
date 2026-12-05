@@ -1449,6 +1449,7 @@
   },
   "connections": {
     "remote_enrollment_approve": "确认异地直连",
+    "remote_enrollment_expired": "此请求已失效。请核对客户端上的新核对码后再确认。",
     "remote_enrollment_title": "为 {name} 确认异地直连",
     "remote_enrollment_body": "确认手机显示的核对码是 {code}。批准后此设备可异地直连，正在进行的异地串流可能短暂中断。",
     "waiting_client": "等待客户端的 PIN",

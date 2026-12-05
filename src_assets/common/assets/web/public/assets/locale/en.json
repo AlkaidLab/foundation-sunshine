@@ -1449,6 +1449,7 @@
   },
   "connections": {
     "remote_enrollment_approve": "Approve remote access",
+    "remote_enrollment_expired": "The request is no longer valid. Check the new code on the client and try again.",
     "remote_enrollment_title": "Approve remote access for {name}",
     "remote_enrollment_body": "Check that the phone shows {code}. Approving allows this device to connect remotely and may interrupt remote streams.",
     "waiting_client": "Waiting for the client's PIN",

@@ -577,13 +577,18 @@ namespace nvhttp {
 
       std::unique_lock lock { client_state_mutex };
       for (auto &previous : client_root.named_devices) {
-        if (!previous.session_authorization) continue;
+        if (!previous.session_authorization && previous.fresh_pairing_until == std::chrono::steady_clock::time_point {}) continue;
         const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
           return loaded.enabled && loaded.uuid == previous.uuid &&
                  (loaded.cert == previous.cert ||
                    crypto::x509_matches_pem(crypto::x509(previous.cert).get(), loaded.cert));
         });
-        if (match != client.named_devices.end()) match->session_authorization = std::move(previous.session_authorization);
+        if (match != client.named_devices.end()) {
+          match->session_authorization = std::move(previous.session_authorization);
+          if (previous.enabled) {
+            match->fresh_pairing_until = previous.fresh_pairing_until;
+          }
+        }
       }
       http::unique_id = std::move(*unique_id_p);
       cert_chain = std::move(loaded_chain);

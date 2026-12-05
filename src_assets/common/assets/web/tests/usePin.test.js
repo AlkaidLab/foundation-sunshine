@@ -311,6 +311,28 @@ test('saveClient persists manual HDR brightness without runtime status', async (
   }
 })
 
+test('a rejected remote approval refreshes the list without approving its replacement', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    calls.push(url)
+    if (url === '/api/clients/approve-remote-enrollment') {
+      assert.deepEqual(JSON.parse(options.body), { uuid: 'phone', request_id: 'expired' })
+      return jsonResponse({ status: false })
+    }
+    return jsonResponse({
+      status: true,
+      named_certs: [{ uuid: 'phone', remoteEnrollment: { requestId: 'replacement' } }],
+    })
+  }
+  try {
+    const pin = usePin()
+    assert.equal(await pin.approveRemoteEnrollment('phone', 'expired'), false)
+    assert.deepEqual(calls, ['/api/clients/approve-remote-enrollment', '/api/clients/list'])
+    assert.equal(pin.clients.value[0].remoteEnrollment.requestId, 'replacement')
+  } finally { globalThis.fetch = originalFetch }
+})
+
 test('refreshClients merges runtime HDR status and initializes automatic defaults', async () => {
   const originalFetch = globalThis.fetch
   globalThis.fetch = async () => jsonResponse({
