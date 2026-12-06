@@ -38,6 +38,7 @@ export function useHostLive({ want, platform, keep = false }) {
   let leased = false
   let closed = false
   let runtimeAllowed = false
+  let runtimeGeneration = 0
   const canPollLocal = () => runtimeAllowed && !closed && !document.hidden
 
   const get = async (path) => {
@@ -64,6 +65,7 @@ export function useHostLive({ want, platform, keep = false }) {
 
   function setRuntimeAllowed(allowed) {
     const changed = runtimeAllowed !== allowed
+    if (changed) runtimeGeneration += 1
     runtimeAllowed = allowed
     local.value = allowed
     if (!allowed) {
@@ -113,8 +115,9 @@ export function useHostLive({ want, platform, keep = false }) {
 
   async function refreshHdrCalibration() {
     if (!canPollLocal() || !want().has('hdr')) return
+    const generation = runtimeGeneration
     const r = await get('/api/runtime/hdr-calibration')
-    if (canPollLocal()) hdr.value = r.data?.supported ? r.data : null
+    if (canPollLocal() && generation === runtimeGeneration) hdr.value = r.data?.supported ? r.data : null
   }
 
   async function aux() {
@@ -132,9 +135,10 @@ export function useHostLive({ want, platform, keep = false }) {
     if (canPollLocal() && !sysOff) {
       const ids = want()
       if (ids.has('cpu') || ids.has('gpu') || ids.has('memory')) {
+        const generation = runtimeGeneration
         try {
           const r = await get('/api/runtime/system')
-          if (runtimeAllowed && !closed) {
+          if (runtimeAllowed && !closed && generation === runtimeGeneration) {
             if (r.forbidden || r.error || r.data) system.value = r.data?.supported ? r.data : null
             if (r.forbidden || (r.data && !r.data.supported)) sysOff = true
           }

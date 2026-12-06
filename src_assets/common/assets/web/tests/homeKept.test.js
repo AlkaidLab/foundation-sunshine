@@ -141,3 +141,62 @@ test('sessions keep polling remotely and recover localhost diagnostics after aut
   assert.equal(hdr.status.value, null)
   assert.equal(live.system.value, null)
 })
+
+test('diagnostic responses from before reauthentication cannot affect the recovered polls', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const { useHostLive } = await import('../composables/useHostLive.js')
+  Object.defineProperty(globalThis, 'document', { value: Object.assign(new EventTarget(), { hidden: false }), configurable: true })
+  Object.defineProperty(globalThis, 'window', { value: new EventTarget(), configurable: true })
+
+  const firstSystem = Promise.withResolvers()
+  const firstCalibration = Promise.withResolvers()
+  let sessionStatus = 200
+  let systemCalls = 0
+  let calibrationCalls = 0
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    if (path === '/api/runtime/sessions') return Response.json({ local_runtime_allowed: true }, { status: sessionStatus })
+    if (path === '/api/runtime/hdr-calibration') {
+      calibrationCalls += 1
+      return calibrationCalls === 1 ? firstCalibration.promise : Response.json({ supported: true })
+    }
+    assert.equal(path, '/api/runtime/system')
+    systemCalls += 1
+    return systemCalls === 1 ? firstSystem.promise : Response.json({ supported: true })
+  })
+
+  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  let live
+  const app = renderer.createApp({
+    setup() {
+      live = useHostLive({ want: () => new Set(['cpu', 'hdr']), platform: () => 'windows' })
+      return () => null
+    },
+  })
+  app.mount({})
+  t.after(() => app.unmount())
+
+  const advance = async (ms) => {
+    t.mock.timers.tick(ms)
+    await setImmediate()
+  }
+  await advance(1)
+  await advance(1)
+  assert.equal(systemCalls, 1)
+  assert.equal(calibrationCalls, 1)
+
+  sessionStatus = 401
+  await advance(2000)
+  assert.equal(live.local.value, false)
+  sessionStatus = 200
+  await advance(2000)
+  assert.equal(live.local.value, true)
+  assert.equal(live.hdr.value?.supported, true)
+
+  firstSystem.resolve(new Response(null, { status: 401 }))
+  firstCalibration.resolve(new Response(null, { status: 401 }))
+  await setImmediate()
+  assert.equal(live.hdr.value?.supported, true)
+  await advance(3000)
+  assert.equal(systemCalls, 2)
+  assert.equal(live.system.value?.supported, true)
+})
