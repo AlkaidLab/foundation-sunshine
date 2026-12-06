@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,10 @@
 #include "crypto.h"
 #include "session_info.h"
 #include "video.h"
+
+namespace config {
+  struct video_t;
+}
 
 namespace rtsp_stream {
   struct launch_session_t;
@@ -55,6 +60,43 @@ namespace stream {
    */
   std::size_t
   max_encodable_frame_bytes(int packetsize) noexcept;
+
+  /**
+   * @brief Whether a session may request stream resolution changes (0x5506 RESOLUTION).
+   *
+   * Shared by the RTSP feature flag (platform_caps::client_resolution_change) and the
+   * control-stream handler so the two cannot drift. Besides the opt-in, the capture loop only
+   * resizes the encoder and notifies the client (0x5507) when it follows the host display, and
+   * client-driven sizes are only exact when the launch mode was applied 1:1 (automatic resolution
+   * change with SOPS); otherwise its fixed scale ratio distorts them. Window capture never follows
+   * the display, so it is excluded too. While a privacy screen lease holds the display, the display
+   * session refuses to reconfigure it mid-stream, so such a session is excluded as well.
+   * Always false off Windows, where live display mode switching is not implemented.
+   */
+  bool
+  client_resolution_change_enabled(const config::video_t &video_config, bool session_enable_sops, bool privacy_screen_held);
+
+  /**
+   * @brief The same decision for a launch session, as the RTSP DESCRIBE feature flag sees it.
+   */
+  bool
+  client_resolution_change_enabled(const config::video_t &video_config, const rtsp_stream::launch_session_t &launch_session);
+
+  /**
+   * @brief Validate a client-requested stream resolution.
+   * @return The size rounded down to even dimensions, or nullopt when a dimension is out of range.
+   */
+  std::optional<std::pair<int, int>>
+  normalize_client_resolution_request(int width, int height);
+
+  /**
+   * @brief Whether a client-requested display size would become the stream size unchanged.
+   * @param encodes_display_1to1 Latched by the capture loop when capture starts (false until then); see
+   *        video::encodes_display_1to1(). A scaled session stays scaled whatever its display shows later.
+   * @param shown_size Current mode of the capture display, or nullopt if it could not be read.
+   */
+  bool
+  client_resolution_request_exact(bool encodes_display_1to1, const std::optional<std::pair<int, int>> &shown_size, int stream_width, int stream_height);
 
   struct session_t;
   struct config_t {
