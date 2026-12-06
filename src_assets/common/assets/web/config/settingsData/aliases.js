@@ -94,7 +94,7 @@ export const ALIASES = Object.freeze({
   capture_target: ['捕获', '抓取', '窗口捕获', '捕获窗口', '游戏窗口', 'capture window', 'capture target'],
   window_title: ['窗口标题', '捕获窗口', 'window title', 'window capture'],
   variable_refresh_rate: ['vrr', 'g-sync', 'freesync', '可变刷新率', '自适应刷新率', 'adaptive sync'],
-  display_device_prep: ['显示器配置', '串流时显示器', '复制屏幕', '扩展屏幕', '仅第二屏', '第二个屏幕', '显示模式', '屏幕设置', 'second monitor', 'display mode', 'duplicate', 'extend', 'screen config'],
+  display_device_prep: ['显示器配置', '串流时显示器', '复制屏幕', '扩展屏幕', '仅第二屏', '第二个屏幕', '显示模式', '屏幕设置', 'second monitor', 'display mode', 'duplicate', 'extend', 'screen config', '息屏串流', '黑屏串流', '熄屏串流', 'screen-off streaming', 'screen off streaming', 'black screen streaming'],
   vdd_headless_create: ['虚拟显示器', '虚拟屏', '无显示器', '无头', '没有显示器', '虚拟屏幕', 'headless', 'no monitor', 'virtual display', 'dummy', 'hdmi 欺骗器'],
   resolution_change: ['分辨率', '画面分辨率', '屏幕分辨率', '清晰度', '修改分辨率', 'resolution', '4k', '1080p', '2k'],
   manual_resolution: ['自定义分辨率', '手动分辨率', '手动输入', 'custom resolution'],
