@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { setImmediate } from 'node:timers/promises'
+import { createRenderer } from 'vue'
+import { useHdrRuntime } from '../composables/useHdrRuntime.js'
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), 'utf8')
 
@@ -36,4 +39,105 @@ test('a page that asks to keep starts from the last answers of the host and keep
   const plain = useHostLive(options)
   assert.deepEqual(plain.sessions.value, [])
   assert.equal(plain.local.value, null)
+})
+
+test('sessions keep polling remotely and recover localhost diagnostics after authentication errors', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const { useHostLive } = await import('../composables/useHostLive.js')
+  const fakeDocument = Object.assign(new EventTarget(), { hidden: false })
+  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true })
+  Object.defineProperty(globalThis, 'window', { value: new EventTarget(), configurable: true })
+
+  let sessionResponse = { local_runtime_allowed: false, sessions: [{ session_id: 1 }] }
+  let sessionStatus = 200
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (path) => {
+    calls.push(path)
+    if (path === '/api/runtime/sessions') return Response.json(sessionResponse, { status: sessionStatus })
+    if (path === '/api/runtime/hdr') return Response.json({ available: true, pipelines: [{ hdr_mode: 'hdr10' }] })
+    if (path === '/api/perf/current') return Response.json({ sessions: [{ active: true, session_id: sessionResponse.sessions[0].session_id }] })
+    return Response.json({ supported: true })
+  })
+
+  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
+  let live, hdr
+  const app = renderer.createApp({
+    setup() {
+      live = useHostLive({ want: () => new Set(['session', 'hdr', 'cpu']), platform: () => 'windows' })
+      hdr = useHdrRuntime({ enabled: () => live.local.value === true, config: { hevc_mode: 3 } })
+      return () => null
+    },
+  })
+  app.mount({})
+  t.after(() => app.unmount())
+
+  const advance = async (ms) => {
+    t.mock.timers.tick(ms)
+    await setImmediate()
+  }
+  const sessionsPath = '/api/runtime/sessions'
+  await advance(1)
+  assert.equal(live.local.value, false)
+  assert.equal(live.sessions.value[0].session_id, 1)
+  assert.deepEqual(calls, [sessionsPath])
+
+  sessionResponse = { local_runtime_allowed: false, sessions: [{ session_id: 2 }] }
+  await advance(1000)
+  await live.refreshAux()
+  assert.equal(live.local.value, false)
+  assert.equal(live.sessions.value[0].session_id, 2)
+  assert.deepEqual(calls, [sessionsPath, sessionsPath])
+
+  sessionResponse.local_runtime_allowed = true
+  await advance(1000)
+  await advance(1)
+  assert.equal(live.local.value, true)
+  assert.equal(hdr.view.value.state, 'running')
+  assert.deepEqual(calls.slice(2).sort(), [
+    '/api/perf/current', '/api/perf/frame-rates', '/api/runtime/hdr',
+    '/api/runtime/hdr-calibration', sessionsPath, '/api/runtime/system',
+  ].sort())
+
+  calls.length = 0
+  sessionStatus = 401
+  await advance(1000)
+  assert.equal(live.local.value, false)
+  assert.deepEqual(live.sessions.value, [])
+  assert.equal(live.perf.value, null)
+  assert.equal(live.hdr.value, null)
+  assert.equal(live.system.value, null)
+  assert.equal(hdr.status.value, null)
+  await live.refreshAux()
+  await advance(1999)
+  assert.deepEqual(calls, [sessionsPath])
+
+  sessionStatus = 403
+  await advance(1)
+  assert.deepEqual(calls, [sessionsPath, sessionsPath])
+  assert.equal(live.local.value, false)
+  assert.deepEqual(live.sessions.value, [])
+
+  calls.length = 0
+  sessionStatus = 200
+  sessionResponse.sessions = [{ session_id: 3 }]
+  await advance(2000)
+  await advance(1)
+  assert.equal(live.local.value, true)
+  assert.equal(live.perf.value.sessionId, 3)
+  assert.equal(live.hdr.value.supported, true)
+  assert.equal(live.system.value.supported, true)
+  assert.equal(hdr.view.value.state, 'running')
+  assert.deepEqual(calls.sort(), [
+    '/api/perf/current', '/api/perf/frame-rates', '/api/runtime/hdr',
+    '/api/runtime/hdr-calibration', sessionsPath, '/api/runtime/system',
+  ].sort())
+
+  sessionResponse.local_runtime_allowed = false
+  calls.length = 0
+  await advance(1000)
+  await advance(3000)
+  await live.refreshAux()
+  assert.deepEqual(calls, [sessionsPath, sessionsPath])
+  assert.equal(hdr.status.value, null)
+  assert.equal(live.system.value, null)
 })

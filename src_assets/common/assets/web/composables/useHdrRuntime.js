@@ -1,12 +1,11 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { apiFetch } from '../utils/apiFetch.js'
 
 // What the host reports about HDR right now (/api/runtime/hdr): the pipelines of the streams in progress. The page shows one state: streaming in HDR, fallen back to SDR, unavailable (with the
 // reason), or ready. Polled while the page is open and visible; nothing is guessed: no report is "unknown".
-export function useHdrRuntime({ platform, config }) {
+export function useHdrRuntime({ enabled, config }) {
   const status = ref(null)
   const loaded = ref(false)
-  let timer
-  let active = false
   const pipeline = computed(() => { const list = status.value?.pipelines ?? []; return list.find((p) => p.hdr_mode !== 'sdr') ?? list[0] ?? null })
   const allowed = computed(() => Number(config.hevc_mode) === 3 || Number(config.av1_mode) === 3)
 
@@ -19,19 +18,43 @@ export function useHdrRuntime({ platform, config }) {
     return { state: 'running', reason: '', mode: String(p.hdr_mode || '').toUpperCase() }
   })
 
-  async function refresh() {
-    try {
-      const response = await fetch('/api/runtime/hdr')
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      status.value = await response.json()
-    } catch { status.value = { available: false, pipelines: [] } } finally { loaded.value = true }
-  }
-  function schedule() {
-    if (!active) return
-    clearTimeout(timer)
-    timer = setTimeout(async () => { if (!document.hidden) await refresh(); schedule() }, pipeline.value ? 3000 : 10000)
-  }
-  onMounted(async () => { if (platform !== 'windows') return; active = true; await refresh(); schedule() })
-  onBeforeUnmount(() => { active = false; clearTimeout(timer) })
-  return { status, view, pipeline }
+  watch(enabled, (canRead, _, onCleanup) => {
+    status.value = null
+    loaded.value = false
+    if (!canRead) return
+
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer
+    let refreshing = false
+
+    async function poll() {
+      if (document.hidden || signal.aborted || refreshing) return
+      clearTimeout(timer)
+      refreshing = true
+      try {
+        const response = await apiFetch('/api/runtime/hdr', { signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = await response.json()
+        if (!signal.aborted) status.value = data
+      } catch {
+        if (!signal.aborted) status.value = { available: false, pipelines: [] }
+      } finally {
+        refreshing = false
+        if (!signal.aborted) {
+          loaded.value = true
+          timer = setTimeout(poll, pipeline.value ? 3000 : 10000)
+        }
+      }
+    }
+
+    document.addEventListener('visibilitychange', poll)
+    onCleanup(() => {
+      controller.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', poll)
+    })
+    void poll()
+  }, { immediate: true })
+  return { status, loaded, view, pipeline }
 }

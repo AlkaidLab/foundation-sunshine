@@ -1,16 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import './helpers/foundationUi.mjs'
+import { configureHomeActions } from '../utils/homeData.js'
 
 // 最近操作 and the live controls of a running stream on the overview of the Web UI
 const read = (p) => readFile(new URL(p, import.meta.url), 'utf8')
 
-test('the overview gives the tile the keys used last, whether the host takes its commands from this browser, and the DualSense snapshot', async () => {
+test('the overview passes recent keys and DualSense data through the WebUI action policy', async () => {
   const home = await read('../views/Home.vue')
-  assert.match(home, /recent: recentKeys\.value, canRuntime: live\.local\.value !== false, ds5Keys: shellLive\.dualsenseKeys\.value/)
+  assert.match(home, /recent: recentKeys\.value, canRuntime: true, ds5Keys: shellLive\.dualsenseKeys\.value/)
+  assert.match(home, /configureHomeActions\(buildCatalogue\(catalogueInput\.value, T\.value\)\.data, live\.local\.value === true\)/)
   assert.match(home, /case 'runtime-bitrate': runtimeBitrate\(a\.value\); break/); assert.match(home, /case 'ds5-tune': ds5Tune\(a\.value\); break/)
   assert.match(home, /\/api\/runtime\/bitrate\?bitrate=\$\{kbps\}&clientname=\$\{encodeURIComponent\(client\)\}/)
   assert.match(home, /apiPostJson\('\/api\/dualsense\/tuning', \{ schema: 'ALK-DS5T\/1', values: \{ \[key\]: value \} \}\)/)
+})
+
+test('a remote stream keeps pairing, restart and DualSense but hides localhost stream controls', async () => {
+  const { buildCatalogue } = await import('foundation-ui/vue/homeCatalogue.js')
+  const { catalogueTexts } = await import('foundation-ui/vue/homeCatalogueTexts.js')
+  const input = {
+    session: { client_name: 'Phone', bitrate: 20000, host_audio: true },
+    canRuntime: true,
+    ds5Keys: [{ key: 'test-slider', implemented: true, tier: 'common', control: 'slider', value: 0.5, min: 0, max: 1 }],
+  }
+  const catalogue = (local) => configureHomeActions(buildCatalogue(input, catalogueTexts()).data, local)
+
+  const remote = catalogue(false)
+  assert.equal(remote['act-pair'].act, 'table-action')
+  assert.equal(remote['act-pair-qr'].act, 'pair-qr')
+  assert.equal(remote['act-restart'].act, 'restart-host')
+  assert.equal(remote.quick.items.find((item) => item.id === 'restart').act, 'restart-host')
+  assert.equal(remote['live-ds5'].sliders[0].key, 'test-slider')
+  for (const id of ['act-stop', 'live-bitrate', 'live-audio']) assert.equal(remote[id], null)
+
+  const local = catalogue(true)
+  assert.equal(local['act-restart'].act, 'restart-host')
+  assert.equal(local['act-stop'].act, 'stop-sessions')
+  assert.equal(local['live-bitrate'].client, 'Phone')
+  assert.equal(local['live-audio'].client, 'Phone')
 })
 
 test('a setting saved from a tile is a recent one (the configuration page remembers its own changes: Config.vue noteChanges)', async () => {

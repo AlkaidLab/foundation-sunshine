@@ -3,6 +3,22 @@
 // The kind of a paired client and its icon: ONE copy, in foundation-ui, so the control panel draws the same icons.
 export { DEVICE_KINDS, DEVICE_RULES, NEUTRAL_DEVICE_ICON, deviceKindFor, deviceIconFor } from 'foundation-ui/device-icons'
 
+/** Apply WebUI runtime permissions to the shared catalogue's freshly built card data. */
+export function configureHomeActions(cards, local) {
+  // The shared catalogue uses one flag per group. Only these three routes require localhost in WebUI.
+  if (!local) {
+    cards['act-stop'] = null
+    cards['live-bitrate'] = null
+    cards['live-audio'] = null
+  }
+
+  // A dedicated restart or stop card keeps its action even if the session changes.
+  cards['act-restart'].act = 'restart-host'
+  cards.quick.items.find((item) => item.id === 'restart').act = 'restart-host'
+  if (cards['act-stop']) cards['act-stop'].act = 'stop-sessions'
+  return cards
+}
+
 /** Bitrate from kilobits per second as { value, unit }, or null. */
 export function formatBitrate(kbps) {
   const n = Number(kbps)

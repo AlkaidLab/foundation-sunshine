@@ -462,12 +462,6 @@ namespace confighttp {
     }
 
     bool
-    is_local(const req_https_t &request) {
-      const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-      return !is_forwarded(request) && net::from_address(address) == net::PC;
-    }
-
-    bool
     has_local_panel_credential(const req_https_t &request) {
       const auto token = get_single_request_header(request, local_auth_token::header_name);
       return is_local(request) && token.valid && token.value && local_auth_token::matches(*token.value);
@@ -1182,6 +1176,12 @@ load();
   }  // namespace
 
   bool
+  is_local(const req_https_t &request) {
+    const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    return !is_forwarded(request) && net::from_address(address) == net::PC;
+  }
+
+  bool
   authorize_browser_request(resp_https_t response, req_https_t request) {
     // Sec-Fetch-Site semantics are defined by the Fetch Metadata specification
     // [lt3-w3c-fetch-metadata-20261107].
@@ -1292,14 +1292,11 @@ load();
 
   bool
   require_localhost(resp_https_t response, req_https_t request, const std::string &action) {
-    auto client_address = request->remote_endpoint().address();
-    auto address = net::addr_to_normalized_string(client_address);
-    auto ip_type = net::from_address(address);
-
-    if (ip_type == net::PC && !is_forwarded(request)) {
+    if (is_local(request)) {
       return true;
     }
 
+    const auto client_address = request->remote_endpoint().address();
     std::ostringstream msg_stream;
     msg_stream << "Access denied when " << action << ". Only localhost requests are allowed. Client IP: " << client_address.to_string();
     BOOST_LOG(warning) << msg_stream.str();

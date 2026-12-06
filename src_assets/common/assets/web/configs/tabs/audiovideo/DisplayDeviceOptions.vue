@@ -1,52 +1,42 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed } from 'vue'
 import { MGroup, MInfo, MItem, MSection, MSeg, MStatusPills } from 'foundation-ui/vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
   platform: String,
   config: Object,
+  runtimeStatus: Object,
+  runtimeLoaded: Boolean,
+  activePipeline: Object,
+  localRuntimeAllowed: Boolean,
 })
 
 const { t } = useI18n()
-const config = ref(props.config)
-const hdrRuntimeStatus = ref(null)
-const hdrRuntimeStatusLoaded = ref(false)
-let hdrRuntimeStatusTimer
-let hdrRuntimeStatusActive = false
 
 const hdrAnalysisMode = computed({
   get: () => {
-    const value = config.value.hdr_luminance_analysis
+    const value = props.config.hdr_luminance_analysis
     if (value === true || value === 'true' || value === 'enabled' || value === 'on') return 'on'
     if (value === false || value === 'false' || value === 'disabled' || value === 'off') return 'off'
     return 'auto'
   },
   set: (mode) => {
-    config.value.hdr_luminance_analysis = mode
+    props.config.hdr_luminance_analysis = mode
   },
 })
 
-const activeHdrPipeline = computed(() => {
-  const pipelines = hdrRuntimeStatus.value?.pipelines ?? []
-  return pipelines.find((pipeline) => pipeline.hdr_mode !== 'sdr') ?? pipelines[0] ?? null
-})
-
-const hdrCardDisabled = computed(
-  () => hdrAnalysisMode.value === 'off' && !activeHdrPipeline.value?.analysis_active,
-)
-
 const hdrRuntimeViewState = computed(() => {
-  if (!hdrRuntimeStatusLoaded.value) {
+  if (!props.runtimeLoaded) {
     return { statusKey: 'config.hdr_runtime_status_loading', tone: 'muted' }
   }
-  if (!hdrRuntimeStatus.value?.available) {
+  if (!props.runtimeStatus?.available) {
     return hdrAnalysisMode.value === 'off'
       ? { statusKey: '_common.disabled', tone: 'muted' }
       : { statusKey: 'config.hdr_runtime_status_unavailable', tone: 'muted' }
   }
 
-  const pipeline = activeHdrPipeline.value
+  const pipeline = props.activePipeline
   if (!pipeline) {
     return hdrAnalysisMode.value === 'off'
       ? { statusKey: '_common.disabled', tone: 'muted' }
@@ -80,7 +70,7 @@ const hdrRuntimeViewState = computed(() => {
 })
 
 const hdrRuntimeBadges = computed(() => {
-  const pipeline = activeHdrPipeline.value
+  const pipeline = props.activePipeline
   if (!pipeline || pipeline.hdr_mode === 'sdr') return []
 
   const badges = [pipeline.hdr_mode.toUpperCase()]
@@ -93,54 +83,12 @@ const hdrRuntimeBadges = computed(() => {
 })
 
 const hdrRuntimeConversionLabel = computed(() => {
-  const path = activeHdrPipeline.value?.conversion_path
+  const path = props.activePipeline?.conversion_path
   if (!path) return ''
   if (path === 'amf_vpe_preferred') return t('config.amd_vpe_runtime')
   if (path === 'compute_shader_direct') return 'D3D11 Compute · Direct'
   if (path === 'compute_shader_scratch') return 'D3D11 Compute · Copy'
   return 'D3D11 Pixel Shader'
-})
-
-async function handleVisibilityChange() {
-  if (!hdrRuntimeStatusActive || document.hidden) return
-  await refreshHdrRuntimeStatus()
-  scheduleHdrRuntimeStatusRefresh()
-}
-
-async function refreshHdrRuntimeStatus() {
-  try {
-    const response = await fetch('/api/runtime/hdr')
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    hdrRuntimeStatus.value = await response.json()
-  } catch (_) {
-    hdrRuntimeStatus.value = { available: false, pipelines: [] }
-  } finally {
-    hdrRuntimeStatusLoaded.value = true
-  }
-}
-
-function scheduleHdrRuntimeStatusRefresh() {
-  if (!hdrRuntimeStatusActive) return
-  if (hdrRuntimeStatusTimer !== undefined) window.clearTimeout(hdrRuntimeStatusTimer)
-  const delay = activeHdrPipeline.value ? 3000 : 10000
-  hdrRuntimeStatusTimer = window.setTimeout(async () => {
-    if (!document.hidden) await refreshHdrRuntimeStatus()
-    scheduleHdrRuntimeStatusRefresh()
-  }, delay)
-}
-
-onMounted(async () => {
-  if (props.platform !== 'windows') return
-  hdrRuntimeStatusActive = true
-  document.addEventListener('visibilitychange', handleVisibilityChange)
-  await refreshHdrRuntimeStatus()
-  scheduleHdrRuntimeStatusRefresh()
-})
-
-onUnmounted(() => {
-  hdrRuntimeStatusActive = false
-  if (hdrRuntimeStatusTimer !== undefined) window.clearTimeout(hdrRuntimeStatusTimer)
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 
 const hdrModes = computed(() => [
@@ -166,7 +114,7 @@ const statePills = computed(() => [
           <template #control><MSeg v-model="hdrAnalysisMode" block :label="$t('config.hdr_luminance_analysis')" :options="hdrModes" /></template>
         </MItem>
       </MGroup>
-      <MStatusPills :items="statePills" :label="$t(hdrRuntimeViewState.statusKey)" />
+      <MStatusPills v-if="localRuntimeAllowed" :items="statePills" :label="$t(hdrRuntimeViewState.statusKey)" />
     </MSection>
   </template>
 </template>

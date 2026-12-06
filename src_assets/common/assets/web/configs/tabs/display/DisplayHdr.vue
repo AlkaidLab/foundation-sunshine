@@ -12,10 +12,10 @@ import { $tp } from '../../../platform-i18n'
 
 // HDR: one status card with the switch that allows HDR; the system HDR that is turned on while streaming; the calibration of the virtual and the physical display (the control
 // panel's own tools); and, in the 高级 expander, RTX HDR, the Vulkan HDR bridge and the luminance analysis.
-const props = defineProps({ platform: { type: String, default: 'windows' }, config: { type: Object, required: true }, focus: { type: String, default: '' } })
+const props = defineProps({ platform: { type: String, default: 'windows' }, config: { type: Object, required: true }, focus: { type: String, default: '' }, localRuntimeAllowed: Boolean })
 const { locale } = useI18n()
 const x = computed(() => displayTreeTexts(locale.value))
-const runtime = useHdrRuntime({ platform: props.platform, config: props.config })
+const runtime = useHdrRuntime({ enabled: () => props.platform === 'windows' && props.localRuntimeAllowed, config: props.config })
 const { hdr, hdrAvailable } = useCodecFormat(props.config)
 const hdrPrep = computed({ get: () => (props.config.hdr_prep || 'automatic') === 'automatic', set: (value) => { props.config.hdr_prep = value ? 'automatic' : 'no_operation' } })
 const open = ref(['hdr_enhanced', 'vdd_vulkan_hdr_bridge', 'hdr_luminance_analysis'].includes(props.focus))
@@ -66,6 +66,6 @@ onBeforeUnmount(() => { if (bridge) window.removeEventListener('message', bridge
       <MItem action data-cfg="hdr_enhanced" icon="wand_stars" :title="$t('config.hdr_enhanced_open_manager')" :text="manager ? '' : x.hdr.calibrateHost" :disabled="!manager && !inFrame" @click="openRtx" />
       <VulkanHdrBridgeCard :config="config" />
     </MGroup>
-    <DisplayDeviceOptions :platform="platform" :config="config" />
+    <DisplayDeviceOptions :platform="platform" :config="config" :runtime-status="runtime.status.value" :runtime-loaded="runtime.loaded.value" :active-pipeline="runtime.pipeline.value" :local-runtime-allowed="localRuntimeAllowed" />
   </MExpander>
 </template>

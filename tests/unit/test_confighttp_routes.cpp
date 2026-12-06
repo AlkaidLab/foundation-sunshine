@@ -202,6 +202,30 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(body["code"], "unauthenticated");
 }
 
+TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
+  const auto old_origin = http::origin_web_ui_allowed;
+  auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });
+  http::origin_web_ui_allowed = net::WAN;
+  auto client = connect();
+  web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+
+  const auto local = client->request("GET", "/api/runtime/sessions", "", headers);
+  ASSERT_EQ(local->status_code, "200 OK");
+  ASSERT_NE(local->header.find("Cache-Control"), local->header.end());
+  EXPECT_EQ(local->header.find("Cache-Control")->second, "no-store");
+  EXPECT_EQ(nlohmann::json::parse(local->content.string())["local_runtime_allowed"], true);
+
+  headers.emplace("X-Forwarded-For", "127.0.0.1");
+  const auto forwarded = client->request("GET", "/api/runtime/sessions", "", headers);
+  ASSERT_EQ(forwarded->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(forwarded->content.string())["local_runtime_allowed"], false);
+  for (const auto *path : { "/api/perf/current", "/api/runtime/system", "/api/runtime/hdr", "/api/runtime/hdr-calibration" }) {
+    EXPECT_EQ(client->request("GET", path, "", headers)->status_code, "403 Forbidden") << path;
+  }
+  headers.emplace("Content-Type", "application/json");
+  EXPECT_EQ(client->request("POST", "/api/perf/frame-rates", "{}", headers)->status_code, "403 Forbidden");
+}
+
 TEST_F(ConfigHttpRoutes, NativePanelCanShareListRenameAndRevokeALocalFolder) {
   const auto previous_path = config::sunshine.config_file;
   const auto previous_config = config::nvhttp.file_mappings;
