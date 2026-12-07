@@ -1321,13 +1321,12 @@ namespace platf {
     if (capture_backend.empty()) {
       if (is_running_as_system_user) {
         try_types = { "ddx" };
-        BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+        if (!direct_target) {
+          BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+        }
       }
       else {
         try_types = { "ddx", "wgc" };
-      }
-      if (direct_target) {
-        try_types.insert(try_types.begin(), "vdd");
       }
     }
     else if (capture_backend == "wgc" && is_running_as_system_user) {
@@ -1336,15 +1335,16 @@ namespace platf {
     }
     else if (capture_backend == "vdd") {
       try_types = { "ddx" };
-      if (direct_target) {
-        try_types.insert(try_types.begin(), "vdd");
-      }
-      else {
+      if (!direct_target) {
         BOOST_LOG(info) << "Zako Direct is not applicable to the selected capture target; using DDX"sv;
       }
     }
     else {
       try_types = { capture_backend };
+    }
+
+    if (direct_target) {
+      try_types.insert(try_types.begin(), "vdd");
     }
 
     for (const auto &type : try_types) {
