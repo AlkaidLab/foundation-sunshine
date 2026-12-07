@@ -14,7 +14,6 @@ namespace platf::dxgi::vdd_capture_policy {
       return false;
     }
     unsigned virtual_count = 0;
-    unsigned selected_count = 0;
     bool selected_vdd = false;
     for (const auto &[id, device] : devices) {
       if (device.device_state == display_device::device_state_e::inactive) {
@@ -23,11 +22,11 @@ namespace platf::dxgi::vdd_capture_policy {
       const bool is_vdd = device.friendly_name == vdd_name;
       virtual_count += is_vdd;
       if (device.display_name == selected) {
-        ++selected_count;
-        selected_vdd = is_vdd;
+        if (!is_vdd) return false;  // Includes a physical display cloned to this source.
+        selected_vdd = true;
       }
     }
-    return virtual_count == 1 && selected_count == 1 && selected_vdd;
+    return virtual_count == 1 && selected_vdd;
   }
 
 }  // namespace platf::dxgi::vdd_capture_policy
