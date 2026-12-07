@@ -8,7 +8,9 @@
 #include <string>
 #include <unordered_set>
 
+#include "src/config.h"
 #include "src/remote_connect/lan_access.h"
+#include "src/tray/tray_state.h"
 #include "src/remote_connect/service.h"
 
 namespace nvhttp::easytier_enrollment {
@@ -127,7 +129,24 @@ namespace nvhttp::easytier_enrollment {
     }
 
     std::string approval_code;
-    const auto result = remote_connect::complete_lan_enrollment(*identity, *challenge_bytes, *device_key, *proof, approval_code);
+    std::string new_approval_id;
+    const auto result = remote_connect::complete_lan_enrollment(
+      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id);
+    if (!new_approval_id.empty()) {
+      const auto clients = nvhttp::get_all_clients();
+      std::string name;
+      for (const auto &client : clients) {
+        if (client.value("uuid", std::string {}) == identity->uuid) {
+          name = client.value("name", std::string {});
+          break;
+        }
+      }
+      const auto &locale = config::sunshine.locale;
+      const std::string title = locale == "zh" ? "异地串流确认" : locale == "zh_TW" ? "異地串流確認" : "Remote streaming request";
+      const std::string message = locale == "zh" ? "点击核对设备并确认。" : locale == "zh_TW" ? "點擊核對裝置並確認。" : "Click to review the paired device.";
+      const auto heading = name.empty() ? title : title + " · " + name;
+      tray_state::set_notification(heading, message, "locked", "open_remote-approval/" + new_approval_id);
+    }
     if (!approval_code.empty()) {
       auto headers = response_headers;
       headers.emplace("X-EasyTier-Approval-Code", approval_code);

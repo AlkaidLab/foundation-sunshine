@@ -329,6 +329,7 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   ASSERT_EQ(EVP_PKEY_get_raw_public_key(client.get(), public_key.data(), &length), 1);
   ASSERT_EQ(length, public_key.size());
   std::string approval_code;
+  std::string new_approval_id;
   const auto enroll = [&](const lan_challenge_t &current, std::optional<lan_enrollment_result_t> &result) {
     key_t host(EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, current.host_ephemeral_public_key.data(), 32), EVP_PKEY_free);
     ctx_t derive(EVP_PKEY_CTX_new(client.get(), nullptr), EVP_PKEY_CTX_free);
@@ -349,7 +350,7 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     ASSERT_NE(HMAC(EVP_sha256(), shared.data(), static_cast<int>(shared.size()), transcript.data(), transcript.size(), proof.data(), &produced), nullptr);
     ASSERT_EQ(produced, proof.size());
     approval_code.clear();
-    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code);
+    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code, &new_approval_id);
   };
   std::optional<lan_enrollment_result_t> result;
   enroll(*challenge, result);
@@ -359,6 +360,13 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     const auto pending = pending_lan_approval(identity.uuid);
     ASSERT_TRUE(pending);
     EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
+    EXPECT_EQ(new_approval_id, format_lan_hex(pending->request_id));
+    const auto retry_challenge = issue_lan_challenge(identity);
+    ASSERT_TRUE(retry_challenge);
+    enroll(*retry_challenge, result);
+    EXPECT_FALSE(result);
+    EXPECT_TRUE(new_approval_id.empty());
+    EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
     ASSERT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
     const auto approved_challenge = issue_lan_challenge(identity);
     ASSERT_TRUE(approved_challenge);
@@ -366,6 +374,7 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   }
   ASSERT_TRUE(result);
   EXPECT_TRUE(approval_code.empty());
+  EXPECT_TRUE(new_approval_id.empty());
   EXPECT_FALSE(pending_lan_approval(identity.uuid));
   const auto active_host_key = started_host_key();
   ASSERT_TRUE(active_host_key);
