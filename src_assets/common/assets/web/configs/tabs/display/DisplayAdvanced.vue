@@ -23,7 +23,7 @@ const boostOn = computed(() => String(props.config.input_activity_boost ?? true)
 const captureOptions = computed(() => {
   const list = [{ value: '', label: t('_common.autodetect') }]
   if (props.platform === 'linux') list.push({ value: 'nvfbc', label: 'NvFBC' }, { value: 'wlr', label: 'wlroots' }, { value: 'kms', label: 'KMS' }, { value: 'x11', label: 'X11' })
-  if (props.platform === 'windows') list.push({ value: 'ddx', label: 'Desktop Duplication API' }, { value: 'wgc', label: 'Windows Graphics Capture' }, { value: 'amd', label: `AMD Display Capture ${t('_common.beta')}` }, { value: 'vdd', label: `${x.value.advanced.vdd} · ${x.value.advanced.vddText}` })
+  if (props.platform === 'windows') list.push({ value: 'vdd', label: t('config.capture_vdd_direct') }, { value: 'ddx', label: 'Desktop Duplication API' }, { value: 'wgc', label: 'Windows Graphics Capture' }, { value: 'amd', label: `AMD Display Capture ${t('_common.beta')}` })
   return list
 })
 const shaders = computed(() => ['auto', 'on', 'off'].map((value) => ({ value, label: t(`config.capture_compute_shader_${value}`) })))
