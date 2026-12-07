@@ -1306,25 +1306,45 @@ namespace platf {
       return nullptr;
     };
 
+    // Build list of capture methods to try.
+    std::vector<std::string> try_types;
     const auto capture_backend = config.capture_backend_override.empty() ? config::video.capture : config.capture_backend_override;
-    namespace policy = dxgi::vdd_capture_policy;
-    // Only real streaming sessions opt into automatic direct capture. Encoder
-    // and diagnostic probes keep their existing DDX/WGC paths.
-    const bool try_direct = policy::can_try_direct(
-      capture_backend, static_cast<bool>(config.capture_target), hwdevice_type == mem_type_e::dxgi,
-      config::video.capture_target == "window", !is_running_as_system_user && display_device::w_utils::is_current_session_rdp());
-    const bool direct_target = try_direct &&
-                               policy::is_direct_target(display_device::enum_available_devices(), display_name, ZAKO_NAME);
-    const auto try_types = policy::methods(capture_backend, is_running_as_system_user, direct_target);
 
-    if (direct_target && capture_backend.empty()) {
-      BOOST_LOG(info) << "Automatic capture: preferring Zako Direct for the selected virtual display"sv;
-    }
-    else if (capture_backend == "vdd" && !direct_target) {
-      BOOST_LOG(info) << "Zako Direct is not applicable to the selected capture target; using DDX"sv;
+    // Only try direct capture for the actual, unambiguous virtual output.
+    // Automatic encoder/diagnostic probes keep the existing DDX/WGC order.
+    const bool direct_target =
+      (capture_backend == "vdd" || (capture_backend.empty() && config.allow_vdd_autoselect)) &&
+      hwdevice_type == mem_type_e::dxgi && config::video.capture_target != "window" &&
+      (is_running_as_system_user || !display_device::w_utils::is_current_session_rdp()) &&
+      dxgi::vdd_capture_policy::is_direct_target(display_device::enum_available_devices(), display_name, ZAKO_NAME);
+
+    if (capture_backend.empty()) {
+      if (is_running_as_system_user) {
+        try_types = { "ddx" };
+        BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+      }
+      else {
+        try_types = { "ddx", "wgc" };
+      }
+      if (direct_target) {
+        try_types.insert(try_types.begin(), "vdd");
+      }
     }
     else if (capture_backend == "wgc" && is_running_as_system_user) {
       BOOST_LOG(warning) << "WGC capture is not available in service mode. Automatically switching to DDX capture."sv;
+      try_types = { "ddx" };
+    }
+    else if (capture_backend == "vdd") {
+      try_types = { "ddx" };
+      if (direct_target) {
+        try_types.insert(try_types.begin(), "vdd");
+      }
+      else {
+        BOOST_LOG(info) << "Zako Direct is not applicable to the selected capture target; using DDX"sv;
+      }
+    }
+    else {
+      try_types = { capture_backend };
     }
 
     for (const auto &type : try_types) {
