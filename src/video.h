@@ -219,6 +219,7 @@ namespace video {
     std::shared_ptr<streaming::bitrate_budget_t> bitrate_budget;
     std::shared_ptr<streaming::capture_target_t> capture_target;
     bool pin_display = false;  // Require the prepared monitor identity for every capture and recovery.
+    bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {

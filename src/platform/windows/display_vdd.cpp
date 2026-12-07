@@ -1457,6 +1457,13 @@ namespace platf::dxgi {
       std::this_thread::sleep_for(vdd_producer_discovery_retry_delay);
     }
 
+    // Automatic capture must not silently lose the cursor on an existing VDD
+    // whose driver was not prepared by this session. Do not reload it here.
+    if (config::video.capture.empty() && config.capture_backend_override.empty() && !dup.cursor_channel_available()) {
+      BOOST_LOG(info) << "[vdd] cursor channel is not ready; using automatic capture fallback"sv;
+      return -1;
+    }
+
     // Use producer-reported format as our capture format. complete_img() / image
     // pool will be created against this format.
     capture_format = dup.format();

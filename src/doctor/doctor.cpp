@@ -730,7 +730,7 @@ namespace doctor {
     }
     const auto version = facts.driver_version.empty() ? ""s : " · " + facts.driver_version;
     if (!facts.installed) {
-      const auto status = facts.capture == "vdd" ? status_e::fail : status_e::warn;
+      const auto status = facts.required ? status_e::fail : status_e::warn;
       items.push_back(make("vdd.driver", group, status, tr(lang, "Foundation Virtual Display driver", "基地虚拟显示器驱动"),
         tr(lang, "Not installed; streaming without a monitor attached is not possible", "未安装;没有显示器时无法串流"),
         repair(tr(lang, "Install the virtual display (in the control panel, or Components).", "安装虚拟显示器(在控制面板里修复,或到「组件」)。"), "vdd", lang)));

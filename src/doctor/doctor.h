@@ -234,7 +234,7 @@ namespace doctor {
     std::uint32_t problem_code = 0;
     std::string driver_version;  ///< empty when not read
     std::optional<int> os_build;  ///< Windows build number
-    std::string capture;  ///< config capture
+    bool required = false;  ///< the configured display target requires VDD
   };
 
   std::vector<item_t>
