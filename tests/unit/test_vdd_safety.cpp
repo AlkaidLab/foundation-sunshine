@@ -384,6 +384,7 @@ TEST(VddCapturePolicy, RequiresAnUnambiguousActiveVirtualOutput) {
   const device_info_t physical {"DISPLAY1", "Physical monitor", device_state_e::primary, hdr_state_e::unknown};
   const device_info_t vdd {"DISPLAY2", "Zako HDR", device_state_e::active, hdr_state_e::unknown};
   const device_info_t clone {"DISPLAY2", physical.friendly_name, physical.device_state, physical.hdr_state};
+  const device_info_t other_vdd {"DISPLAY3", vdd.friendly_name, device_state_e::active, vdd.hdr_state};
   const device_info_t inactive {"DISPLAY3", vdd.friendly_name, device_state_e::inactive, vdd.hdr_state};
   const device_info_map_t devices {{"physical", physical}, {"virtual", vdd}};
   EXPECT_TRUE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
@@ -391,7 +392,7 @@ TEST(VddCapturePolicy, RequiresAnUnambiguousActiveVirtualOutput) {
   EXPECT_FALSE(is_direct_target(devices, "", "Zako HDR"));
   EXPECT_FALSE(is_direct_target({}, "DISPLAY2", "Zako HDR"));
   EXPECT_FALSE(is_direct_target({{"physical", clone}, {"virtual", vdd}}, "DISPLAY2", "Zako HDR"));
-  EXPECT_FALSE(is_direct_target({{"virtual", vdd}, {"virtual2", vdd}}, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target({{"virtual", vdd}, {"virtual2", other_vdd}}, "DISPLAY2", "Zako HDR"));
   EXPECT_TRUE(is_direct_target({{"virtual", vdd}, {"virtual2", inactive}}, "DISPLAY2", "Zako HDR"));
   EXPECT_FALSE(is_direct_target({{"virtual", inactive}}, "DISPLAY3", "Zako HDR"));
 }
