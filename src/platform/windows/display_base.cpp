@@ -638,10 +638,10 @@ namespace platf::dxgi {
 
     auto adapter_name = from_utf8(config::video.adapter_name);
     const bool is_rdp_session = display_device::w_utils::is_current_session_rdp();
-    auto output_name = is_rdp_session ? std::wstring {} : from_utf8(display_name);
+    auto output_name = is_rdp_session && !is_running_as_system_user ? std::wstring {} : from_utf8(display_name);
     display_device_name.clear();
 
-    if (is_rdp_session) {
+    if (is_rdp_session && output_name.empty()) {
       BOOST_LOG(info) << "[Display Init] RDP session detected - using first available RDP virtual display";
     }
     else {
@@ -695,12 +695,12 @@ namespace platf::dxgi {
           DXGI_OUTPUT_DESC desc;
           output_tmp->GetDesc(&desc);
 
-          if (!is_rdp_session && !output_name.empty() && desc.DeviceName != output_name) {
+          if (!output_name.empty() && desc.DeviceName != output_name) {
             continue;
           }
 
-          const bool output_accepted = is_rdp_session ||
-                                       (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false));
+          const bool output_accepted = (is_rdp_session && !is_running_as_system_user) ||
+                                       ((is_rdp_session || desc.AttachedToDesktop) && test_dxgi_duplication(adapter_tmp, output_tmp, false));
 
           if (output_accepted) {
             BOOST_LOG(is_rdp_session ? info : debug) << "[Display Init] Selected display: " << to_utf8(desc.DeviceName);
@@ -1447,15 +1447,15 @@ namespace platf {
 
         bool can_capture = false;
 
-        if (is_rdp) {
+        if (is_rdp && !is_running_as_system_user) {
           // In RDP, accept any enumerated output regardless of AttachedToDesktop status
           // Virtual displays may not report this correctly
           can_capture = true;
           BOOST_LOG(debug) << "[Display] RDP session: accepting enumerated display (AttachedToDesktop="
                            << (desc.AttachedToDesktop ? "yes" : "no") << "): " << device_name;
         }
-        else if (desc.AttachedToDesktop) {
-          // Normal session: test DXGI Desktop Duplication only for desktop-attached outputs
+        else if (is_rdp || desc.AttachedToDesktop) {
+          // Test capture for desktop-attached outputs and SYSTEM RDP outputs.
           can_capture = dxgi::test_dxgi_duplication(adapter, output, true);
           if (can_capture) {
             BOOST_LOG(debug) << "[Display] Desktop Duplication test passed: " << device_name;
