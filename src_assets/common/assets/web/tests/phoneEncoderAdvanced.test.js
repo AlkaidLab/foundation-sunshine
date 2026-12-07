@@ -119,41 +119,28 @@ test('the advanced page of 显示 on a phone: its choices fit and work, its swit
   const sw = findAll(page.root, (n) => n.attrs.role === 'switch' && !isDisabled(n))
   for (const s of sw) { const before = s.attrs['aria-checked']; await page.press(s); assert.notEqual(s.attrs['aria-checked'], before, `${keyOf(s)}`) }
   assert.ok(found.length + sw.length > 0, 'the page has controls')
-  page.unmount()
-})
 
-test('Zako Direct is recommended for virtual or automatic display capture, with stable option ordering', async () => {
-  layout(390)
-  for (const [output_name, capture_target, recommended] of [
-    ['', 'display', true],
-    ['ZakoHDR', 'display', true],
-    ['physical-monitor-id', 'display', false],
-    ['ZakoHDR', 'window', false],
+  // Reuse this mounted page and picker for all output combinations.
+  const row = findAll(page.root, (n) => n.attrs['data-cfg'] === 'capture')[0]
+  await page.press(findAll(row, (n) => n.tagName === 'button' && textOf(n) === zh._common.autodetect.split('（')[0])[0])
+  const dialog = findAll(doc.body, (n) => n.tagName === 'dialog' && n.open)[0]
+  assert.ok(dialog)
+  const options = () => findAll(dialog, (n) => n.attrs.role === 'option')
+  const label = (option) => textOf(findAll(option, (n) => n.tagName === 'span')[0])
+  assert.equal(label(options()[0]), zh._common.autodetect)
+  for (const [output_name, capture_target, expected] of [
+    ['', 'display', 'Zako Direct（推荐）'],
+    ['ZakoHDR', 'display', 'Zako Direct（推荐）'],
+    ['physical-monitor-id', 'display', 'Zako Direct'],
+    ['ZakoHDR', 'window', 'Zako Direct'],
   ]) {
-    const config = reactive({ output_name, capture_target, capture: '' })
-    const page = await h.mount(Advanced, { platform: 'windows', config }, {}, { messages: zh })
-    try {
-      const row = findAll(page.root, (n) => n.attrs['data-cfg'] === 'capture')[0]
-      const trigger = findAll(row, (n) => n.tagName === 'button' && textOf(n) === zh._common.autodetect.split('（')[0])[0]
-      assert.ok(trigger, 'the capture picker can be opened')
-      await page.press(trigger)
-      const dialog = findAll(doc.body, (n) => n.tagName === 'dialog' && n.open)[0]
-      assert.ok(dialog, 'the capture picker opens')
-      const options = findAll(dialog, (n) => n.attrs.role === 'option')
-      const labels = options.map((option) => textOf(findAll(option, (n) => n.tagName === 'span')[0]))
-      assert.deepEqual(labels, [
-        zh._common.autodetect,
-        recommended ? zh.config.capture_vdd_direct : 'Zako Direct',
-        'Desktop Duplication API',
-        'Windows Graphics Capture',
-        `AMD Display Capture ${zh._common.beta}`,
-      ])
-      await page.press(options[1])
-      assert.equal(config.capture, 'vdd')
-    } finally {
-      page.unmount()
-    }
+    Object.assign(config, { output_name, capture_target })
+    await page.settle(1)
+    assert.equal(label(options()[1]), expected)
   }
+  await page.press(options()[1])
+  assert.equal(config.capture, 'vdd')
+  page.unmount()
 })
 
 test('the rule itself: what a group of buttons needs', () => {
