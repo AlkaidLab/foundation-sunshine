@@ -11,9 +11,6 @@
 #include "src/config.h"
 #include "src/remote_connect/lan_access.h"
 #include "src/tray/tray_state.h"
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-  #include "src/tray/system_tray.h"
-#endif
 #include "src/remote_connect/service.h"
 
 namespace nvhttp::easytier_enrollment {
@@ -149,9 +146,6 @@ namespace nvhttp::easytier_enrollment {
       const std::string message = locale == "zh" ? "点击核对设备并确认。" : locale == "zh_TW" ? "點擊核對裝置並確認。" : "Click to review the paired device.";
       const auto heading = name.empty() ? title : title + " · " + name;
       tray_state::set_notification(heading, message, "locked", "open_remote-approval/" + new_approval_id);
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-      system_tray::show_remote_approval_notification(heading, message);
-#endif
     }
     if (!approval_code.empty()) {
       auto headers = response_headers;

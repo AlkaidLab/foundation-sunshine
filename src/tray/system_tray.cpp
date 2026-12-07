@@ -1416,8 +1416,8 @@ namespace system_tray {
     clear_tray_notification();
   }
 
-  static void
-  show_notification(const std::string &title, const std::string &message, void (*on_click)()) {
+  void
+  show_notification(const std::string &title, const std::string &message) {
     if (!tray_initialized) {
       return;
     }
@@ -1430,23 +1430,12 @@ namespace system_tray {
     clear_tray_notification();
     tray.notification_title = notification_title.c_str();
     tray.notification_text = notification_message.c_str();
-    tray.notification_cb = on_click;
     tray.notification_icon = TRAY_ICON;
     tray_update(&tray);
 
     clear_tray_notification();
   }
  
-  void
-  show_notification(const std::string &title, const std::string &message) {
-    show_notification(title, message, nullptr);
-  }
-
-  void
-  show_remote_approval_notification(const std::string &title, const std::string &message) {
-    show_notification(title, message, [] { launch_ui_with_path("/pin?remoteApproval=pending"); });
-  }
-
   void
   update_vdd_menu() {
     if (!tray_initialized) {
