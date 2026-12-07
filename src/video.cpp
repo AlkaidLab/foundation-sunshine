@@ -5245,7 +5245,7 @@ namespace video {
     // Test HDR and YUV444 support
     {
 #ifdef _WIN32
-      const bool is_rdp_session = !is_running_as_system_user && display_device::w_utils::is_current_session_rdp();
+      const bool is_rdp_session = display_device::w_utils::is_current_session_rdp();
 #else
       const bool is_rdp_session = false;
 #endif
@@ -5268,6 +5268,18 @@ namespace video {
         BOOST_LOG(info) << "Skipping HDR testing in RDP environment";
         encoder.hevc[encoder_t::DYNAMIC_RANGE] = false;
         encoder.av1[encoder_t::DYNAMIC_RANGE] = false;
+        auto test_yuv444 = [&](auto &codec, int video_format) {
+          config_t config { 1920, 1080, 60, 1000, 1, 1, 0, 0, 0, 0, 1 };
+          config.videoFormat = video_format;
+          if (probe_capture_override) {
+            config.capture_backend_override = *probe_capture_override;
+          }
+          codec[encoder_t::YUV444] = codec[encoder_t::PASSED] && (encoder.flags & YUV444_SUPPORT) &&
+                                     disp->is_codec_supported(codec.name, config) &&
+                                     validate_config(disp, encoder, config) >= 0;
+        };
+        test_yuv444(encoder.hevc, 1);
+        test_yuv444(encoder.av1, 2);
       }
       else {
         config_t generic_hdr_config = { 1920, 1080, 60, 1000, 1, 1, 0, 3, 1, 1, 0 };

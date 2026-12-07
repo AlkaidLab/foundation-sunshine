@@ -729,8 +729,11 @@ namespace display_device {
 
         // Skip per-display settings for paths excluded from restoration.
         for (const auto &id : removed_ids) {
-          data_modified |= data.original_hdr_states.erase(id) != 0;
-          data_modified |= data.original_modes.erase(id) != 0;
+          const bool removed_hdr = data.original_hdr_states.erase(id) > 0;
+          const bool removed_mode = data.original_modes.erase(id) > 0;
+          if (removed_hdr || removed_mode) {
+            data_modified = true;
+          }
         }
       }
 
