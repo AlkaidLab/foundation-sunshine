@@ -216,9 +216,10 @@ namespace doctor {
     std::vector<item_t>
     check_vdd(lang_e lang) {
       vdd_fact_t facts;
-      facts.capture = config::video.capture;
 #ifdef _WIN32
       facts.supported_platform = true;
+      facts.required = config::video.output_name == VDD_NAME ||
+                       (!config::video.output_name.empty() && display_device::get_display_friendly_name(config::video.output_name) == ZAKO_NAME);
       const auto status = display_device::vdd_utils::get_vdd_status();
       facts.installed = status.installed;
       facts.running = status.running;
