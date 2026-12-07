@@ -35,11 +35,7 @@ namespace display_device {
         return !restorable_modes.contains(entry.first);
       }) != 0;
 
-      const bool removed_primary = !data.original_primary_display.empty() && !active_ids.contains(data.original_primary_display);
-      if (removed_primary) {
-        data.original_primary_display.clear();
-      }
-      if (removed_hdr || removed_modes || removed_primary) {
+      if (removed_hdr || removed_modes) {
         BOOST_LOG(info) << "Skipping saved display settings that do not match the active display paths";
         data_modified = true;
       }
@@ -125,10 +121,9 @@ namespace display_device {
         keep_live_settings(data, result.active_topology, data_modified);
       }
       else if (!is_topology_valid(restore_topology.modified)) {
-        BOOST_LOG(warning) << "Modified topology invalid, skipping restoration of HDR, modes, and primary display";
+        BOOST_LOG(warning) << "Modified topology invalid, skipping restoration of HDR and display modes";
         data.original_hdr_states.clear();
         data.original_modes.clear();
-        data.original_primary_display.clear();
         data_modified = true;
       }
       else if (!switch_topology(restore_topology.modified)) {
@@ -153,16 +148,6 @@ namespace display_device {
       if (result.success) {
         restore(data.original_hdr_states, set_hdr_states, "the HDR states");
         restore(data.original_modes, set_display_modes, "the display modes");
-        if (!data.original_primary_display.empty()) {
-          BOOST_LOG(info) << "Changing back the primary device to: " << data.original_primary_display;
-          if (set_as_primary_device(data.original_primary_display)) {
-            data.original_primary_display.clear();
-            data_modified = true;
-          }
-          else {
-            result.success = false;
-          }
-        }
       }
     }
 
@@ -181,11 +166,28 @@ namespace display_device {
         BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
       }
     }
-    // SetDisplayConfig can choose a different primary when reinstating the group.
-    if (result.success && !data.privacy_primary.empty() &&
-        get_device_ids_from_topology(restore_topology.initial).contains(data.privacy_primary) &&
-        !is_primary_device(data.privacy_primary)) {
-      result.success = set_as_primary_device(data.privacy_primary);
+    // The original primary may only become active after reinstating the initial topology.
+    const bool privacy_restore = !data.privacy_primary.empty();
+    auto &saved_primary = privacy_restore ? data.privacy_primary : data.original_primary_display;
+    if (result.success && !saved_primary.empty() &&
+        (!privacy_restore || get_device_ids_from_topology(restore_topology.initial).contains(saved_primary))) {
+      const bool primary_active = get_device_ids_from_topology(result.active_topology).contains(saved_primary);
+      if (!primary_active) {
+        BOOST_LOG(info) << "Skipping saved primary absent from the restored topology: " << saved_primary;
+      }
+      else if (!is_primary_device(saved_primary) && !set_as_primary_device(saved_primary)) {
+        const auto devices = enum_available_devices_checked();
+        if (!devices || devices->contains(saved_primary)) {
+          result.success = false;
+          return result;
+        }
+        BOOST_LOG(info) << "Saved primary display disconnected during restoration: " << saved_primary;
+      }
+      // Keep privacy metadata until the caller finishes the full restore.
+      if (!privacy_restore) {
+        saved_primary.clear();
+        data_modified = true;
+      }
     }
 
     return result;

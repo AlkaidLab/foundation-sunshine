@@ -54,6 +54,8 @@ namespace display_device {
       hdr_state_map_t hdr_writes;
       std::vector<std::string> primary_writes;
       bool modes_succeed = true;
+      bool primary_succeeds = true;
+      boost::optional<device_info_map_t> available_devices;
     } display_api;
 
     class DisplaySettingsRestore: public testing::Test {
@@ -128,7 +130,12 @@ namespace display_device {
   bool
   set_as_primary_device(const std::string &device_id) {
     display_api.primary_writes.push_back(device_id);
-    return get_device_ids_from_topology(display_api.current_topology).contains(device_id);
+    return display_api.primary_succeeds && get_device_ids_from_topology(display_api.current_topology).contains(device_id);
+  }
+
+  boost::optional<device_info_map_t>
+  enum_available_devices_checked() {
+    return display_api.available_devices;
   }
 
   TEST_F(DisplaySettingsRestore, ExclusiveStreamReenablesThePhysicalOutputBeforeRestoringItsPrimary) {
@@ -139,6 +146,52 @@ namespace display_device {
     EXPECT_EQ(display_api.topology_writes, (std::vector<active_topology_t> { monitor_only }));
     EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
     EXPECT_EQ(display_api.current_topology, monitor_only);
+  }
+
+  TEST_F(DisplaySettingsRestore, ReenablesAnInactiveSavedPrimaryAfterTheWorkingLayoutIsRemoved) {
+    display_api.current_topology = dummy_only;
+    display_restore_state_t saved { { extended, { { "virtual" } } }, "monitor", {}, {} };
+    const topology_pair_t after_virtual_display_removal { extended, {} };
+    bool data_modified = false;
+
+    EXPECT_TRUE(restore_display_settings(saved, after_virtual_display_removal, data_modified).success);
+
+    EXPECT_EQ(display_api.topology_writes, (std::vector<active_topology_t> { extended }));
+    EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_TRUE(saved.original_primary_display.empty());
+    EXPECT_TRUE(data_modified);
+  }
+
+  TEST_F(DisplaySettingsRestore, RestoresSurvivingLayoutAfterSavedPhysicalPrimaryIsUnplugged) {
+    display_api.current_topology = dummy_only;
+    display_restore_state_t saved { { extended, dummy_only }, "monitor", {}, {} };
+    const topology_pair_t after_unplug { dummy_only, dummy_only };
+    bool data_modified = false;
+
+    EXPECT_TRUE(restore_display_settings(saved, after_unplug, data_modified).success);
+
+    EXPECT_EQ(display_api.current_topology, dummy_only);
+    EXPECT_TRUE(display_api.primary_writes.empty());
+    EXPECT_TRUE(saved.original_primary_display.empty());
+    EXPECT_TRUE(data_modified);
+  }
+
+  TEST_F(DisplaySettingsRestore, DiscardsFailedPrimaryRestoreOnlyAfterConfirmingRemoval) {
+    display_api.current_topology = extended;
+    display_api.primary_succeeds = false;
+    display_restore_state_t saved { { extended, extended }, "monitor", {}, {} };
+    bool data_modified = false;
+
+    EXPECT_FALSE(restore_display_settings(saved, saved.topology, data_modified).success);
+    EXPECT_EQ(saved.original_primary_display, "monitor");
+    EXPECT_FALSE(data_modified);
+
+    display_api.primary_writes.clear();
+    display_api.available_devices = device_info_map_t { { "dummy", {} } };
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
+    EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_TRUE(saved.original_primary_display.empty());
+    EXPECT_TRUE(data_modified);
   }
 
   // googletest-primer-d72f9c8-20261121, Simple Tests and Test Fixtures.
@@ -223,7 +276,7 @@ namespace display_device {
   TEST_F(DisplaySettingsRestore, StillRestoresAfterVirtualDisplayIsRemovedFromWorkingPaths) {
     const active_topology_t with_virtual_display { { "dummy" }, { "virtual" } };
     display_api.current_topology = extended;
-    display_restore_state_t saved { { dummy_only, with_virtual_display }, {}, {}, {} };
+    display_restore_state_t saved { { dummy_only, with_virtual_display }, "virtual", { { "dummy", mode } }, { { "dummy", hdr_state_e::enabled } } };
     const topology_pair_t after_virtual_display_removal { dummy_only, dummy_only };
     bool data_modified = false;
 
@@ -231,6 +284,10 @@ namespace display_device {
 
     EXPECT_EQ(display_api.topology_writes, (std::vector<active_topology_t> { dummy_only }));
     EXPECT_EQ(saved.topology.modified, with_virtual_display);
+    EXPECT_TRUE(display_api.primary_writes.empty());
+    EXPECT_TRUE(display_api.mode_writes.contains("dummy"));
+    EXPECT_EQ(display_api.hdr_writes, (hdr_state_map_t { { "dummy", hdr_state_e::enabled } }));
+    EXPECT_TRUE(saved.original_primary_display.empty());
     EXPECT_TRUE(data_modified);
   }
 
