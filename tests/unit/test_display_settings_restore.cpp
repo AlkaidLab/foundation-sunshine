@@ -105,6 +105,9 @@ namespace display_device {
 
   bool
   set_topology(const active_topology_t &topology) {
+    if (is_topology_the_same(display_api.current_topology, topology)) {
+      return true;
+    }
     display_api.topology_writes.push_back(topology);
     display_api.current_topology = topology;
     return true;
