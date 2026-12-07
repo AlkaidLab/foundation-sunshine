@@ -484,7 +484,9 @@ namespace display_device {
       BOOST_LOG(info) << "[Display] RDP环境：强制使用RDP虚拟显示器，跳过VDD准备";
     }
 
-    if (should_prepare_vdd || config.capture == "vdd") {
+    // A capture preference alone must not require a VDD for a physical target.
+    // Keep the hard prerequisite for sessions that actually prepare a VDD.
+    if (should_prepare_vdd) {
       const auto vdd_status = vdd_utils::get_vdd_status();
       if (!vdd_status.is_usable()) {
         const bool missing = !vdd_status.installed;
@@ -919,7 +921,8 @@ namespace display_device {
                     << ", max-full-frame=" << hdr_brightness.max_full_nits << "]";
     const vdd_utils::physical_size_t physical_size = vdd_utils::get_client_physical_size(session.client_name);
 
-    if (config::video.capture == "vdd") {
+    if ((config::video.capture.empty() || config::video.capture == "vdd") &&
+        config::video.capture_target != "window") {
       bool hardware_cursor_changed = false;
       if (vdd_utils::ensure_hardware_cursor_enabled_for_capture(&hardware_cursor_changed)) {
         if (hardware_cursor_changed) {
