@@ -62,6 +62,9 @@ namespace system_tray {
    * @param message Notification body
    */
   void
+  show_remote_approval_notification(const std::string &title, const std::string &message);
+
+  void
   show_notification(const std::string &title, const std::string &message);
   
   /**

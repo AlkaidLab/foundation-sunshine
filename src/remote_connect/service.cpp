@@ -396,7 +396,8 @@ namespace remote_connect {
 
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(const lan_client_identity_t &identity, const lan_bytes_t &challenge,
-    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code) {
+    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code, std::string *new_approval_id) {
+    if (new_approval_id) new_approval_id->clear();
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
         !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
@@ -417,7 +418,10 @@ namespace remote_connect {
       const auto request = lan_enrollment.request_approval(*candidate, challenge);
       if (!request) return std::nullopt;
       if (!request->approved) {
-        approval_code = format_lan_hex(request->request_id).substr(0, 8);
+        const auto id = format_lan_hex(request->request_id);
+        approval_code = id.substr(0, 8);
+        // Repeated proofs use new challenges but retain the original request ID.
+        if (new_approval_id && request->request_id == challenge) *new_approval_id = id;
         return std::nullopt;
       }
     }
