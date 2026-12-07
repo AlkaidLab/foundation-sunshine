@@ -53,6 +53,7 @@ namespace display_device {
       device_display_mode_map_t mode_writes;
       hdr_state_map_t hdr_writes;
       std::vector<std::string> primary_writes;
+      std::vector<active_topology_t> primary_write_layouts;
       bool modes_succeed = true;
       bool primary_succeeds = true;
       boost::optional<device_info_map_t> available_devices;
@@ -133,6 +134,7 @@ namespace display_device {
   bool
   set_as_primary_device(const std::string &device_id) {
     display_api.primary_writes.push_back(device_id);
+    display_api.primary_write_layouts.push_back(display_api.current_topology);
     return display_api.primary_succeeds && get_device_ids_from_topology(display_api.current_topology).contains(device_id);
   }
 
@@ -149,6 +151,32 @@ namespace display_device {
     EXPECT_EQ(display_api.topology_writes, (std::vector<active_topology_t> { monitor_only }));
     EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
     EXPECT_EQ(display_api.current_topology, monitor_only);
+  }
+
+  TEST_F(DisplaySettingsRestore, RestoresWorkingPrimaryBeforeReturningToInitialLayout) {
+    const active_topology_t working { { "dummy" }, { "monitor" }, { "stream" } };
+    display_api.current_topology = working;
+    display_restore_state_t saved { { extended, working }, "monitor", {}, {} };
+    bool data_modified = false;
+
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
+
+    EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_EQ(display_api.primary_write_layouts, (std::vector<active_topology_t> { working }));
+    EXPECT_EQ(display_api.current_topology, extended);
+    EXPECT_TRUE(saved.original_primary_display.empty());
+  }
+
+  TEST_F(DisplaySettingsRestore, DefersInactivePrimaryUntilItIsEnabledInInitialLayout) {
+    display_api.current_topology = dummy_only;
+    display_restore_state_t saved { { extended, dummy_only }, "monitor", {}, {} };
+    bool data_modified = false;
+
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
+
+    EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_EQ(display_api.primary_write_layouts, (std::vector<active_topology_t> { extended }));
+    EXPECT_TRUE(saved.original_primary_display.empty());
   }
 
   TEST_F(DisplaySettingsRestore, ReenablesAnInactiveSavedPrimaryAfterTheWorkingLayoutIsRemoved) {

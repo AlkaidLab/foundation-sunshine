@@ -110,7 +110,20 @@ namespace display_device {
       return true;
     };
 
+    const auto restore_primary = [](const std::string &id) {
+      if (is_primary_device(id) || set_as_primary_device(id)) {
+        return true;
+      }
+      const auto devices = enum_available_devices_checked();
+      if (devices && !devices->contains(id)) {
+        BOOST_LOG(info) << "Saved primary display disconnected during restoration: " << id;
+        return true;
+      }
+      return false;
+    };
+
     if (restore_settings) {
+      const bool restore_working_layout = topology_changed && is_topology_valid(restore_topology.modified);
       if (!topology_changed) {
         // The live CCD paths can change independently through hot plug (ms-ccd-20261121, user-mode CCD).
         // QueryDisplayConfig reports them separately from possible paths (ms-querydisplayconfig-20261121, Parameters).
@@ -120,7 +133,7 @@ namespace display_device {
         }
         keep_live_settings(data, result.active_topology, data_modified);
       }
-      else if (!is_topology_valid(restore_topology.modified)) {
+      else if (!restore_working_layout) {
         BOOST_LOG(warning) << "Modified topology invalid, skipping restoration of HDR and display modes";
         data.original_hdr_states.clear();
         data.original_modes.clear();
@@ -148,6 +161,17 @@ namespace display_device {
       if (result.success) {
         restore(data.original_hdr_states, set_hdr_states, "the HDR states");
         restore(data.original_modes, set_display_modes, "the display modes");
+        // The primary was captured on the working layout. Restore it there if active.
+        auto &primary = data.original_primary_display;
+        if (restore_working_layout && !primary.empty() && get_device_ids_from_topology(result.active_topology).contains(primary)) {
+          if (restore_primary(primary)) {
+            primary.clear();
+            data_modified = true;
+          }
+          else {
+            result.success = false;
+          }
+        }
       }
     }
 
@@ -175,13 +199,9 @@ namespace display_device {
       if (!primary_active) {
         BOOST_LOG(info) << "Skipping saved primary absent from the restored topology: " << saved_primary;
       }
-      else if (!is_primary_device(saved_primary) && !set_as_primary_device(saved_primary)) {
-        const auto devices = enum_available_devices_checked();
-        if (!devices || devices->contains(saved_primary)) {
-          result.success = false;
-          return result;
-        }
-        BOOST_LOG(info) << "Saved primary display disconnected during restoration: " << saved_primary;
+      else if (!restore_primary(saved_primary)) {
+        result.success = false;
+        return result;
       }
       // Keep privacy metadata until the caller finishes the full restore.
       if (!privacy_restore) {
