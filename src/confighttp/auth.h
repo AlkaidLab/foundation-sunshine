@@ -15,6 +15,8 @@ namespace confighttp {
   bool
   authenticate_file_mapping_panel(resp_https_t response, req_https_t request);
   bool
+  is_local(const req_https_t &request);
+  bool
   require_localhost(resp_https_t response, req_https_t request, const std::string &action);
   void
   send_redirect(resp_https_t response, req_https_t request, const char *path);

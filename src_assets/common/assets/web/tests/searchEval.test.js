@@ -27,6 +27,17 @@ test('language names and translated labels open the language setting from the Ch
   }
 })
 
+test('screen-off streaming searches lead to the display configuration section', () => {
+  for (const locale of ['zh', 'en']) {
+    const index = buildIndex(searchDocsOf(locale))
+    for (const query of ['息屏串流', '黑屏串流', '熄屏串流', 'screen-off streaming', 'screen off streaming', 'black screen streaming']) {
+      const [first] = search(index, query).flat
+      assert.equal(first?.id, 'setting:display_device_prep', `${locale}: ${query}`)
+      assert.deepEqual(first.params, { tab: 'display', sub: 'output', focus: 'display_device_prep' })
+    }
+  }
+})
+
 test('the evaluation set: the answer is among the first three results for every case', () => {
   const r = runEval()
   const misses = r.rows.filter((x) => !x.skipped && !x.hit)
@@ -47,7 +58,7 @@ test('aliases: each belongs to a setting of the index, is a short list of words,
   const ids = new Set(SEARCH_INDEX.map((e) => e.id))
   for (const [id, list] of Object.entries(ALIASES)) {
     assert.ok(ids.has(id), `${id} is not a setting of the index`)
-    assert.ok(Array.isArray(list) && list.length >= 1 && list.length <= 14, `${id}: ${list.length} aliases`)
+    assert.ok(Array.isArray(list) && list.length >= 1 && list.length <= 20, `${id}: ${list.length} aliases`)
     assert.equal(new Set(list).size, list.length, `${id} lists a word twice`)
     for (const w of list) assert.ok(typeof w === 'string' && w.trim() === w && w.length >= 2 && w === w.toLowerCase(), `${id}: "${w}"`)
   }

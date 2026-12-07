@@ -169,14 +169,27 @@ namespace display_device {
      * It also evaluates for possible changes in the configuration and undoes the changes
      * we have made before.
      *
-     * @param device_prep Device preparation value from the configuration.
+     * @param config Parsed display configuration.
      * @param previous_primary_display Device id of the original primary display we have initially changed (can be empty).
      * @param metadata Additional data with info about the current topology.
      * @return Device id to be used when reverting all settings (can be empty string), or an empty optional if the function fails.
      */
     boost::optional<std::string>
-    handle_primary_display_configuration(const parsed_config_t &config, const std::string &previous_primary_display, const topology_metadata_t &metadata, const active_topology_t &initial_topology) {
+    handle_primary_display_configuration(const parsed_config_t &config, std::string previous_primary_display, const topology_metadata_t &metadata) {
+      const bool saved_primary_inactive = !previous_primary_display.empty() &&
+                                          !get_device_ids_from_topology(metadata.current_topology).contains(previous_primary_display);
+      if (saved_primary_inactive) {
+        const auto devices = enum_available_devices_checked();
+        if (devices && !devices->contains(previous_primary_display)) {
+          BOOST_LOG(info) << "Discarding saved primary display that is no longer connected: " << previous_primary_display;
+          previous_primary_display.clear();
+        }
+      }
+
       if (config.device_prep == parsed_config_t::device_prep_e::ensure_primary) {
+        if (metadata.primary_device_requested && saved_primary_inactive) {
+          return previous_primary_display;
+        }
         const auto original_primary_display { previous_primary_display.empty() ? get_current_primary_display(metadata) : previous_primary_display };
         const auto new_primary_display { determine_new_primary_display(original_primary_display, metadata) };
 
@@ -196,13 +209,16 @@ namespace display_device {
         // Windows' primary display.
         if (is_vdd_only_topology(metadata.current_topology, config.device_id)) {
           BOOST_LOG(info) << "VDD-only topology detected; keeping VDD as the active primary display";
-          return std::string {};
+          return previous_primary_display;
         }
 
-        const auto physical_primary_display =
-          is_physical_primary_candidate(previous_primary_display, config.device_id) ?
-            previous_primary_display :
-            find_physical_primary_candidate(initial_topology, config.device_id);
+        auto physical_primary_display = previous_primary_display;
+        if (saved_primary_inactive || !is_physical_primary_candidate(physical_primary_display, config.device_id)) {
+          physical_primary_display = get_current_primary_display(metadata);
+          if (!is_physical_primary_candidate(physical_primary_display, config.device_id)) {
+            physical_primary_display = find_physical_primary_candidate(metadata.current_topology, config.device_id);
+          }
+        }
 
         if (physical_primary_display.empty()) {
           BOOST_LOG(error) << "Failed to find a physical display to use as primary for VDD secondary mode.";
@@ -215,13 +231,21 @@ namespace display_device {
           return boost::none;
         }
 
-        return std::string {};
+        return saved_primary_inactive ? previous_primary_display : std::string {};
       }
 
+      // An inactive saved primary can only be dealt with during restoration.
+      if (saved_primary_inactive) {
+        return previous_primary_display;
+      }
       if (!previous_primary_display.empty()) {
         BOOST_LOG(info) << "Changing primary display back to: " << previous_primary_display;
         if (!set_as_primary_device(previous_primary_display)) {
-          // Error already logged
+          const auto devices = enum_available_devices_checked();
+          if (devices && !devices->contains(previous_primary_display)) {
+            BOOST_LOG(info) << "Saved primary display disconnected during configuration; keeping the current primary";
+            return std::string {};
+          }
           return boost::none;
         }
       }
@@ -689,30 +713,24 @@ namespace display_device {
         BOOST_LOG(debug) << "VDD在初始拓扑中（常驻VDD），保留不销毁";
       }
 
-      // Remove VDD devices from topology before reverting, as VDD may have been destroyed
-      // This function now returns the IDs of removed devices
+      // Reuse one checked enumeration for both layouts. A failed query cannot
+      // tell us which outputs have been disconnected.
+      const auto devices = enum_available_devices_checked();
+      if (!devices) {
+        return false;
+      }
       const bool keep_privacy_vdd = !data.privacy_primary.empty() && config::video.vdd_keep_enabled;
-      const auto vdd_ids_from_initial = remove_vdd_from_topology(restore_topology.initial, keep_privacy_vdd);
-      const auto vdd_ids_from_modified = remove_vdd_from_topology(restore_topology.modified, keep_privacy_vdd);
+      auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_privacy_vdd);
+      const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_privacy_vdd);
+      removed_ids.insert(removed_from_modified.begin(), removed_from_modified.end());
 
-      // Merge VDD IDs from both topologies
-      std::unordered_set<std::string> all_removed_vdd_ids = vdd_ids_from_initial;
-      all_removed_vdd_ids.insert(vdd_ids_from_modified.begin(), vdd_ids_from_modified.end());
+      if (!removed_ids.empty()) {
+        BOOST_LOG(info) << "Excluded unavailable or temporary displays from the restore topology";
 
-      if (!all_removed_vdd_ids.empty()) {
-        BOOST_LOG(info) << "Removed VDD devices from persistent topology (VDD may have been destroyed)";
-
-        // Clean up HDR states and display modes using the VDD IDs from topology removal
-        // This works even after VDD is destroyed, since we got IDs before checking friendly_name
-        for (const auto &vdd_id : all_removed_vdd_ids) {
-          if (data.original_hdr_states.erase(vdd_id) > 0) {
-            data_modified = true;
-            BOOST_LOG(debug) << "Removed VDD from original_hdr_states: " << vdd_id;
-          }
-          if (data.original_modes.erase(vdd_id) > 0) {
-            data_modified = true;
-            BOOST_LOG(debug) << "Removed VDD from original_modes: " << vdd_id;
-          }
+        // Skip per-display settings for paths excluded from restoration.
+        for (const auto &id : removed_ids) {
+          data_modified |= data.original_hdr_states.erase(id) != 0;
+          data_modified |= data.original_modes.erase(id) != 0;
         }
       }
 
@@ -858,7 +876,9 @@ namespace display_device {
     if (snapshot.topology.initial.empty()) snapshot.topology.initial = topology;
     snapshot.topology.modified = topology;
     if (snapshot.privacy_primary.empty()) {
-      snapshot.privacy_primary = snapshot.original_primary_display.empty() ? primary->first : snapshot.original_primary_display;
+      const auto initial_ids = get_device_ids_from_topology(snapshot.topology.initial);
+      const bool saved_primary_available = initial_ids.contains(snapshot.original_primary_display) && devices->contains(snapshot.original_primary_display);
+      snapshot.privacy_primary = saved_primary_available ? snapshot.original_primary_display : primary->first;
     }
     // In exclusive mode this physical device becomes inactive. Replaying it as
     // a working-layout primary during apply_config would make the launch fail.
@@ -1067,7 +1087,7 @@ namespace display_device {
       // are responsible for the resolution, then hands off! Initial settings
       // will be re-applied when the paused session is resumed.
 
-      const auto original_primary_display { handle_primary_display_configuration(config, current_settings.original_primary_display, topology_result->metadata, topology_result->pair.initial) };
+      const auto original_primary_display { handle_primary_display_configuration(config, current_settings.original_primary_display, topology_result->metadata) };
       if (!original_primary_display) {
         // Error already logged
         return { apply_result_t::result_e::primary_display_fail };
