@@ -65,3 +65,15 @@ test('the HDR calibration and the display mode use the control panel commands th
   for (const command of ['list_display_modes', 'set_display_mode', 'get_current_dpi', 'set_desktop_dpi']) assert.ok(live.includes(`'${command}'`), command)
   assert.match(read('configs/tabs/display/DisplayHdr.vue'), /'launch_windows_hdr_calibration'/)
 })
+
+test('Zako Direct uses the established localized recommendation and is the first explicit Windows capture method', () => {
+  const page = read('configs/tabs/display/DisplayAdvanced.vue')
+  const options = page.match(/if \(props\.platform === 'windows'\) list\.push\(([^\n]*)\)/)?.[1] || ''
+  assert.match(options, /^\{ value: 'vdd', label: t\('config\.capture_vdd_direct'\) \}/)
+  assert.doesNotMatch(options, /advanced\.vddText/)
+  for (const locale of ['en', 'zh']) {
+    const { config } = JSON.parse(read(`public/assets/locale/${locale}.json`))
+    assert.match(config.capture_vdd_direct, /Zako Direct/)
+    assert.match(config.capture_vdd_direct, locale === 'zh' ? /推荐/ : /recommended/i)
+  }
+})
