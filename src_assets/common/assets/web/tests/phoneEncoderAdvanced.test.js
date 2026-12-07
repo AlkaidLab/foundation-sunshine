@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import test, { after, before } from 'node:test'
 import { startHarness } from './helpers/editorHarness.js'
-import { FakeNode, findAll, isDisabled } from './helpers/fakeDom.js'
+import { doc, FakeNode, findAll, isDisabled, textOf } from './helpers/fakeDom.js'
 import zh from '../public/assets/locale/zh.json' with { type: 'json' }
 import { labelPx, segFits, segNeed } from '../composables/useSegFit.js'
 
@@ -120,6 +120,40 @@ test('the advanced page of 显示 on a phone: its choices fit and work, its swit
   for (const s of sw) { const before = s.attrs['aria-checked']; await page.press(s); assert.notEqual(s.attrs['aria-checked'], before, `${keyOf(s)}`) }
   assert.ok(found.length + sw.length > 0, 'the page has controls')
   page.unmount()
+})
+
+test('Zako Direct is recommended for virtual or automatic display capture, with stable option ordering', async () => {
+  layout(390)
+  for (const [output_name, capture_target, recommended] of [
+    ['', 'display', true],
+    ['ZakoHDR', 'display', true],
+    ['physical-monitor-id', 'display', false],
+    ['ZakoHDR', 'window', false],
+  ]) {
+    const config = reactive({ output_name, capture_target, capture: '' })
+    const page = await h.mount(Advanced, { platform: 'windows', config }, {}, { messages: zh })
+    try {
+      const row = findAll(page.root, (n) => n.attrs['data-cfg'] === 'capture')[0]
+      const trigger = findAll(row, (n) => n.tagName === 'button' && textOf(n) === zh._common.autodetect.split('（')[0])[0]
+      assert.ok(trigger, 'the capture picker can be opened')
+      await page.press(trigger)
+      const dialog = findAll(doc.body, (n) => n.tagName === 'dialog' && n.open)[0]
+      assert.ok(dialog, 'the capture picker opens')
+      const options = findAll(dialog, (n) => n.attrs.role === 'option')
+      const labels = options.map((option) => textOf(findAll(option, (n) => n.tagName === 'span')[0]))
+      assert.deepEqual(labels, [
+        zh._common.autodetect,
+        recommended ? zh.config.capture_vdd_direct : 'Zako Direct',
+        'Desktop Duplication API',
+        'Windows Graphics Capture',
+        `AMD Display Capture ${zh._common.beta}`,
+      ])
+      await page.press(options[1])
+      assert.equal(config.capture, 'vdd')
+    } finally {
+      page.unmount()
+    }
+  }
 })
 
 test('the rule itself: what a group of buttons needs', () => {
