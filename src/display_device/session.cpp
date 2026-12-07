@@ -921,8 +921,7 @@ namespace display_device {
                     << ", max-full-frame=" << hdr_brightness.max_full_nits << "]";
     const vdd_utils::physical_size_t physical_size = vdd_utils::get_client_physical_size(session.client_name);
 
-    if ((config::video.capture.empty() || config::video.capture == "vdd") &&
-        config::video.capture_target != "window") {
+    if (config::video.capture == "vdd") {
       bool hardware_cursor_changed = false;
       if (vdd_utils::ensure_hardware_cursor_enabled_for_capture(&hardware_cursor_changed)) {
         if (hardware_cursor_changed) {
