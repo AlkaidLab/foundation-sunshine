@@ -386,22 +386,22 @@ TEST(VddCapturePolicy, RequiresAnUnambiguousActiveVirtualOutput) {
     {"physical", {"DISPLAY1", "Physical monitor", device_state_e::primary, hdr_state_e::unknown}},
     {"virtual", {"DISPLAY2", "Zako HDR", device_state_e::active, hdr_state_e::unknown}}
   };
+  const auto eligible = [&](std::string_view selected = "DISPLAY2") { return is_direct_target(devices, selected, "Zako HDR"); };
 
-  EXPECT_TRUE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
-  EXPECT_FALSE(is_direct_target(devices, "DISPLAY1", "Zako HDR"));
-  EXPECT_FALSE(is_direct_target(devices, "", "Zako HDR"));
-  EXPECT_FALSE(is_direct_target({}, "DISPLAY2", "Zako HDR"));
-
-  devices["physical"].display_name = "DISPLAY2";  // Cloned physical output.
-  EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  EXPECT_TRUE(eligible());
+  EXPECT_FALSE(eligible("DISPLAY1"));
+  EXPECT_FALSE(eligible(""));
+  devices["physical"].display_name = "DISPLAY2";
+  EXPECT_FALSE(eligible());  // Cloned source.
   devices["physical"].display_name = "DISPLAY1";
-
   devices["virtual2"] = {"DISPLAY3", "Zako HDR", device_state_e::active, hdr_state_e::unknown};
-  EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(eligible());  // Ambiguous VDD producers.
   devices["virtual2"].device_state = device_state_e::inactive;
-  EXPECT_TRUE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  EXPECT_TRUE(eligible());
   devices["virtual"].device_state = device_state_e::inactive;
-  EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(eligible());
+  devices.clear();
+  EXPECT_FALSE(eligible());
 }
 
 #endif
