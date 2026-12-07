@@ -25,12 +25,7 @@ const boostOn = computed(() => String(props.config.input_activity_boost ?? true)
 const captureOptions = computed(() => {
   const list = [{ value: '', label: t('_common.autodetect') }]
   if (props.platform === 'linux') list.push({ value: 'nvfbc', label: 'NvFBC' }, { value: 'wlr', label: 'wlroots' }, { value: 'kms', label: 'KMS' }, { value: 'x11', label: 'X11' })
-  if (props.platform === 'windows') {
-    const direct = { value: 'vdd', label: recommendVDD.value ? t('config.capture_vdd_direct') : 'Zako Direct' }
-    if (recommendVDD.value) list.push(direct)
-    list.push({ value: 'ddx', label: 'Desktop Duplication API' }, { value: 'wgc', label: 'Windows Graphics Capture' }, { value: 'amd', label: `AMD Display Capture ${t('_common.beta')}` })
-    if (!recommendVDD.value) list.push(direct)
-  }
+  if (props.platform === 'windows') list.push({ value: 'vdd', label: recommendVDD.value ? t('config.capture_vdd_direct') : 'Zako Direct' }, { value: 'ddx', label: 'Desktop Duplication API' }, { value: 'wgc', label: 'Windows Graphics Capture' }, { value: 'amd', label: `AMD Display Capture ${t('_common.beta')}` })
   return list
 })
 const shaders = computed(() => ['auto', 'on', 'off'].map((value) => ({ value, label: t(`config.capture_compute_shader_${value}`) })))
@@ -82,7 +77,7 @@ const openApps = () => { window.location.href = '/apps' }
       <CfgExpert v-if="boostOn" :config="config" k="input_activity_boost_window_ms" type="number" placeholder="150" min="0" max="5000" help="config.input_activity_boost_window_ms_desc" />
       <CfgExpert control="seg" :config="config" k="downscaling_quality" :options="downscaleOptions" def="balanced" help="config.downscaling_quality_desc" />
     </MGroup>
-    <MFooter v-if="isVDD">{{ $t('config.capture_vdd_direct_desc') }}</MFooter>
+    <MFooter v-if="isVDD && recommendVDD">{{ $t('config.capture_vdd_direct_desc') }}</MFooter>
     <VddPrerequisiteNotice :active="isVDD && recommendVDD" />
   </MSection>
 
