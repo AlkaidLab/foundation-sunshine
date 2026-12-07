@@ -8,6 +8,7 @@
 #include "src/display_device/vdd_utils.h"
 #include "src/platform/windows/display_device/settings_topology.h"
 #include "src/platform/windows/vdd_frame_channel.h"
+#include "src/platform/windows/vdd_capture_policy.h"
 
 namespace {
 
@@ -375,6 +376,56 @@ TEST(VddFrameChannelSafety, DefinesSealedChannelOpenAbi) {
   EXPECT_NE(IOCTL_VDD_OPEN_FRAME_CHANNEL, IOCTL_VDD_COMMAND);
   EXPECT_NE(IOCTL_VDD_OPEN_FRAME_CHANNEL, IOCTL_VDD_PING);
   EXPECT_NE(IOCTL_VDD_OPEN_FRAME_CHANNEL, IOCTL_VDD_QUERY_FRAME_CHANNEL_CAPS);
+}
+
+TEST(VddCapturePolicy, RequiresAnUnambiguousActiveVirtualOutput) {
+  using namespace platf::dxgi::vdd_capture_policy;
+  using display_device::device_state_e;
+  using display_device::hdr_state_e;
+  display_device::device_info_map_t devices {
+    {"physical", {"DISPLAY1", "Physical monitor", device_state_e::primary, hdr_state_e::unknown}},
+    {"virtual", {"DISPLAY2", "Zako HDR", device_state_e::active, hdr_state_e::unknown}}
+  };
+
+  EXPECT_TRUE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target(devices, "DISPLAY1", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target(devices, "", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target({}, "DISPLAY2", "Zako HDR"));
+
+  devices["physical"].display_name = "DISPLAY2";  // Cloned physical output.
+  EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  devices["physical"].display_name = "DISPLAY1";
+
+  devices["virtual2"] = {"DISPLAY3", "Zako HDR", device_state_e::active, hdr_state_e::unknown};
+  EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  devices["virtual2"].device_state = device_state_e::inactive;
+  EXPECT_TRUE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  devices["virtual"].device_state = device_state_e::inactive;
+  EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+}
+
+TEST(VddCapturePolicy, AutomaticPreferenceDoesNotOverrideIncompatibleTargetsOrExplicitMethods) {
+  using namespace platf::dxgi::vdd_capture_policy;
+  EXPECT_TRUE(can_try_direct("", true, true, false, false));
+  EXPECT_FALSE(can_try_direct("", false, true, false, false));  // Encoder probe.
+  EXPECT_FALSE(can_try_direct("", true, false, false, false));  // System-memory capture.
+  EXPECT_FALSE(can_try_direct("", true, true, true, false));    // Window capture.
+  EXPECT_FALSE(can_try_direct("", true, true, false, true));    // User-mode RDP.
+  EXPECT_TRUE(can_try_direct("vdd", true, true, false, false));
+  EXPECT_FALSE(can_try_direct("vdd", true, true, true, false));
+
+  EXPECT_EQ(methods("", false, true), (std::vector<std::string> {"vdd", "ddx", "wgc"}));
+  EXPECT_EQ(methods("", true, true), (std::vector<std::string> {"vdd", "ddx"}));
+  EXPECT_EQ(methods("", false, false), (std::vector<std::string> {"ddx", "wgc"}));
+  EXPECT_EQ(methods("", true, false), (std::vector<std::string> {"ddx"}));
+  EXPECT_EQ(methods("vdd", false, false), (std::vector<std::string> {"ddx"}));
+  EXPECT_EQ(methods("vdd", false, true), (std::vector<std::string> {"vdd", "ddx"}));
+
+  for (const auto *backend : {"ddx", "wgc", "amd"}) {
+    EXPECT_FALSE(can_try_direct(backend, true, true, false, false));
+    EXPECT_EQ(methods(backend, false, false), (std::vector<std::string> {backend}));
+  }
+  EXPECT_EQ(methods("wgc", true, false), (std::vector<std::string> {"ddx"}));
 }
 
 #endif
