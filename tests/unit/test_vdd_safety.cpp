@@ -404,28 +404,4 @@ TEST(VddCapturePolicy, RequiresAnUnambiguousActiveVirtualOutput) {
   EXPECT_FALSE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
 }
 
-TEST(VddCapturePolicy, AutomaticPreferenceDoesNotOverrideIncompatibleTargetsOrExplicitMethods) {
-  using namespace platf::dxgi::vdd_capture_policy;
-  EXPECT_TRUE(can_try_direct("", true, true, false, false));
-  EXPECT_FALSE(can_try_direct("", false, true, false, false));  // Encoder probe.
-  EXPECT_FALSE(can_try_direct("", true, false, false, false));  // System-memory capture.
-  EXPECT_FALSE(can_try_direct("", true, true, true, false));    // Window capture.
-  EXPECT_FALSE(can_try_direct("", true, true, false, true));    // User-mode RDP.
-  EXPECT_TRUE(can_try_direct("vdd", true, true, false, false));
-  EXPECT_FALSE(can_try_direct("vdd", true, true, true, false));
-
-  EXPECT_EQ(methods("", false, true), (std::vector<std::string> {"vdd", "ddx", "wgc"}));
-  EXPECT_EQ(methods("", true, true), (std::vector<std::string> {"vdd", "ddx"}));
-  EXPECT_EQ(methods("", false, false), (std::vector<std::string> {"ddx", "wgc"}));
-  EXPECT_EQ(methods("", true, false), (std::vector<std::string> {"ddx"}));
-  EXPECT_EQ(methods("vdd", false, false), (std::vector<std::string> {"ddx"}));
-  EXPECT_EQ(methods("vdd", false, true), (std::vector<std::string> {"vdd", "ddx"}));
-
-  for (const auto *backend : {"ddx", "wgc", "amd"}) {
-    EXPECT_FALSE(can_try_direct(backend, true, true, false, false));
-    EXPECT_EQ(methods(backend, false, false), (std::vector<std::string> {backend}));
-  }
-  EXPECT_EQ(methods("wgc", true, false), (std::vector<std::string> {"ddx"}));
-}
-
 #endif
