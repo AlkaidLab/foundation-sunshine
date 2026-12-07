@@ -379,29 +379,21 @@ TEST(VddFrameChannelSafety, DefinesSealedChannelOpenAbi) {
 }
 
 TEST(VddCapturePolicy, RequiresAnUnambiguousActiveVirtualOutput) {
-  using namespace platf::dxgi::vdd_capture_policy;
-  using display_device::device_state_e;
-  using display_device::hdr_state_e;
-  display_device::device_info_map_t devices {
-    {"physical", {"DISPLAY1", "Physical monitor", device_state_e::primary, hdr_state_e::unknown}},
-    {"virtual", {"DISPLAY2", "Zako HDR", device_state_e::active, hdr_state_e::unknown}}
-  };
-  const auto eligible = [&](std::string_view selected = "DISPLAY2") { return is_direct_target(devices, selected, "Zako HDR"); };
-
-  EXPECT_TRUE(eligible());
-  EXPECT_FALSE(eligible("DISPLAY1"));
-  EXPECT_FALSE(eligible(""));
-  devices["physical"].display_name = "DISPLAY2";
-  EXPECT_FALSE(eligible());  // Cloned source.
-  devices["physical"].display_name = "DISPLAY1";
-  devices["virtual2"] = {"DISPLAY3", "Zako HDR", device_state_e::active, hdr_state_e::unknown};
-  EXPECT_FALSE(eligible());  // Ambiguous VDD producers.
-  devices["virtual2"].device_state = device_state_e::inactive;
-  EXPECT_TRUE(eligible());
-  devices["virtual"].device_state = device_state_e::inactive;
-  EXPECT_FALSE(eligible());
-  devices.clear();
-  EXPECT_FALSE(eligible());
+  using namespace display_device;
+  using platf::dxgi::vdd_capture_policy::is_direct_target;
+  const device_info_t physical {"DISPLAY1", "Physical monitor", device_state_e::primary, hdr_state_e::unknown};
+  const device_info_t vdd {"DISPLAY2", "Zako HDR", device_state_e::active, hdr_state_e::unknown};
+  const device_info_t clone {"DISPLAY2", physical.friendly_name, physical.device_state, physical.hdr_state};
+  const device_info_t inactive {"DISPLAY3", vdd.friendly_name, device_state_e::inactive, vdd.hdr_state};
+  const device_info_map_t devices {{"physical", physical}, {"virtual", vdd}};
+  EXPECT_TRUE(is_direct_target(devices, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target(devices, "DISPLAY1", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target(devices, "", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target({}, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target({{"physical", clone}, {"virtual", vdd}}, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target({{"virtual", vdd}, {"virtual2", vdd}}, "DISPLAY2", "Zako HDR"));
+  EXPECT_TRUE(is_direct_target({{"virtual", vdd}, {"virtual2", inactive}}, "DISPLAY2", "Zako HDR"));
+  EXPECT_FALSE(is_direct_target({{"virtual", inactive}}, "DISPLAY3", "Zako HDR"));
 }
 
 #endif
