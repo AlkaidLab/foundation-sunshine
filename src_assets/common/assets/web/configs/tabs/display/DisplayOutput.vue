@@ -111,7 +111,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
     </MGroup>
     <MGroup>
       <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="visibility_off" />
-      <MItem data-cfg="vdd_privacy_image" :title="t('config.vdd_privacy_image')" :text="customPath" wrap stack plain>
+      <MItem data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :text="customPath" wrap stack plain>
         <template #trail>
           <MButton variant="tonal" size="s" @click="pathDialog = true">{{ t('config.vdd_privacy_custom') }}</MButton>
         </template>
