@@ -148,7 +148,8 @@ try {
     & $module {
       $script:RemovedNodes = [Collections.Generic.List[string]]::new()
       function script:Get-PnpDevice {
-        param([switch]$PresentOnly, $ErrorAction)
+        param([switch]$PresentOnly, $InstanceId, $ErrorAction)
+        if ($InstanceId) { return }
         [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
         if (-not $PresentOnly) {
           [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
@@ -415,6 +416,27 @@ try {
     Require (-not $ready) 'a scan that skipped an unreadable node reported the package ready'
   }
   $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  Check 'a controller that comes online before removal is left alone' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $InstanceId, $ErrorAction)
+        if ($InstanceId) { return [pscustomobject]@{ InstanceId = $InstanceId } }
+        if ($PresentOnly) { [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' } }
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
+      }
+      function script:Get-PnpDeviceProperty {
+        param($InstanceId, $KeyName, $ErrorAction)
+        [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') }
+      }
+      $script:Removed = [Collections.Generic.List[string]]::new()
+      function script:Remove-UsbipAbsentNode { param([string]$InstanceId); $script:Removed.Add($InstanceId); $false }
+    }
+    Remove-UsbipAbsentLegacyNodes (Join-Path $scratch 'late-arrival-host')
+    $removed = @(& $module { $script:Removed.ToArray() })
+    Require ($removed.Count -eq 0) "a controller that came online before removal was still handed to removal: $($removed -join ', ')"
+  }
   Check 'cleanup keeps the recovery files when the node scan is unreadable' {
     $root = Join-Path $scratch 'unreadable-cleanup'
     New-Item -ItemType Directory -Path $root -Force | Out-Null

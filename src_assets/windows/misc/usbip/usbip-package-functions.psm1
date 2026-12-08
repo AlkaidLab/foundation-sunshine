@@ -114,6 +114,9 @@ function Remove-UsbipAbsentLegacyNodes([string]$HostRoot) {
   foreach ($node in @(Get-UsbipNodes -IncludeAbsent)) {
     $id = [string]$node.InstanceId
     if ($present.ContainsKey($id)) { continue }
+    # The enumeration above is already stale: a controller can come online between
+    # it and this loop, and Remove-UsbipAbsentNode has no presence guard of its own.
+    if ($null -ne (Get-PnpDevice -PresentOnly -InstanceId $id -ErrorAction SilentlyContinue)) { continue }
     $reboot = Remove-UsbipAbsentNode $id
     if ($reboot) { $script:NeedsRestart = $true }
     $line = "USB/IP removed absent controller $id; reboot required: $reboot"
