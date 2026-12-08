@@ -414,6 +414,26 @@ try {
     $ready = Test-UsbipReady (Join-Path $scratch 'never-created') $manifest -External
     Require (-not $ready) 'a scan that skipped an unreadable node reported the package ready'
   }
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  Check 'cleanup keeps the recovery files when the node scan is unreadable' {
+    $root = Join-Path $scratch 'unreadable-cleanup'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    foreach ($name in @('devnode.exe', 'notepad.exe', 'payload.json', 'usbip-package.ps1')) {
+      Set-Content -LiteralPath (Join-Path $root $name) -Value 'fixture' -Encoding Ascii
+    }
+    & $module {
+      function script:Get-UsbipOwnership { param([string]$Root, [string]$HostRoot, [switch]$ConfirmedReplace); [pscustomobject]@{ ownership = 'managed' } }
+      function script:Set-UsbipDetachTask { param([string]$Root, [switch]$Remove) }
+      function script:Get-UsbipOemPackages { }
+      function script:Get-PnpDevice { param([switch]$PresentOnly, $ErrorAction); [pscustomobject]@{ InstanceId = 'ROOT\USB\0005' } }
+      function script:Get-PnpDeviceProperty { param($InstanceId, $KeyName, $ErrorAction); throw 'transient CIM failure' }
+    }
+    $message = $null
+    try { & $module { param($Target) Remove-UsbipPackage $Target } $root } catch { $message = $_.Exception.Message }
+    Require ($message -like '*root node removal: cannot read the hardware IDs of ROOT\USB\0005*') "the summary never named the root node stage: $message"
+    Require (Test-Path -LiteralPath (Join-Path $root 'devnode.exe')) 'the recovery tools were removed while the root node was still installed'
+    Require (Test-Path -LiteralPath (Join-Path $root 'payload.json')) 'the receipt was removed while the root node was still installed'
+  }
   Write-Host "USB/IP package regressions: $passed passed, $skipped skipped, 0 failed"
 } finally {
   Remove-Module $module -Force
