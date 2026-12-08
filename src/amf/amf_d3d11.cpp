@@ -867,7 +867,11 @@ namespace amf {
     // Reset dynamic HDR metadata state so a recreated encoder cannot inherit the
     // previous stream's temporal history or stale per-frame units.
     dynamic_metadata_codec = video::hdr_bitstream::codec_for(video_format);
-    dynamic_metadata.configure(video::hdr_metadata::formats_for(colorspace, video_format));
+    dynamic_metadata.configure(video::hdr_metadata::negotiated_formats_for(
+      colorspace,
+      video_format,
+      client_config.dynamic_hdr_format,
+      client_config.dynamic_hdr_additional_payloads));
     dynamic_metadata.reset();
     luminance_stats = {};
     staged_metadata_units.clear();

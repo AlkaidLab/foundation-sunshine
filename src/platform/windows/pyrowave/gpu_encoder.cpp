@@ -38,6 +38,7 @@ extern "C" {
 #include <vector>
 
 #include "pyrowave.h"
+#include "pyrowave_progressive.h"
 #include "color_metadata.h"
 #include "rate_control.h"
 #include "encoded_packet_view.h"
@@ -94,8 +95,10 @@ namespace platf::pyrowave_windows {
         const video::config_t &config,
         std::size_t packet_boundary,
         int frame_rate_num,
-        int frame_rate_den):
+        int frame_rate_den,
+        gpu_output_policy_t &output_policy):
           packet_boundary_ { packet_boundary },
+          output_policy_ { output_policy },
           width_ { config.width },
           height_ { config.height },
           perf_session_id_ { config.perf_session_id },
@@ -282,7 +285,8 @@ namespace platf::pyrowave_windows {
                         << ", bits_per_pixel="
                         << pyrowave_frame_bits_per_pixel(initial_frame_budget, width_, height_)
                         << ", target_bitrate=" << bitrate_kbps_ << " Kbps"
-                        << ", budget_fps=" << frame_rate_num_ << '/' << frame_rate_den_;
+                        << ", budget_fps=" << frame_rate_num_ << '/' << frame_rate_den_
+                        << ", progressive=" << output_policy_.progressive();
         initialized_ = true;
       }
 
@@ -400,19 +404,46 @@ namespace platf::pyrowave_windows {
         const pyrowave_rate_control rate_control {
           .maximum_bitstream_size = frame_budget,
         };
-        const auto encode_result = pyrowave_encoder_encode_gpu(
+        const auto submit = output_policy_.progressive() ? pyrowave_encoder_encode_gpu_progressive : pyrowave_encoder_encode_gpu;
+        const auto encode_result = submit(
           encoder_.get(), &acquire, &release, &buffers_, &rate_control);
         if (encode_result != PYROWAVE_SUCCESS) {
           return encode_failure(frame_number, "pyrowave-gpu-encode", static_cast<int>(encode_result));
         }
-        const auto wait_result = pyrowave_sync_object_cpu_wait(sync_.get(), release_value, 1000000000ull);
-        if (wait_result != PYROWAVE_SUCCESS) {
-          return encode_failure(frame_number, "pyrowave-fence-wait", static_cast<int>(wait_result));
+        if (output_policy_.progressive()) {
+          std::size_t ready = 0, total = 0;
+          const auto read = pyrowave_encoder_read_prefix(encoder_.get(), bitstream_.data(), bitstream_.size(), &ready, &total);
+          transport_publish_result_t published;
+          std::optional<int> release_result;
+          bool detail_failed = false;
+          if (read == PYROWAVE_SUCCESS) {
+            const progressive_input_t input {ready, [&] {
+              std::size_t written = 0;
+              detail_failed = pyrowave_encoder_read_detail(encoder_.get(), bitstream_.data() + ready, total - ready, &written) != PYROWAVE_SUCCESS ||
+                              written != total - ready;
+              if (detail_failed) return false;
+              // A release failure must cancel the prefix before publishing the complete frame.
+              release_result = wait_for_release(frame_number, release_value);
+              return *release_result == 0;
+            }};
+            published = publish_transport_frame(frame_number, std::span(bitstream_).first(total), packet_boundary_,
+              rtp_timestamp(frame_number), packets, channel_data, frame_timestamp, std::move(pipeline_trace), nullptr, &input);
+          }
+          // An early read or packetization failure may have skipped the detail callback.
+          if (!release_result) release_result = wait_for_release(frame_number, release_value);
+          if (*release_result != 0) return *release_result;
+          if (read != PYROWAVE_SUCCESS || detail_failed) {
+            // The interop fence succeeded. Drop this independent frame and keep
+            // the GPU session on the ordinary path if progressive readback failed.
+            output_policy_.use_whole_frames();
+            perf::record_pyrowave_failure(perf_session_id_, perf::pyrowave_failure_stage_e::encode);
+            BOOST_LOG(warning) << "[PyroWaveEncoder][GPU] progressive readback failed at frame " << frame_number
+                               << ", switching to whole-frame output";
+            return 0;
+          }
+          return handle_publish_result(frame_number, published);
         }
-        if (!fence_return_verified_ && !verify_fence_return(release_value)) {
-          return encode_failure(frame_number, "vulkan-to-d3d11-fence-probe");
-        }
-        sync_value_ = release_value;
+        if (const auto err = wait_for_release(frame_number, release_value)) return err;
 
         const pyrowave::hdr_frame_metadata_t *dynamic_metadata = nullptr;
         if (hdr_producer_.enabled()) {
@@ -478,6 +509,23 @@ namespace platf::pyrowave_windows {
           frame_timestamp,
           std::move(pipeline_trace),
           dynamic_metadata);
+        return handle_publish_result(frame_number, publish_result);
+      }
+
+    private:
+      int wait_for_release(int64_t frame_number, std::uint64_t release_value) {
+        const auto wait_result = pyrowave_sync_object_cpu_wait(sync_.get(), release_value, 1000000000ull);
+        if (wait_result != PYROWAVE_SUCCESS) {
+          return encode_failure(frame_number, "pyrowave-fence-wait", static_cast<int>(wait_result));
+        }
+        if (!fence_return_verified_ && !verify_fence_return(release_value)) {
+          return encode_failure(frame_number, "vulkan-to-d3d11-fence-probe");
+        }
+        sync_value_ = release_value;
+        return 0;
+      }
+
+      int handle_publish_result(int64_t frame_number, const transport_publish_result_t &publish_result) {
         if (publish_result.status == transport_publish_status_e::dropped_oversize) {
           perf::record_pyrowave_failure(perf_session_id_, perf::pyrowave_failure_stage_e::packetize);
           return 0;
@@ -505,7 +553,6 @@ namespace platf::pyrowave_windows {
         return 0;
       }
 
-    private:
       [[nodiscard]] std::size_t frame_budget() const noexcept {
         return pyrowave_bounded_frame_budget(
           bitrate_kbps_, frame_rate_num_, frame_rate_den_, packet_boundary_,
@@ -600,6 +647,7 @@ namespace platf::pyrowave_windows {
       }
 
       std::size_t packet_boundary_;
+      gpu_output_policy_t &output_policy_;
       int width_ = 0;
       int height_ = 0;
       std::uint32_t perf_session_id_ = 0;
@@ -633,10 +681,11 @@ namespace platf::pyrowave_windows {
     const video::config_t &config,
     std::size_t packet_boundary,
     int frame_rate_num,
-    int frame_rate_den) {
+    int frame_rate_den,
+    gpu_output_policy_t &output_policy) {
     try {
       auto session = std::make_unique<gpu_encoder_session_t>(
-        std::move(display), config, packet_boundary, frame_rate_num, frame_rate_den);
+        std::move(display), config, packet_boundary, frame_rate_num, frame_rate_den, output_policy);
       if (!session->ready()) {
         BOOST_LOG(warning) << "PyroWave GPU backend could not be initialized after detailed probe";
         return {};

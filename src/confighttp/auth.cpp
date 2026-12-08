@@ -462,9 +462,9 @@ namespace confighttp {
     }
 
     bool
-    is_local(const req_https_t &request) {
-      const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-      return !is_forwarded(request) && net::from_address(address) == net::PC;
+    has_local_panel_credential(const req_https_t &request) {
+      const auto token = get_single_request_header(request, local_auth_token::header_name);
+      return is_local(request) && token.valid && token.value && local_auth_token::matches(*token.value);
     }
 
     bool
@@ -905,13 +905,11 @@ load();
         }
       }
 
-      // The desktop panel on this computer holds the local credential (the header its loopback proxy adds, which only it can read from the ACL-protected file). It is trusted without a
+      // The desktop panel on this computer holds the local credential (the header its loopback proxy adds, read from the ACL-protected file). It is trusted without a
       // session, and the answer says so: `local` is true, the account is named, and the page shows the account and the password form instead of a signed-out state with a sign-in that
       // cannot work in the panel. A request that carries a forwarding header is not the panel (a reverse proxy on this computer), as for the password reset.
       {
-        const auto local_token = get_single_request_header(request, local_auth_token::header_name);
-        if (is_local(request) && local_token.valid && local_token.value &&
-            local_auth_token::matches(*local_token.value) && credentials_exist()) {
+        if (has_local_panel_credential(request) && credentials_exist()) {
           const auto snapshot = snapshot_credentials();
           body["authenticated"] = true;
           body["local"] = true;
@@ -1178,6 +1176,12 @@ load();
   }  // namespace
 
   bool
+  is_local(const req_https_t &request) {
+    const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    return !is_forwarded(request) && net::from_address(address) == net::PC;
+  }
+
+  bool
   authorize_browser_request(resp_https_t response, req_https_t request) {
     // Sec-Fetch-Site semantics are defined by the Fetch Metadata specification
     // [lt3-w3c-fetch-metadata-20261107].
@@ -1230,9 +1234,7 @@ load();
 
     // A valid local panel token remains usable even if unrelated Basic
     // credentials have exhausted the password backoff for this address.
-    const auto local_token = get_single_request_header(request, local_auth_token::header_name);
-    if (is_local(request) && local_token.valid && local_token.value &&
-        local_auth_token::matches(*local_token.value)) {
+    if (has_local_panel_credential(request)) {
       return true;
     }
 
@@ -1281,15 +1283,20 @@ load();
   }
 
   bool
-  require_localhost(resp_https_t response, req_https_t request, const std::string &action) {
-    auto client_address = request->remote_endpoint().address();
-    auto address = net::addr_to_normalized_string(client_address);
-    auto ip_type = net::from_address(address);
+  authenticate_file_mapping_panel(resp_https_t response, req_https_t request) {
+    if (!authorize_browser_request(response, request)) return false;
+    if (has_local_panel_credential(request)) return true;
+    write_json_error(std::move(response), web::StatusCode::forbidden, "Local Panel credential required");
+    return false;
+  }
 
-    if (ip_type == net::PC && !is_forwarded(request)) {
+  bool
+  require_localhost(resp_https_t response, req_https_t request, const std::string &action) {
+    if (is_local(request)) {
       return true;
     }
 
+    const auto client_address = request->remote_endpoint().address();
     std::ostringstream msg_stream;
     msg_stream << "Access denied when " << action << ". Only localhost requests are allowed. Client IP: " << client_address.to_string();
     BOOST_LOG(warning) << msg_stream.str();

@@ -23,6 +23,7 @@
     "i18n:sync": "node scripts/validate-i18n.js --sync",
     "i18n:reverse-sync": "node scripts/reverse-sync-i18n.js --sync",
     "i18n:reverse-check": "node scripts/reverse-sync-i18n.js",
+    "i18n:update-keep-english": "node scripts/validate-i18n.js --update-keep-english",
     "i18n:format": "node scripts/format-i18n.js",
     "i18n:format:check": "node scripts/format-i18n.js --check"
   },

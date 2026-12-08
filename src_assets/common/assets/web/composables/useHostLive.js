@@ -10,8 +10,8 @@ const LEASE_MS = 10000
 const last = { local: null, sessions: [], perf: null, hdr: null, mic: null, vdd: null, system: null }
 
 /**
- * Live state of the host for the home tiles. Sessions and performance only answer on the host itself: a 403 turns
- * `local` to false and the polling for them stops (the tiles that need them are left out, nothing is faked).
+ * Authenticated remote browsers can read sessions. Performance, system load and HDR calibration polling also
+ * require the localhost capability from the current sessions response.
  *  - sessions: /api/runtime/sessions every 2 s, every second while a session is running; the numbers of the session
  *    come from /api/perf/current, whose frame rates are only collected while a lease is held (renewed every 5 s,
  *    released when the session ends or the page closes).
@@ -37,6 +37,9 @@ export function useHostLive({ want, platform, keep = false }) {
   let leaseAt = 0
   let leased = false
   let closed = false
+  let runtimeAllowed = false
+  let runtimeGeneration = 0
+  const canPollLocal = () => runtimeAllowed && !closed && !document.hidden
 
   const get = async (path) => {
     const response = await apiFetch(path)
@@ -46,32 +49,60 @@ export function useHostLive({ want, platform, keep = false }) {
   }
 
   async function release() {
-    if (!leased) return
+    if (!leased || !runtimeAllowed) return
     leased = false
     try { await apiPostJson('/api/perf/frame-rates', { consumer_id: CONSUMER, enabled: false, lease_ms: 1000 }) } catch { /* lease expires by itself */ }
   }
   async function lease() {
     if (Date.now() - leaseAt < 5000) return
     leaseAt = Date.now()
-    try { await apiPostJson('/api/perf/frame-rates', { consumer_id: CONSUMER, enabled: true, lease_ms: LEASE_MS }); leased = true } catch { leaseAt = Date.now() + 55000 /* fps falls back to the latency window; a refusal is not asked again every 5 s */ }
+    try {
+      await apiPostJson('/api/perf/frame-rates', { consumer_id: CONSUMER, enabled: true, lease_ms: LEASE_MS })
+      leased = runtimeAllowed
+      if (!canPollLocal()) await release()
+    } catch { leaseAt = Date.now() + 55000 /* fps falls back to the latency window; a refusal is not asked again every 5 s */ }
+  }
+
+  function setRuntimeAllowed(allowed) {
+    const changed = runtimeAllowed !== allowed
+    if (changed) runtimeGeneration += 1
+    runtimeAllowed = allowed
+    local.value = allowed
+    if (!allowed) {
+      leased = false
+      leaseAt = 0
+      sysOff = false
+      perf.value = null
+      hdr.value = null
+      system.value = null
+    } else if (changed) {
+      void refreshHdrCalibration().catch(() => {})
+      if (!sysTimer) sysTimer = setTimeout(sysTick, 0)
+    }
   }
 
   async function tick() {
     let next = 2000
-    if (!document.hidden && local.value !== false) {
+    if (!document.hidden) {
       try {
         const s = await get('/api/runtime/sessions')
-        if (s.forbidden) { local.value = false; sessions.value = []; perf.value = null; return }
-        if (s.data) {
-          local.value = true
+        if (closed) return
+        if (s.forbidden) {
+          setRuntimeAllowed(false)
+          sessions.value = []
+        } else if (s.data) {
+          setRuntimeAllowed(s.data.local_runtime_allowed === true)
           sessions.value = Array.isArray(s.data.sessions) ? s.data.sessions : []
         }
         if (sessions.value.length) {
           next = 1000
-          if (want().has('latency') || want().has('bitrate') || want().has('fps') || want().has('session')) {
+          const ids = want()
+          if (s.data && canPollLocal() && (ids.has('latency') || ids.has('bitrate') || ids.has('fps') || ids.has('session'))) {
             await lease()
-            const p = await get('/api/perf/current')
-            perf.value = p.data ? pickPerf(p.data, sessions.value[0]?.session_id) : perf.value
+            if (canPollLocal()) {
+              const p = await get('/api/perf/current')
+              if (canPollLocal() && p.data) perf.value = pickPerf(p.data, sessions.value[0]?.session_id)
+            }
           }
         } else {
           perf.value = null
@@ -79,14 +110,21 @@ export function useHostLive({ want, platform, keep = false }) {
         }
       } catch { /* host busy: try again next round */ }
     }
-    if (!closed && local.value !== false) timer = setTimeout(tick, next)
+    if (!closed) timer = setTimeout(tick, next)
+  }
+
+  async function refreshHdrCalibration() {
+    if (!canPollLocal() || !want().has('hdr')) return
+    const generation = runtimeGeneration
+    const r = await get('/api/runtime/hdr-calibration')
+    if (canPollLocal() && generation === runtimeGeneration) hdr.value = r.data?.supported ? r.data : null
   }
 
   async function aux() {
     if (!document.hidden) {
       const ids = want()
       const jobs = []
-      if (ids.has('hdr') && local.value !== false) jobs.push(get('/api/runtime/hdr-calibration').then((r) => { hdr.value = r.data?.supported ? r.data : null }))
+      if (ids.has('hdr')) jobs.push(refreshHdrCalibration())
       if (ids.has('mic')) jobs.push(get('/api/microphone/status').then((r) => { mic.value = r.data && r.data.state !== 'unsupported' ? r.data : null }))
       if (ids.has('vdd') && platform() === 'windows') jobs.push(get('/api/vdd/status').then((r) => { vdd.value = r.data ? (r.data.data || r.data) : null }))
       await Promise.allSettled(jobs)
@@ -94,25 +132,26 @@ export function useHostLive({ want, platform, keep = false }) {
   }
 
   async function sysTick() {
-    if (!document.hidden && !sysOff) {
+    if (canPollLocal() && !sysOff) {
       const ids = want()
       if (ids.has('cpu') || ids.has('gpu') || ids.has('memory')) {
+        const generation = runtimeGeneration
         try {
           const r = await get('/api/runtime/system')
-          if (r.forbidden || (r.error && !r.data)) { sysOff = r.forbidden || sysOff; system.value = null }
-          else if (r.data && r.data.supported) system.value = r.data
-          else if (r.data) { system.value = null; sysOff = true }
+          if (runtimeAllowed && !closed && generation === runtimeGeneration) {
+            if (r.forbidden || r.error || r.data) system.value = r.data?.supported ? r.data : null
+            if (r.forbidden || (r.data && !r.data.supported)) sysOff = true
+          }
         } catch { /* try again next round */ }
       }
     }
-    if (!closed && !sysOff) sysTimer = setTimeout(sysTick, 3000)
+    sysTimer = !closed && runtimeAllowed && !sysOff ? setTimeout(sysTick, 3000) : 0
   }
 
   const onHide = () => { if (document.hidden) void release() }
   timer = setTimeout(tick, 0)
   void aux()
   auxTimer = setInterval(aux, 10000)
-  sysTimer = setTimeout(sysTick, 500)
   document.addEventListener('visibilitychange', onHide)
   window.addEventListener('pagehide', release)
   onBeforeUnmount(() => {

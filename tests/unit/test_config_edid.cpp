@@ -47,12 +47,17 @@ namespace {
   };
 }  // namespace
 
-/** @brief A legacy save must retain a newer client's persisted custom choice. */
+/** @brief A legacy save must retain a custom choice only when the submitted mode lists support it. */
 TEST_F(EdidConfigSave, LegacySavePreservesLatestPersistedPreference) {
   // A newer client may have saved a choice that has not been applied/reloaded.
   ASSERT_TRUE(config::update_full_config({ { "vdd_edid_native_resolution", "2736x1824" },
     { "resolutions", "[1920x1080,2736x1824,3840x2160]" } }));
-  ASSERT_TRUE(config::update_full_config({ { "sunshine_name", "legacy-client" } }));
+  const auto before = config::get_config_snapshot();
+  ASSERT_TRUE(before);
+  EXPECT_FALSE(config::update_full_config({ { "sunshine_name", "legacy-client" } }));
+  EXPECT_EQ(config::get_config_snapshot(), before);
+  ASSERT_TRUE(config::update_full_config({ { "sunshine_name", "legacy-client" },
+    { "resolutions", "[1920x1080,2736x1824,3840x2160]" } }));
   const auto saved = config::get_config_snapshot();
   ASSERT_TRUE(saved);
   EXPECT_EQ(saved->at("vdd_edid_native_resolution"), "2736x1824");

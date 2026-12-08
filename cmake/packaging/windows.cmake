@@ -50,6 +50,15 @@ install(FILES "${CMAKE_SOURCE_DIR}/NOTICE"
         COMPONENT application)
 
 install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
+configure_file("${CMAKE_MODULE_PATH}/packaging/verify-strict-easytier-package.cmake.in"
+    "${CMAKE_BINARY_DIR}/verify-strict-easytier-package.cmake" @ONLY)
+if(SUNSHINE_BUNDLED_STRICT_EASYTIER)
+  install(FILES "${SUNSHINE_STRICT_EASYTIER_DIR}/easytier-core.exe"
+                "${SUNSHINE_STRICT_EASYTIER_DIR}/wintun.dll"
+          DESTINATION "tools/EasyTier-Strict" COMPONENT application)
+  install(FILES ${SUNSHINE_STRICT_EASYTIER_LICENSES}
+          DESTINATION "licenses/easytier-strict" COMPONENT application)
+endif()
 install(FILES "${sunshine_webp_SOURCE_DIR}/COPYING"
         DESTINATION "licenses/libwebp" RENAME "LICENSE.txt" COMPONENT application)
 install(FILES "${sunshine_webp_SOURCE_DIR}/PATENTS"

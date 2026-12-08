@@ -18,13 +18,12 @@ namespace display_device::vdd_edid {
   }
 
   /**
-   * @brief Fill omitted saved mode lists from the currently advertised runtime lists.
+   * @brief Fill omitted saved mode lists from the supplied startup defaults.
    * @details Nonempty/non-null values, including explicit empty lists, retain their values.
-   *          HTTP and locked EDID validation share these rules; saving lists is unchanged.
    */
   inline std::map<std::string, std::string>
   with_mode_list_defaults(std::map<std::string, std::string> saved,
-    const std::vector<std::string> &runtime_resolutions, const std::vector<std::string> &runtime_fps) {
+    const std::vector<std::string> &default_resolutions, const std::vector<std::string> &default_fps) {
     const auto fill = [&](const char *key, const auto &items) {
       if (!mode_list_or(saved, key, "").empty()) return;
       std::string list = "[";
@@ -34,8 +33,8 @@ namespace display_device::vdd_edid {
       }
       saved.insert_or_assign(key, list + ']');
     };
-    fill("resolutions", runtime_resolutions);
-    fill("fps", runtime_fps);
+    fill("resolutions", default_resolutions);
+    fill("fps", default_fps);
     return saved;
   }
 
@@ -121,22 +120,12 @@ namespace display_device::vdd_edid {
     });
     return encodable;
   }
-  /** Check a retained preference before a legacy client changes either mode list. */
+  /** @brief Check the preference against the lists that a fresh start will load. */
   inline bool
-  retained_selection_supported(const std::map<std::string, std::string> &incoming,
-    const std::map<std::string, std::string> &existing) {
-    if (incoming.count("vdd_edid_native_resolution")) return true;
-    const auto preference = existing.find("vdd_edid_native_resolution");
-    if (preference == existing.end() || preference->second == "default") return true;
-    const auto value = [&](const char *key) {
-      return mode_list_or(incoming, key, mode_list_or(existing, key));
-    };
-    bool changed = false;
-    for (const auto key : { "resolutions", "fps" }) {
-      if (value(key) != mode_list_or(existing, key)) changed = true;
-    }
-    if (!changed) return true;
-    return supported_selection(preference->second,
-      value("resolutions"), value("fps"));
+  saved_selection_supported(std::string_view selection, const std::map<std::string, std::string> &saved,
+    const std::map<std::string, std::string> &defaults) {
+    return supported_selection(selection,
+      mode_list_or(saved, "resolutions", defaults.at("resolutions")),
+      mode_list_or(saved, "fps", defaults.at("fps")));
   }
 }  // namespace display_device::vdd_edid

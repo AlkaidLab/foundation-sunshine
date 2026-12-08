@@ -23,6 +23,9 @@ const IMAGE = /\.(png|jpe?g|webp|gif|bmp|ico|icns|svg)$/i
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (SKIP.has(entry.name)) continue
+    // A junction (the local foundation-ui checkout, for example) repeats content that exists elsewhere; walking it on one
+    // machine and not on another would make this gate depend on the developer's disk layout.
+    if (entry.isSymbolicLink()) continue
     const full = join(dir, entry.name)
     if (entry.isDirectory()) yield* walk(full)
     else yield full

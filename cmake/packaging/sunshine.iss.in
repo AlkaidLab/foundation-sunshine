@@ -260,6 +260,10 @@ Source: "{#MySourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignorever
 Source: "{#MySourceDir}\tools\sunshinesvc.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\qiin-tabtip.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\alkaidlab_pyrowave_probe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
+#if @SUNSHINE_BUNDLED_STRICT_EASYTIER@
+Source: "{#MySourceDir}\tools\EasyTier-Strict\easytier-core.exe"; DestDir: "{app}\tools\EasyTier-Strict"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\tools\EasyTier-Strict\wintun.dll"; DestDir: "{app}\tools\EasyTier-Strict"; Flags: ignoreversion; Components: application
+#endif
 #if @SUNSHINE_MAT_CAPTURE_AVAILABLE@
 Source: "{#MySourceDir}\tools\mat-capture\sunshine-plugin-mat-capture.exe"; DestDir: "{app}\tools\mat-capture"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\mat-capture\*.dll"; DestDir: "{app}\tools\mat-capture"; Flags: onlyifdoesntexist uninsrestartdelete; Components: application
@@ -1960,12 +1964,19 @@ var
   Params: String;
   ResultCode: Integer;
   Waited: Integer;
+  NsisConsent: Boolean;
 begin
   ExistingInnoInstall := DetectExistingInnoInstall();
   Result := True;
 
   if not DetectOldNSISInstall() then
     Exit;
+
+  // The setup UI only starts an engine when a person clicked install or update in it, so the
+  // shell passes that click as SUNSHINE_NSIS_CONSENT=1 and the migration below runs without
+  // another prompt. A raw silent run (a script driving the engine directly) has nobody behind
+  // it, keeps the default answer, and stays blocked.
+  NsisConsent := InstallerParameterValue('SUNSHINE_NSIS_CONSENT') = '1';
 
   // An entry that still has its uninstaller names the installation to remove first. Only when
   // neither entry has one is what remains stale metadata, to clean up rather than block the install.
@@ -1980,6 +1991,7 @@ begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('Stale NSIS uninstall entries remain: automatic registry cleanup failed. Delete the stale entries under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
       end
       else if WizardSilent then
@@ -1995,9 +2007,19 @@ begin
   UninstallExe := GetOldNSISUninstallExe(UninstallString);
   InstallDir := GetOldNSISInstallDir(UninstallString);
 
-  // Do not silently run an older uninstaller that could remove user data.
-  if InstallerMessageBox(CustomMessage('MsgOldNSISDetected'), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
+  // Do not silently run an older uninstaller that could remove user data. Keep the phrase
+  // 'Old NSIS Sunshine detected' out of the consented log line: the shell classifies a failed
+  // run as the old-NSIS refusal only when the log still contains it.
+  if NsisConsent then
+    Log('Old NSIS migration: the installer shell confirmed the removal, so the old version is uninstalled before the new one is installed.')
+  else if InstallerMessageBox(CustomMessage('MsgOldNSISDetected'), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
   begin
+    // A silent run answers the prompt with its default (No); an interactive run
+    // may genuinely decline. Log the reason that actually applies.
+    if WizardSilent then
+      Log('Old NSIS Sunshine detected (its uninstaller is present): a silent run cannot confirm its removal, so the install is blocked. Uninstall the old Sunshine first, or run the installer interactively and confirm.')
+    else
+      Log('Old NSIS Sunshine detected (its uninstaller is present): the install was declined interactively, so the old installation is kept. Run the installer again and confirm its removal, or uninstall the old Sunshine first.');
     Result := False;
     Exit;
   end;
@@ -2024,24 +2046,32 @@ begin
   if not DetectOldNSISInstall() then
     Exit;
 
-  // Still detected. If the install directory is empty/gone, the uninstaller
-  // succeeded at removing files but failed to delete its own registry key
-  // (a known NSIS issue when launched with _?=). Offer to clean it up so
-  // the user is not stuck in an unrecoverable state.
-  if (InstallDir = '') or (not DirExists(InstallDir)) or
-     (not FileExists(UninstallExe)) then
+  // Still detected. If the install directory is empty/gone and no live uninstaller remains
+  // anywhere, the uninstaller succeeded at removing files but failed to delete its own registry
+  // key (a known NSIS issue when launched with _?=). Offer to clean it up so the user is not
+  // stuck in an unrecoverable state. A second live entry (a registry view or an install the
+  // migration has not run yet) keeps its entry: cleaning it would unregister an uninstaller
+  // that can still run, so the run blocks and the next one migrates the remaining entry.
+  if (GetLiveOldNSISUninstallString() = '') and
+     ((InstallDir = '') or (not DirExists(InstallDir)) or
+      (not FileExists(UninstallExe))) then
   begin
-    if InstallerMessageBox(CustomMessage('MsgOldNSISStaleRegistry'), mbConfirmation, MB_YESNO, IDNO) = IDYES then
+    if NsisConsent or (InstallerMessageBox(CustomMessage('MsgOldNSISStaleRegistry'), mbConfirmation, MB_YESNO, IDNO) = IDYES) then
     begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('Old NSIS Sunshine detected (its stale registry entries could not be cleaned up): the install is blocked. Delete them under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
-      end;
+      end
+      else if NsisConsent then
+        Log('The old uninstaller left stale NSIS registry entries behind: cleaned up because the installer shell consented.');
       Exit;
     end;
   end;
 
+  if NsisConsent then
+    Log('Old NSIS Sunshine detected (its uninstaller is still present after the removal attempt): the install is blocked. Run the installer again to retry the removal, or uninstall the old Sunshine first.');
   InstallerMessageBox(CustomMessage('MsgOldNSISFailed'), mbError, MB_OK, IDOK);
   Result := False;
 end;

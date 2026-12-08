@@ -19,6 +19,7 @@
 #include "src/nvhttp.h"
 #include "src/process.h"
 #include "src/public_address.h"
+#include "src/remote_connect/service.h"
 #include "src/rtsp.h"
 #include "src/stream.h"
 #include "src/utility.h"
@@ -348,6 +349,13 @@ namespace confighttp::clients {
         pt::write_json(data, outputTree);
         response->write(data.str());
       });
+      std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+      if (!remote_connect::revoke_all_lan_pairings()) {
+        outputTree.put("status", false);
+        outputTree.put("error", "Could not revoke remote access for paired devices");
+        return;
+      }
+
       // the same as unpairing one client: end its sessions before the pairing goes
       terminate_sessions_of_all(nvhttp::get_all_clients(), [](const std::string &uuid) {
         rtsp_stream::terminate_client_sessions(uuid);
@@ -386,8 +394,19 @@ namespace confighttp::clients {
           return;
         }
 
-        const bool removed = nvhttp::unpair_client(uuid);
+        std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+        if (!remote_connect::revoke_lan_pairing(uuid)) {
+          outputTree.put("status", false);
+          outputTree.put("error", "Could not revoke remote access for this device");
+          return;
+        }
+
+        const int result = nvhttp::unpair_client(uuid);
+        const bool removed = result == 1;
         outputTree.put("status", removed);
+        if (result < 0) {
+          outputTree.put("error", "Client state could not be saved; the client stays paired");
+        }
         if (removed) rtsp_stream::terminate_client_sessions(uuid);
 
         if (removed && nvhttp::get_all_clients().empty()) {
@@ -416,13 +435,25 @@ namespace confighttp::clients {
         const auto uuid = input["uuid"].get<std::string>();
         if (uuid.empty() || uuid.size() > 64) throw std::invalid_argument("Invalid client UUID");
         const bool enabled = input["enabled"].get<bool>();
-        if (!nvhttp::set_client_enabled(uuid, enabled)) {
-          output["error"] = "Client not found or permission could not be saved";
-        }
-        else {
-          if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
-          output["status"] = true;
-          output["enabled"] = enabled;
+        std::lock_guard pairing_lock(remote_connect::paired_enrollment_mutex());
+        const auto result = remote_connect::set_lan_pairing_enabled(uuid, enabled);
+        switch (result) {
+          case remote_connect::pairing_update_e::close_failed:
+            output["error"] = "Could not close remote access for this device";
+            break;
+          case remote_connect::pairing_update_e::update_failed:
+            output["error"] = "Client not found or permission could not be saved";
+            break;
+          case remote_connect::pairing_update_e::restore_failed:
+          case remote_connect::pairing_update_e::success:
+            if (!enabled) rtsp_stream::terminate_client_sessions(uuid);
+            output["enabled"] = enabled;
+            output["permission_saved"] = true;
+            output["status"] = result == remote_connect::pairing_update_e::success;
+            if (result == remote_connect::pairing_update_e::restore_failed) {
+              output["error"] = "Client permission was saved, but remote access could not restart. Restart Sunshine to restore remote access.";
+            }
+            break;
         }
       }
       catch (const std::exception &error) {
@@ -474,6 +505,23 @@ namespace confighttp::clients {
     }
 
     void
+    approveRemoteEnrollment(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      bool approved = false;
+      if (input.is_object() && input.size() == 2 && input.contains("uuid") && input["uuid"].is_string() &&
+          input.contains("request_id") && input["request_id"].is_string()) {
+        const auto &uuid = input["uuid"].get_ref<const std::string &>();
+        const auto id = remote_connect::parse_lan_hex(input["request_id"].get_ref<const std::string &>());
+        if (!uuid.empty() && uuid.size() <= 64 && id) approved = remote_connect::approve_lan_enrollment(uuid, *id);
+      }
+      send_response(response, json { { "status", approved } });
+    }
+
+    void
     listClients(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
 
@@ -485,6 +533,10 @@ namespace confighttp::clients {
         const auto uuid = client.value("uuid", std::string {});
         const auto name = client.value("name", std::string {});
         client["streaming"] = false;
+        if (const auto pending = remote_connect::pending_lan_approval(uuid)) {
+          const auto id = remote_connect::format_lan_hex(pending->request_id);
+          client["remoteEnrollment"] = { { "requestId", id }, { "code", id.substr(0, 8) } };
+        }
         const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto &candidate) {
           return (!uuid.empty() && candidate.client_uuid == uuid) ||
                  (uuid.empty() && !name.empty() && candidate.client_name == name);
@@ -581,6 +633,7 @@ namespace confighttp::clients {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/rename$"]["POST"] = renameClient;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = approveRemoteEnrollment;
   }
 
 }  // namespace confighttp::clients

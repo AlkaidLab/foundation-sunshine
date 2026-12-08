@@ -132,6 +132,8 @@ namespace nvhttp::stream_start {
           return "VDD_CREATE_FAILED";
         case result_e::parse_fail:
           return "DISPLAY_CONFIG_PARSE_FAILED";
+        case result_e::privacy_screen_fail:
+          return "DISPLAY_PRIVACY_SCREEN_UNAVAILABLE";
         case result_e::topology_fail:
           return "DISPLAY_TOPOLOGY_FAILED";
         case result_e::primary_display_fail:
@@ -297,6 +299,10 @@ namespace nvhttp::stream_start {
      */
     bool
     vdd_fallback_allowed(const display_device::display_intent_t &intent) {
+      // A recovery from a physical-display request must not enable local input isolation.
+      if (config::video.vdd_privacy_screen && intent.device_prep == display_device::parsed_config_t::device_prep_e::ensure_only_display) {
+        return false;
+      }
       if (intent.target == display_device::display_intent_t::target_e::vdd) {
         BOOST_LOG(debug) << "Skipping automatic VDD fallback: the requested VDD is what just failed";
         return false;
@@ -721,6 +727,26 @@ namespace nvhttp::stream_start {
     auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure);
     telemetry::stream_stage(use_vdd ? "vdd_create" : "display_prepare", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - display_started).count());
     auto outcome = classify_configure_result(display_result.result);
+
+#ifdef _WIN32
+    if (launch_session.physical_screen_mode != display_device::physical_screen_mode_e::follow_host ||
+        intent.requests_privacy_screen(config::video.vdd_privacy_screen)) {
+      if (outcome != configure_outcome_e::ok || !display_result.privacy_lease) {
+        if (display_result.cleanup_on_failure) display_device::session_t::get().restore_state();
+        set_display_config_error(tree, display_result);
+        return false;
+      }
+      const video::probe_target_t exact_vdd { config::video.output_name, video::probe_target_policy_e::exact };
+      if (video::probe_encoders(exact_vdd)) {
+        set_video_probe_error(tree);
+        display_result.privacy_lease.reset();
+        display_device::session_t::get().restore_state();
+        return false;
+      }
+      launch_session.privacy_lease = std::move(display_result.privacy_lease);
+      return true;
+    }
+#endif
 
     auto_recovery_result_t recovery_result;
     const auto probe_target = make_probe_target(intent);

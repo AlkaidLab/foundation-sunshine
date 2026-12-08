@@ -5,10 +5,38 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { CASES, SUGGESTIONS } from './helpers/searchEvalCases.mjs'
+import { LOCALES } from '../config/localeOptions.js'
 import { runEval } from './helpers/searchEvalRun.mjs'
 import { NAV_PAGES, NAV_RAILS, SEARCH_INDEX, buildIndex, search, searchDocsOf } from './helpers/searchDocs.mjs'
 const { ALIASES } = await import('../config/settingsData/aliases.js')
 const { uncoveredHan } = await import('foundation-ui/search/pinyin.js')
+
+test('language names and translated labels open the language setting from the Chinese search', () => {
+  const queries = new Set(['english', 'English', 'language', '语言', '英文', '英语'])
+  for (const { value, label } of LOCALES) {
+    const messages = JSON.parse(readFileSync(new URL('../public/assets/locale/' + value + '.json', import.meta.url), 'utf8'))
+    queries.add(label)
+    queries.add(messages.setup.step0_title)
+  }
+  const breadcrumbs = Array.from({ length: 35 }, (_, i) => ({ id: 'other-' + i, type: 'setting', title: '其他', path: [...queries].join(' ') }))
+  const index = buildIndex([...breadcrumbs, ...searchDocsOf('zh')])
+  for (const query of queries) {
+    const [first] = search(index, query).flat
+    assert.equal(first?.id, 'setting:locale', query)
+    assert.deepEqual(first.params, { tab: 'general', focus: 'locale' })
+  }
+})
+
+test('screen-off streaming searches lead to the display configuration section', () => {
+  for (const locale of ['zh', 'en']) {
+    const index = buildIndex(searchDocsOf(locale))
+    for (const query of ['息屏串流', '黑屏串流', '熄屏串流', 'screen-off streaming', 'screen off streaming', 'black screen streaming']) {
+      const [first] = search(index, query).flat
+      assert.equal(first?.id, 'setting:display_device_prep', `${locale}: ${query}`)
+      assert.deepEqual(first.params, { tab: 'display', sub: 'output', focus: 'display_device_prep' })
+    }
+  }
+})
 
 test('the evaluation set: the answer is among the first three results for every case', () => {
   const r = runEval()
@@ -30,7 +58,7 @@ test('aliases: each belongs to a setting of the index, is a short list of words,
   const ids = new Set(SEARCH_INDEX.map((e) => e.id))
   for (const [id, list] of Object.entries(ALIASES)) {
     assert.ok(ids.has(id), `${id} is not a setting of the index`)
-    assert.ok(Array.isArray(list) && list.length >= 1 && list.length <= 14, `${id}: ${list.length} aliases`)
+    assert.ok(Array.isArray(list) && list.length >= 1 && list.length <= 20, `${id}: ${list.length} aliases`)
     assert.equal(new Set(list).size, list.length, `${id} lists a word twice`)
     for (const w of list) assert.ok(typeof w === 'string' && w.trim() === w && w.length >= 2 && w === w.toLowerCase(), `${id}: "${w}"`)
   }

@@ -29,7 +29,7 @@ namespace launch_splash {
 
   /**
    * A launch request for an app with a command was accepted, before the display and encoder setup. The Panel is told at once (display_ready false) so it
-   * can make its window ready while the setup runs. False when the setting 启动画面 is off or the app has no command. begin() takes the announced launch over.
+   * can make its window ready while the setup runs. False when the setting 启动画面 is off or the entry is not eligible for window tracking. begin() takes the announced launch over.
    */
   bool
   announce(const proc::ctx_t &app);
@@ -55,7 +55,7 @@ namespace launch_splash {
   wait_shown();
 
   /**
-   * An app with a command is about to start. Does nothing (nullopt) when the setting 启动画面 is off. Otherwise the splash state is published
+   * An app with a command is about to start. Does nothing (nullopt) when the setting 启动画面 is off or the entry is not eligible for window tracking. Otherwise the splash state is published
    * at stage starting and the launcher's environment is returned.
    */
   std::optional<launcher_env_t>

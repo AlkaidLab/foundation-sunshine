@@ -7,8 +7,16 @@
 #include "packet.h"
 
 #include <memory>
+#include <functional>
 
 namespace pyrowave {
+
+  // input spans the final frame. Only ready_bytes can be read before resume()
+  // fills the remainder. The optional wire prefix consists of whole PYRF packets.
+  struct packetization_feed_t {
+    std::size_t ready_bytes;
+    std::function<bool(std::span<const std::uint8_t>)> resume;
+  };
 
   class packetizer_t {
   public:
@@ -24,7 +32,8 @@ namespace pyrowave {
     packetize_borrowed(
       const encoded_frame_t &frame,
       std::span<const std::uint8_t> input,
-      const packetization_request_t &request) noexcept = 0;
+      const packetization_request_t &request,
+      const packetization_feed_t *feed = nullptr) noexcept = 0;
 
     virtual void
     reset() noexcept = 0;

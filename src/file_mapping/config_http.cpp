@@ -8,6 +8,7 @@
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
 #include "src/file_mapping/file_mapping_store.h"
+#include "src/file_mapping/service.h"
 #include <mutex>
 
 using namespace std::literals;
@@ -23,6 +24,7 @@ namespace file_mapping::config_http {
     bool
     persistFileMappingStoreOrRestore(std::vector<file_mapping::mapping_t> previous_mappings) {
       if (file_mapping_store::persist_to_config(file_mapping_store::global())) {
+        host_service().refresh_listener();
         return true;
       }
 
@@ -32,7 +34,7 @@ namespace file_mapping::config_http {
 
     void
     listFileMappings(resp_https_t response, req_https_t request) {
-      if (!authenticate(response, request)) return;
+      if (!authenticate_file_mapping_panel(response, request)) return;
       print_req(request);
 
       json body;
@@ -43,8 +45,8 @@ namespace file_mapping::config_http {
 
     void
     createFileMapping(resp_https_t response, req_https_t request) {
+      if (!authenticate_file_mapping_panel(response, request)) return;
       if (!check_content_type(response, request, "application/json")) return;
-      if (!authenticate(response, request)) return;
       print_req(request);
 
       json input;
@@ -77,8 +79,8 @@ namespace file_mapping::config_http {
 
     void
     updateFileMapping(resp_https_t response, req_https_t request) {
+      if (!authenticate_file_mapping_panel(response, request)) return;
       if (!check_content_type(response, request, "application/json")) return;
-      if (!authenticate(response, request)) return;
       print_req(request);
 
       const auto id = request->path_match.size() > 1 ? request->path_match[1].str() : std::string {};
@@ -113,7 +115,7 @@ namespace file_mapping::config_http {
 
     void
     deleteFileMapping(resp_https_t response, req_https_t request) {
-      if (!authenticate(response, request)) return;
+      if (!authenticate_file_mapping_panel(response, request)) return;
       print_req(request);
 
       const auto id = request->path_match.size() > 1 ? request->path_match[1].str() : std::string {};

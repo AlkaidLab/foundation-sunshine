@@ -15,7 +15,7 @@
 
 </div>
 
-Foundation Sunshine は、Sunshine をベースにした Windows 向けの無料・オープンソースのリモート操作／ゲームストリーミング ホストです。[Sunshine](https://github.com/LizardByte/Sunshine) の拡張フォークで、Moonlight クライアントと組み合わせると、スマートフォン、タブレット、テレビ、Mac などから Windows のデスクトップ、アプリ、PC ゲームを利用できます。
+Foundation Sunshine は、Sunshine をベースにした Windows 向けの無料・オープンソースのリモート操作／ゲームストリーミング ホストです。[Sunshine](https://github.com/SunshineStream/Sunshine) の拡張フォークで、Moonlight クライアントと組み合わせると、スマートフォン、タブレット、テレビ、Mac などから Windows のデスクトップ、アプリ、PC ゲームを利用できます。
 
 動的 HDR と画面キャリブレーションから低遅延キャプチャ、ハードウェア エンコードまで、Foundation は映像と入力をできるだけローカルに近づけます。サラウンドとマイク転送、DualSense のネイティブ フィードバック、クリップボード、共有フォルダーがセッションと並行して利用でき、専用のデスクトップ GUI が設定、デバイス コンポーネント、ゲーム ライブラリを一か所にまとめます。
 
@@ -95,13 +95,18 @@ Foundation Sunshine は、Sunshine をベースにした Windows 向けの無料
 <a href="../en/features.md#dualsense-and-virtual-controllers"><picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/strip-5-dark.ja.webp"><img src="../../assets/readme/strip-5.ja.webp" width="380" alt="入力とコントローラー：タッチパッド、ペン、ネイティブ DualSense"></picture></a>&nbsp;
 <a href="../en/features.md"><picture><source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/strip-6-dark.ja.webp"><img src="../../assets/readme/strip-6.ja.webp" width="380" alt="連携：クリップボード、ファイル共有、セッション制御"></picture></a></p>
 
-- **映像とディスプレイ：** シーン適応 HDR、HDR10+ / HDR Vivid、Dolby Vision 拡張、輝度キャリブレーション。[ZakoDisplay](https://github.com/qiin2333/zako-vdd) は物理モニターなしで HDR 仮想ディスプレイと複数の画面レイアウトを提供します。
+- **低遅延ハードウェア マウス：** 正確な移動、素早いエイム、視点操作がローカルに近い感覚で行える、リモート ゲーム入力のために作られた機能。マウス モードはゲームごとに選択できます。
+- **フルフォーマット HDR：** シーン適応 HDR がフレームごとの輝度を分析。HDR10+、HDR Vivid、Dolby Vision（プロファイル 8.1 / 8.4）をエンド ツー エンドでサポートし、各スクリーンの実輝度に合わせてキャリブレーション。RTX HDR で SDR ゲームを HDR 出力に変換することもできます。[ZakoDisplay](https://github.com/qiin2333/zako-vdd) は物理モニターなしで HDR 仮想ディスプレイと複数のレイアウトを提供します。
+- **ネイティブ DualSense 体験：** PC 上にネイティブの PS5 コントローラーを公開 — アダプティブ トリガー、触覚フィードバック、モーション、タッチパッド、ライトがすべて使え、ゲーム別・デバイス別のチューニング プロファイルに対応。
+- **iPad からの USB 有線ストリーミング：** Wi-Fi を切った状態で USB ケーブル経由の検出・ペアリング・ストリーミングが可能。USB 機器の転送とクライアント マイクの戻しにも対応し、接続の安定性を重視する場面に最適。
+- **キーボード・タッチ・ペンの完全入力：** キーボード、マウス、マルチタッチ、高精度タッチパッド、ペン、高解像度スクロールがすべて使え、文書や表などのオフィス作業もローカルのように操作できます。
+- **モニターなしのリモート ゲーミング：** 物理ディスプレイを外しても PC をそのまま使える — HDR 仮想ディスプレイ、カスタム解像度とリフレッシュ レート、ストリーミング中のワンクリック消灯、終了後の自動復元。
+- **フル サラウンドとマイク：** 最大 7.1.4ch（PCM / AC3 / E-AC3）、MAT 空間オーディオ（実験的）、無音時の連続再生とパケット損失補償。マイク転送でボイス チャットや通話もそのまま。
+- **スマートな接続：** 自動ネットワーク チェックがインターネット接続が失敗する理由の把握を助けます。適応ビットレートと自動 FEC が状況に応じて調整し、セッション中の画質変更にも対応 — カクつきや中断を減らします。
+- **複数クライアントの同時接続：** 複数のデバイスから同じ PC へ同時にストリーミングでき、各デバイスは独自のディスプレイと画質設定を保持。家族や友人と 1 台のホストを共有できます（1 つの Windows デスクトップを共有）。
+- **キャプチャとエンコードのフル スタック：** NVIDIA NVENC、AMD AMF、Intel Quick Sync に対応し、Zako Direct が仮想ディスプレイのフレームを GPU から直接取得。RTX HDR、DLSS NR などの NVIDIA エンハンスに加え、実験的な PyroWave、AMD VPE パスも拡充中。
+ - **オフィスもゲームも完全に：** ゲーム起動中は名前と進行状況を表示するスプラッシュ画面。Away Mode は画面を消して即復帰し、通常のスリープは Wake-on-LAN などの復帰イベントが必要。リモート コマンドとセッション制御に対応。双方向クリップボード、ファイル・フォルダー共有、USB 転送でリモート オフィスワークをカバー。デスクトップ GUI がゲーム ライブラリ、ディスプレイ、コンポーネント、更新を一元管理し、ログ診断と任意の AI 支援つき。
 - **EDID のネイティブ解像度：** 対応する ZakoVDD ドライバーでは、公開する解像度の一覧から [EDID のネイティブ解像度](../en/vdd-edid-native-resolution.md)を選び、一部のゲームのフルスクリーン解像度の選択肢を改善できます。既定値は 1080p のままです。
-- **キャプチャとエンコード：** NVIDIA NVENC、AMD AMF、Intel Quick Sync に対応し、低遅延で滑らかなセッション向けに最適化。Zako Direct は仮想ディスプレイのフレームを直接取得します。
-- **オーディオとマイク転送：** 最大 7.1.4、PCM / AC3 / E-AC3、クライアントのマイク転送、無音時の連続オーディオ、パケット損失の補償。
-- **専用デスクトップ GUI：** ゲーム ライブラリ、ディスプレイ、デバイス コンポーネント、実行状態、更新を管理。ログ診断と任意の AI 支援つき。
-- **入力とコントローラー：** 高精度タッチパッド、ペン入力、クライアント側カーソル。ネイティブ DualSense サポートを内蔵し、アダプティブ トリガーや触覚フィードバックなどが接続中にそのまま使えます。
-- **連携とセッション管理：** 双方向クリップボード、共有フォルダー、USB 転送、セッション中の画質調整、適応ビットレート、ホスト コマンド、セッション制御。
 
 要件と有効化の手順は [features and setup（英語）](../en/features.md) を参照。小さな工夫も多数隠されています。
 
@@ -200,7 +205,7 @@ macOS では [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-qt/rele
 - [公式サイト](https://www.alkaidlab.com/) · [公式サイト（中国）](https://www.alkaidlab.cn/) · [QQ コミュニティ（中国語）](https://qm.qq.com/q/vIVhpjDMic)。
 - [問題を報告](https://github.com/AlkaidLab/foundation-sunshine/issues) · [ディスカッション](https://github.com/AlkaidLab/foundation-sunshine/discussions) · [コントリビュート](../contributing.en.md)。
 
-[LizardByte/Sunshine](https://github.com/LizardByte/Sunshine)、[Moonlight](https://moonlight-stream.org/)、[ZakoDisplay](https://github.com/qiin2333/zako-vdd) とすべてのコントリビューターに感謝します。ライセンス：[GPL-3.0](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE)。
+[SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine)、[Moonlight](https://moonlight-stream.org/)、[ZakoDisplay](https://github.com/qiin2333/zako-vdd) とすべてのコントリビューターに感謝します。ライセンス：[GPL-3.0](https://github.com/AlkaidLab/foundation-sunshine/blob/master/LICENSE)。
 
 気に入ったら Star を。べ、別に見てるわけじゃないです。
 

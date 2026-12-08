@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import test, { after, before } from 'node:test'
 import { startHarness } from './helpers/editorHarness.js'
-import { FakeNode, findAll, isDisabled } from './helpers/fakeDom.js'
+import { doc, FakeNode, findAll, isDisabled, textOf } from './helpers/fakeDom.js'
 import zh from '../public/assets/locale/zh.json' with { type: 'json' }
 import { labelPx, segFits, segNeed } from '../composables/useSegFit.js'
 
@@ -119,6 +119,27 @@ test('the advanced page of 显示 on a phone: its choices fit and work, its swit
   const sw = findAll(page.root, (n) => n.attrs.role === 'switch' && !isDisabled(n))
   for (const s of sw) { const before = s.attrs['aria-checked']; await page.press(s); assert.notEqual(s.attrs['aria-checked'], before, `${keyOf(s)}`) }
   assert.ok(found.length + sw.length > 0, 'the page has controls')
+
+  // Reuse this mounted page and picker for all output combinations.
+  const row = findAll(page.root, (n) => n.attrs['data-cfg'] === 'capture')[0]
+  await page.press(findAll(row, (n) => n.tagName === 'button' && textOf(n) === zh._common.autodetect.split('（')[0])[0])
+  const dialog = findAll(doc.body, (n) => n.tagName === 'dialog' && n.open)[0]
+  assert.ok(dialog)
+  const options = () => findAll(dialog, (n) => n.attrs.role === 'option')
+  const label = (option) => textOf(findAll(option, (n) => n.tagName === 'span')[0])
+  assert.equal(label(options()[0]), zh._common.autodetect)
+  for (const [output_name, capture_target, expected] of [
+    ['', 'display', 'Zako Direct（推荐）'],
+    ['ZakoHDR', 'display', 'Zako Direct（推荐）'],
+    ['physical-monitor-id', 'display', 'Zako Direct'],
+    ['ZakoHDR', 'window', 'Zako Direct'],
+  ]) {
+    Object.assign(config, { output_name, capture_target })
+    await page.settle(1)
+    assert.equal(label(options()[1]), expected)
+  }
+  await page.press(options()[1])
+  assert.equal(config.capture, 'vdd')
   page.unmount()
 })
 

@@ -25,6 +25,8 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
 #include <nlohmann/json.hpp>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
 
 #include "src/config.h"
 #include "src/crypto.h"
@@ -70,6 +72,30 @@ namespace nvhttp {
       return file_handler::path_from_utf8(config::nvhttp.file_state);
     }
 
+    // True when the state file is absent or can be read back as JSON. A save
+    // after an unreadable existing file fails in the read phase and leaves the
+    // caller free to rebuild, while a save after a healthy file fails in the
+    // write phase and leaves the old file untouched.
+    bool
+    state_file_readable() {
+      try {
+        const auto state_path = state_file_path();
+        if (!fs::exists(state_path)) {
+          return true;
+        }
+        std::ifstream state_file { state_path };
+        if (!state_file.is_open()) {
+          return false;
+        }
+        pt::ptree probe;
+        pt::read_json(state_file, probe);
+        return true;
+      }
+      catch (std::exception &) {
+        return false;
+      }
+    }
+
     std::string
     masked_client_id(std::string_view uuid) {
       const auto visible = std::min<std::size_t>(uuid.size(), 8);
@@ -83,6 +109,9 @@ namespace nvhttp {
       bool enabled { true };
       client_family::record_t family;
       std::int64_t last_session_ended { 0 };
+      // The pairing owns the authorization. Existing sessions only hold weak references.
+      std::shared_ptr<const client_session::authorization_t> session_authorization;
+      std::chrono::steady_clock::time_point fresh_pairing_until {};
     };
 
     struct client_t {
@@ -281,14 +310,19 @@ namespace nvhttp {
         const auto same_cert = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(), [&](const auto &existing) {
           return existing.cert == named_cert.cert;
         });
+        const auto fresh_pairing_until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
         if (same_cert != client_root.named_devices.end()) {
           BOOST_LOG(info) << "Client paired again with its certificate; keeping its entry [client="sv << masked_client_id(same_cert->uuid) << ']';
           same_cert->name = named_cert.name;
+          if (same_cert->enabled) {
+            same_cert->fresh_pairing_until = fresh_pairing_until;
+          }
           if (named_cert.family.family != client_family::family_e::unknown) {
             same_cert->family = std::move(named_cert.family);
           }
         }
         else {
+          named_cert.fresh_pairing_until = fresh_pairing_until;
           client_root.named_devices.emplace_back(std::move(named_cert));
         }
       }
@@ -469,36 +503,36 @@ namespace nvhttp {
       std::lock_guard mutation_lock { client_mutation_mutex };
       const auto state_path = state_file_path();
       pt::ptree tree;
+      bool repair_state_file = false;
       try {
-        if (!fs::exists(state_path)) {
+        if (fs::exists(state_path)) {
+          std::ifstream state_file { state_path };
+          if (!state_file.is_open()) {
+            throw std::runtime_error("unable to open state file for reading");
+          }
+          pt::read_json(state_file, tree);
+        }
+        else {
           BOOST_LOG(debug) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
-          http::unique_id = uuid_util::uuid_t::generate().string();
-          return;
         }
-        std::ifstream state_file { state_path };
-        if (!state_file.is_open()) {
-          throw std::runtime_error("unable to open state file for reading");
-        }
-        pt::read_json(state_file, tree);
       }
-      catch (std::exception &e) {
+      catch (const std::exception &e) {
         BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        http::unique_id = uuid_util::uuid_t::generate().string();
-        {
-          std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-          cert_chain.clear();
-          client_root = client_t {};
-        }
-        save_state(false);
-        return;
+        tree.clear();
+        repair_state_file = true;
       }
 
       auto unique_id_p = tree.get_optional<std::string>("root.uniqueid");
       if (!unique_id_p) {
         http::unique_id = uuid_util::uuid_t::generate().string();
+        {
+          std::unique_lock lock { client_state_mutex };
+          cert_chain.clear();
+          client_root.named_devices.clear();
+        }
+        if (repair_state_file) save_state(false);
         return;
       }
-      http::unique_id = std::move(*unique_id_p);
 
       auto root = tree.get_child("root");
       client_t client;
@@ -512,7 +546,7 @@ namespace nvhttp {
               named_cert.name = ""s;
               named_cert.cert = el.get_value<std::string>();
               named_cert.uuid = uuid_util::uuid_t::generate().string();
-              client.named_devices.emplace_back(named_cert);
+              client.named_devices.emplace_back(std::move(named_cert));
             }
           }
         }
@@ -532,18 +566,33 @@ namespace nvhttp {
           named_cert.family.source = el.get<std::string>("family_source", "");
           named_cert.family.last_seen = el.get<std::int64_t>("family_last_seen", 0);
           named_cert.family.rank = el.get<std::uint8_t>("family_rank", 0);
-          client.named_devices.emplace_back(named_cert);
+          client.named_devices.emplace_back(std::move(named_cert));
         }
       }
 
-      {
-        std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-        cert_chain.clear();
-        for (auto &named_cert : client.named_devices) {
-          if (named_cert.enabled) cert_chain.add(crypto::x509(named_cert.cert));
-        }
-        client_root = std::move(client);
+      crypto::cert_chain_t loaded_chain;
+      for (const auto &named_cert : client.named_devices) {
+        if (named_cert.enabled) loaded_chain.add(crypto::x509(named_cert.cert));
       }
+
+      std::unique_lock lock { client_state_mutex };
+      for (auto &previous : client_root.named_devices) {
+        if (!previous.session_authorization && previous.fresh_pairing_until == std::chrono::steady_clock::time_point {}) continue;
+        const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
+          return loaded.enabled && loaded.uuid == previous.uuid &&
+                 (loaded.cert == previous.cert ||
+                   crypto::x509_matches_pem(crypto::x509(previous.cert).get(), loaded.cert));
+        });
+        if (match != client.named_devices.end()) {
+          match->session_authorization = std::move(previous.session_authorization);
+          if (previous.enabled) {
+            match->fresh_pairing_until = previous.fresh_pairing_until;
+          }
+        }
+      }
+      http::unique_id = std::move(*unique_id_p);
+      cert_chain = std::move(loaded_chain);
+      client_root = std::move(client);
     }
 
     std::string
@@ -561,19 +610,80 @@ namespace nvhttp {
       return {};
     }
 
+    client_session::authorization_ref_t
+    session_authorization(std::variant<std::string_view, const X509 *> peer) {
+      const auto *uuid = std::get_if<std::string_view>(&peer);
+      std::unique_lock lock { client_state_mutex };
+      const auto found = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(), [&](const auto &client) {
+        return client.enabled && !client.uuid.empty() &&
+               (uuid ? client.uuid == *uuid : crypto::x509_matches_pem(std::get<const X509 *>(peer), client.cert));
+      });
+      if (found == client_root.named_devices.end()) return {};
+      if (!found->session_authorization) {
+        found->session_authorization = std::make_shared<const client_session::authorization_t>();
+      }
+      return found->session_authorization;
+    }
+
+    namespace {
+      struct certificate_verification_t {
+        const char *error;
+        web::PeerVerification status;
+      };
+
+      certificate_verification_t
+      verify_certificate(X509 *cert, bool close_verify_safe) {
+        std::shared_lock lock(client_state_mutex);
+        // Relaxed certificate verification must never bypass an explicit denial.
+        for (const auto &client : client_root.named_devices) {
+          if (!client.enabled && crypto::x509_matches_pem(cert, client.cert)) {
+            return {"Client disabled", web::PeerVerification::disabled};
+          }
+        }
+        const char *error = close_verify_safe ? cert_chain.verify(cert) : cert_chain.verify_safe(cert);
+        return {error, error ? web::PeerVerification::denied : web::PeerVerification::allowed};
+      }
+    }  // namespace
+
     const char *
     verify_client_certificate(X509 *cert, bool close_verify_safe) {
-      std::shared_lock<std::shared_mutex> sl(client_state_mutex);
-      // Relaxed certificate verification must never bypass an explicit denial.
-      for (const auto &client : client_root.named_devices) {
-        if (!client.enabled && crypto::x509_matches_pem(cert, client.cert)) {
-          return "Client disabled";
-        }
+      return verify_certificate(cert, close_verify_safe).error;
+    }
+
+    web::PeerVerification
+    verify_https_peer(SSL *ssl, bool close_verify_safe) {
+      crypto::x509_t certificate {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(ssl)
+#else
+        SSL_get_peer_certificate(ssl)
+#endif
+      };
+      if (!certificate) {
+        BOOST_LOG(info) << "SSL client unknown -- denied"sv;
+        return web::PeerVerification::denied;
       }
-      if (!close_verify_safe) {
-        return cert_chain.verify_safe(cert);
+
+      const auto result = verify_certificate(certificate.get(), close_verify_safe);
+      if (result.error) {
+        BOOST_LOG(warning) << "SSL Verification error :: "sv << result.error;
       }
-      return cert_chain.verify(cert);
+      char subject_name[256] {};
+      X509_NAME_oneline(X509_get_subject_name(certificate.get()), subject_name, sizeof(subject_name));
+      BOOST_LOG(debug) << subject_name << " -- "sv << (result.status == web::PeerVerification::allowed ? "verified"sv : "denied"sv);
+      return result.status;
+    }
+
+    void
+    reject_https_peer(resp_https_t response, req_https_t request, web::PeerVerification verification) {
+      const bool disabled = verification == web::PeerVerification::disabled;
+      pt::ptree tree;
+      tree.put("root.<xmlattr>.status_code", disabled ? 403 : 401);
+      tree.put("root.<xmlattr>.query", request->path);
+      tree.put("root.<xmlattr>.status_message", disabled ? "Client disabled" : "The client is not authorized. Certificate verification failed.");
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
     }
 
     void
@@ -951,9 +1061,13 @@ namespace nvhttp {
   unpair_client(std::string uuid) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     bool removed = false;
+    client_t candidate;
     {
-      std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-      auto &devices = client_root.named_devices;
+      std::shared_lock<std::shared_mutex> lock(client_state_mutex);
+      candidate = client_root;
+    }
+    {
+      auto &devices = candidate.named_devices;
       for (auto it = devices.begin(); it != devices.end();) {
         if (it->uuid == uuid) {
           it = devices.erase(it);
@@ -965,7 +1079,18 @@ namespace nvhttp {
       }
     }
 
-    save_state();
+    // The live client records stay untouched until the removal is persisted:
+    // a reader must never see a client disappear that ends up staying paired.
+    // An unreadable state file keeps its rebuild path; a write failure with a
+    // healthy file reports the failure while the records are exactly as they
+    // were before.
+    if (removed && !save_state(true, &candidate)) {
+      if (state_file_readable()) {
+        BOOST_LOG(error) << "Couldn't save "sv << config::nvhttp.file_state << "; the client stays paired [client="sv << masked_client_id(uuid) << ']';
+        return -1;
+      }
+      BOOST_LOG(warning) << "Couldn't save "sv << config::nvhttp.file_state << "; rebuilding it from scratch"sv;
+    }
     pairing::load_state();
     return removed;
   }
@@ -979,6 +1104,32 @@ namespace nvhttp {
   }
 
   bool
+  client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256) {
+    std::shared_lock lock { client_state_mutex };
+    for (const auto &client : client_root.named_devices) {
+      if (client.uuid != uuid || !client.enabled) {
+        continue;
+      }
+      const auto certificate = crypto::x509(client.cert);
+      std::array<unsigned char, 32> digest {};
+      unsigned int size = 0;
+      return certificate && X509_digest(certificate.get(), EVP_sha256(), digest.data(), &size) == 1 &&
+             size == digest.size() && CRYPTO_memcmp(digest.data(), sha256.data(), digest.size()) == 0;
+    }
+    return false;
+  }
+
+  bool
+  consume_recent_pairing(const std::string &uuid) {
+    std::unique_lock lock { client_state_mutex };
+    const auto client = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(),
+      [&](const auto &entry) { return entry.uuid == uuid && entry.enabled; });
+    if (client == client_root.named_devices.end() || client->fresh_pairing_until <= std::chrono::steady_clock::now()) return false;
+    client->fresh_pairing_until = {};
+    return true;
+  }
+
+  bool
   set_client_enabled(const std::string &uuid, bool enabled) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     std::unique_lock lock { client_state_mutex };
@@ -987,6 +1138,7 @@ namespace nvhttp {
     });
     if (found == client_root.named_devices.end()) return false;
     const bool previous = found->enabled;
+    if (previous == enabled) return true;
     found->enabled = enabled;
     // Readers must not observe a permission change until it is persisted.
     if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &client_root)) {
@@ -996,6 +1148,10 @@ namespace nvhttp {
     cert_chain.clear();
     for (const auto &client : client_root.named_devices) {
       if (client.enabled) cert_chain.add(crypto::x509(client.cert));
+    }
+    if (!enabled) {
+      found->session_authorization.reset();
+      found->fresh_pairing_until = {};
     }
     return true;
   }

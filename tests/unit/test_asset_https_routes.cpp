@@ -213,6 +213,34 @@ TEST(AssetCodec, DecodesCompleteStreamsAndFailsClosed) {
   EXPECT_FALSE(brotli_decode("", 1024).has_value());
 }
 
+#ifdef _WIN32
+TEST_F(AssetHttpsRoutes, ServesBundledPrivacyPosterOnlyAfterAuthentication) {
+  constexpr auto poster = "privacy-screen/do-not-disturb/door-hanger.jpg";
+  std::ifstream input(fs::path { SUNSHINE_SOURCE_DIR } / "src_assets/windows/assets" / poster, std::ios::binary);
+  ASSERT_TRUE(input.is_open());
+  const std::string jpeg { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+  ASSERT_TRUE(jpeg.starts_with("\xff\xd8\xff"));
+
+  const auto installed = fixture.parent_path() / poster;
+  fs::create_directories(installed.parent_path());
+  auto remove_poster = util::fail_guard([&] {
+    std::error_code ignored;
+    fs::remove(installed, ignored);
+  });
+  write_file(installed, jpeg);
+
+  const auto url = std::string { "/" } + poster;
+  EXPECT_EQ(get(url)->status_code, "303 See Other");
+  const auto image = get(url, { { "Authorization", authorization } });
+  ASSERT_EQ(image->status_code, "200 OK");
+  EXPECT_EQ(header(*image, "Content-Type"), "image/jpeg");
+  EXPECT_EQ(image->content.string(), jpeg);
+  const auto etag = header(*image, "ETag");
+  ASSERT_FALSE(etag.empty());
+  EXPECT_EQ(get(url, { { "Authorization", authorization }, { "If-None-Match", etag } })->status_code, "304 Not Modified");
+}
+#endif
+
 TEST_F(AssetHttpsRoutes, ServesSingleCopyAssetsWithNegotiation) {
   EXPECT_NE(get("/")->status_code, "200 OK");
   const web::CaseInsensitiveMultimap auth { { "Authorization", authorization } };

@@ -6,6 +6,7 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -249,6 +250,11 @@ namespace nvhttp {
    * @examples
    * nvhttp::unpair_client("4D7BB2DD-5704-A405-B41C-891A022932E1");
    * @examples_end
+   * @return 1 when the client was removed; with an unreadable state file the
+   *         rebuild path returns 1 too even if rewriting the file fails, so
+   *         1 does not guarantee the file was updated. 0 when no client
+   *         matched, and -1 when the state file is readable but could not be
+   *         saved (the client is kept and stays paired).
    */
   int
   unpair_client(std::string uniqueid);
@@ -276,6 +282,13 @@ namespace nvhttp {
   set_client_enabled(const std::string &uuid, bool enabled);
   bool
   is_client_enabled(const std::string &uuid);
+
+  // Compare against the currently enabled certificate for this pairing.
+  bool
+  client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256);
+
+  bool
+  consume_recent_pairing(const std::string &uuid);
 
   /**
    * @brief Merge request evidence into the family record of one paired client.

@@ -2,12 +2,12 @@
 
 // standard includes
 #include <mutex>
+#include <atomic>
 #include <optional>
 #include <string>
-// lib includes
-#include <boost/atomic.hpp>
 // local includes
 #include "settings.h"
+#include "privacy_session.h"
 #include "vdd_utils.h"
 
 namespace display_device {
@@ -78,6 +78,7 @@ namespace display_device {
         vdd_unavailable,
         vdd_create_failed,
         parse_fail,
+        privacy_screen_fail,
         topology_fail,
         primary_display_fail,
         modes_fail,
@@ -95,6 +96,7 @@ namespace display_device {
       std::string message;
       std::string hint;
       bool cleanup_on_failure { false };
+      std::shared_ptr<std::atomic_bool> privacy_lease {};
     };
 
     /**
@@ -120,6 +122,12 @@ namespace display_device {
     configure_result_t
     configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false);
 
+#ifdef _WIN32
+    // Bind additional clients to the same protected capture until their tickets/streams end.
+    bool
+    bind_privacy_screen(rtsp_stream::launch_session_t &session);
+#endif
+
     /**
      * @brief Revert the display configuration and restore the previous state.
      * @note This method automatically loads the persistence (if any) from the previous Sunshine session.
@@ -139,7 +147,10 @@ namespace display_device {
      * ```
      */
     void
-    restore_state();
+    restore_state(bool shutting_down = false);
+#ifdef _WIN32
+    void revoke_privacy_tickets();
+#endif
 
     /**
      * @brief Reset the persistence and currently held initial display state.
@@ -269,6 +280,19 @@ namespace display_device {
      */
     explicit session_t();
 
+#ifdef _WIN32
+    privacy_session_t privacy_;
+
+    std::shared_ptr<std::atomic_bool>
+    start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image);
+
+    void
+    stop_privacy_screen();
+
+    void
+    terminate_privacy_streams(std::uint64_t generation, revert_reason_e reason);
+#endif
+
     /**
      * @brief An implementation of `restore_state` without a mutex lock.
      * @param reason The reason for reverting settings, used to determine appropriate cleanup behavior.
@@ -296,13 +320,12 @@ namespace display_device {
     std::string current_vdd_identifier; /**< Identity passed to the driver when creating this monitor. */
     std::string current_vdd_device_id;
     std::optional<vdd_utils::hdr_brightness_t> current_vdd_hdr_brightness; /**< HDR capabilities currently programmed into VDD. */
-    std::string original_output_name; /**< Original output_name value before VDD device ID was set. */
+    std::optional<std::string> original_output_name; /**< Original output_name, including Auto (empty), before selecting a VDD. */
     boost::optional<parsed_config_t::device_prep_e> current_device_prep; /**< Current device preparation mode, respecting client overrides. */
     boost::optional<parsed_config_t::vdd_prep_e> current_vdd_prep; /**< Current VDD preparation mode for VDD mode sessions. */
     boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
-    boost::atomic<int> polling_retry_count_ {0}; /**< Retry counter for polling restore mechanism. */
 
     /**
      * @brief An instance of StateRetryTimer.

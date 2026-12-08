@@ -5,6 +5,7 @@
 #include "server.h"
 #include "headers.h"
 #include "ostream.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <boost/asio.hpp>
@@ -12,6 +13,7 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/ssl.hpp>
+#include <chrono>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -63,6 +65,34 @@ namespace web::detail {
 #endif
     file->message.body().reset(std::move(handle), ec);
     if (ec) return false;
+    return send_prepared_file(std::move(file), values);
+  }
+
+  bool
+  ResponseBuffer::write_native_file(StatusCode status, native_file_t native, std::uint64_t offset, const CaseInsensitiveMultimap &values) {
+#ifdef _WIN32
+    if (native == nullptr || native == INVALID_HANDLE_VALUE) return false;
+#else
+    if (native < 0) return false;
+#endif
+    // Adopt first so every return below, the throw included, closes the file.
+    beast::file handle;
+    handle.native_handle(native);
+    if (started()) throw std::logic_error("File response must be the first response write");
+    auto file = std::make_shared<FileResponse>(status, version);
+    error_code ec;
+    file->message.body().reset(std::move(handle), ec);
+    if (ec) return false;
+    if (offset != 0) {
+      // The body's length becomes what follows the offset (Beast >= 1.84).
+      file->message.body().seek(offset, ec);
+      if (ec) return false;
+    }
+    return send_prepared_file(std::move(file), values);
+  }
+
+  bool
+  ResponseBuffer::send_prepared_file(std::shared_ptr<FileResponse> file, const CaseInsensitiveMultimap &values) {
     apply_headers(file->message, values);
     file->message.keep_alive(keep_alive && !close_connection_after_response);
     // Capture the open handle's size. Appends are excluded from this response;
@@ -162,7 +192,7 @@ namespace web::detail {
     std::string certificate, key, ca;
     ServerConfig config;
     Dispatch dispatch;
-    std::function<int(SSL *)> verify;
+    std::function<PeerVerification(SSL *)> verify;
     std::function<std::string(X509 *)> identity;
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error;
     net::io_context io;
@@ -243,6 +273,7 @@ namespace web::detail {
       }
     };
     std::deque<std::shared_ptr<Write>> queue;
+    std::chrono::steady_clock::time_point last_progress {};  ///< last time a file piece re-armed response_timer
     size_t queued_bytes = 0;
     bool writing = false;
     static Stream
@@ -280,12 +311,15 @@ namespace web::detail {
       std::lock_guard lock(owner->sessions_mutex);
       owner->sessions.erase(this);
     }
-    bool
+    PeerVerification
     verify_peer() {
       if constexpr (Tls) {
-        if (owner->verify && !owner->verify(stream.native_handle())) return false;
         client_uuid.clear();
         certificate_sha256.clear();
+        if (owner->verify) {
+          const auto verification = owner->verify(stream.native_handle());
+          if (verification != PeerVerification::allowed) return verification;
+        }
         std::unique_ptr<X509, decltype(&X509_free)> cert(
 #if OPENSSL_VERSION_MAJOR >= 3
           SSL_get1_peer_certificate(stream.native_handle()),
@@ -295,6 +329,11 @@ namespace web::detail {
           X509_free);
         if (cert) {
           if (owner->identity) client_uuid = owner->identity(cert.get());
+          if (owner->verify && owner->identity && client_uuid.empty()) {
+            // The pairing can change between verification and identity lookup.
+            const auto verification = owner->verify(stream.native_handle());
+            return verification == PeerVerification::disabled ? verification : PeerVerification::denied;
+          }
           unsigned char digest[EVP_MAX_MD_SIZE];
           unsigned length = 0;
           if (X509_digest(cert.get(), EVP_sha256(), digest, &length)) {
@@ -305,9 +344,9 @@ namespace web::detail {
             }
           }
         }
-        if (owner->verify && owner->identity && client_uuid.empty()) return false;
+        if (owner->verify && owner->identity && client_uuid.empty()) return PeerVerification::denied;
       }
-      return true;
+      return PeerVerification::allowed;
     }
     // Own the session in the coroutine frame, rather than capturing a raw
     // this pointer or the short-lived closure of a coroutine lambda.
@@ -327,8 +366,9 @@ namespace web::detail {
             self->close(ec);
             co_return;
           }
-          if (!self->verify_peer()) {
-            self->deliver(false);
+          const auto verification = self->verify_peer();
+          if (verification != PeerVerification::allowed) {
+            self->deliver(verification);
             co_return;
           }
         }
@@ -393,16 +433,18 @@ namespace web::detail {
       // Reuse the current pairing policy before admitting any new request.
       if constexpr (Tls) {
         if (self->owner->verify) {
-          if (!self->verify_peer()) {
+          const auto verification = self->verify_peer();
+          if (verification != PeerVerification::allowed) {
             self->request->client_uuid.clear();
-            self->deliver(false);
+            self->request->certificate_sha256.clear();
+            self->deliver(verification);
             co_return;
           }
           self->request->client_uuid = self->client_uuid;
           self->request->certificate_sha256 = self->certificate_sha256;
         }
       }
-      self->deliver(true);
+      self->deliver(PeerVerification::allowed);
     }
     void
     launch_request(bool handshake) {
@@ -435,7 +477,7 @@ namespace web::detail {
       http::async_write(stream, *response, [self, response](error_code ec, auto) { if (ec) self->close(ec); else self->finish(); });
     }
     void
-    deliver(bool verified) {
+    deliver(PeerVerification verification) {
       if (owner->stopping || closed) return close();
       beast::get_lowest_layer(stream).expires_never();
       auto self = this->shared_from_this();
@@ -475,7 +517,7 @@ namespace web::detail {
         }
       };
       try {
-        owner->dispatch(request, std::move(channel), verified);
+        owner->dispatch(request, std::move(channel), verification);
       }
       catch (...) {
         close(net::error::operation_aborted);
@@ -540,9 +582,44 @@ namespace web::detail {
           self->write_next();
       };
       if (write->file)
-        http::async_write(stream, write->file->message, std::move(complete));
+        write_file(write, std::move(complete));
       else
         net::async_write(stream, net::buffer(write->bytes), std::move(complete));
+    }
+    // A file goes out piece by piece and every piece that leaves restarts both
+    // timeouts: a large download is bounded by its progress, not by how long
+    // the whole file takes (timeout_content would cut it off mid-way).
+    template <class Complete>
+    void
+    write_file(const std::shared_ptr<Write> &write, Complete complete) {
+      auto serializer = std::make_shared<http::response_serializer<http::file_body>>(write->file->message);
+      auto done = std::make_shared<Complete>(std::move(complete));
+      last_progress = std::chrono::steady_clock::time_point {};
+      write_file_piece(write, std::move(serializer), std::move(done));
+    }
+    template <class Complete>
+    void
+    write_file_piece(std::shared_ptr<Write> write, std::shared_ptr<http::response_serializer<http::file_body>> serializer, std::shared_ptr<Complete> done) {
+      const auto timeout = std::chrono::seconds(owner->config.timeout_content);
+      beast::get_lowest_layer(stream).expires_after(timeout);
+      // Re-arming the response timer at most every quarter of the timeout (and
+      // at most once a second) keeps the cost of small pieces (the file body
+      // reads a few KiB at a time) negligible.
+      const auto now = std::chrono::steady_clock::now();
+      // Divided after the conversion: in whole seconds a 1-3 s timeout would give 0.
+      const auto rearm = std::min<std::chrono::steady_clock::duration>(std::chrono::seconds(1), std::chrono::steady_clock::duration(timeout) / 4);
+      if (now - last_progress >= rearm) {
+        last_progress = now;
+        response_timer.expires_after(timeout);
+        response_timer.async_wait([self = this->shared_from_this()](error_code ec) {
+          if (!ec) self->close(net::error::timed_out);
+        });
+      }
+      auto self = this->shared_from_this();
+      http::async_write_some(stream, *serializer, [self, write, serializer, done](error_code ec, std::size_t) {
+        if (ec || self->closed || serializer->is_done()) return (*done)(ec, std::size_t {});
+        self->write_file_piece(write, serializer, done);
+      });
     }
     void
     finish() {
@@ -617,7 +694,7 @@ namespace web::detail {
   ServerRuntime::stop() { impl->stop(); }
   void
   ServerRuntime::start(ServerConfig config, Dispatch dispatch, std::function<void(unsigned short)> ready,
-    std::function<int(SSL *)> verify, std::function<std::string(X509 *)> identity,
+    std::function<PeerVerification(SSL *)> verify, std::function<std::string(X509 *)> identity,
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error) {
     {
       std::lock_guard lock(impl->setup_mutex);

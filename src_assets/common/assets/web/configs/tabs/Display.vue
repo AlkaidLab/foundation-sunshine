@@ -29,7 +29,7 @@ useApplyNow()
   </CfgSub>
 
   <CfgSub v-if="platform === 'windows'" id="hdr" :title="$t('shell.display_hdr')">
-    <DisplayHdr :platform="platform" :config="config" :focus="focus" />
+    <DisplayHdr :platform="platform" :config="config" :focus="focus" :local-runtime-allowed="live.local.value === true" />
   </CfgSub>
 
   <CfgSub v-if="platform === 'windows'" id="quality" :title="$t('config.hdr_enhanced')">

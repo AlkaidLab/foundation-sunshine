@@ -21,10 +21,37 @@ const __dirname = path.dirname(__filename)
 const localeDir = path.join(__dirname, '../src_assets/common/assets/web/public/assets/locale')
 const downloadsLocaleDir = path.join(__dirname, '../src_assets/common/assets/web/i18n/downloads')
 const baseLocale = 'en.json'
+const keepEnglishPath = path.join(__dirname, 'i18n-keep-english.json')
+
+/**
+ * Keys listed in scripts/i18n-keep-english.json are intentionally identical to
+ * English in every locale (product names, technical identifiers, loanwords).
+ * They are excluded from the untranslated-values review report.
+ */
+function loadKeepEnglishKeys() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(keepEnglishPath, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+    const list = {}
+    for (const [locale, keys] of Object.entries(parsed)) {
+      if (Array.isArray(keys)) {
+        list[locale] = keys.filter((key) => typeof key === 'string')
+      }
+    }
+    return list
+  } catch {
+    return {}
+  }
+}
+
+const keepEnglishList = loadKeepEnglishKeys()
 
 // Parse command line arguments
 const args = process.argv.slice(2)
 const syncMode = args.includes('--sync')
+const updateKeepEnglish = args.includes('--update-keep-english')
 
 /**
  * Get all keys from a nested object
@@ -47,6 +74,24 @@ function getAllKeys(obj, prefix = '') {
  */
 function getValue(obj, path) {
   return path.split('.').reduce((current, key) => current?.[key], obj)
+}
+
+/**
+ * Flatten a locale table into (dotted path -> value) pairs using the same
+ * traversal as getAllKeys. Keys whose own name contains a dot (for example
+ * apps.scan_warnings."steam.not_found") stay a single map entry, so lookups
+ * never confuse them with nested paths.
+ */
+function collectValues(obj, prefix = '', map = new Map()) {
+  for (const [key, value] of Object.entries(obj)) {
+    const full = prefix ? `${prefix}.${key}` : key
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      collectValues(value, full, map)
+    } else {
+      map.set(full, value)
+    }
+  }
+  return map
 }
 
 /**
@@ -212,21 +257,25 @@ function shouldSkipTranslationCheck(key, value, localeFile) {
 /**
  * Check for untranslated keys (keys that have the same value as the base locale)
  */
-function findUntranslatedKeys(baseContent, localeContent, localeFile) {
+function findUntranslatedKeys(baseContent, localeContent, localeFile, keepEnglishList = {}) {
+  const listed = keepEnglishList[localeFile.replace('.json', '')] || []
+  const baseValues = collectValues(baseContent)
+  const localeValues = collectValues(localeContent)
   // Skip English variants
   if (localeFile === 'en_GB.json' || localeFile === 'en_US.json') {
     return []
   }
-  
-  const baseKeys = getAllKeys(baseContent)
+
   const untranslated = []
-  
-  for (const key of baseKeys) {
-    const baseValue = getValue(baseContent, key)
-    const localeValue = getValue(localeContent, key)
-    
-    // Check if the value is the same as the base (untranslated)
-    if (localeValue !== null && localeValue === baseValue) {
+  for (const [key, baseValue] of baseValues) {
+    if (typeof baseValue !== 'string') {
+      continue
+    }
+    const localeValue = localeValues.get(key)
+    if (localeValue === baseValue) {
+      if (listed.includes(key)) {
+        continue
+      }
       // Skip if this key/value should not be checked for translation
       if (!shouldSkipTranslationCheck(key, localeValue, localeFile)) {
         untranslated.push(key)
@@ -357,7 +406,7 @@ function findWebhookLanguageMismatches(baseContent, localeContent, localeFile) {
 /**
  * Main validation function
  */
-function validateLocales(localeDir) {
+function validateLocales(localeDir, checkKeepEnglishStale = false) {
   console.log('🔍 Validating i18n translations...\n')
   
   // Read base locale
@@ -379,7 +428,21 @@ function validateLocales(localeDir) {
   
   let hasErrors = false
   let hasParseErrors = false
+  let hasStaleKeepEnglish = false
   const results = []
+  const keepEnglishDiffering = new Set()
+  if (checkKeepEnglishStale) {
+    const keepEnglishAll = Object.values(keepEnglishList).flat()
+    const staleKeepEnglish = keepEnglishAll.filter((key) => !baseKeys.includes(key))
+    if (staleKeepEnglish.length > 0) {
+      hasStaleKeepEnglish = true
+      console.log('❌ scripts/i18n-keep-english.json lists ' + staleKeepEnglish.length + ' key(s) that en.json no longer has:')
+      staleKeepEnglish.slice(0, 5).forEach((key) => console.log('     - ' + key))
+      if (staleKeepEnglish.length > 5) {
+        console.log('     ... and ' + (staleKeepEnglish.length - 5) + ' more')
+      }
+    }
+  }
   
   for (const localeFile of localeFiles) {
     const localePath = path.join(localeDir, localeFile)
@@ -395,9 +458,22 @@ function validateLocales(localeDir) {
     }
     
     const localeKeys = getAllKeys(content).sort()
+    const keepEnglishListed = keepEnglishList[localeFile.replace('.json', '')] || []
+    if (keepEnglishListed.length > 0) {
+      // Compare actual leaf values: collectValues keeps literal dotted key
+      // names intact, so whitelisted keys like apps.scan_warnings.steam.not_found
+      // are never split into fake nesting levels.
+      const baseValues = collectValues(baseContent)
+      const localeValues = collectValues(content)
+      for (const key of keepEnglishListed) {
+        if (localeValues.get(key) !== baseValues.get(key)) {
+          keepEnglishDiffering.add(key)
+        }
+      }
+    }
     const missingKeys = baseKeys.filter(key => !localeKeys.includes(key))
     const extraKeys = localeKeys.filter(key => !baseKeys.includes(key))
-    const untranslatedKeys = findUntranslatedKeys(baseContent, content, localeFile)
+    const untranslatedKeys = findUntranslatedKeys(baseContent, content, localeFile, keepEnglishList)
     const placeholderMismatches = findTokenMismatches(baseContent, content, /\{[^{}]+\}/g)
     const htmlMismatches = findHtmlMismatches(baseContent, content)
     const webhookLanguageMismatches = findWebhookLanguageMismatches(baseContent, content, localeFile)
@@ -632,6 +708,10 @@ function validateLocales(localeDir) {
   console.log(`   Total locales checked: ${localeFiles.length}`)
   console.log(`   Locales with all keys: ${results.filter(r => r.status === 'ok').length}`)
   console.log(`   Locales with issues: ${results.filter(r => r.status === 'error').length}`)
+  const keepEnglishTotal = Object.values(keepEnglishList).reduce((sum, keys) => sum + keys.length, 0)
+  if (keepEnglishTotal > 0) {
+    console.log('   ℹ️  Keep-English whitelist: ' + keepEnglishTotal + ' key entries excluded from the review list (' + keepEnglishDiffering.size + ' translated somewhere)')
+  }
   
   const totalUntranslated = results.reduce((sum, r) => sum + (r.untranslated || 0), 0)
   if (totalUntranslated > 0) {
@@ -656,7 +736,7 @@ function validateLocales(localeDir) {
     (r.manualWebhookLanguageMismatches || 0) > 0 ||
     (r.manualMissing || 0) > 0
   )
-  if (hasParseErrors || hasManualErrors || (hasErrors && !syncMode)) {
+  if (hasParseErrors || hasManualErrors || hasStaleKeepEnglish || (hasErrors && !syncMode)) {
     if (!syncMode) {
       console.log('\n💡 Tip: Run with --sync flag to automatically add missing keys')
     } else {
@@ -667,6 +747,42 @@ function validateLocales(localeDir) {
   }
 }
 
+/**
+ * Rebuild scripts/i18n-keep-english.json from the current locale state: every
+ * key whose value is still identical to English in ALL translated locales
+ * (en_GB/en_US excluded) and is not already covered by the built-in heuristics
+ * is treated as an intentional keep-English key.
+ */
+function updateKeepEnglishList(dir) {
+  const baseValues = collectValues(JSON.parse(fs.readFileSync(path.join(dir, baseLocale), 'utf8')))
+  const localeFiles = fs.readdirSync(dir)
+    .filter(file => file.endsWith('.json') && file !== baseLocale && file !== 'en_GB.json' && file !== 'en_US.json')
+    .sort()
+  const contents = new Map()
+  for (const file of localeFiles) {
+    contents.set(file, collectValues(JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'))))
+  }
+  const keep = {}
+  for (const [key, baseValue] of baseValues) {
+    if (typeof baseValue !== 'string') continue
+    if (shouldSkipTranslationCheck(key, baseValue, 'en.json')) continue
+    for (const file of localeFiles) {
+      if (contents.get(file).get(key) === baseValue) {
+        const lang = file.replace('.json', '')
+        ;(keep[lang] ??= []).push(key)
+      }
+    }
+  }
+  for (const keys of Object.values(keep)) keys.sort()
+  fs.writeFileSync(keepEnglishPath, JSON.stringify(keep, null, 2) + '\n', 'utf8')
+  const total = Object.values(keep).reduce((sum, keys) => sum + keys.length, 0)
+  console.log('✅ Wrote ' + total + ' keep-English entries for ' + Object.keys(keep).length + ' locales to scripts/i18n-keep-english.json')
+}
+
 // Run validation
-if (!args.includes('--downloads-only')) validateLocales(localeDir)
+if (updateKeepEnglish) {
+  updateKeepEnglishList(localeDir)
+  process.exit(0)
+}
+if (!args.includes('--downloads-only')) validateLocales(localeDir, true)
 validateLocales(downloadsLocaleDir)

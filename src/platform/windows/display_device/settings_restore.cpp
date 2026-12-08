@@ -35,11 +35,7 @@ namespace display_device {
         return !restorable_modes.contains(entry.first);
       }) != 0;
 
-      const bool removed_primary = !data.original_primary_display.empty() && !active_ids.contains(data.original_primary_display);
-      if (removed_primary) {
-        data.original_primary_display.clear();
-      }
-      if (removed_hdr || removed_modes || removed_primary) {
+      if (removed_hdr || removed_modes) {
         BOOST_LOG(info) << "Skipping saved display settings that do not match the active display paths";
         data_modified = true;
       }
@@ -47,11 +43,60 @@ namespace display_device {
 
   }  // namespace
 
+  device_info_map_t
+  display_restore_state_t::artwork_devices(device_info_map_t connected) const {
+    // A previous exclusive stream may have disabled outputs that should now show artwork.
+    for (const auto &group : topology.initial) {
+      for (const auto &id : group) {
+        auto device = connected.find(id);
+        if (device != connected.end() && device->second.device_state == device_state_e::inactive) {
+          device->second.device_state = device_state_e::active;
+        }
+      }
+    }
+    return connected;
+  }
+
+  void
+  display_restore_state_t::replace_vdd_id(const std::string &old_id, const std::string &new_id) {
+    if (privacy_primary == old_id) privacy_primary = new_id;
+    if (original_primary_display == old_id) original_primary_display = new_id;
+    // Replace in initial topology
+    for (auto &group : topology.initial) {
+      std::replace(group.begin(), group.end(), old_id, new_id);
+    }
+
+    // Replace in modified topology
+    for (auto &group : topology.modified) {
+      std::replace(group.begin(), group.end(), old_id, new_id);
+    }
+
+    // Replace VDD ID in HDR states map
+    if (auto it = original_hdr_states.find(old_id); it != original_hdr_states.end()) {
+      auto hdr_value = it->second;
+      original_hdr_states.erase(it);
+      original_hdr_states[new_id] = hdr_value;
+    }
+
+    // Replace VDD ID in display modes map
+    if (auto it = original_modes.find(old_id); it != original_modes.end()) {
+      auto mode_value = it->second;
+      original_modes.erase(it);
+      original_modes[new_id] = mode_value;
+    }
+  }
+
   display_restore_result_t
   restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified) {
+    if (!data.privacy_primary.empty() && !data.original_primary_display.empty()) {
+      // Earlier privacy snapshots also stored this in the working topology.
+      // It can only be made primary after re-enabling its physical output.
+      data.original_primary_display.clear();
+      data_modified = true;
+    }
     const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
     const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
-    if (!topology_changed && !restore_settings) {
+    if (!topology_changed && !restore_settings && data.privacy_primary.empty()) {
       return {};
     }
 
@@ -65,7 +110,20 @@ namespace display_device {
       return true;
     };
 
+    const auto restore_primary = [](const std::string &id) {
+      if (is_primary_device(id) || set_as_primary_device(id)) {
+        return true;
+      }
+      const auto devices = enum_available_devices_checked();
+      if (devices && !devices->contains(id)) {
+        BOOST_LOG(info) << "Saved primary display disconnected during restoration: " << id;
+        return true;
+      }
+      return false;
+    };
+
     if (restore_settings) {
+      const bool restore_working_layout = topology_changed && is_topology_valid(restore_topology.modified);
       if (!topology_changed) {
         // The live CCD paths can change independently through hot plug (ms-ccd-20261121, user-mode CCD).
         // QueryDisplayConfig reports them separately from possible paths (ms-querydisplayconfig-20261121, Parameters).
@@ -75,11 +133,10 @@ namespace display_device {
         }
         keep_live_settings(data, result.active_topology, data_modified);
       }
-      else if (!is_topology_valid(restore_topology.modified)) {
-        BOOST_LOG(warning) << "Modified topology invalid, skipping restoration of HDR, modes, and primary display";
+      else if (!restore_working_layout) {
+        BOOST_LOG(warning) << "Modified topology invalid, skipping restoration of HDR and display modes";
         data.original_hdr_states.clear();
         data.original_modes.clear();
-        data.original_primary_display.clear();
         data_modified = true;
       }
       else if (!switch_topology(restore_topology.modified)) {
@@ -104,10 +161,11 @@ namespace display_device {
       if (result.success) {
         restore(data.original_hdr_states, set_hdr_states, "the HDR states");
         restore(data.original_modes, set_display_modes, "the display modes");
-        if (!data.original_primary_display.empty()) {
-          BOOST_LOG(info) << "Changing back the primary device to: " << data.original_primary_display;
-          if (set_as_primary_device(data.original_primary_display)) {
-            data.original_primary_display.clear();
+        // The primary was captured on the working layout. Restore it there if active.
+        auto &primary = data.original_primary_display;
+        if (restore_working_layout && !primary.empty() && get_device_ids_from_topology(result.active_topology).contains(primary)) {
+          if (restore_primary(primary)) {
+            primary.clear();
             data_modified = true;
           }
           else {
@@ -117,22 +175,39 @@ namespace display_device {
       }
     }
 
-    if (!topology_changed) {
-      return result;
-    }
-
-    if (is_topology_valid(restore_topology.initial)) {
-      BOOST_LOG(info) << "Changing display topology back to: " << to_string(restore_topology.initial);
-      if (switch_topology(restore_topology.initial)) {
-        data_modified = true;
+    if (topology_changed) {
+      if (is_topology_valid(restore_topology.initial)) {
+        BOOST_LOG(info) << "Changing display topology back to: " << to_string(restore_topology.initial);
+        if (switch_topology(restore_topology.initial)) {
+          data_modified = true;
+        }
+        else {
+          BOOST_LOG(error) << "Failed to switch back to the initial topology!";
+          result.success = false;
+        }
       }
       else {
-        BOOST_LOG(error) << "Failed to switch back to the initial topology!";
-        result.success = false;
+        BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
       }
     }
-    else {
-      BOOST_LOG(warning) << "Initial topology invalid (VDD may have been removed), keeping current topology";
+    // The original primary may only become active after reinstating the initial topology.
+    const bool privacy_restore = !data.privacy_primary.empty();
+    auto &saved_primary = privacy_restore ? data.privacy_primary : data.original_primary_display;
+    if (result.success && !saved_primary.empty() &&
+        (!privacy_restore || get_device_ids_from_topology(restore_topology.initial).contains(saved_primary))) {
+      const bool primary_active = get_device_ids_from_topology(result.active_topology).contains(saved_primary);
+      if (!primary_active) {
+        BOOST_LOG(info) << "Skipping saved primary absent from the restored topology: " << saved_primary;
+      }
+      else if (!restore_primary(saved_primary)) {
+        result.success = false;
+        return result;
+      }
+      // Keep privacy metadata until the caller finishes the full restore.
+      if (!privacy_restore) {
+        saved_primary.clear();
+        data_modified = true;
+      }
     }
 
     return result;

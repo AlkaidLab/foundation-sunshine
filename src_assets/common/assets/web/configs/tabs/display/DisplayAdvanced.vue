@@ -2,7 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MButton, MFooter, MGroup, MItem, MSection, displayTreeTexts } from 'foundation-ui/vue'
-import { DISPLAY_TREE, SETTING_META } from '../../../config/settingsData/hostSettings.js'
+import { SETTING_META } from '../../../config/settingsData/hostSettings.js'
+import { SEARCH_INDEX } from '../../../config/settingsData/index.js'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
 import VddPrerequisiteNotice from '../../../components/common/VddPrerequisiteNotice.vue'
 import AdapterNameSelector from '../audiovideo/AdapterNameSelector.vue'
@@ -18,11 +19,13 @@ const invoke = typeof window !== 'undefined' ? window.__TAURI__?.core?.invoke : 
 const isWGC = computed(() => props.platform === 'windows' && props.config.capture === 'wgc')
 const isAMD = computed(() => props.platform === 'windows' && props.config.capture === 'amd')
 const isVDD = computed(() => props.platform === 'windows' && props.config.capture === 'vdd')
+// The host output setting is only a UI hint; the actual session target is checked by Core.
+const recommendVDD = computed(() => props.config.capture_target !== 'window' && (!props.config.output_name || props.config.output_name === 'ZakoHDR'))
 const boostOn = computed(() => String(props.config.input_activity_boost ?? true) !== 'false')
 const captureOptions = computed(() => {
   const list = [{ value: '', label: t('_common.autodetect') }]
   if (props.platform === 'linux') list.push({ value: 'nvfbc', label: 'NvFBC' }, { value: 'wlr', label: 'wlroots' }, { value: 'kms', label: 'KMS' }, { value: 'x11', label: 'X11' })
-  if (props.platform === 'windows') list.push({ value: 'ddx', label: 'Desktop Duplication API' }, { value: 'wgc', label: 'Windows Graphics Capture' }, { value: 'amd', label: `AMD Display Capture ${t('_common.beta')}` }, { value: 'vdd', label: `${x.value.advanced.vdd} · ${x.value.advanced.vddText}` })
+  if (props.platform === 'windows') list.push({ value: 'vdd', label: recommendVDD.value ? t('config.capture_vdd_direct') : 'Zako Direct' }, { value: 'ddx', label: 'Desktop Duplication API' }, { value: 'wgc', label: 'Windows Graphics Capture' }, { value: 'amd', label: `AMD Display Capture ${t('_common.beta')}` })
   return list
 })
 const shaders = computed(() => ['auto', 'on', 'off'].map((value) => ({ value, label: t(`config.capture_compute_shader_${value}`) })))
@@ -44,7 +47,7 @@ onMounted(() => { if (isWGC.value) checkMode() })
 watch(isWGC, (active) => { if (active) checkMode() })
 
 // 重置本组: the default of every setting of this page
-const groupKeys = DISPLAY_TREE.find((p) => p.place === 'advanced').sections.flatMap((s) => s.keys)
+const groupKeys = SEARCH_INDEX.filter(({ params }) => params.tab === 'display' && params.sub === 'advanced').map(({ id }) => id)
 const done = ref(false)
 function reset() {
   for (const key of groupKeys) {
@@ -75,7 +78,7 @@ const openApps = () => { window.location.href = '/apps' }
       <CfgExpert control="seg" :config="config" k="downscaling_quality" :options="downscaleOptions" def="balanced" help="config.downscaling_quality_desc" />
     </MGroup>
     <MFooter v-if="isVDD">{{ $t('config.capture_vdd_direct_desc') }}</MFooter>
-    <VddPrerequisiteNotice :active="isVDD" />
+    <VddPrerequisiteNotice :active="isVDD && recommendVDD" />
   </MSection>
 
   <MSection v-if="platform !== 'macos'" :title="x.sections.advanced.gpu">

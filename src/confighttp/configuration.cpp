@@ -12,7 +12,6 @@
 #include "src/confighttp/common.h"
 #include "src/display_device/session.h"
 #include "src/display_device/to_string.h"
-#include "src/display_device/vdd_edid_resolution.h"
 #include "src/display_device/vdd_settings.h"
 #include "src/doctor/doctor_os.h"
 #include "src/file_handler.h"
@@ -119,8 +118,9 @@ namespace confighttp::configuration {
 
       auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
       for (auto &[name, value] : vars) {
-        // widget_token 是本地端点凭证,不回显明文;只暴露是否已配置
-        if (name == "widget_token" || name == "mat_live_pipe" || name == "mat_live_producer") {
+        // Omit credentials and use the live values for status keys left in older files.
+        if (name == "file_mappings" || name == "file_mapping_port" || name == "widget_token" || name == "mat_live_pipe" || name == "mat_live_producer" ||
+            name == "windows_build" || name == "widget_token_configured" || name.starts_with("remote_connect_")) {
           continue;
         }
         outputTree.put(std::move(name), std::move(value));
@@ -311,9 +311,8 @@ namespace confighttp::configuration {
         if (const auto upnp = inputTree.get_optional<std::string>("upnp"); upnp && *upnp != "enabled" && *upnp != "disabled" && *upnp != "true" && *upnp != "false") {
           throw std::invalid_argument("invalid upnp value");
         }
-        auto snapshot = config::get_config_snapshot();
+        const auto snapshot = config::get_config_snapshot();
         if (!snapshot) throw std::runtime_error("failed to read configuration");
-        *snapshot = display_device::vdd_edid::with_mode_list_defaults(*snapshot, config::nvhttp.resolutions, config::nvhttp.fps);
         // 将 inputTree 转换为 std::map（保证有序）
         std::map<std::string, std::string> fullConfig;
         for (const auto &kv : inputTree) {
@@ -321,17 +320,7 @@ namespace confighttp::configuration {
           std::string value = inputTree.get<std::string>(kv.first);
           fullConfig[kv.first] = value;
         }
-        const auto saved_list = [&](const char *key) {
-          return display_device::vdd_edid::mode_list_or(fullConfig, key, snapshot->at(key));
-        };
-        const auto resArray = saved_list("resolutions");
-        const auto fpsArray = saved_list("fps");
         std::string gpu_name = inputTree.get<std::string>("adapter_name", "");
-        const auto edid_resolution = inputTree.get_optional<std::string>("vdd_edid_native_resolution");
-        if (edid_resolution &&
-            !display_device::vdd_edid::supported_selection(*edid_resolution, resArray, fpsArray)) {
-          throw std::invalid_argument("EDID native resolution must be default or a configured size (1..4095 per dimension) with an encodable refresh rate");
-        }
 
         // Validate config field lengths to prevent abuse
         auto sunshine_name = inputTree.get<std::string>("sunshine_name", "");
@@ -346,9 +335,18 @@ namespace confighttp::configuration {
           return;
         }
 
-        // Validate retained values early; the save layer rechecks under its write lock.
-        if (!display_device::vdd_edid::retained_selection_supported(fullConfig, *snapshot)) {
-          throw std::invalid_argument("Mode-list changes removed the saved EDID native resolution or its encodable refresh rate; explicitly select a supported EDID native resolution or default");
+        // Validate early, then recheck the final file under the write lock.
+        const auto submitted = fullConfig.find("vdd_edid_native_resolution");
+        const auto retained = snapshot->find("vdd_edid_native_resolution");
+        std::string_view selection = "default";
+        if (submitted != fullConfig.end()) {
+          selection = submitted->second;
+        }
+        else if (retained != snapshot->end()) {
+          selection = retained->second;
+        }
+        if (!config::vdd_edid_selection_supported(selection, fullConfig)) {
+          throw std::invalid_argument("EDID native resolution is unavailable in the mode lists after saving; submit compatible resolutions and refresh rates or choose Default");
         }
 
         // Keep the legacy XML arguments, save order and error handling unchanged.

@@ -29,6 +29,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 } D3DKMT_GPU_PREFERENCE_QUERY_STATE;
 
 #include "display.h"
+#include "vdd_capture_policy.h"
 #include "display_device/windows_utils.h"
 #include "misc.h"
 #include "src/config.h"
@@ -637,11 +638,11 @@ namespace platf::dxgi {
     }
 
     auto adapter_name = from_utf8(config::video.adapter_name);
-    const bool is_rdp_session = !is_running_as_system_user && display_device::w_utils::is_current_session_rdp();
-    auto output_name = is_rdp_session ? std::wstring {} : from_utf8(display_name);
+    const bool is_rdp_session = display_device::w_utils::is_current_session_rdp();
+    auto output_name = is_rdp_session && !is_running_as_system_user ? std::wstring {} : from_utf8(display_name);
     display_device_name.clear();
 
-    if (is_rdp_session) {
+    if (is_rdp_session && output_name.empty()) {
       BOOST_LOG(info) << "[Display Init] RDP session detected - using first available RDP virtual display";
     }
     else {
@@ -695,12 +696,12 @@ namespace platf::dxgi {
           DXGI_OUTPUT_DESC desc;
           output_tmp->GetDesc(&desc);
 
-          if (!is_rdp_session && !output_name.empty() && desc.DeviceName != output_name) {
+          if (!output_name.empty() && desc.DeviceName != output_name) {
             continue;
           }
 
-          const bool output_accepted = is_rdp_session ||
-                                       (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false));
+          const bool output_accepted = (is_rdp_session && !is_running_as_system_user) ||
+                                       ((is_rdp_session || desc.AttachedToDesktop) && test_dxgi_duplication(adapter_tmp, output_tmp, false));
 
           if (output_accepted) {
             BOOST_LOG(is_rdp_session ? info : debug) << "[Display Init] Selected display: " << to_utf8(desc.DeviceName);
@@ -1305,33 +1306,45 @@ namespace platf {
       return nullptr;
     };
 
-    // Build list of capture methods to try
+    // Build list of capture methods to try.
     std::vector<std::string> try_types;
-
     const auto capture_backend = config.capture_backend_override.empty() ? config::video.capture : config.capture_backend_override;
+
+    // Only try direct capture for the actual, unambiguous virtual output.
+    // Automatic encoder/diagnostic probes keep the existing DDX/WGC order.
+    const bool direct_target =
+      (capture_backend == "vdd" || (capture_backend.empty() && config.allow_vdd_autoselect)) &&
+      hwdevice_type == mem_type_e::dxgi && config::video.capture_target != "window" &&
+      (is_running_as_system_user || !display_device::w_utils::is_current_session_rdp()) &&
+      dxgi::vdd_capture_policy::is_direct_target(display_device::enum_available_devices(), display_name, ZAKO_NAME);
 
     if (capture_backend.empty()) {
       if (is_running_as_system_user) {
-        // WGC is not available in service mode
         try_types = { "ddx" };
-        BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+        if (!direct_target) {
+          BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+        }
       }
       else {
         try_types = { "ddx", "wgc" };
       }
     }
     else if (capture_backend == "wgc" && is_running_as_system_user) {
-      // WGC explicitly requested but unavailable in service mode
       BOOST_LOG(warning) << "WGC capture is not available in service mode. Automatically switching to DDX capture."sv;
       try_types = { "ddx" };
     }
     else if (capture_backend == "vdd") {
-      // Direct VDD capture is preferred, but DDX remains a safe last resort
-      // when the producer cannot represent the selected desktop mode.
-      try_types = { "vdd", "ddx" };
+      try_types = { "ddx" };
+      if (!direct_target) {
+        BOOST_LOG(info) << "Zako Direct is not applicable to the selected capture target; using DDX"sv;
+      }
     }
     else {
       try_types = { capture_backend };
+    }
+
+    if (direct_target) {
+      try_types.insert(try_types.begin(), "vdd");
     }
 
     for (const auto &type : try_types) {
@@ -1443,19 +1456,19 @@ namespace platf {
 
         // Don't include the display in the list if we can't actually capture it
         // In RDP sessions, accept any enumerated output since virtual displays may not report attachment status correctly
-        bool is_rdp = !is_running_as_system_user && display_device::w_utils::is_current_session_rdp();
+        bool is_rdp = display_device::w_utils::is_current_session_rdp();
 
         bool can_capture = false;
 
-        if (is_rdp) {
+        if (is_rdp && !is_running_as_system_user) {
           // In RDP, accept any enumerated output regardless of AttachedToDesktop status
           // Virtual displays may not report this correctly
           can_capture = true;
           BOOST_LOG(debug) << "[Display] RDP session: accepting enumerated display (AttachedToDesktop="
                            << (desc.AttachedToDesktop ? "yes" : "no") << "): " << device_name;
         }
-        else if (desc.AttachedToDesktop) {
-          // Normal session: test DXGI Desktop Duplication only for desktop-attached outputs
+        else if (is_rdp || desc.AttachedToDesktop) {
+          // Test capture for desktop-attached outputs and SYSTEM RDP outputs.
           can_capture = dxgi::test_dxgi_duplication(adapter, output, true);
           if (can_capture) {
             BOOST_LOG(debug) << "[Display] Desktop Duplication test passed: " << device_name;

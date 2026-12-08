@@ -37,6 +37,7 @@ namespace {
     mapping.id = "host-test";
     mapping.name = "Host Test";
     mapping.local_root = root;
+    mapping.root_id = file_mapping::inspect_root(mapping).id;
     mapping.clients = { "client-uuid" };
 
     file_mapping::operations::execution_context_t context;
@@ -46,6 +47,7 @@ namespace {
   }
 }  // namespace
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingOperations, ListsDirectoryEntries) {
   temp_tree_t tree;
   auto context = make_context(tree.root);
@@ -110,6 +112,7 @@ TEST(FileMappingOperations, RejectsFilesAboveMappingLimit) {
   EXPECT_EQ(result["type"].get<std::string>(), "error");
   EXPECT_EQ(result["code"].get<std::string>(), "file_too_large");
 }
+#endif
 
 TEST(FileMappingOperations, RejectsMalformedRequestFields) {
   temp_tree_t tree;
@@ -126,7 +129,11 @@ TEST(FileMappingOperations, RejectsMalformedRequestFields) {
   ASSERT_TRUE(bad_length.ok) << bad_length.error;
   auto length_result = file_mapping::operations::execute_control_message(bad_length, context);
   EXPECT_EQ(length_result["type"].get<std::string>(), "error");
+#if defined(_WIN32) || defined(__linux__)
   EXPECT_EQ(length_result["code"].get<std::string>(), "bad_request");
+#else
+  EXPECT_EQ(length_result["code"].get<std::string>(), "invalid_root");
+#endif
 }
 
 TEST(FileMappingOperations, RejectsOpenAsUnsupported) {
@@ -169,6 +176,7 @@ TEST(FileMappingOperations, RejectsAbsoluteAndParentTraversalPaths) {
   EXPECT_EQ(traversal_result["code"].get<std::string>(), "invalid_path");
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingOperations, UsesMappingProviderForRuntimeUpdates) {
   temp_tree_t tree;
   file_mapping_store::store_t store;
@@ -192,3 +200,4 @@ TEST(FileMappingOperations, UsesMappingProviderForRuntimeUpdates) {
   EXPECT_EQ(result["mapping"].get<std::string>(), created.mapping.id);
   EXPECT_EQ(result["entries"].size(), 2);
 }
+#endif

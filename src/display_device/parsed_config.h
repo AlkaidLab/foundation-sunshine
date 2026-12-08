@@ -185,6 +185,11 @@ namespace display_device {
     std::string device_id; /**< Resolved device id. Empty means "whichever display is primary". */
     bool user_named_display; /**< The device id above is an existing display the user picked on purpose. */
     parsed_config_t::device_prep_e device_prep; /**< Config value, overridden by the client's custom screen mode. */
+
+    bool
+    requests_privacy_screen(bool enabled) const {
+      return enabled && target == target_e::vdd && device_prep == parsed_config_t::device_prep_e::ensure_only_display;
+    }
   };
 
   /**

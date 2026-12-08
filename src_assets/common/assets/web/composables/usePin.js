@@ -57,7 +57,8 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
   }
 
   const persistedClient = (client) => {
-    const { hdrBrightnessRuntime: _runtime, enabled: _enabled, streaming: _streaming, deviceSizeSet: _sizeSet, ...settings } = client
+    const { hdrBrightnessRuntime: _runtime, enabled: _enabled, streaming: _streaming,
+      remoteEnrollment: _remoteEnrollment, deviceSizeSet: _sizeSet, ...settings } = client
     return settings
   }
 
@@ -106,18 +107,30 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
     clientError.value = ''
     try {
       const data = await apiPostJson('/api/clients/update', { uuid, enabled })
-      if (!isSuccessfulStatus(data.status)) throw new Error(data.error || 'Client permission update failed')
+      const successful = isSuccessfulStatus(data.status)
+      if (!successful && data.permission_saved !== true) throw new Error(data.error || 'Client permission update failed')
       const client = clients.value.find((item) => item.uuid === uuid)
       if (client) {
-        client.enabled = enabled
-        if (!enabled) client.streaming = false
+        client.enabled = data.enabled ?? enabled
+        if (!client.enabled) client.streaming = false
       }
-      return true
+      if (!successful) clientError.value = data.error || 'Remote access could not restart'
+      return successful
     } catch (error) {
       clientError.value = error.message
       return false
     } finally {
       updating.value.delete(uuid)
+    }
+  }
+
+  const approveRemoteEnrollment = async (uuid, requestId) => {
+    try {
+      const data = await apiPostJson('/api/clients/approve-remote-enrollment', { uuid, request_id: requestId })
+      await refreshClients()
+      return isSuccessfulStatus(data.status)
+    } catch (_) {
+      return null
     }
   }
 
@@ -268,6 +281,7 @@ export function usePin(translate = (_key, { error }) => `Client name saved, but 
     clientError,
     listError,
     setClientEnabled,
+    approveRemoteEnrollment,
     pairClient,
     refreshClients,
     unpairAll,

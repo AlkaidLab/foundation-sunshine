@@ -4,7 +4,17 @@
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-else-if="clientError && !showPairing && !selectedClient && !confirmAction" tone="error" icon="error">{{ clientError }}</MBanner>
 
-      <!-- pairing is the first thing on the page: a PIN or a QR code -->
+      <MBanner v-if="remoteApprovalExpired" tone="warn">{{ $t('connections.remote_enrollment_expired') }}</MBanner>
+      <MSection v-if="pendingApprovals.length" :title="$t('connections.remote_enrollment_approve')">
+        <MGroup>
+          <MItem v-for="client in pendingApprovals" :key="client.uuid" icon="verified_user">
+            <template #title><span data-redact="client">{{ client.name || $t('pin.unknown_client') }}</span></template>
+            <template #trail><MButton variant="tonal" size="sm" @click="requestRemoteApproval(client)">{{ $t('connections.remote_enrollment_approve') }}</MButton></template>
+          </MItem>
+        </MGroup>
+      </MSection>
+
+      <!-- Pair a new device with a PIN or QR code. -->
       <div class="pin-pairing">
         <MPromo tone="secondary" icon="dialpad" :title="tx.pinPair" :text="tx.pinPairText" @click="openPairing('pin')" />
         <MPromo tone="secondary" icon="qr_code_2" :title="tx.qrPair" :text="tx.qrPairText" @click="openPairing('qr')" />
@@ -163,7 +173,7 @@
       <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
       <template #actions>
         <MButton variant="text" :disabled="actionBusy" @click="confirmAction = null">{{ $t('_common.cancel') }}</MButton>
-        <MButton variant="danger" :disabled="actionBusy" @click="performAction">{{ confirmAction?.type === 'disable' ? $t('connections.disable_action') : confirmAction?.type === 'unpair-all' ? $t('troubleshooting.unpair_all') : $t('connections.unpair') }}</MButton>
+        <MButton variant="danger" :disabled="actionBusy" @click="performAction">{{ confirmAction?.type === 'remote-approval' ? $t('connections.remote_enrollment_approve') : confirmAction?.type === 'disable' ? $t('connections.disable_action') : confirmAction?.type === 'unpair-all' ? $t('troubleshooting.unpair_all') : $t('connections.unpair') }}</MButton>
       </template>
     </ConfirmDialog>
     <MSnackbar v-model="noticeOpen" :message="notice" />
@@ -185,7 +195,7 @@ const { t, locale } = useI18n()
 const webShell = inject('webShell', null)
 const {
   pairingDeviceName, clients, clientsAt, hdrProfileList, hasIccFileList, loading, saving, updating, clientError, listError,
-  refreshClients, unpairAll, unpairSingle, saveClient, startEdit, cancelEdit, setClientEnabled, pairClient, loadConfig, loadColorProfiles,
+  refreshClients: loadClients, unpairAll, unpairSingle, saveClient, startEdit, cancelEdit, setClientEnabled, approveRemoteEnrollment, pairClient, loadConfig, loadColorProfiles,
 } = usePin(t)
 // the page opens on the list skeleton and stays on it until the first list has come back (before that `loading` is still false and the empty state would show for a moment)
 const listed = ref(false)
@@ -240,8 +250,13 @@ const profileOptions = computed(() => {
   if (current && !hdrProfileList.value.includes(current)) list.push({ value: current, label: current })
   return list.concat(hdrProfileList.value.map((profile) => ({ value: profile, label: profile })))
 })
-const confirmationTitle = computed(() => (confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })))
-const confirmationBody = computed(() => t(confirmAction.value?.type === 'disable' ? 'connections.disable_body' : confirmAction.value?.type === 'unpair-all' ? 'connections.unpair_all_body' : 'connections.unpair_body', { n: clients.value.length }))
+const confirmationTitle = computed(() => (confirmAction.value?.type === 'remote-approval' ? t('connections.remote_enrollment_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })))
+const confirmationBody = computed(() => {
+  if (confirmAction.value?.type === 'remote-approval') {
+    return t('connections.remote_enrollment_body', { code: confirmAction.value.client.remoteEnrollment.code })
+  }
+  return t(confirmAction.value?.type === 'disable' ? 'connections.disable_body' : confirmAction.value?.type === 'unpair-all' ? 'connections.unpair_all_body' : 'connections.unpair_body', { n: clients.value.length })
+})
 
 // ---- Pairing ----
 const openPairing = (mode = 'pin') => {
@@ -302,6 +317,26 @@ const restoreClient = async (client) => {
   clientError.value = ''
   if (await setClientEnabled(client.uuid, true)) say(t('connections.restored', { name: client.name }))
 }
+const pendingApprovals = computed(() => clients.value.filter(client => client.remoteEnrollment))
+const remoteApprovalExpired = ref(false)
+const approvalParam = new URLSearchParams(window.location.search).get('remoteApproval')
+const approvalRequestId = /^[a-f0-9]{64}$/.test(approvalParam || '') ? approvalParam : null
+let approvalHandled = false
+
+const refreshClients = async () => {
+  const loaded = await loadClients()
+  if (loaded && approvalRequestId && !approvalHandled) {
+    approvalHandled = true
+    const client = pendingApprovals.value.find(item => item.remoteEnrollment.requestId === approvalRequestId)
+    if (client) requestRemoteApproval(client)
+    else remoteApprovalExpired.value = true
+  }
+  return loaded
+}
+const requestRemoteApproval = (client) => {
+  clientError.value = ''
+  confirmAction.value = { type: 'remote-approval', client }
+}
 const requestUnpair = (client) => {
   closeDevice()
   clientError.value = ''
@@ -315,6 +350,15 @@ const performAction = async () => {
     let success = false
     if (action.type === 'disable') success = await setClientEnabled(action.client.uuid, false)
     else if (action.type === 'unpair') success = await unpairSingle(action.client.uuid)
+    else if (action.type === 'remote-approval') {
+      const result = await approveRemoteEnrollment(action.client.uuid, action.client.remoteEnrollment.requestId)
+      if (result === false) {
+        confirmAction.value = null
+        say(t('connections.remote_enrollment_expired'))
+        return
+      }
+      success = result === true
+    }
     else success = await unpairAll()
     if (success) {
       confirmAction.value = null
@@ -372,8 +416,10 @@ onMounted(async () => {
   const clientsLoaded = await refreshClients()
   listed.value = true
   await loadColorProfiles()
-  if ((clientsLoaded && !clients.value.length) || window.location.hash === '#pairing') openPairing()
-  else if (window.location.hash === '#pairing-qr') openPairing('qr')
+  if (!approvalRequestId) {
+    if ((clientsLoaded && !clients.value.length) || window.location.hash === '#pairing') openPairing()
+    else if (window.location.hash === '#pairing-qr') openPairing('qr')
+  }
   refreshTimer = setInterval(() => {
     if (!selectedUuid.value && !showPairing.value && !confirmAction.value && !loading.value && !document.hidden && !updating.value.size) void refreshClients()
   }, 5000)

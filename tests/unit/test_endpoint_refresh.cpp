@@ -7,22 +7,23 @@ namespace {
   class EndpointRefresh: public testing::Test {
   protected:
     using protocol = stream::endpoint_refresh_t;
-    const boost::asio::ip::address address = boost::asio::ip::make_address("127.0.0.1");
+    const boost::asio::ip::address address = boost::asio::ip::make_address("10.11.10.40");
     const std::string id = "0123456789abcdef";
     crypto::aes_t ri = crypto::aes_t(16, 0x11);
     std::array<unsigned char, 32> key {};
     protocol server { address, LI_ER_VIDEO, id, ri };
     protocol::clock::time_point now = protocol::clock::time_point {} + 10s;
     protocol::endpoint_t old_peer { address, 40000 }, new_peer { address, 40001 };
+    const protocol::endpoint_t udp_peer { boost::asio::ip::make_address("10.11.10.60"), 40000 };
 
     void SetUp() override {
       ASSERT_TRUE(server.ready());
       ASSERT_TRUE(LiErDeriveKey(ri.data(), reinterpret_cast<const unsigned char *>(id.data()), key.data()));
     }
 
-    protocol::packet_t packet(uint8_t type, uint64_t sequence, const unsigned char *nonce = nullptr) {
+    protocol::packet_t packet(uint8_t type, uint64_t sequence, const unsigned char *nonce = nullptr, uint8_t stream = LI_ER_VIDEO) {
       protocol::packet_t result {};
-      EXPECT_TRUE(LiErEncode(result.data(), type, LI_ER_VIDEO,
+      EXPECT_TRUE(LiErEncode(result.data(), type, stream,
         reinterpret_cast<const unsigned char *>(id.data()), key.data(), sequence, nonce));
       return result;
     }
@@ -31,9 +32,9 @@ namespace {
       return server.receive(request.data(), request.size(), peer, now);
     }
 
-    LI_ER_MESSAGE decode(const protocol::packet_t &response) {
+    LI_ER_MESSAGE decode(const protocol::packet_t &response, uint8_t stream = LI_ER_VIDEO) {
       LI_ER_MESSAGE result {};
-      EXPECT_TRUE(LiErDecode(response.data(), response.size(), LI_ER_VIDEO,
+      EXPECT_TRUE(LiErDecode(response.data(), response.size(), stream,
         reinterpret_cast<const unsigned char *>(id.data()), key.data(), &result));
       return result;
     }
@@ -152,4 +153,140 @@ TEST_F(EndpointRefresh, RejectsInvalidSessionAndKeyLengths) {
 
   auto request = packet(LI_ER_PROBE, 1);
   EXPECT_FALSE(invalid_key.receive(request.data(), request.size(), old_peer, now));
+}
+
+TEST_F(EndpointRefresh, CrossIpRequiresAnAuthenticatedResponseFromTheExactCandidate) {
+  auto probe = packet(LI_ER_PROBE, 1);
+  probe.back() ^= 1;
+  EXPECT_FALSE(send(probe, udp_peer));
+  EXPECT_EQ(server.stats().challenges_generated, 0u);
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(challenge);
+  auto message = decode(*challenge);
+  ASSERT_EQ(message.type, LI_ER_CHALLENGE);
+  auto response = packet(LI_ER_RESPONSE, message.sequence, message.nonce);
+
+  EXPECT_FALSE(send(response, old_peer)); // Same port, RTSP IP.
+  EXPECT_FALSE(send(response, { udp_peer.address(), new_peer.port() }));
+  EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence + 1, message.nonce), udp_peer));
+  EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce, LI_ER_AUDIO), udp_peer));
+  auto wrong = response;
+  wrong.back() ^= 1;
+  EXPECT_FALSE(send(wrong, udp_peer));
+  const std::string other_id = "fedcba9876543210";
+  ASSERT_TRUE(LiErEncode(wrong.data(), LI_ER_RESPONSE, LI_ER_VIDEO,
+    reinterpret_cast<const unsigned char *>(other_id.data()), key.data(), message.sequence, message.nonce));
+  EXPECT_FALSE(send(wrong, udp_peer));
+  message.nonce[0] ^= 1;
+  EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
+  EXPECT_EQ(server.port(), 0);
+
+  auto ack = send(response, udp_peer);
+  ASSERT_TRUE(ack);
+  EXPECT_EQ(decode(*ack).type, LI_ER_ACK);
+  EXPECT_EQ(server.port(), udp_peer.port());
+  EXPECT_FALSE(send(response, udp_peer));
+  now += 500ms;
+  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), new_peer)); // No migration back to RTSP IP.
+  EXPECT_EQ(server.port(), udp_peer.port());
+  const protocol::endpoint_t rebound { udp_peer.address(), new_peer.port() };
+  EXPECT_TRUE(send(packet(LI_ER_PROBE, 2), rebound));
+  EXPECT_EQ(server.port(), rebound.port());
+  EXPECT_FALSE(send(response, udp_peer));
+  EXPECT_EQ(server.port(), rebound.port());
+  EXPECT_EQ(server.stats().port_changes, 1u);
+}
+
+TEST_F(EndpointRefresh, RetriesLostChallengeAndResponseWithoutStarvingAnInFlightResponse) {
+  auto first = send(packet(LI_ER_PROBE, 1), udp_peer); // Lost challenge.
+  ASSERT_TRUE(first);
+  now += 100ms;
+  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), udp_peer));
+  now += 400ms;
+  auto retry = send(packet(LI_ER_PROBE, 3), udp_peer);
+  ASSERT_EQ(retry, first);
+  auto message = decode(*retry);
+  auto response = packet(LI_ER_RESPONSE, message.sequence, message.nonce); // First response lost.
+  now += 500ms;
+  EXPECT_EQ(send(packet(LI_ER_PROBE, 4), udp_peer), first);
+  EXPECT_EQ(server.port(), 0);
+  now += 100ms;
+  EXPECT_TRUE(send(response, udp_peer));
+  EXPECT_EQ(server.port(), udp_peer.port());
+}
+
+TEST_F(EndpointRefresh, RepeatedProbesDoNotExtendExpiryAndSupersededChallengesCannotBind) {
+  auto first = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(first);
+  auto message = decode(*first);
+  auto expired = packet(LI_ER_RESPONSE, message.sequence, message.nonce);
+  now += 1500ms;
+  EXPECT_EQ(send(packet(LI_ER_PROBE, 2), udp_peer), first);
+  now += 500ms;
+  EXPECT_FALSE(send(expired, udp_peer));
+  auto fresh = send(packet(LI_ER_PROBE, 3), udp_peer);
+  ASSERT_TRUE(fresh);
+  EXPECT_FALSE(send(expired, udp_peer));
+  message = decode(*fresh);
+  EXPECT_EQ(message.sequence, 3u);
+  auto superseded = packet(LI_ER_RESPONSE, message.sequence, message.nonce);
+  now += 500ms;
+  const protocol::endpoint_t other { udp_peer.address(), new_peer.port() };
+  auto replacement = send(packet(LI_ER_PROBE, 4), other);
+  ASSERT_TRUE(replacement);
+  EXPECT_FALSE(send(superseded, udp_peer));
+  EXPECT_FALSE(send(superseded, other));
+  EXPECT_EQ(server.port(), 0);
+  message = decode(*replacement);
+  EXPECT_TRUE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), other));
+  EXPECT_EQ(server.port(), other.port());
+}
+
+TEST_F(EndpointRefresh, RtspPeerCanBindImmediatelyWhileAnotherAddressIsPending) {
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(challenge);
+  auto message = decode(*challenge);
+  EXPECT_EQ(server.port(), 0);
+  now += 10ms;
+  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), old_peer)); // Optional challenge rate limited.
+  EXPECT_EQ(server.port(), old_peer.port());
+  EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
+  EXPECT_EQ(server.port(), old_peer.port());
+}
+
+TEST_F(EndpointRefresh, UnconfirmedCrossIpProbeIsCountedEvenWhenNoChallengeIsPending) {
+  auto invalid = packet(LI_ER_PROBE, 1);
+  invalid.back() ^= 1;
+  EXPECT_FALSE(send(invalid, udp_peer));
+  EXPECT_EQ(server.stats().valid_probes, 0u);
+
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(challenge);
+  const auto message = decode(*challenge);
+  now += 100ms;
+  const protocol::endpoint_t replacement { udp_peer.address(), new_peer.port() };
+  EXPECT_FALSE(send(packet(LI_ER_PROBE, 2), replacement)); // Superseded, replacement rate limited.
+  EXPECT_FALSE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
+  EXPECT_EQ(server.port(), 0);
+  EXPECT_EQ(server.stats().valid_probes, 2u);
+}
+
+TEST_F(EndpointRefresh, OnlyVerifiedCrossIpTrafficUsesTheMediaSocketRoute) {
+  const auto control_source = boost::asio::ip::make_address("192.0.2.1");
+  EXPECT_EQ(stream::media_source_address(std::nullopt, udp_peer.address(), control_source), control_source);
+  EXPECT_EQ(stream::media_source_address(address, old_peer.address(), control_source), control_source);
+
+  auto challenge = send(packet(LI_ER_PROBE, 1), udp_peer);
+  ASSERT_TRUE(challenge);
+  ASSERT_EQ(server.port(), 0);
+  const auto message = decode(*challenge);
+  ASSERT_TRUE(send(packet(LI_ER_RESPONSE, message.sequence, message.nonce), udp_peer));
+  ASSERT_EQ(server.port(), udp_peer.port());
+  EXPECT_TRUE(stream::media_source_address(address, udp_peer.address(), control_source).is_unspecified());
+
+  now += 500ms;
+  const protocol::endpoint_t rebound { udp_peer.address(), new_peer.port() };
+  ASSERT_TRUE(send(packet(LI_ER_PROBE, 2), rebound));
+  ASSERT_EQ(server.port(), rebound.port());
+  EXPECT_TRUE(stream::media_source_address(address, rebound.address(), control_source).is_unspecified());
 }

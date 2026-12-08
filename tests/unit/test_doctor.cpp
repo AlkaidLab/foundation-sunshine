@@ -215,9 +215,9 @@ TEST(DoctorVdd, StatesMapToStatuses) {
   vdd_fact_t facts { .supported_platform = false };
   EXPECT_EQ(evaluate_vdd(facts, lang_e::zh)[0].status, status_e::skip);
 
-  facts = { .supported_platform = true, .installed = false, .capture = "vdd" };
+  facts = { .supported_platform = true, .installed = false, .required = true };
   EXPECT_EQ(evaluate_vdd(facts, lang_e::zh)[0].status, status_e::fail);
-  facts.capture = "ddx";
+  facts.required = false;
   EXPECT_EQ(evaluate_vdd(facts, lang_e::zh)[0].status, status_e::warn);
 
   facts = { .supported_platform = true, .installed = true, .running = false, .problem_code_valid = true, .problem_code = 14, .os_build = 22631 };
@@ -452,7 +452,7 @@ TEST(DoctorFix, LevelsFromTheKindAndEffectsBeforeTheyRun) {
   EXPECT_EQ(vigem->level, 3);
   EXPECT_NE(vigem->effect.find("DS4Windows"), std::string::npos);
   EXPECT_EQ(find(items, "input.usb")->fix.action->target, "driver:usbip");
-  vdd_fact_t vdd { .supported_platform = true, .installed = false, .capture = "vdd" };
+  vdd_fact_t vdd { .supported_platform = true, .installed = false, .required = true };
   EXPECT_EQ(evaluate_vdd(vdd, lang_e::en)[0].fix.action->target, "driver:vdd");
 }
 

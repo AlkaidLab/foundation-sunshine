@@ -106,6 +106,23 @@ namespace video_fec {
     return frame;
   }
 
+  std::array<block_slice_t, max_blocks>
+  slice_blocks(const frame_t &frame, std::string_view segment, std::size_t first_packet, std::size_t packet_bytes) {
+    std::array<block_slice_t, max_blocks> slices {};
+    for (std::size_t i = 0; i < frame.count && !segment.empty(); ++i) {
+      const auto count = frame.blocks[i].data;
+      if (first_packet >= count) {
+        first_packet -= count;
+        continue;
+      }
+      const auto bytes = std::min(segment.size(), (count - first_packet) * packet_bytes);
+      slices[i] = {segment.substr(0, bytes), first_packet};
+      segment.remove_prefix(bytes);
+      first_packet = 0;
+    }
+    return slices;
+  }
+
   void
   loss_window_t::record(std::uint32_t data, std::uint32_t missing, std::int64_t now) {
     const auto second = now / 1000;

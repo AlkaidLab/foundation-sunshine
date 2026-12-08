@@ -559,6 +559,42 @@ namespace {
     return ok;
   }
 
+  // A live old NSIS Sunshine entry: an uninstall registry key (either registry view) whose
+  // UninstallString still points at an existing Uninstall.exe, matching the engine's own
+  // DetectOldNSISInstall / GetLiveOldNSISUninstallString pair.
+  bool
+  old_nsis_uninstaller_present() {
+    const auto live = [](HKEY root, REGSAM view, const wchar_t *key) {
+      HKEY handle = nullptr;
+      if (RegOpenKeyExW(root, key, 0, KEY_QUERY_VALUE | view, &handle) != ERROR_SUCCESS) return false;
+      wchar_t buffer[1024] {};
+      DWORD size = sizeof(buffer) - sizeof(wchar_t);
+      DWORD type = 0;
+      const bool read = RegQueryValueExW(handle, L"UninstallString", nullptr, &type,
+        reinterpret_cast<LPBYTE>(buffer), &size) == ERROR_SUCCESS && type == REG_SZ;
+      RegCloseKey(handle);
+      if (!read) return false;
+      std::wstring value(buffer);
+      const size_t begin = value.find_first_not_of(L" \t");
+      if (begin == std::wstring::npos) return false;
+      std::wstring path;
+      if (value[begin] == L'"') {
+        const size_t close = value.find(L'"', begin + 1);
+        path = close == std::wstring::npos ? value.substr(begin + 1) : value.substr(begin + 1, close - begin - 1);
+      } else {
+        const size_t space = value.find_first_of(L" \t", begin);
+        path = space == std::wstring::npos ? value.substr(begin) : value.substr(begin, space - begin);
+      }
+      const DWORD attributes = GetFileAttributesW(path.c_str());
+      return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    };
+    for (const REGSAM view : { KEY_WOW64_64KEY, KEY_WOW64_32KEY }) {
+      if (live(HKEY_LOCAL_MACHINE, view, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sunshine")) return true;
+      if (live(HKEY_LOCAL_MACHINE, view, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sunshine")) return true;
+    }
+    return false;
+  }
+
   bool
   run_engine(const std::wstring &engine, const std::wstring &log_path, const std::wstring &run_dir,
     const std::wstring &run_id, DWORD *exit_code) {
@@ -574,6 +610,11 @@ namespace {
       command += L" /MERGETASKS=\"desktopicon\"";
     else if (g_run.tasks == L"none")
       command += L" /MERGETASKS=\"!desktopicon\"";
+    // The engine refuses silent runs while a live old NSIS uninstaller is present. The shell only
+    // starts an engine for an install or update a person asked for in the setup UI (or from the
+    // panel's updater), so it passes that click as consent and the engine migrates the old
+    // version instead of stopping. A raw silent engine run without the shell keeps its guard.
+    if (old_nsis_uninstaller_present()) command += L" /SUNSHINE_NSIS_CONSENT=1";
     std::vector<wchar_t> command_line(command.begin(), command.end());
     command_line.push_back(L'\0');
     // The engine's life is bound to this worker: if the worker is killed mid-install, this job's

@@ -48,15 +48,15 @@ and passes an explicit size through `CREATEMONITOR`. Default omits the optional
 size and preserves the original EDID. No EDID preference is written to the
 driver XML or registry; a missing VDD XML does not prevent saving this choice.
 
-Older API clients that omit the field retain the saved Sunshine preference.
-For EDID validation, missing, empty or null mode-list values use saved lists,
-falling back to the host's current advertised lists. This does not change how
-the existing API saves those lists; submit the complete configuration.
+Older API clients that omit the field retain the saved Sunshine preference if
+it remains valid after saving. Missing, empty or null mode-list fields are
+still removed by the full-configuration save. EDID validation uses the
+startup defaults for those fields, since that is what Sunshine loads after
+a restart. Submit the full mode lists to keep a custom size or refresh rate.
 Startup command-line overrides
 take precedence when creating a monitor, while Save updates the on-disk choice.
-The API validates list membership, dimensions and clock feasibility. If an older
-client changes either advertised mode list, the retained preference must still
-be supported. The early validation rejects an unsupported request before either
+The API checks both explicit and retained preferences against the mode lists
+after saving, including size and timing limits. Early validation rejects an unsupported request before either
 configuration file is changed. If a concurrent save changes the retained EDID
 preference after that check, the locked recheck can reject the request after the
 legacy VDD XML has already been written; that XML is not rolled back. Explicitly

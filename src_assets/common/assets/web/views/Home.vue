@@ -9,6 +9,13 @@
       <MBanner v-if="hostStatus === 'error'" tone="error" icon="error">
         <b>{{ $t('_common.error') }}</b> {{ $t('index.startup_errors').replace(/<[^>]+>/g, '') }}
       </MBanner>
+      <!-- the skipped first-run account: the panel can open this page without one, so this banner leads to the setup page until an account exists -->
+      <MBanner v-if="setupNotice" tone="info" icon="person_add" class="setup-banner">
+        {{ $t('home.setup_account.message') }}
+        <template #actions>
+          <MButton variant="danger" icon="arrow_forward" @click="goCreateAccount">{{ $t('home.setup_account.action') }}</MButton>
+        </template>
+      </MBanner>
       <!-- the host's startup problems as a compact card: one short line each, the original message behind a toggle, the log and (where known) the fix at the trailing end -->
       <!-- the safe mode, the encoder check that runs after the start, and a failure that lay in the graphics driver (the same component as the Panel home) -->
       <MDriverGuardNotice :guard="driverGuard" :locale="String(locale)" :open="openExternalUrl" @dismiss="dismissDriver" @retry="retryProbe" />
@@ -78,7 +85,7 @@ import { trackEvents } from '../config/telemetry.js'
 import { hostData } from '../composables/hostData.js'
 import { kept, SETTLE_CAP_MS } from '../composables/homeKept.js'
 import { SPONSORS, sponsorUrl } from '../config/sponsors.js'
-import { deviceIconFor } from '../utils/homeData.js'
+import { configureHomeActions, deviceIconFor } from '../utils/homeData.js'
 import { openExternalUrl } from '../utils/helpers.js'
 import { getImagePreviewUrl } from '../utils/imageUtils.js'
 import { ds4HintOf } from '../utils/gamepadHint.js'
@@ -91,6 +98,16 @@ const webShell = inject('webShell', null)
 // the host's last answer (hostData keeps it): the page starts from it and the read below replaces it
 const hostConfig = ref(hostData.peek('config'))
 const hostStatus = ref(hostConfig.value ? 'ready' : 'loading')
+// the host has no account yet (a remote browser cannot even open this page; the panel can): offer the setup page once
+const setupNotice = ref(false)
+// 登录页的建号模式：主机报 setup_required 时它就是创建账号页
+const goCreateAccount = () => { window.location.href = '/login?setup=1' }
+onMounted(async () => {
+  try {
+    const session = await apiJson('/api/auth/session')
+    setupNotice.value = session?.setup_required === true
+  } catch { /* a host that cannot be read shows no notice */ }
+})
 const edit = ref(false)
 const T = computed(() => homeTexts(locale.value))
 
@@ -289,7 +306,7 @@ const model = computed(() => {
     apps: apps.value,
     logs: logErrors.value,
     recent: logSessions.value,
-    canAct: live.local.value !== false || !s,
+    canAct: live.local.value === true || !s,
   }, homeTexts(locale.value))
   base.strip = gamepadMode.value
     ? { label: t('home.dash.gamepad_type'), icon: 'sports_esports', value: gamepadMode.value, busy: gamepadBusy.value, options: ['auto', 'x360', 'ds4', 'ds5'].filter((m) => m !== 'ds4' && m !== 'x360' ? true : platform.value !== 'linux').map((value) => ({ value, label: PAD_LABELS.value[value] })), switches: [] }
@@ -319,14 +336,13 @@ const catalogueInput = computed(() => {
     codecModes: hostConfig.value && hostConfig.value.hevc_mode !== undefined ? { hevc: hostConfig.value.hevc_mode, av1: hostConfig.value.av1_mode } : null,
     pads: padLabel.value ? { word: padLabel.value, text: ds4Hint.value ? `${padLabel.value} · ${t(ds4Hint.value.key)}` : padLabel.value } : null,
     display: live.hdr.value ? { hdr: !!live.hdr.value.hdrEnabled, hdrText: hdrState.value, nits: live.hdr.value.calibrated ? live.hdr.value.maxNits : null } : null,
-    canAct: live.local.value !== false || !s,
     canOpenDesktop: canOpenBigScreen({ platform: platform.value, local: live.local.value, hostname: window.location.hostname }),
-    recent: recentKeys.value, canRuntime: live.local.value !== false, ds5Keys: shellLive.dualsenseKeys.value,
+    recent: recentKeys.value, canRuntime: true, ds5Keys: shellLive.dualsenseKeys.value,
     pairQr: pairQr.view,
     announcements: announcements.list.value.map((a) => ({ id: a.id, title: a.title || a.text || '', category: a.category, banner: a.banner || firstImage(a.body), date: dateOfPost(a.published), read: a.read || a.snoozed, hasText: !!a.body, url: a.url || '' })),
   }
 })
-const catalogue = computed(() => buildCatalogue(catalogueInput.value, T.value).data)
+const catalogue = computed(() => configureHomeActions(buildCatalogue(catalogueInput.value, T.value).data, live.local.value === true))
 const allDetails = computed(() => ({ ...model.value.details, ...buildCatalogueDetails(catalogueInput.value, T.value) }))
 const isNew = computed(() => guide.visible.value)
 const cards = computed(() => buildCards(model.value, { texts: T.value, catalogue: catalogue.value, guide: guideCardData(T.value, guide.steps.value, guide.visible.value), download: downloadCardData(T.value, { locale: locale.value, assetsOf: releases.assetsOf, versionOf: releases.versionOf, qr: (text) => QRCode.create(text, { errorCorrectionLevel: 'M' }).modules }), sponsor: sponsorCardData(T.value, SPONSORS), journey: journey.data.value, sysinfo: nics.info.value, temps: null }))
@@ -364,6 +380,8 @@ function onAction(a) {
   switch (a.type) {
     case 'news-open': webShell?.nav ? webShell.nav.go('announcements', { id: a.value?.id }) : go('home'); break
     case 'hero': onHero(); break
+    case 'restart-host': restartAsk.value = true; break
+    case 'stop-sessions': askToStop(); break
     case 'group': setGamepad(a.value); break
     case 'table-action': pairClient(); break
     case 'pair-pin': pairPin(a.value?.pin); break
@@ -453,9 +471,11 @@ const restartAsk = ref(false)
 const notice = ref(false)
 const noticeText = ref('')
 const say = (text) => { noticeText.value = text; notice.value = true }
-const onHero = () => { if (session.value) stopAsk.value = true; else restartAsk.value = true }
+const askToStop = () => { if (live.local.value === true && session.value) stopAsk.value = true }
+const onHero = () => { if (session.value) askToStop(); else restartAsk.value = true }
 async function stopSessions() {
   stopAsk.value = false
+  if (live.local.value !== true) return
   try {
     const response = await apiFetch('/api/runtime/sessions/stop', { method: 'POST' })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -521,3 +541,9 @@ onBeforeUnmount(() => {
   shellLive.stop()
 })
 </script>
+
+<style scoped>
+/* 组件默认把 actions 放到文字下的第二行；这里改成同一行右侧，按钮用红色突出 */
+.m-banner.setup-banner { grid-template-columns: auto 1fr auto; padding-block: 12px; }
+.m-banner.setup-banner :deep(.m-banner__actions) { grid-column: 3; grid-row: 1; align-self: center; }
+</style>

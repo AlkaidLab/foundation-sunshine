@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,13 +40,32 @@ namespace file_mapping {
     bool follow_reparse_points = false;
     std::uintmax_t max_file_size = 0;
     std::vector<std::string> clients;
+    std::string root_id;
   };
+
+#ifdef __linux__
+  struct path_fd_t;
+#endif
+
+  struct root_info_t {
+    std::string_view status;
+    std::string id;
+#ifdef __linux__
+    std::shared_ptr<path_fd_t> handle;
+#else
+    std::shared_ptr<void> handle;
+#endif
+  };
+
+  root_info_t inspect_root(const mapping_t &mapping);
 
   struct resolve_result_t {
     bool ok = false;
     resolve_error_e error = resolve_error_e::none;
     std::filesystem::path resolved_path;
     std::string message;
+    // Keeps the object behind resolved_path alive for the entire filesystem operation.
+    std::shared_ptr<void> path_handle;
   };
 
   bool

@@ -369,6 +369,11 @@
     "method": "GET"
   },
   {
+    "pattern": "^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic))\\.jpg)$",
+    "method": "GET",
+    "windows": true
+  },
+  {
     "pattern": "^/assets\\/.+$",
     "method": "GET"
   },
@@ -390,6 +395,14 @@
   },
   {
     "pattern": "^/api/v1/clipboard/blob/([A-Za-z0-9_\\-]{1,128})$",
+    "method": "GET"
+  },
+  {
+    "pattern": "^/api/v1/file-transfer/offers$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/v1/file-transfer/inbound/([0-9]{1,20})/([0-9a-f]{64})/([0-9]{1,6})$",
     "method": "GET"
   },
   {
@@ -430,6 +443,10 @@
   },
   {
     "pattern": "^/api/clients/update$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/clients/approve-remote-enrollment$",
     "method": "POST"
   },
   {
@@ -639,5 +656,13 @@
   {
     "pattern": "^/api/telemetry/status$",
     "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "PUT"
   }
 ]

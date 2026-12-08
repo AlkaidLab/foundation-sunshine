@@ -4,7 +4,7 @@
 #include <iterator>
 #include <stdexcept>
 
-/** @brief Exercise native-size validation, retained selections and exact create-command serialization. */
+/** @brief Exercise native-size validation, saved selections and exact create-command serialization. */
 int
 main() {
   using namespace display_device::vdd_edid;
@@ -46,29 +46,25 @@ main() {
         throw std::runtime_error(std::string("Incorrect EDID validation for ") + test.value);
       }
     }
-    const std::map<std::string, std::string> existing {
-      { "vdd_edid_native_resolution", "3840x2160" },
-      { "resolutions", "[1920x1080,3840x2160]" }, { "fps", "[60,120]" }
-    };
+    const auto defaults = with_mode_list_defaults({}, { "1920x1080", "3840x2160" }, { "60", "120" });
     unsigned retained_cases = 0;
-    auto check_retained = [&](const std::map<std::string, std::string> &incoming,
-                            const std::map<std::string, std::string> &saved, bool expected) {
+    auto check_saved = [&](std::string_view selection, const std::map<std::string, std::string> &saved, bool expected) {
       ++retained_cases;
-      if (retained_selection_supported(incoming, saved) != expected)
-        throw std::runtime_error("Incorrect retained EDID validation, case " + std::to_string(retained_cases));
+      if (saved_selection_supported(selection, saved, defaults) != expected)
+        throw std::runtime_error("Incorrect saved EDID validation, case " + std::to_string(retained_cases));
     };
-    check_retained({}, existing, true);
-    check_retained({ { "sunshine_name", "legacy" } }, existing, true);
-    check_retained({ { "resolutions", "[1920x1080,3840x2160]" } }, existing, true);
-    check_retained({ { "resolutions", "[2560x1440,3840x2160]" } }, existing, true);
-    check_retained({ { "resolutions", "[1920x1080]" } }, existing, false);
-    check_retained({ { "resolutions", "[]" } }, existing, false);
-    check_retained({ { "fps", "[120,144]" } }, existing, false);
-    check_retained({ { "fps", "[]" } }, existing, false);
-    check_retained({ { "fps", "[120,60]" } }, existing, true);
-    check_retained({ { "resolutions", "[1920x1080]" }, { "vdd_edid_native_resolution", "default" } }, existing, true);
-    check_retained({ { "resolutions", "[]" } }, { { "vdd_edid_native_resolution", "default" } }, true);
-    check_retained({ { "resolutions", "[]" } }, {}, true);
+    check_saved("3840x2160", {}, true);
+    check_saved("3840x2160", { { "fps", "null" } }, true);
+    check_saved("3840x2160", { { "resolutions", "" } }, true);
+    check_saved("3840x2160", { { "resolutions", "[1920x1080]" } }, false);
+    check_saved("3840x2160", { { "resolutions", "[]" } }, false);
+    check_saved("3840x2160", { { "fps", "[120,144]" } }, false);
+    check_saved("3840x2160", { { "fps", "[]" } }, false);
+    check_saved("3840x2160", { { "fps", "[120,60]" } }, true);
+    check_saved("1600x900", {}, false);
+    check_saved("1600x900", { { "resolutions", "[1600x900]" } }, true);
+    check_saved("default", { { "resolutions", "[]" } }, true);
+    check_saved("", {}, false);
     const std::string guid = "{00000001-0002-0003-0405-060708090a0b}";
     unsigned command_cases = 0;
     auto check_command = [&](std::string_view id, float w, float h, std::string_view size, const std::string &expected) {

@@ -15,7 +15,7 @@
 - `app_name_123.png` - 已经是 boxart 格式（仅文件名，无路径分隔符）
 
 **需要迁移：**
-- `C:\Users\...\picture.png` - 绝对路径
+- `D:\GameCovers\steam.png` - 绝对路径
 - `./images/game.jpg` - 相对路径
 - `covers/steam.png` - 旧的 covers 路径（已被第58行处理）
 
@@ -32,7 +32,7 @@
 找到源文件后：
 
 ```
-源文件: C:\Users\mohaha\Pictures\game.png
+源文件: D:\GameCovers\steam.png
 应用名: Steam
 ↓
 生成新文件名: app_Steam_1234567890.png
@@ -46,7 +46,7 @@
 // 迁移前
 {
   "name": "Steam",
-  "image-path": "C:\\Users\\mohaha\\Pictures\\game.png"
+  "image-path": "D:\\GameCovers\\steam.png"
 }
 
 // 迁移后
@@ -94,7 +94,7 @@
   "apps": [
     {
       "name": "游戏A",
-      "image-path": "C:\\Users\\mohaha\\Pictures\\game1.jpg"
+      "image-path": "D:\\GameCovers\\game-a.jpg"
     }
   ]
 }
@@ -113,7 +113,7 @@
 ```
 
 **文件位置：**
-- 源: `C:\Users\mohaha\Pictures\game1.jpg`
+- 源: `D:\GameCovers\game-a.jpg`
 - 目标: `config\covers\app_游戏A_1234567890.jpg`
 
 ### 场景 2: 相对路径
@@ -242,9 +242,9 @@ powershell -ExecutionPolicy Bypass -File migrate-images.ps1 "C:\path\to\config"
 ```
 Reading apps.json from: C:\Sunshine\config\apps.json
 Created covers directory: C:\Sunshine\config\covers
-Found image file: C:\Users\mohaha\Pictures\game.png
+Found image file: D:\GameCovers\steam.png
 ✅ Migrated: Steam
-   From: C:\Users\mohaha\Pictures\game.png
+   From: D:\GameCovers\steam.png
    To:   C:\Sunshine\config\covers\app_Steam_1234567890.png
    New path: app_Steam_1234567890.png
 

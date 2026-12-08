@@ -189,6 +189,7 @@ namespace file_mapping_config {
         mapping.name = mapping.id;
       }
       mapping.local_root = item["path"].get<std::string>();
+      if (item.contains("root_id") && item["root_id"].is_string()) mapping.root_id = item["root_id"].get<std::string>();
       auto mode = parse_mode(item, prefix, result.warnings);
       if (!mode) {
         continue;
@@ -221,7 +222,6 @@ namespace file_mapping_config {
       std::error_code ec;
       if (!std::filesystem::is_directory(mapping.local_root, ec)) {
         result.warnings.push_back(prefix + "path is not an existing directory");
-        continue;
       }
 
       result.mappings.push_back(std::move(mapping));

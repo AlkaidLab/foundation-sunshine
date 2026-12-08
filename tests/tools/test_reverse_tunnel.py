@@ -64,7 +64,7 @@ def main():
         (root / "wrong-token").write_text("wrong")
         sequence = 0
 
-        for mode in ("invalid-address", "missing-verifier", "zero-limit"):
+        for mode in ("invalid-address", "missing-verifier", "missing-authorization", "zero-limit"):
             result = subprocess.run([args.server_probe, str(root / "server.crt"),
                 str(root / "server.key"), str(root / "client.crt"), str(root / "token"),
                 "0", "synthetic", str(root / "unused.stop"), mode],
@@ -186,6 +186,21 @@ def main():
                 # Windows teardown closes with RST; no payload rides the reset.
                 pass
         print("PASS host: stop cancels pending import and drains TLS callbacks")
+
+        with server() as (port, log), connect(port) as client:
+            handshake(client)
+            assert json.loads(line(client))["op"] == "ready"
+            assert receive(client, 8) == b"\0IMPORT\n"
+            client.sendall(b"REPLY\0\r\n")
+            # The service installs the binding after the USB/IP reply is exchanged.
+            wait_for(lambda: "attached busid" in log.read_text())
+            log.with_suffix(".stop.revoke").touch()
+            try:
+                assert client.recv(1) == b"", "revoked USB tunnel stayed connected"
+            except (ConnectionResetError, ssl.SSLEOFError):
+                pass
+            wait_for(lambda: "DETACHED" in log.read_text())
+        print("PASS host: revocation closes an idle reverse tunnel and detaches the device")
 
         if args.client_probe:
             with socket.socket() as remote, socket.socket() as exporter:

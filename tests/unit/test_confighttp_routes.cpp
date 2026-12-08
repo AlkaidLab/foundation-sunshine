@@ -20,10 +20,12 @@
 
 #include "src/config.h"
 #include "src/confighttp/auth.h"
+#include "src/confighttp/local_auth_token.h"
 #include "src/confighttp/routes.h"
 #include "src/crypto.h"
 #include "src/display_device/vdd_settings.h"
 #include "src/file_handler.h"
+#include "src/file_mapping/file_mapping_store.h"
 #include "src/httpcommon.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
@@ -184,13 +186,13 @@ TEST_F(ConfigHttpRoutes, LocaleRemainsPublicAndKeepsLegacyResponseShape) {
   EXPECT_EQ(body["locale"], config::sunshine.locale);
 }
 
-TEST_F(ConfigHttpRoutes, LocalAuthenticatedApiKeepsItsResponseShape) {
+TEST_F(ConfigHttpRoutes, OrdinaryWebUiCredentialsCannotManageFileMappings) {
   auto client = connect();
-  const auto response = client->request("GET", "/api/v1/file-mapping/mappings", "", { { "Authorization", authorization() } });
-  EXPECT_EQ(response->status_code, "200 OK");
-  const auto body = nlohmann::json::parse(response->content.string());
-  EXPECT_EQ(body["ok"], true);
-  EXPECT_TRUE(body["mappings"].is_array());
+  for (const std::string method : { "GET", "POST", "PATCH", "DELETE" }) {
+    std::string path = "/api/v1/file-mapping/mappings";
+    if (method == "PATCH" || method == "DELETE") path += "/test";
+    EXPECT_EQ(client->request(method, path, "{}", { { "Authorization", authorization() }, { "Content-Type", "application/json" } })->status_code, "403 Forbidden") << method;
+  }
 }
 
 TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
@@ -199,6 +201,67 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(response->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");
+}
+
+TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
+  const auto old_origin = http::origin_web_ui_allowed;
+  auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });
+  http::origin_web_ui_allowed = net::WAN;
+  auto client = connect();
+  web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+
+  const auto local = client->request("GET", "/api/runtime/sessions", "", headers);
+  ASSERT_EQ(local->status_code, "200 OK");
+  ASSERT_NE(local->header.find("Cache-Control"), local->header.end());
+  EXPECT_EQ(local->header.find("Cache-Control")->second, "no-store");
+  EXPECT_EQ(nlohmann::json::parse(local->content.string())["local_runtime_allowed"], true);
+
+  headers.emplace("X-Forwarded-For", "127.0.0.1");
+  const auto forwarded = client->request("GET", "/api/runtime/sessions", "", headers);
+  ASSERT_EQ(forwarded->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(forwarded->content.string())["local_runtime_allowed"], false);
+  for (const auto *path : { "/api/perf/current", "/api/runtime/system", "/api/runtime/hdr", "/api/runtime/hdr-calibration" }) {
+    EXPECT_EQ(client->request("GET", path, "", headers)->status_code, "403 Forbidden") << path;
+  }
+  headers.emplace("Content-Type", "application/json");
+  EXPECT_EQ(client->request("POST", "/api/perf/frame-rates", "{}", headers)->status_code, "403 Forbidden");
+}
+
+TEST_F(ConfigHttpRoutes, NativePanelCanShareListRenameAndRevokeALocalFolder) {
+  const auto previous_path = config::sunshine.config_file;
+  const auto previous_config = config::nvhttp.file_mappings;
+  const auto previous_shares = file_mapping_store::global().snapshot();
+  auto restore = util::fail_guard([&] {
+    config::sunshine.config_file = previous_path;
+    config::nvhttp.file_mappings = previous_config;
+    file_mapping_store::global().replace(previous_shares);
+  });
+  config::sunshine.config_file = (directory / "sunshine.conf").string();
+  file_mapping_store::global().replace({});
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  std::string credential;
+  std::ifstream(directory / "local-auth.token") >> credential;
+  ASSERT_EQ(credential.size(), 64u);
+  const web::CaseInsensitiveMultimap headers { { "Content-Type", "application/json" }, { "X-Sunshine-Local-Token", credential } };
+  const std::string path = "/api/v1/file-mapping/mappings";
+  auto client = connect();
+  const auto folder = directory / "shared";
+  ASSERT_TRUE(std::filesystem::create_directory(folder));
+  const auto create = client->request("POST", path, nlohmann::json { { "path", folder.generic_string() } }.dump(), headers);
+  ASSERT_EQ(create->status_code, "200 OK");
+  const auto id = nlohmann::json::parse(create->content.string()).at("mapping").at("id").get<std::string>();
+  const auto entry = path + "/" + id;
+  ASSERT_EQ(client->request("PATCH", entry, R"({"name":"renamed"})", headers)->status_code, "200 OK");
+  auto frame_headers = headers;
+  frame_headers.emplace("Sec-Fetch-Site", "same-origin");
+  frame_headers.emplace("Referer", "http://127.0.0.1:48081/");
+  const auto list = client->request("GET", path, "", frame_headers);
+  ASSERT_EQ(list->status_code, "200 OK");
+  const auto listed = nlohmann::json::parse(list->content.string());
+  ASSERT_EQ(listed.at("mappings").size(), 1u);
+  EXPECT_EQ(listed.at("mappings").at(0).at("name"), "renamed");
+  EXPECT_EQ(client->request("DELETE", entry, "", headers)->status_code, "200 OK");
+  EXPECT_TRUE(file_mapping_store::global().snapshot().empty());
 }
 
 TEST_F(ConfigHttpRoutes, RejectsCrossSiteBrowserApiRequests) {
@@ -229,7 +292,7 @@ TEST_F(ConfigHttpRoutes, FirstRunPasswordStillRejectsCrossSiteSources) {
   auto client = connect();
   const auto response = client->request("POST", "/api/password", "{}", { { "Content-Type", "application/json" }, { "Origin", "https://evil.example" } });
   EXPECT_EQ(response->status_code, "403 Forbidden");
-  const auto unauthenticated = client->request("GET", "/api/v1/file-mapping/mappings");
+  const auto unauthenticated = client->request("GET", "/api/runtime/sessions");
   EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(unauthenticated->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");
@@ -298,10 +361,16 @@ TEST_F(ConfigHttpRoutes, EveryRegisteredRouteDispatchesItsMethodPathAndCapturesO
   std::vector<Case> cases;
   for (auto &[pattern, methods] : server->resource) {
     auto path = pattern.str.substr(1, pattern.str.size() - 2);
+    // The poster route has nested alternatives and only accepts packaged names.
+    if (path.starts_with("/(privacy-screen/")) path = "/privacy-screen/do-not-disturb/door-hanger.jpg";
     replace(path, "([0-9]+)", "42");
     // Captures with a narrower alphabet need a sample the pattern accepts.
     replace(path, "([0-9a-f]+)", "ab12");
     replace(path, "(icon|card|banner|hero)", "icon");
+    // A file a client copied: session id, offer id, entry index.
+    replace(path, "([0-9]{1,20})", "42");
+    replace(path, "([0-9a-f]{64})", std::string(64, 'a'));
+    replace(path, "([0-9]{1,6})", "3");
     // The remaining captures are component and clipboard/file-mapping IDs.
     path = std::regex_replace(path, std::regex(R"(\([^)]*\))"), "id_1");
     replace(path, "\\/", "/");
@@ -480,20 +549,38 @@ TEST_F(ConfigHttpEdid, EffectiveModeValidationDoesNotPreserveBlankOrNullLists) {
   }
 }
 
-/** @brief Omitted disk/request lists use advertised runtime modes only for EDID validation. */
-TEST_F(ConfigHttpEdid, MissingListsUseRuntimeValidationWithoutSavingDefaults) {
+/** @brief A missing list falls back to startup defaults, even if a custom mode exists on disk and in memory. */
+TEST_F(ConfigHttpEdid, MissingListsRejectCustomSelectionBeforeEitherWrite) {
   std::ofstream(file_handler::path_from_utf8(config::sunshine.config_file), std::ios::binary | std::ios::trunc)
-    << "vdd_edid_native_resolution = 3840x2160\n";
+    << "vdd_edid_native_resolution = 2736x1824\nresolutions = [2736x1824]\nfps = [60]\n";
+  const auto before = config::get_config_snapshot();
+  ASSERT_TRUE(before);
   auto client = connect();
-  const auto response = client->request("POST", "/api/config",
-    nlohmann::json { { "vdd_edid_native_resolution", "2736x1824" } }.dump(), { { "Content-Type", "application/json" }, { "Authorization", authorization() } });
-  ASSERT_EQ(nlohmann::json::parse(response->content.string()).at("status"), "true");
+  const auto post = [&](const nlohmann::json &payload) {
+    const auto response = client->request("POST", "/api/config", payload.dump(), { { "Content-Type", "application/json" }, { "Authorization", authorization() } });
+    EXPECT_EQ(response->status_code, "200 OK");
+    return nlohmann::json::parse(response->content.string());
+  };
+  for (const auto &payload : {
+         nlohmann::json { { "sunshine_name", "legacy-client" } },
+         nlohmann::json { { "vdd_edid_native_resolution", "2736x1824" } },
+         nlohmann::json { { "resolutions", nullptr }, { "fps", "" } },
+         nlohmann::json { { "resolutions", "null" }, { "vdd_edid_native_resolution", "2736x1824" } } }) {
+    SCOPED_TRACE(payload.dump());
+    const auto body = post(payload);
+    EXPECT_EQ(body.at("status"), "false");
+    EXPECT_NE(body.at("error").get<std::string>().find("EDID native resolution"), std::string::npos);
+    EXPECT_EQ(config::get_config_snapshot(), before);
+    EXPECT_EQ(file_handler::read_file(file_handler::path_to_utf8(vdd_path).c_str()), original_xml);
+  }
+  EXPECT_EQ(post({ { "resolutions", "[2736x1824]" }, { "fps", "[60]" }, { "sunshine_name", "legacy-client" } }).at("status"), "true");
   const auto saved = config::get_config_snapshot();
   ASSERT_TRUE(saved);
   EXPECT_EQ(saved->at("vdd_edid_native_resolution"), "2736x1824");
-  EXPECT_EQ(saved->count("resolutions"), 0u);
-  EXPECT_EQ(saved->count("fps"), 0u);
+  EXPECT_EQ(saved->at("resolutions"), "[2736x1824]");
+  EXPECT_EQ(saved->at("fps"), "[60]");
 }
+
 #endif
 
 TEST_F(ConfigHttpRoutes, BasicCredentialsStillAuthenticateRemoteRequestsAndRejectMalformedBase64) {

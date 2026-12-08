@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("make_symbols", pathlib.Path(__file__).with_name("make-symbols.py"))
 make_symbols = importlib.util.module_from_spec(spec)
@@ -111,6 +112,31 @@ class Rewrite(unittest.TestCase):
 
     def test_drive_letter_case_is_ignored(self):
         self.assertIn("FILE 0 src/video.cpp", make_symbols.rewrite_files(SYM, ["d:/a/fs/fs/"]))
+
+
+class BundledRuntime(unittest.TestCase):
+    def test_the_pinned_modules_are_skipped_and_kept_byte_exact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            staging = root / "staging"
+            runtime = staging / "tools" / "EasyTier-Strict"
+            runtime.mkdir(parents=True)
+            image = fake_pe(dwarf="short", symbols=2)
+            for name in ("easytier-core.exe", "wintun.dll"):
+                (runtime / name).write_bytes(image)
+            other_image = staging / "tools" / "wintun.dll"
+            other_image.write_bytes(fake_pe())
+            archive = root / "symbols.zip"
+            argv = ["--staging", str(staging), "--build", str(root), "--dump-syms", "mocked", "--output", str(archive), "--strip-staged"]
+
+            with mock.patch.object(make_symbols, "run_dump_syms", return_value=SYM) as dump:
+                self.assertEqual(make_symbols.main(argv), 0)
+            dump.assert_called_once_with("mocked", other_image)
+            with zipfile.ZipFile(archive) as bundle:
+                manifest = json.loads(bundle.read("symbols-manifest.json"))
+            self.assertEqual({item["name"] for item in manifest["skipped"]}, {"easytier-core.exe", "wintun.dll"})
+            for name in ("easytier-core.exe", "wintun.dll"):
+                self.assertEqual((runtime / name).read_bytes(), image)
 
 
 class StripPolicy(unittest.TestCase):
