@@ -142,6 +142,46 @@ TEST(HdrDynamicMetadata, IntersectsStreamFormatsWithEncoderCapability) {
   EXPECT_FALSE(formats_for(pq, HEVC).intersect(formats_t {}).any());
 }
 
+TEST(HdrDynamicMetadata, EmitsOnlyTheNegotiatedFormat) {
+  using hdr::dynamic_hdr_format_e;
+  using video::colorspace_e;
+  using video::hdr_metadata::negotiated_formats_for;
+  using video::sunshine_colorspace_t;
+
+  const sunshine_colorspace_t pq { colorspace_e::bt2020, false, 10 };
+  const sunshine_colorspace_t hlg { colorspace_e::bt2020hlg, true, 10 };
+  EXPECT_FALSE(negotiated_formats_for(pq, HEVC, hdr::to_wire(dynamic_hdr_format_e::none)).any());
+  EXPECT_FALSE(negotiated_formats_for(hlg, HEVC, hdr::to_wire(dynamic_hdr_format_e::none)).any());
+
+  const auto plus = negotiated_formats_for(pq, HEVC, hdr::to_wire(dynamic_hdr_format_e::hdr10_plus));
+  EXPECT_TRUE(plus.hdr10plus);
+  EXPECT_FALSE(plus.vivid);
+
+  const auto vivid = negotiated_formats_for(pq, HEVC, hdr::to_wire(dynamic_hdr_format_e::vivid_pq));
+  EXPECT_TRUE(vivid.vivid);
+  EXPECT_FALSE(vivid.hdr10plus);
+  EXPECT_TRUE(negotiated_formats_for(hlg, HEVC, hdr::to_wire(dynamic_hdr_format_e::vivid_hlg)).vivid);
+  EXPECT_FALSE(negotiated_formats_for(hlg, AV1, hdr::to_wire(dynamic_hdr_format_e::vivid_hlg)).any());
+  EXPECT_FALSE(negotiated_formats_for(pq, HEVC, hdr::to_wire(dynamic_hdr_format_e::vivid_hlg)).any());
+  EXPECT_FALSE(negotiated_formats_for(pq, HEVC, hdr::to_wire(dynamic_hdr_format_e::dolby_vision_profile_81)).any());
+
+  // Dual Carry on Dolby Vision requires the client to have reported the
+  // parallel format. The wire value alone must not turn it on.
+  using hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS;
+  using hdr::DYNAMIC_HDR_CAPS_VIVID_HLG;
+  constexpr auto dv81 = hdr::to_wire(dynamic_hdr_format_e::dolby_vision_profile_81);
+  constexpr auto dv84 = hdr::to_wire(dynamic_hdr_format_e::dolby_vision_profile_84);
+  const auto dual = negotiated_formats_for(pq, HEVC, dv81, DYNAMIC_HDR_CAPS_HDR10_PLUS);
+  EXPECT_TRUE(dual.hdr10plus);
+  EXPECT_FALSE(dual.vivid);
+  EXPECT_FALSE(negotiated_formats_for(pq, HEVC, dv81).hdr10plus);
+  const auto vivid_dv84 = negotiated_formats_for(hlg, HEVC, dv84, DYNAMIC_HDR_CAPS_VIVID_HLG);
+  EXPECT_TRUE(vivid_dv84.vivid);
+  EXPECT_FALSE(vivid_dv84.hdr10plus);
+  EXPECT_FALSE(negotiated_formats_for(hlg, HEVC, dv84).vivid);
+  EXPECT_FALSE(negotiated_formats_for(pq, HEVC, dv84, DYNAMIC_HDR_CAPS_VIVID_HLG).any());
+}
+
 TEST(HdrDynamicMetadata, SkipsVividPrerollWhenCodecCannotCarryIt) {
   using video::colorspace_e;
   using video::hdr_metadata::needs_vivid_startup_preroll;

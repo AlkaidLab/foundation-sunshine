@@ -6,6 +6,7 @@
 
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
 
+#include "hdr/dynamic_hdr_selection.h"
 #include "platform/common.h"
 #include "video_colorspace.h"
 
@@ -298,6 +299,30 @@ namespace video::hdr_metadata {
       default:
         return {};
     }
+  }
+
+  // Apply the selected primary and additional payloads to the actual stream
+  // colorspace. Dolby Vision RPU generation is handled separately.
+  inline formats_t
+  negotiated_formats_for(
+    const sunshine_colorspace_t &colorspace,
+    int video_format,
+    int dynamic_hdr_format,
+    std::uint32_t additional_payloads = 0) {
+    const auto format = static_cast<hdr::dynamic_hdr_format_e>(dynamic_hdr_format);
+    const auto carriable = formats_for(colorspace, video_format);
+    return {
+      .hdr10plus = carriable.hdr10plus &&
+                   (format == hdr::dynamic_hdr_format_e::hdr10_plus ||
+                    (additional_payloads & hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS) != 0),
+      .vivid = carriable.vivid &&
+               ((colorspace_is_pq(colorspace) &&
+                   (format == hdr::dynamic_hdr_format_e::vivid_pq ||
+                    (additional_payloads & hdr::DYNAMIC_HDR_CAPS_VIVID_PQ) != 0)) ||
+                (colorspace_is_hlg(colorspace) &&
+                   (format == hdr::dynamic_hdr_format_e::vivid_hlg ||
+                    (additional_payloads & hdr::DYNAMIC_HDR_CAPS_VIVID_HLG) != 0))),
+    };
   }
 
   /**

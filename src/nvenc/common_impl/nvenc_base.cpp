@@ -110,7 +110,11 @@ namespace nvenc {
     if (encoder) destroy_encoder();
     auto fail_guard = util::fail_guard([this] { destroy_encoder(); });
     dynamic_metadata.configure(
-      video::hdr_metadata::formats_for(sunshine_colorspace, client_config.videoFormat));
+      video::hdr_metadata::negotiated_formats_for(
+        sunshine_colorspace,
+        client_config.videoFormat,
+        client_config.dynamic_hdr_format,
+        client_config.dynamic_hdr_additional_payloads));
 
     auto colorspace = nvenc_colorspace_from_sunshine_colorspace(sunshine_colorspace);
     auto buffer_format = nvenc_format_from_sunshine_format(sunshine_buffer_format);
