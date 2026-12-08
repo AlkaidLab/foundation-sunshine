@@ -4,7 +4,13 @@
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-else-if="clientError && !showPairing && !selectedClient && !confirmAction" tone="error" icon="error">{{ clientError }}</MBanner>
 
-      <MBanner v-if="remoteApprovalExpired" tone="warn">{{ $t('connections.remote_enrollment_expired') }}</MBanner>
+      <MBanner v-if="remoteApprovalUnavailable" tone="warn">{{ $t('connections.remote_enrollment_unavailable') }}</MBanner>
+      <MBanner v-if="remoteApprovalApproved" tone="info" icon="verified_user">
+        {{ $t('connections.remote_enrollment_approved') }}
+        <template #actions>
+          <MButton variant="text" @click="remoteApprovalApproved = false">{{ $t('_common.close') }}</MButton>
+        </template>
+      </MBanner>
       <MSection v-if="pendingApprovals.length" :title="$t('connections.remote_enrollment_approve')">
         <MGroup>
           <MItem v-for="client in pendingApprovals" :key="client.uuid" icon="verified_user">
@@ -319,7 +325,8 @@ const restoreClient = async (client) => {
   if (await setClientEnabled(client.uuid, true)) say(t('connections.restored', { name: client.name }))
 }
 const pendingApprovals = computed(() => clients.value.filter(client => client.remoteEnrollment))
-const remoteApprovalExpired = ref(false)
+const remoteApprovalUnavailable = ref(false)
+const remoteApprovalApproved = ref(false)
 const approvalParam = new URLSearchParams(window.location.search).get('remoteApproval')
 const approvalRequestId = /^[a-f0-9]{64}$/.test(approvalParam || '') ? approvalParam : null
 let approvalHandled = false
@@ -330,12 +337,13 @@ const refreshClients = async () => {
     approvalHandled = true
     const client = pendingApprovals.value.find(item => item.remoteEnrollment.requestId === approvalRequestId)
     if (client) requestRemoteApproval(client)
-    else remoteApprovalExpired.value = true
+    else remoteApprovalUnavailable.value = true
   }
   return loaded
 }
 const requestRemoteApproval = (client) => {
   clientError.value = ''
+  remoteApprovalUnavailable.value = false
   confirmAction.value = { type: 'remote-approval', client }
 }
 const requestUnpair = (client) => {
@@ -355,7 +363,7 @@ const performAction = async () => {
       const result = await approveRemoteEnrollment(action.client.uuid, action.client.remoteEnrollment.requestId)
       if (result === false) {
         confirmAction.value = null
-        say(t('connections.remote_enrollment_expired'))
+        remoteApprovalUnavailable.value = true
         return
       }
       success = result === true
@@ -363,7 +371,7 @@ const performAction = async () => {
     else success = await unpairAll()
     if (success) {
       confirmAction.value = null
-      if (action.type === 'remote-approval') say(t('connections.remote_enrollment_approved'))
+      if (action.type === 'remote-approval') remoteApprovalApproved.value = true
       else say(action.type === 'disable' ? t('connections.stopped_note', { name: action.client?.name }) : t('connections.action_done'))
       if (!clients.value.length) openPairing()
     } else clientError.value ||= t('connections.action_failed')

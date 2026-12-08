@@ -1450,7 +1450,7 @@
   "connections": {
     "remote_enrollment_approve": "允许异地直连",
     "remote_enrollment_approved": "已允许。请让手机保持同一局域网，直到 V+ 显示「异地直连已开通」。",
-    "remote_enrollment_expired": "请求已过期。请让手机连回同一局域网，打开原主机获取新核对码。",
+    "remote_enrollment_unavailable": "此请求已处理或已失效。如果开通尚未完成，请让手机保持同网并重新打开原主机。",
     "remote_enrollment_title": "允许 {name} 异地直连",
     "remote_enrollment_body": "请核对手机上显示的 {code}。此设备只需确认一次。确认可能短暂中断正在进行的异地串流。",
     "waiting_client": "等待客户端的 PIN",
