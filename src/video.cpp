@@ -947,7 +947,7 @@ namespace video {
               device ? device->colorspace : sunshine_colorspace_t {},
               config.videoFormat,
               config.dynamic_hdr_format,
-              config.dynamic_hdr_caps_mask).vivid) {
+              config.dynamic_hdr_additional_payloads).vivid) {
       if (vivid_gate.prerolling()) {
         BOOST_LOG(info) << "NVENC: holding HLG startup for stable HDR Vivid metadata ("
                         << hdr_metadata::vivid_startup_guard_t::REQUIRED_SAMPLES
@@ -1137,7 +1137,7 @@ namespace video {
               device ? device->colorspace : sunshine_colorspace_t {},
               config.videoFormat,
               config.dynamic_hdr_format,
-              config.dynamic_hdr_caps_mask).vivid) {
+              config.dynamic_hdr_additional_payloads).vivid) {
       if (vivid_gate.prerolling()) {
         BOOST_LOG(info) << "AMF: holding HLG startup for stable HDR Vivid metadata ("
                         << hdr_metadata::vivid_startup_guard_t::REQUIRED_SAMPLES
@@ -1912,6 +1912,32 @@ namespace video {
   active_encoder_name() {
     const auto encoder = encoder_status_valid.load(std::memory_order_acquire) ? current_encoder() : nullptr;
     return encoder ? std::string { encoder->name } : std::string {};
+  }
+
+  std::uint32_t
+  dynamic_hdr_encoder_caps(const config_t &config) {
+    if (config.dynamicRange == 0 || (config.videoFormat != 1 && config.videoFormat != 2)) {
+      return 0;
+    }
+    const auto encoder = current_encoder();
+    if (!encoder || !encoder->codec_from_config(config)[encoder_t::DYNAMIC_RANGE]) {
+      return 0;
+    }
+
+    // Only the native paths currently own the dynamic metadata bitstream
+    // writers. FFmpeg AVFrame side data alone does not guarantee serialization.
+    const auto *platform = encoder->platform_formats.get();
+    if (!dynamic_cast<const encoder_platform_formats_nvenc *>(platform) &&
+        !dynamic_cast<const encoder_platform_formats_amf *>(platform)) {
+      return 0;
+    }
+    if (config.videoFormat == 2) {
+      return hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS;
+    }
+    const auto dv_caps = config.chromaSamplingType == 0 ?
+      hdr::DYNAMIC_HDR_CAPS_DOLBY_VISION_81 | hdr::DYNAMIC_HDR_CAPS_DOLBY_VISION_84 : 0u;
+    return hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS | hdr::DYNAMIC_HDR_CAPS_VIVID_PQ |
+           hdr::DYNAMIC_HDR_CAPS_VIVID_HLG | dv_caps;
   }
 
   std::string
@@ -3218,7 +3244,7 @@ namespace video {
         colorspace,
         config.videoFormat,
         config.dynamic_hdr_format,
-        config.dynamic_hdr_caps_mask);
+        config.dynamic_hdr_additional_payloads);
 
       SS_HDR_METADATA hdr_metadata;
       bool has_metadata = get_effective_hdr_metadata(disp, config, hdr_metadata);

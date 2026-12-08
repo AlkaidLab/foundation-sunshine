@@ -61,14 +61,15 @@ namespace hdr {
     client_caps_missing,  ///< Client reported no Dolby Vision capability
     direct_surface_missing,  ///< Client cannot promise a direct surface path
     preference,  ///< A non-DV preference won
+    encoder_unsupported,  ///< The host encoder cannot emit the requested DV profile
   };
 
   /// What the client asked for, parsed from the ANNOUNCE SDP.
   struct dynamic_hdr_request_t {
-    /// dynamic_hdr_caps_e bits. Zero with caps_reported == false means that
-    /// the client did not provide a valid report. Dynamic HDR stays disabled.
+    /// Known bits from a valid report. Legacy compatibility applies only to an absent report.
     std::uint32_t caps_mask = 0;
     bool caps_reported = false;
+    bool caps_malformed = false;
     bool dolby_vision_direct_surface = false;
     dynamic_hdr_preference_e preference = dynamic_hdr_preference_e::automatic;
   };
@@ -78,6 +79,8 @@ namespace hdr {
     /// Scene-adaptive HDR must not be explicitly disabled. `off` disables
     /// every negotiated dynamic format; `auto` and `on` both negotiate.
     bool luminance_analysis_enabled = true;
+    /// Metadata the selected encoder can emit (dynamic_hdr_caps_e bits).
+    std::uint32_t encoder_caps = 0;
     /// config_t::videoFormat convention: 0 H.264, 1 HEVC, 2 AV1.
     int video_format = 0;
     /// x-nv-video[0].dynamicRangeMode: 0 SDR, 1 PQ, 2 HLG.
@@ -97,6 +100,8 @@ namespace hdr {
     /// Populated when the client is DV-capable or asked for DV but DV was not
     /// selected; none otherwise. Reported to the client for diagnostics.
     dynamic_hdr_fallback_e fallback_reason = dynamic_hdr_fallback_e::none;
+    /// Extra in-band metadata selected for compatibility or Dolby Vision dual carry.
+    std::uint32_t additional_payloads = 0;
 
     bool
     dolby_vision_active() const {
@@ -116,7 +121,7 @@ namespace hdr {
    * Automatic mode can also select reported HDR Vivid for matching HEVC HDR.
    * DV additionally requires HEVC and the client capability with a direct
    * surface. HDR10+ requires PQ and the client's HDR10+ capability bit.
-   * A missing capability report leaves the base HDR format in use.
+   * A legacy client without a report retains compatible HDR10+/Vivid output.
    */
   [[nodiscard]] dynamic_hdr_selection_t
   select_dynamic_hdr(
@@ -125,8 +130,8 @@ namespace hdr {
 
   /**
    * Parse the three SDP arguments. caps_reported stays false unless the caps
-   * argument itself is present and well-formed. Missing or malformed reports
-   * leave dynamic HDR disabled. Unknown capability bits are masked off while
+   * argument itself is present and well-formed. Malformed and absent reports
+   * are kept distinct for legacy compatibility. Unknown capability bits are masked off while
    * keeping the report valid: a future client must not lose its whole
    * negotiation because this host does not know the newest format.
    */

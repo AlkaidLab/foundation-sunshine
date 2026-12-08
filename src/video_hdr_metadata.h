@@ -301,34 +301,27 @@ namespace video::hdr_metadata {
     }
   }
 
-  // HDR10+ and Vivid payloads must match the session's negotiated format.
-  // Dolby Vision RPU generation is handled separately. Dual Carry stays for
-  // Dolby Vision sessions whose client also reported the parallel format:
-  // 8.1 (PQ base layer) carries HDR10+ SEI, 8.4 (HLG base layer) carries
-  // HDR Vivid HLG. A client that did not report the format receives only the
-  // RPU, so unknown metadata is never spliced behind its back.
+  // Apply the selected primary and additional payloads to the actual stream
+  // colorspace. Dolby Vision RPU generation is handled separately.
   inline formats_t
   negotiated_formats_for(
     const sunshine_colorspace_t &colorspace,
     int video_format,
     int dynamic_hdr_format,
-    std::uint32_t client_caps = 0) {
+    std::uint32_t additional_payloads = 0) {
     const auto format = static_cast<hdr::dynamic_hdr_format_e>(dynamic_hdr_format);
     const auto carriable = formats_for(colorspace, video_format);
-    const auto reported = [client_caps](hdr::dynamic_hdr_caps_e capability) {
-      return (client_caps & static_cast<std::uint32_t>(capability)) != 0;
-    };
     return {
       .hdr10plus = carriable.hdr10plus &&
                    (format == hdr::dynamic_hdr_format_e::hdr10_plus ||
-                    (format == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 &&
-                     reported(hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS))),
+                    (additional_payloads & hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS) != 0),
       .vivid = carriable.vivid &&
-               ((format == hdr::dynamic_hdr_format_e::vivid_pq && colorspace_is_pq(colorspace)) ||
-                (format == hdr::dynamic_hdr_format_e::vivid_hlg && colorspace_is_hlg(colorspace)) ||
-                (format == hdr::dynamic_hdr_format_e::dolby_vision_profile_84 &&
-                 colorspace_is_hlg(colorspace) &&
-                 reported(hdr::DYNAMIC_HDR_CAPS_VIVID_HLG))),
+               ((colorspace_is_pq(colorspace) &&
+                   (format == hdr::dynamic_hdr_format_e::vivid_pq ||
+                    (additional_payloads & hdr::DYNAMIC_HDR_CAPS_VIVID_PQ) != 0)) ||
+                (colorspace_is_hlg(colorspace) &&
+                   (format == hdr::dynamic_hdr_format_e::vivid_hlg ||
+                    (additional_payloads & hdr::DYNAMIC_HDR_CAPS_VIVID_HLG) != 0))),
     };
   }
 

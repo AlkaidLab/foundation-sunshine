@@ -881,14 +881,15 @@ namespace platf::dxgi {
         colorspace,
         video_format,
         negotiated_dynamic_hdr_format,
-        negotiated_dynamic_hdr_caps);
+        negotiated_dynamic_hdr_additional_payloads);
       hdr_metadata_formats = stream_formats.intersect(encoder_metadata_formats);
       const auto selected_format = static_cast<hdr::dynamic_hdr_format_e>(negotiated_dynamic_hdr_format);
       const bool dolby_vision_analysis = encoder_supports_dolby_vision &&
         ((selected_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 && ::video::colorspace_is_pq(colorspace)) ||
          (selected_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_84 && ::video::colorspace_is_hlg(colorspace)));
       hdr_analysis_enabled = hdr_analysis_ready && (hdr_metadata_formats.any() || dolby_vision_analysis);
-      if (selected_format == hdr::dynamic_hdr_format_e::none && ::video::colorspace_is_hdr(colorspace)) {
+      if (selected_format == hdr::dynamic_hdr_format_e::none &&
+          config::video.hdr_luminance_analysis != "off" && ::video::colorspace_is_hdr(colorspace)) {
         hdr_analysis_failure_reason = "not_negotiated";
         BOOST_LOG(is_probe ? debug : info) << "HDR luminance analysis skipped: no dynamic HDR format negotiated";
       }
@@ -1248,7 +1249,7 @@ namespace platf::dxgi {
       encoder_metadata_formats = supported_formats;
       encoder_supports_dolby_vision = supports_dolby_vision;
       negotiated_dynamic_hdr_format = config.dynamic_hdr_format;
-      negotiated_dynamic_hdr_caps = config.dynamic_hdr_caps_mask;
+      negotiated_dynamic_hdr_additional_payloads = config.dynamic_hdr_additional_payloads;
       switch (pix_fmt) {
         case pix_fmt_e::nv12:
           format = DXGI_FORMAT_NV12;
@@ -2119,7 +2120,7 @@ namespace platf::dxgi {
     ::video::hdr_metadata::formats_t encoder_metadata_formats { .hdr10plus = true, .vivid = true };
     bool encoder_supports_dolby_vision = false;
     int negotiated_dynamic_hdr_format = 0;
-    std::uint32_t negotiated_dynamic_hdr_caps = 0;
+    std::uint32_t negotiated_dynamic_hdr_additional_payloads = 0;
 
     // Must match HLSL GroupResult layout exactly
     static constexpr uint32_t HISTOGRAM_BINS = 256;

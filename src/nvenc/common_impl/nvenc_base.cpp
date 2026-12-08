@@ -114,7 +114,7 @@ namespace nvenc {
         sunshine_colorspace,
         client_config.videoFormat,
         client_config.dynamic_hdr_format,
-        client_config.dynamic_hdr_caps_mask));
+        client_config.dynamic_hdr_additional_payloads));
 
     auto colorspace = nvenc_colorspace_from_sunshine_colorspace(sunshine_colorspace);
     auto buffer_format = nvenc_format_from_sunshine_format(sunshine_buffer_format);

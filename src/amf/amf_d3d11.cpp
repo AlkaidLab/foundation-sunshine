@@ -871,7 +871,7 @@ namespace amf {
       colorspace,
       video_format,
       client_config.dynamic_hdr_format,
-      client_config.dynamic_hdr_caps_mask));
+      client_config.dynamic_hdr_additional_payloads));
     dynamic_metadata.reset();
     luminance_stats = {};
     staged_metadata_units.clear();

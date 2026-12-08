@@ -30,6 +30,10 @@ namespace {
   using hdr::DYNAMIC_HDR_CAPS_HDR10_PLUS;
   using hdr::DYNAMIC_HDR_CAPS_NONE;
 
+  constexpr std::uint32_t native_caps = DYNAMIC_HDR_CAPS_HDR10_PLUS |
+    hdr::DYNAMIC_HDR_CAPS_VIVID_PQ | hdr::DYNAMIC_HDR_CAPS_VIVID_HLG |
+    DYNAMIC_HDR_CAPS_DOLBY_VISION_81 | DYNAMIC_HDR_CAPS_DOLBY_VISION_84;
+
   // A client that can do everything: HDR10+ + DV 8.1 with a direct surface.
   dynamic_hdr_request_t
   full_dv_client(dynamic_hdr_preference_e preference = dynamic_hdr_preference_e::automatic) {
@@ -43,7 +47,7 @@ namespace {
 
   dynamic_hdr_host_gates_t
   hevc_pq_host() {
-    return { .video_format = 1, .dynamic_range_mode = 1 };
+    return { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 1 };
   }
 
 }  // namespace
@@ -60,7 +64,7 @@ TEST(DynamicHdrSelection, PyrowaveMappingSelectsOnlyTheRequestedBaseCompatibleFo
   for (const auto &entry : cases) {
     const dynamic_hdr_request_t request { .caps_mask = entry.caps, .caps_reported = true };
     const dynamic_hdr_host_gates_t gates {
-      .video_format = LI_PYROWAVE_VIDEO_FORMAT, .dynamic_range_mode = entry.mode,
+      .encoder_caps = native_caps, .video_format = LI_PYROWAVE_VIDEO_FORMAT, .dynamic_range_mode = entry.mode,
       .pyrowave_dynamic_hdr_mapping = true,
     };
     EXPECT_EQ(select_dynamic_hdr(request, gates).format, entry.format);
@@ -122,18 +126,18 @@ TEST(DynamicHdrSelection, ReportsEachRefusalReason) {
     // loses both.
     { dynamic_hdr_fallback_e::codec_unsupported, dynamic_hdr_format_e::hdr10_plus,
       full_dv_client(),
-      { .video_format = 2, .dynamic_range_mode = 1 } },
+      { .encoder_caps = native_caps, .video_format = 2, .dynamic_range_mode = 1 } },
     { dynamic_hdr_fallback_e::codec_unsupported, dynamic_hdr_format_e::none,
       full_dv_client(),
-      { .video_format = 0, .dynamic_range_mode = 1 } },
+      { .encoder_caps = native_caps, .video_format = 0, .dynamic_range_mode = 1 } },
     // DV 8.1 rides an HDR10-compatible PQ base layer. Without PQ there is no
     // HDR10+ to fall through to either.
     { dynamic_hdr_fallback_e::colorspace_unsupported, dynamic_hdr_format_e::none,
       full_dv_client(),
-      { .video_format = 1, .dynamic_range_mode = 0 } },
+      { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 0 } },
     { dynamic_hdr_fallback_e::colorspace_unsupported, dynamic_hdr_format_e::none,
       full_dv_client(),
-      { .video_format = 1, .dynamic_range_mode = 2 } },
+      { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 2 } },
     // Client reported caps without the DV bit while explicitly asking for
     // Dolby Vision.
     { dynamic_hdr_fallback_e::client_caps_missing, dynamic_hdr_format_e::hdr10_plus,
@@ -157,17 +161,35 @@ TEST(DynamicHdrSelection, ReportsEachRefusalReason) {
   }
 }
 
-TEST(DynamicHdrSelection, MissingReportKeepsStaticHdrEvenWithHdr10PlusPreference) {
-  // No capability report at all: even an explicit HDR10+ preference keeps
-  // the stream on the base HDR format.
-  for (const auto preference : {dynamic_hdr_preference_e::automatic, dynamic_hdr_preference_e::hdr10_plus}) {
-    const dynamic_hdr_request_t request { .preference = preference };
-    for (const int codec : {1, 2}) {
-      const auto selection = select_dynamic_hdr(request, { .video_format = codec, .dynamic_range_mode = 1 });
-      EXPECT_EQ(selection.format, dynamic_hdr_format_e::none);
-      EXPECT_EQ(selection.fallback_reason, dynamic_hdr_fallback_e::none);
-    }
+TEST(DynamicHdrSelection, AbsentCapabilitiesPreserveLegacyMetadata) {
+  const dynamic_hdr_request_t request;
+  const auto hevc_pq = select_dynamic_hdr(request, hevc_pq_host());
+  EXPECT_EQ(hevc_pq.format, dynamic_hdr_format_e::hdr10_plus);
+  EXPECT_EQ(hevc_pq.additional_payloads, hdr::DYNAMIC_HDR_CAPS_VIVID_PQ);
+  EXPECT_EQ(select_dynamic_hdr(request, { .encoder_caps = native_caps, .video_format = 2, .dynamic_range_mode = 1 }).format,
+            dynamic_hdr_format_e::hdr10_plus);
+  EXPECT_EQ(select_dynamic_hdr(request, { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 2 }).format,
+            dynamic_hdr_format_e::vivid_hlg);
+
+  for (const auto preference : {dynamic_hdr_preference_e::hdr10_only, dynamic_hdr_preference_e::hdr10_plus}) {
+    EXPECT_EQ(select_dynamic_hdr({ .preference = preference }, hevc_pq_host()).format,
+              dynamic_hdr_format_e::none);
   }
+  auto disabled = hevc_pq_host();
+  disabled.luminance_analysis_enabled = false;
+  EXPECT_EQ(select_dynamic_hdr(request, disabled).format, dynamic_hdr_format_e::none);
+}
+
+TEST(DynamicHdrSelection, EncoderCannotAdvertiseUnsupportedMetadata) {
+  auto hdr10_plus_only = hevc_pq_host();
+  hdr10_plus_only.encoder_caps = DYNAMIC_HDR_CAPS_HDR10_PLUS;
+  const auto fallback = select_dynamic_hdr(full_dv_client(), hdr10_plus_only);
+  EXPECT_EQ(fallback.format, dynamic_hdr_format_e::hdr10_plus);
+  EXPECT_EQ(fallback.fallback_reason, dynamic_hdr_fallback_e::encoder_unsupported);
+
+  const auto vivid = parse_dynamic_hdr_request("4", {}, {});
+  EXPECT_EQ(select_dynamic_hdr(vivid, { .encoder_caps = DYNAMIC_HDR_CAPS_HDR10_PLUS, .video_format = 1, .dynamic_range_mode = 2 }).format,
+            dynamic_hdr_format_e::none);
 }
 
 TEST(DynamicHdrSelection, SelectsReportedVividForMatchingHevcTransfer) {
@@ -176,8 +198,8 @@ TEST(DynamicHdrSelection, SelectsReportedVividForMatchingHevcTransfer) {
     .caps_reported = true,
   };
   EXPECT_EQ(select_dynamic_hdr(request, hevc_pq_host()).format, dynamic_hdr_format_e::vivid_pq);
-  EXPECT_EQ(select_dynamic_hdr(request, { .video_format = 1, .dynamic_range_mode = 2 }).format, dynamic_hdr_format_e::vivid_hlg);
-  EXPECT_EQ(select_dynamic_hdr(request, { .video_format = 2, .dynamic_range_mode = 1 }).format, dynamic_hdr_format_e::none);
+  EXPECT_EQ(select_dynamic_hdr(request, { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 2 }).format, dynamic_hdr_format_e::vivid_hlg);
+  EXPECT_EQ(select_dynamic_hdr(request, { .encoder_caps = native_caps, .video_format = 2, .dynamic_range_mode = 1 }).format, dynamic_hdr_format_e::none);
 }
 
 TEST(DynamicHdrSelection, ReportedClientGetsNegotiatedDowngrade) {
@@ -259,6 +281,7 @@ TEST(DynamicHdrSelection, MalformedCapabilityReportKeepsStaticHdr) {
   const auto garbage = parse_dynamic_hdr_request(
     std::string_view("not-a-number"), {}, {});
   EXPECT_FALSE(garbage.caps_reported);
+  EXPECT_TRUE(garbage.caps_malformed);
   EXPECT_EQ(garbage.caps_mask, 0u);
   EXPECT_EQ(garbage.preference, dynamic_hdr_preference_e::automatic);
   EXPECT_EQ(select_dynamic_hdr(garbage, hevc_pq_host()).format, dynamic_hdr_format_e::none);
@@ -269,6 +292,7 @@ TEST(DynamicHdrSelection, MalformedCapabilityReportKeepsStaticHdr) {
     std::string_view("0"), {}, {});
   EXPECT_TRUE(explicit_zero.caps_reported);
   EXPECT_EQ(explicit_zero.caps_mask, 0u);
+  EXPECT_EQ(select_dynamic_hdr(explicit_zero, hevc_pq_host()).format, dynamic_hdr_format_e::none);
 
   // Unknown preference value falls back to automatic; a surface value is
   // parsed independently of the caps report.
@@ -278,9 +302,10 @@ TEST(DynamicHdrSelection, MalformedCapabilityReportKeepsStaticHdr) {
   EXPECT_TRUE(bad_preference.dolby_vision_direct_surface);
   EXPECT_EQ(bad_preference.preference, dynamic_hdr_preference_e::automatic);
 
-  // Missing everything leaves dynamic HDR disabled.
+  // Missing everything is distinguishable from a malformed report.
   const auto empty = parse_dynamic_hdr_request({}, {}, {});
   EXPECT_FALSE(empty.caps_reported);
+  EXPECT_FALSE(empty.caps_malformed);
   EXPECT_EQ(empty.preference, dynamic_hdr_preference_e::automatic);
 }
 
@@ -313,7 +338,7 @@ namespace {
 
   dynamic_hdr_host_gates_t
   hevc_hlg_host() {
-    return { .video_format = 1, .dynamic_range_mode = 2 };
+    return { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 2 };
   }
 
 }  // namespace
@@ -343,12 +368,12 @@ TEST(DynamicHdrSelection, SyntheticHdrAppExcludes84ButNot81) {
   // An RTX HDR app is excluded from 8.4 for the whole app (profile84.md §2),
   // including the HLG ANNOUNCE path where the filter itself stays off —
   // the exclusion follows the app feature, not the per-session filter state.
-  const auto hlg = select_dynamic_hdr(dv84_client(), { .video_format = 1, .dynamic_range_mode = 2, .synthetic_hdr_enabled = true });
+  const auto hlg = select_dynamic_hdr(dv84_client(), { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 2, .synthetic_hdr_enabled = true });
   EXPECT_EQ(hlg.format, dynamic_hdr_format_e::none);
   EXPECT_EQ(hlg.fallback_reason, dynamic_hdr_fallback_e::colorspace_unsupported);
 
   // 8.1 rides the same PQ signal the filter produces, so it stays available.
-  const auto pq = select_dynamic_hdr(full_dv_client(), { .video_format = 1, .dynamic_range_mode = 1, .synthetic_hdr_enabled = true });
+  const auto pq = select_dynamic_hdr(full_dv_client(), { .encoder_caps = native_caps, .video_format = 1, .dynamic_range_mode = 1, .synthetic_hdr_enabled = true });
   EXPECT_EQ(pq.format, dynamic_hdr_format_e::dolby_vision_profile_81);
 
   // Without the app feature the same HLG report still negotiates 8.4.

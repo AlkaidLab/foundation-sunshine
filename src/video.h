@@ -220,10 +220,8 @@ namespace video {
     std::shared_ptr<streaming::capture_target_t> capture_target;
     bool pin_display = false;  // Require the prepared monitor identity for every capture and recovery.
     bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
-    // Mask of hdr::dynamic_hdr_caps_e bits the client reported in the RTSP
-    // ANNOUNCE. Kept alongside dynamic_hdr_format because a Dolby Vision
-    // session can still carry a reported HDR10+/Vivid payload in parallel.
-    std::uint32_t dynamic_hdr_caps_mask = 0;
+    // Additional HDR payloads already selected by RTSP.
+    std::uint32_t dynamic_hdr_additional_payloads = 0;
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {
@@ -698,6 +696,10 @@ namespace video {
    */
   std::string
   active_encoder_name();
+
+  /// In-band dynamic HDR capabilities of the selected encoding path.
+  std::uint32_t
+  dynamic_hdr_encoder_caps(const config_t &config);
 
   /**
    * @brief The encoder family of the snapshot the running sessions use, even while a later probe failed or is running (active_encoder_name answers empty then).

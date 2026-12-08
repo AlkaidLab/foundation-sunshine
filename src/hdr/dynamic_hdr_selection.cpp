@@ -37,6 +37,9 @@ namespace hdr {
     const auto has = [&](dynamic_hdr_caps_e capability) {
       return request.caps_reported && (request.caps_mask & capability) != 0;
     };
+    const auto encoder_has = [&](dynamic_hdr_caps_e capability) {
+      return (gates.encoder_caps & capability) != 0;
+    };
     if (gates.video_format == static_cast<int>(LI_PYROWAVE_VIDEO_FORMAT)) {
       if (!gates.pyrowave_dynamic_hdr_mapping || !request.caps_reported ||
           request.preference == dynamic_hdr_preference_e::hdr10_only) {
@@ -66,15 +69,32 @@ namespace hdr {
       }
       return { dynamic_hdr_format_e::none, dynamic_hdr_fallback_e::client_caps_missing };
     }
+    const bool pq = gates.dynamic_range_mode == 1;
+    const bool hlg = gates.dynamic_range_mode == 2;
+    const bool hevc = gates.video_format == 1;
+    const bool can_emit_hdr10_plus = pq && (hevc || gates.video_format == 2) &&
+                                    encoder_has(DYNAMIC_HDR_CAPS_HDR10_PLUS);
+    if (!request.caps_reported && !request.caps_malformed &&
+        request.preference == dynamic_hdr_preference_e::automatic) {
+      // Older desktop and HarmonyOS clients already consume these in-band
+      // payloads without sending a capability report.
+      const bool vivid_pq = hevc && pq && encoder_has(DYNAMIC_HDR_CAPS_VIVID_PQ);
+      if (can_emit_hdr10_plus) {
+        return { dynamic_hdr_format_e::hdr10_plus, dynamic_hdr_fallback_e::none,
+                 vivid_pq ? static_cast<std::uint32_t>(DYNAMIC_HDR_CAPS_VIVID_PQ) : 0u };
+      }
+      if (vivid_pq) {
+        return { dynamic_hdr_format_e::vivid_pq, dynamic_hdr_fallback_e::none };
+      }
+      if (hevc && hlg && encoder_has(DYNAMIC_HDR_CAPS_VIVID_HLG)) {
+        return { dynamic_hdr_format_e::vivid_hlg, dynamic_hdr_fallback_e::none };
+      }
+    }
     const bool dv_preferred = request.preference == dynamic_hdr_preference_e::automatic ||
                               request.preference == dynamic_hdr_preference_e::dolby_vision;
     const bool caps_81 = has(DYNAMIC_HDR_CAPS_DOLBY_VISION_81);
     const bool caps_84 = has(DYNAMIC_HDR_CAPS_DOLBY_VISION_84);
-    // HDR10+ needs PQ and a carriage (HEVC or AV1 — negotiated_formats_for()
-    // gates the same way), plus an explicit capability report from the client.
-    const bool hdr10_plus_available = has(DYNAMIC_HDR_CAPS_HDR10_PLUS) &&
-                                    gates.dynamic_range_mode == 1 &&
-                                    (gates.video_format == 1 || gates.video_format == 2);
+    const bool hdr10_plus_available = can_emit_hdr10_plus && has(DYNAMIC_HDR_CAPS_HDR10_PLUS);
     // "Requested" covers both a capability the client offered and an explicit
     // preference for Dolby Vision — the latter without the former is a client
     // bug worth a diagnostic, not silence.
@@ -98,8 +118,12 @@ namespace hdr {
         if (!request.dolby_vision_direct_surface) {
           dv_fallback = dynamic_hdr_fallback_e::direct_surface_missing;
         }
+        else if (!encoder_has(DYNAMIC_HDR_CAPS_DOLBY_VISION_81)) {
+          dv_fallback = dynamic_hdr_fallback_e::encoder_unsupported;
+        }
         else {
-          return { dynamic_hdr_format_e::dolby_vision_profile_81, dynamic_hdr_fallback_e::none };
+          return { dynamic_hdr_format_e::dolby_vision_profile_81, dynamic_hdr_fallback_e::none,
+                   hdr10_plus_available ? static_cast<std::uint32_t>(DYNAMIC_HDR_CAPS_HDR10_PLUS) : 0u };
         }
       }
       else if (caps_84 && !caps_81 && gates.dynamic_range_mode == 2) {
@@ -112,8 +136,13 @@ namespace hdr {
         else if (!request.dolby_vision_direct_surface) {
           dv_fallback = dynamic_hdr_fallback_e::direct_surface_missing;
         }
+        else if (!encoder_has(DYNAMIC_HDR_CAPS_DOLBY_VISION_84)) {
+          dv_fallback = dynamic_hdr_fallback_e::encoder_unsupported;
+        }
         else {
-          return { dynamic_hdr_format_e::dolby_vision_profile_84, dynamic_hdr_fallback_e::none };
+          const bool vivid = encoder_has(DYNAMIC_HDR_CAPS_VIVID_HLG) && has(DYNAMIC_HDR_CAPS_VIVID_HLG);
+          return { dynamic_hdr_format_e::dolby_vision_profile_84, dynamic_hdr_fallback_e::none,
+                   vivid ? static_cast<std::uint32_t>(DYNAMIC_HDR_CAPS_VIVID_HLG) : 0u };
         }
       }
       else {
@@ -130,10 +159,10 @@ namespace hdr {
         return { dynamic_hdr_format_e::hdr10_plus, reported };
       }
       if (request.preference == dynamic_hdr_preference_e::automatic && gates.video_format == 1) {
-        if (gates.dynamic_range_mode == 1 && has(DYNAMIC_HDR_CAPS_VIVID_PQ)) {
+        if (pq && encoder_has(DYNAMIC_HDR_CAPS_VIVID_PQ) && has(DYNAMIC_HDR_CAPS_VIVID_PQ)) {
           return { dynamic_hdr_format_e::vivid_pq, reported };
         }
-        if (gates.dynamic_range_mode == 2 && has(DYNAMIC_HDR_CAPS_VIVID_HLG)) {
+        if (hlg && encoder_has(DYNAMIC_HDR_CAPS_VIVID_HLG) && has(DYNAMIC_HDR_CAPS_VIVID_HLG)) {
           return { dynamic_hdr_format_e::vivid_hlg, reported };
         }
       }
@@ -165,8 +194,8 @@ namespace hdr {
     dynamic_hdr_request_t request;
 
     // A well-formed caps argument switches the client into negotiated mode.
-    // Missing or malformed reports leave dynamic HDR disabled. Bits this host
-    // does not know are masked off, not fatal: the report survives with the
+    // Keep malformed reports distinct from absent reports. Unknown bits are
+    // masked off, not fatal: the report survives with the
     // subset this host understands (an explicit 0 stays a valid "no formats" report).
     if (caps) {
       if (const auto mask = parse_uint(*caps)) {
@@ -177,6 +206,9 @@ namespace hdr {
                                              DYNAMIC_HDR_CAPS_DOLBY_VISION_84;
         request.caps_mask = static_cast<std::uint32_t>(*mask & known_bits);
         request.caps_reported = true;
+      }
+      else {
+        request.caps_malformed = true;
       }
     }
 
@@ -237,6 +269,8 @@ namespace hdr {
         return "client_caps_missing";
       case dynamic_hdr_fallback_e::direct_surface_missing:
         return "direct_surface_missing";
+      case dynamic_hdr_fallback_e::encoder_unsupported:
+        return "encoder_unsupported";
       case dynamic_hdr_fallback_e::preference:
         return "preference";
     }
