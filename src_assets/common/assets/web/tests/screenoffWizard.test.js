@@ -63,12 +63,15 @@ test('the host can choose artwork for a Qt override while its own default is off
   const group = page.match(/<MGroup>\s*<CfgSwitch :config="config" k="vdd_privacy_screen"[\s\S]*?<\/MGroup>/)?.[0]
   assert.ok(group)
   assert.match(group, /k="vdd_privacy_screen" def="disabled"/)
-  assert.match(group, /<MChoiceItem :model-value="posterPath"[^>]+@update:model-value="selectPoster"/)
+  assert.match(group, /<MItem data-cfg="vdd_privacy_image"/)
+  assert.match(group, /<label v-for="\[path, title\] in posters"/)
+  assert.match(group, /<img :src="\x60\/assets\/\$\{path\.replace/)
+  assert.match(group, /<input v-model="posterPath" type="radio"[^>]+:value="path"/)
   assert.match(group, /<MValueDialog v-model="customPath" v-model:open="pathDialog"/)
   assert.doesNotMatch(group, /v-if|v-show/)
 })
 
-test('every bundled privacy image selected in settings is shipped with the Windows host', () => {
+test('every bundled privacy image has both a Windows poster and a Web UI thumbnail', () => {
   const presets = [...page.matchAll(/\['(privacy-screen\/[^']+\.jpg)', '(vdd_privacy_[^']+)'\]/g)]
   assert.deepEqual(presets.map(([, path]) => path), [
     'privacy-screen/sunrise.jpg',
@@ -83,6 +86,9 @@ test('every bundled privacy image selected in settings is shipped with the Windo
   for (const [, path, key] of presets) {
     const image = readFileSync(join(WEB, '../../../windows/assets', path))
     assert.deepEqual([...image.subarray(0, 3)], [0xff, 0xd8, 0xff], path)
+    const thumbnail = readFileSync(join(WEB, 'public/assets', path.replace(/\.jpg$/, '.webp')))
+    assert.equal(thumbnail.toString('ascii', 0, 4), 'RIFF', path)
+    assert.equal(thumbnail.toString('ascii', 8, 12), 'WEBP', path)
     assert.ok(en.config[key] && zh.config[key], key)
   }
 })
