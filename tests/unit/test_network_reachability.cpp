@@ -21,6 +21,8 @@ namespace {
     EXPECT_EQ(user_scope.match(nullptr), firewall_user_match_e::matches);
     EXPECT_EQ(user_scope.match(L""), firewall_user_match_e::matches);
     EXPECT_EQ(user_scope.match(L"O:LSD:NO_ACCESS_CONTROL"), firewall_user_match_e::matches);
+    // Everyone reaches the grant path of the access check; the matches above return earlier.
+    EXPECT_EQ(user_scope.match(L"O:LSD:(A;;CC;;;WD)"), firewall_user_match_e::matches);
     EXPECT_EQ(user_scope.match(L"O:LSD:"), firewall_user_match_e::different);
     EXPECT_EQ(user_scope.match(L"O:LSD:(A;;CC;;;S-1-5-21-97-1-2-3)"), firewall_user_match_e::different);
     EXPECT_EQ(user_scope.match(L"D:(A;;CC;;;S-1-5-21-97-1-2-3)"), firewall_user_match_e::different);

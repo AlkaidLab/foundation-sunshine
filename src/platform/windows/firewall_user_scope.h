@@ -1,13 +1,19 @@
 /**
  * @file src/platform/windows/firewall_user_scope.h
- * @brief Evaluate a Windows firewall rule's local-user condition.
+ * @brief Evaluate the local-user condition of a Windows firewall rule.
+ *
+ * INetFwRule3::LocalUserAuthorizedList carries the condition as an SDDL string.
+ * The filtering engine grants the access right FWP_ACTRL_MATCH_FILTER to the
+ * principals the condition allows, and AuthzAccessCheck answers the same
+ * question for this process token.
  */
 #pragma once
+
+#include <windows.h>
 
 #include <authz.h>
 #include <fwptypes.h>
 #include <sddl.h>
-#include <windows.h>
 
 #include <memory>
 #include <string>
