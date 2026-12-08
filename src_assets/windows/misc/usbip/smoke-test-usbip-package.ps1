@@ -351,6 +351,9 @@ try {
     try { Remove-UsbipPackage (Join-Path $scratch 'never-created') } catch { $message = $_.Exception.Message }
     Require ($message -like '*detach task: simulated detach failure*') "cleanup did not name the failing stage: $message"
   }
+  # That check replaces script:Get-UsbipNodes with an empty stub and leaves it in
+  # the module, which would let the checks below pass without ever scanning.
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
   Check 'a cleanup asks for an explicit failure when the node scan is unreadable' {
     & $module {
       function script:Get-PnpDevice {
@@ -384,6 +387,32 @@ try {
     Remove-UsbipAbsentLegacyNodes (Join-Path $scratch 'unreadable-host')
     $removed = @(& $module { $script:Removed.ToArray() })
     Require ($removed.Count -eq 0) "a transient read failure handed a live controller to removal: $($removed -join ', ')"
+  }
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  Check 'an incomplete scan never reports ready' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $ErrorAction)
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
+      }
+      function script:Get-PnpDeviceProperty {
+        param($InstanceId, $KeyName, $ErrorAction)
+        if ($InstanceId -eq 'ROOT\USB\0001') { throw 'transient CIM failure' }
+        if ($KeyName -eq 'DEVPKEY_Device_HardwareIds') { return [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') } }
+        return [pscustomobject]@{ Data = 0 }
+      }
+      function script:Get-ItemProperty { param($LiteralPath, $ErrorAction); [pscustomobject]@{ ImagePath = '\SystemRoot\System32\drivers\usbip2_ude.sys' } }
+      function script:Get-FileHash { param($LiteralPath, $Algorithm); [pscustomobject]@{ Hash = 'fixture-hash' } }
+    }
+    $manifest = [pscustomobject]@{ files = [pscustomobject]@{
+      'driver/usbip2_ude.sys'    = [pscustomobject]@{ sha256 = 'fixture-hash' }
+      'driver/usbip2_filter.sys' = [pscustomobject]@{ sha256 = 'fixture-hash' }
+    } }
+    # Both nodes are present, so skipping the unreadable one leaves exactly one
+    # visible node: the shape Test-UsbipReady used to accept as healthy.
+    $ready = Test-UsbipReady (Join-Path $scratch 'never-created') $manifest -External
+    Require (-not $ready) 'a scan that skipped an unreadable node reported the package ready'
   }
   Write-Host "USB/IP package regressions: $passed passed, $skipped skipped, 0 failed"
 } finally {

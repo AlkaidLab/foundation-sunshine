@@ -257,7 +257,10 @@ function Get-UsbipNodes([switch]$IncludeAbsent, [switch]$RequireReadable) {
 function Test-UsbipReady([string]$Root, $Manifest, [switch]$External, [switch]$AllowPendingNodes) {
   try {
     if (-not $External) { $null = Read-UsbipManifest $Root }
-    $nodes = @(Get-UsbipNodes)
+    # -RequireReadable: a scan that skipped an unreadable node cannot prove there is
+    # exactly one controller, and the installer trusted that answer to skip work.
+    # The catch below already maps a failed scan to "not ready".
+    $nodes = @(Get-UsbipNodes -RequireReadable)
     if ($nodes.Count -ne 1 -and (-not $AllowPendingNodes -or $nodes.Count -lt 2)) { return $false }
     # usbip-replace-ms-prob-removed-20261121: 21 means Windows is removing the device.
     $usable = 0
