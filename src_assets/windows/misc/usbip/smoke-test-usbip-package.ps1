@@ -421,8 +421,8 @@ try {
     & $module {
       function script:Get-PnpDevice {
         param([switch]$PresentOnly, $InstanceId, $ErrorAction)
-        if ($InstanceId) { return [pscustomobject]@{ InstanceId = $InstanceId } }
-        if ($PresentOnly) { [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' } }
+        if ($InstanceId) { $script:Rechecked.Add($InstanceId); return [pscustomobject]@{ InstanceId = $InstanceId } }
+        if ($PresentOnly) { return [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' } }
         [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
         [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
       }
@@ -431,11 +431,14 @@ try {
         [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') }
       }
       $script:Removed = [Collections.Generic.List[string]]::new()
+      $script:Rechecked = [Collections.Generic.List[string]]::new()
       function script:Remove-UsbipAbsentNode { param([string]$InstanceId); $script:Removed.Add($InstanceId); $false }
     }
     Remove-UsbipAbsentLegacyNodes (Join-Path $scratch 'late-arrival-host')
     $removed = @(& $module { $script:Removed.ToArray() })
+    $rechecked = @(& $module { $script:Rechecked.ToArray() })
     Require ($removed.Count -eq 0) "a controller that came online before removal was still handed to removal: $($removed -join ', ')"
+    Require ($rechecked -contains 'ROOT\USB\0001') 'the recheck never ran, so the assertion above proves nothing'
   }
   Check 'cleanup keeps the recovery files when the node scan is unreadable' {
     $root = Join-Path $scratch 'unreadable-cleanup'
