@@ -89,6 +89,10 @@ temphidtrace*
 # Windows NUL device artifact
 nul
 
+# Local scratch: upstream probe worktrees, the foundation-ui checkout the Web UI
+# build is pointed at, npm caches
+.cache/
+
 # Driver binaries (downloaded at build time via FetchDriverDeps.cmake)
 src_assets/windows/misc/vdd/driver/*.dll
 src_assets/windows/misc/vdd/driver/*.inf
@@ -109,6 +113,21 @@ build.sh
 
 # Sunshine DualSense .NET build outputs
 .claude/
+
+# makepkg 产物与暂存目录（arch 本地调试包）
+packaging/arch-local/pkg/
+packaging/arch-local/src/
+packaging/arch-local/*.pkg.tar.zst
+# makepkg 产物（AUR 包）
+packaging/aur/*/pkg/
+packaging/aur/*/src/
+packaging/aur/*/*.pkg.tar.*
+logs_archive/
+
+# secondary build trees (CUDA / experiments)
+build-cuda/
+build-nols/
+test_sunshine.log*
 
 # Architecture drafts stay local until finalized.
 docs/architecture/

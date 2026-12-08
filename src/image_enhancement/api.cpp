@@ -74,7 +74,19 @@ namespace image_enhancement::api {
   void
   get_config(response_t response) noexcept {
     try {
-      write_result(response, manager().query());
+      const auto result = manager().query();
+      // The settings document is platform-independent, but the vendor backends
+      // are not: say so instead of accepting values no code will ever consume.
+      json body {
+        { "status", result.status == 200 },
+        { "config", settings_json(result.settings) },
+        { "changed", result.changed },
+        { "supported", backends_compiled() },
+      };
+      if (result.status != 200) {
+        body = { { "status", false }, { "error_code", result.error } };
+      }
+      write(response, result.status, body, result.status == 200 ? result.etag : std::string {});
     }
     catch (...) {
       write(response, 500, { { "status", false }, { "error_code", "hdr_config_unavailable" } });
@@ -197,7 +209,7 @@ namespace image_enhancement::api {
     try {
       auto runtime = manager().status();
       runtime["pipelines"] = session_pipelines();
-      write(response, 200, { { "status", true }, { "runtime", runtime } });
+      write(response, 200, { { "status", true }, { "supported", backends_compiled() }, { "runtime", runtime } });
     }
     catch (...) {
       write(response, 500, { { "status", false }, { "error_code", "hdr_status_unavailable" } });

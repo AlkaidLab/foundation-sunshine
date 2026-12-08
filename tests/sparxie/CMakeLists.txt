@@ -4,6 +4,21 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(GTest REQUIRED)
 find_package(Threads REQUIRED)
+# The host platform layer downloads the launchers' art with libcurl and decodes
+# WebP with libwebp off Windows, as the sunshine target does.
+if(NOT WIN32)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(LIBWEBP libwebp)
+  find_package(CURL REQUIRED)
+  function(sparxie_link_host_platform target)
+    target_link_libraries(${target} PRIVATE CURL::libcurl)
+    if(LIBWEBP_FOUND)
+      target_link_libraries(${target} PRIVATE ${LIBWEBP_LIBRARIES})
+      target_include_directories(${target} SYSTEM PRIVATE ${LIBWEBP_INCLUDE_DIRS})
+      target_compile_definitions(${target} PRIVATE SUNSHINE_HAVE_LIBWEBP)
+    endif()
+  endfunction()
+endif()
 if(WIN32)
   include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/dependencies/webp_decoder.cmake)
   link_libraries(webpdecoder)
@@ -47,6 +62,7 @@ add_executable(sparxie_unit_tests
   ${CMAKE_CURRENT_LIST_DIR}/test_game_boost.cpp
   ${CMAKE_CURRENT_LIST_DIR}/test_zzz_file.cpp
   ${CMAKE_CURRENT_LIST_DIR}/test_host.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/test_host_platform_linux.cpp
   ${CMAKE_CURRENT_LIST_DIR}/test_webp_decode_policy.cpp
   ${CMAKE_CURRENT_LIST_DIR}/test_http_body_reader.cpp
   ${CMAKE_CURRENT_LIST_DIR}/test_apps_types.cpp
@@ -66,6 +82,8 @@ include(GoogleTest)
 gtest_discover_tests(sparxie_unit_tests)
 if(WIN32)
   target_link_libraries(sparxie_unit_tests PRIVATE winhttp windowscodecs ole32 shell32 uuid advapi32)
+else()
+  sparxie_link_host_platform(sparxie_unit_tests)
 endif()
 
 add_executable(sparxie_real_install
@@ -98,6 +116,8 @@ target_include_directories(sparxie_real_install PRIVATE ${SPX_ROOT})
 target_link_libraries(sparxie_real_install PRIVATE Threads::Threads)
 if(WIN32)
   target_link_libraries(sparxie_real_install PRIVATE winhttp windowscodecs ole32 shell32 uuid advapi32)
+else()
+  sparxie_link_host_platform(sparxie_real_install)
 endif()
 
 # Writes the host's own answers for the three titles to JSON, for the Web UI tests and the private harness (see dump_ui_fixtures.cpp)
@@ -131,4 +151,6 @@ target_include_directories(sparxie_ui_fixtures PRIVATE ${SPX_ROOT})
 target_link_libraries(sparxie_ui_fixtures PRIVATE Threads::Threads)
 if(WIN32)
   target_link_libraries(sparxie_ui_fixtures PRIVATE winhttp windowscodecs ole32 shell32 uuid advapi32)
+else()
+  sparxie_link_host_platform(sparxie_ui_fixtures)
 endif()

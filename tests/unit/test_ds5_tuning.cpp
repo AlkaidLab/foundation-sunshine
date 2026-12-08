@@ -47,7 +47,7 @@ namespace {
       state.rumble_curve.store(1.0f);
       state.rumble_noise_gate.store(0.020f);
       state.hd_gain.store(1.0f);
-      state.motion_report_rate_hz.store(250);
+      state.motion_report_rate_hz.store(ds5::tuning::runtime::default_motion_report_rate_hz());
       state.input_report_rate_hz.store(0);
       state.haptics_mode.store(0);
       state.hd_low_band_db.store(0.0f);
@@ -941,7 +941,7 @@ TEST_F(Ds5TuningStore, PublishesReleaseAndCompatIntoTheRuntime) {
 TEST_F(Ds5TuningStore, PublishesTheMotionReportRateTheHostAsksClientsFor) {
   ds5::tuning::store_t store(profile_path);
   ASSERT_TRUE(store.load());
-  EXPECT_EQ(ds5::tuning::runtime::motion_report_rate(), 250u);
+  EXPECT_EQ(ds5::tuning::runtime::motion_report_rate(), ds5::tuning::runtime::default_motion_report_rate_hz());
   const auto result = store.apply_json({
     { "schema", "ALK-DS5T/1" },
     { "values", { { "ds5.compat.reportRateCapHz", 500 } } },

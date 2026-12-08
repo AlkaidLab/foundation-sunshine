@@ -666,10 +666,13 @@ namespace nvhttp {
 
 #ifdef _WIN32
     tree.put("root.FoundationPhysicalScreenModes", 1);
-    tree.put("root.VddCapabilityVersion", display_device::vdd_capability::capability_version);
 #else
-    tree.put("root.VddCapabilityVersion", 0);
+    // The Linux virtual display backend (sunshineVD helper) implements the same
+    // session semantics, so advertise the real protocol version there. The
+    // physical-screen modes (off / privacy artwork) have no Linux backend, so
+    // FoundationPhysicalScreenModes stays unset.
 #endif
+    tree.put("root.VddCapabilityVersion", display_device::vdd_capability::capability_version);
 
     std::ostringstream data;
 

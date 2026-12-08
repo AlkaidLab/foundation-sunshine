@@ -27,6 +27,24 @@
 #include "src/ds5/touchpad_mapper.h"
 
 namespace ds5::tuning::runtime {
+  /**
+   * @brief The default motion report rate (key 101) on this platform.
+   *
+   * Windows asks a native DualSense over USB/IP for 250 Hz. On Linux the same
+   * feature report goes to the local pad through the kernel's uhid device, and
+   * the uhid path has always been asked at 100 Hz; the controller clamps a
+   * faster ask anyway, so the Linux default keeps the tested baseline and the
+   * key stays adjustable.
+   */
+  inline constexpr std::uint32_t
+  default_motion_report_rate_hz() {
+#if defined(_WIN32)
+    return 250;
+#else
+    return 100;
+#endif
+  }
+
   struct feedback_state_t {
     std::atomic<bool> rumble_enabled { true };
     std::atomic<float> rumble_strength { 1.0f };
@@ -125,7 +143,7 @@ namespace ds5::tuning::runtime {
     std::atomic<float> gyro_pitch_offset_deg { 0.0f };
     std::atomic<float> gyro_roll_offset_deg { 0.0f };
     // Key 101: the rate, in Hz, at which the host asks the client to report motion (accelerometer and gyro).
-    std::atomic<std::uint32_t> motion_report_rate_hz { 250 };
+    std::atomic<std::uint32_t> motion_report_rate_hz { default_motion_report_rate_hz() };
     // Key 107: the most replies per second the host answers one controller's changes with; 0 answers a change at once (no cap).
     std::atomic<std::uint32_t> input_report_rate_hz { 0 };
     // Keys 74-80.  The resolved output is 0 controller, 1 host pointer,
@@ -241,6 +259,10 @@ namespace ds5::tuning::runtime {
           break;
       }
     }
+    // Key 101 is the host asking the client for a motion report rate over the pad
+    // transport. Linux sends the same feature report through uhid, so the key is
+    // live there without the Windows native delivery path.
+    if (key == 101) return true;
     if (!native_path_compiled()) return false;
     switch (key) {
       case 3:  // ds5.haptics.hd.gain
@@ -323,7 +345,6 @@ namespace ds5::tuning::runtime {
       case 71:  // ds5.gyro.yawOffsetDeg
       case 72:  // ds5.gyro.pitchOffsetDeg
       case 73:  // ds5.gyro.rollOffsetDeg
-      case 101:  // ds5.compat.reportRateCapHz
       case 96:  // ds5.audio.micRoute
       case 107:  // ds5.compat.inputReportRate
       case 106:  // ds5.identity.profile

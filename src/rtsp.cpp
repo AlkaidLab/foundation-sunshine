@@ -37,6 +37,9 @@ extern "C" {
 
 // local includes
 #include "clipboard_bridge.h"
+#if !defined(_WIN32)
+  #include "clipboard_host.h"
+#endif
 #include "config.h"
 #include "cursor_channel.h"
 #include "ds5/control_extension.h"
@@ -1263,7 +1266,20 @@ namespace rtsp_stream {
         const auto offer = config::input.clipboard_sync ? clipboard.agent_state(&agent_age_ms) : clipboard_bridge::offer_e::off_config;
         clipboard.note_offer(session.id, offer);
         if (offer == clipboard_bridge::offer_e::offered) {
-          caps |= platf::platform_caps::clipboard_text | platf::platform_caps::clipboard_image;
+          caps |= platf::platform_caps::clipboard_text;
+#if defined(_WIN32)
+          // The Windows GUI agent implements image capture/apply in-process.
+          constexpr bool images = true;
+#else
+          // On Linux the host provider only reaches images through the
+          // compositor's data-control protocol (platform/linux/clipboard_image):
+          // klipper carries strings, so without that protocol image frames would
+          // have nowhere to land.
+          const bool images = clipboard_host::image_available();
+#endif
+          if (images) {
+            caps |= platf::platform_caps::clipboard_image;
+          }
         }
         else {
           BOOST_LOG(info) << "Clipboard sync is not offered to this client: "sv << clipboard_bridge::offer_name(offer)

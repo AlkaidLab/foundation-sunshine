@@ -642,7 +642,12 @@ TEST(DoctorOs, ReadOnlyProbesAnswerOnThisMachine) {
   EXPECT_TRUE(os::writable("/").checked);
   EXPECT_FALSE(os::writable("/nonexistent/doctor").ok);
 #ifndef _WIN32
+#if defined(__linux__)
+  // Linux forwards USB through usbip/vhci_hcd, so the backend exists here.
+  EXPECT_TRUE(os::usbip().supported);
+#else
   EXPECT_FALSE(os::usbip().supported);
+#endif
   EXPECT_FALSE(os::windows_build());
 #endif
   (void) time;

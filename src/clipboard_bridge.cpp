@@ -18,6 +18,7 @@ namespace clipboard_bridge {
   struct bridge_t::impl_t {
     mutable std::mutex mu;
     inbound_sink_fn inbound_sink;
+    std::vector<inbound_sink_fn> listeners;
     std::deque<outbound_msg_t> outbox;
     std::unordered_set<session_id> active_sessions;
     std::chrono::steady_clock::time_point last_gui_alive {};
@@ -55,14 +56,25 @@ namespace clipboard_bridge {
   bool
   bridge_t::on_inbound(session_id sid, payload_t bytes) {
     inbound_sink_fn cb;
+    std::vector<inbound_sink_fn> listeners;
     {
       std::lock_guard<std::mutex> lk(_impl->mu);
       cb = _impl->inbound_sink;
+      listeners = _impl->listeners;
     }
-    if (!cb) {
+    if (!cb && listeners.empty()) {
       return false;
     }
-    cb(sid, bytes);
+    if (cb) {
+      cb(sid, bytes);
+    }
+    // A host-side provider (the Linux clipboard host) is a listener rather than the
+    // Panel agent sink; it takes the payload in the same step.
+    for (const auto &listener : listeners) {
+      if (listener) {
+        listener(sid, bytes);
+      }
+    }
     return true;
   }
 
@@ -70,6 +82,12 @@ namespace clipboard_bridge {
   bridge_t::set_inbound_sink(inbound_sink_fn cb) {
     std::lock_guard<std::mutex> lk(_impl->mu);
     _impl->inbound_sink = std::move(cb);
+  }
+
+  void
+  bridge_t::add_inbound_listener(inbound_sink_fn cb) {
+    std::lock_guard<std::mutex> lk(_impl->mu);
+    _impl->listeners.push_back(std::move(cb));
   }
 
   void
@@ -129,7 +147,9 @@ namespace clipboard_bridge {
     if (age_ms) {
       *age_ms = age;
     }
-    if (!_impl->inbound_sink) {
+    // A host-side provider counts as a clipboard sink too: clients should see the
+    // capability advertised whenever any provider can service it.
+    if (!_impl->inbound_sink && _impl->listeners.empty()) {
       return offer_e::no_agent;
     }
     return ever_alive && age < std::chrono::duration_cast<std::chrono::milliseconds>(kGuiAliveWindow).count() ? offer_e::offered : offer_e::agent_stale;

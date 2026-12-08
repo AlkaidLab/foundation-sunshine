@@ -243,7 +243,7 @@ namespace telemetry {
 
   std::optional<json>
   error_reporter_t::admit(std::string_view product, std::string_view version, const json &props, std::int64_t now_ms) {
-    if (!props.is_object() || !props.contains("fingerprint") || !props["fingerprint"].is_string()) return props;
+    if (!props.is_object() || !props.contains("fingerprint") || !props["fingerprint"].is_string()) return std::optional<json> { props };
     std::lock_guard lock { mutex_ };
     const auto key = "page:" + std::string { product } + "|" + props["fingerprint"].get<std::string>();
     auto &g = groups_[key];
@@ -258,7 +258,7 @@ namespace telemetry {
       g.last_sent_ms = now_ms;
       g.page = props;
       sent_.push_back(now_ms);
-      return props;
+      return std::optional<json> { props };
     }
     if (!g.page.is_object()) g.page = props;
     g.held[std::string { version }] += count;

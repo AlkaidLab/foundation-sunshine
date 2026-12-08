@@ -232,7 +232,10 @@ namespace nvenc {
     if (buffer_is_yuv444() && !get_encoder_cap(NV_ENC_CAPS_SUPPORT_YUV444_ENCODE)) {
       BOOST_LOG(warning) << "NvEnc: gpu doesn't support YUV444 encode, format: " << buffer_format << ", encode_guid_support: " << encode_guid_support << ", NVENCAPI_VERSION: " << NVENCAPI_VERSION;
       if (async_event_handle) {
+#ifdef _WIN32
         CloseHandle(async_event_handle);
+#endif
+        // No async event is created off Windows yet, so there is nothing to release there.
         async_event_handle = nullptr;
       }
       return false;
@@ -1033,10 +1036,10 @@ namespace nvenc {
       return false;
     }
 
-    bool is_hevc = (saved_init_params.encodeGUID == NV_ENC_CODEC_HEVC_GUID);
+    bool is_hevc = equal_guids(saved_init_params.encodeGUID, NV_ENC_CODEC_HEVC_GUID);
     bool is_av1 = false;
 #if NVENC_INT_VERSION >= 1200
-    is_av1 = (saved_init_params.encodeGUID == NV_ENC_CODEC_AV1_GUID);
+    is_av1 = equal_guids(saved_init_params.encodeGUID, NV_ENC_CODEC_AV1_GUID);
 #endif
 
     // 复制当前配置，准备修改

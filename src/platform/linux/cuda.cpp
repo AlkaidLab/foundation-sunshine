@@ -21,6 +21,8 @@ extern "C" {
 #include "src/logging.h"
 #include "src/utility.h"
 #include "src/video.h"
+
+#include "frame_pacing.h"
 #include "wayland.h"
 
 #define SUNSHINE_STRINGVIEW_HELPER(x) x##sv
@@ -377,10 +379,12 @@ namespace cuda {
 
       cuda_ctx->stream = stream.get();
 
-      CU_CHECK(cdf->cuGraphicsGLRegisterImage(&y_res, nv12->tex[0], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY),
-        "Couldn't register Y plane texture");
-      CU_CHECK(cdf->cuGraphicsGLRegisterImage(&uv_res, nv12->tex[1], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY),
-        "Couldn't register UV plane texture");
+      // Biplanar targets register two textures (Y + UV), planar 4:4:4 registers
+      // three (Y, U, V)
+      for (int x = 0; x < nv12->num_planes; ++x) {
+        CU_CHECK(cdf->cuGraphicsGLRegisterImage(&plane_res[x], nv12->tex[x], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY),
+          "Couldn't register target plane texture");
+      }
 
       return 0;
     }
@@ -417,13 +421,18 @@ namespace cuda {
       sws.convert(nv12->buf);
 
       auto fmt_desc = av_pix_fmt_desc_get(sw_format);
+      const auto num_planes = nv12->num_planes;
 
       // Map the GL textures to read for CUDA
-      CUgraphicsResource resources[2] = { y_res.get(), uv_res.get() };
-      CU_CHECK(cdf->cuGraphicsMapResources(2, resources, stream.get()), "Couldn't map GL textures in CUDA");
+      CUgraphicsResource resources[3];
+      for (int x = 0; x < num_planes; ++x) {
+        resources[x] = plane_res[x].get();
+      }
+
+      CU_CHECK(cdf->cuGraphicsMapResources(num_planes, resources, stream.get()), "Couldn't map GL textures in CUDA");
 
       // Copy from the GL textures to the target CUDA frame
-      for (int i = 0; i < 2; i++) {
+      for (int i = 0; i < num_planes; i++) {
         CUDA_MEMCPY2D cpy = {};
         cpy.srcMemoryType = CU_MEMORYTYPE_ARRAY;
         CU_CHECK(cdf->cuGraphicsSubResourceGetMappedArray(&cpy.srcArray, resources[i], 0, 0), "Couldn't get mapped plane array");
@@ -438,7 +447,7 @@ namespace cuda {
       }
 
       // Unmap the textures to allow modification from GL again
-      CU_CHECK(cdf->cuGraphicsUnmapResources(2, resources, stream.get()), "Couldn't unmap GL textures from CUDA");
+      CU_CHECK(cdf->cuGraphicsUnmapResources(num_planes, resources, stream.get()), "Couldn't unmap GL textures from CUDA");
       return 0;
     }
 
@@ -468,8 +477,7 @@ namespace cuda {
     std::uint64_t sequence;
     egl::rgb_t rgb;
 
-    registered_resource_t y_res;
-    registered_resource_t uv_res;
+    registered_resource_t plane_res[3];
 
     int offset_x, offset_y;
   };
@@ -623,7 +631,12 @@ namespace cuda {
         handle_t handle;
         auto status = func.nvFBCCreateHandle(&handle.handle, &params);
         if (status) {
-          BOOST_LOG(error) << "Failed to create session: "sv << handle.last_error();
+          // Expected on consumer GeForce drivers: the privateData trick only
+          // works on some driver versions, and NvFBC proper is a Quadro/GRID
+          // feature. The capture sources fall back to DRM/Wayland, so say so
+          // instead of leaving a bare error with an empty driver message.
+          BOOST_LOG(warning) << "NvFBC unavailable (status "sv << status << "): "sv << handle.last_error()
+                             << "; using the DRM/Wayland capture sources instead"sv;
 
           return std::nullopt;
         }
@@ -790,7 +803,7 @@ namespace cuda {
 
       platf::capture_e
       capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        auto next_frame = std::chrono::steady_clock::now();
+        frame_pacing::pacer_t pacer { delay };
 
         {
           // We must create at least one texture on this thread before calling NvFBCToCudaSetUp()
@@ -811,19 +824,23 @@ namespace cuda {
 
         while (true) {
           auto now = std::chrono::steady_clock::now();
-          if (next_frame > now) {
-            std::this_thread::sleep_for(next_frame - now);
-            sleep_overshoot_logger.first_point(next_frame);
+          if (const auto target = pacer.wait_target(now)) {
+            std::this_thread::sleep_for(*target - now);
+            sleep_overshoot_logger.first_point(*target);
             sleep_overshoot_logger.second_point_now_and_log();
-          }
-
-          next_frame += delay;
-          if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-            next_frame = now + delay;
           }
 
           std::shared_ptr<platf::img_t> img_out;
           auto status = snapshot(pull_free_image_cb, img_out, 150ms, *cursor);
+          // Group pacing: anchor the next slot to this frame's presentation time
+          // so a late frame starts a new group instead of shifting the cadence.
+          if (status == platf::capture_e::ok && img_out) {
+            pacer.observe(img_out->frame_timestamp);
+          }
+          else {
+            pacer.reset();
+          }
+
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::error:
