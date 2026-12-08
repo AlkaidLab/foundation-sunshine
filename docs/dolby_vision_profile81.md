@@ -319,8 +319,9 @@ dynamic_hdr_caps:
                                         4 dolby_vision_profile_81）
   X-SS-Dynamic-HDR-Fallback:   <枚举名>  仅当客户端具备/请求了 DV 却未获选时出现
 
-主机侧开关 `hdr_luminance_analysis = off` 关闭动态 HDR 协商。`auto` 与 `on` 都按客户端能力和
-实际编码器可写入的格式协商。客户端须上报对应 DV 能力位才能选中 Dolby Vision。
+主机侧开关 `hdr_luminance_analysis = off` 关闭动态 HDR 协商。`auto` 与 `on` 都启用协商。HEVC 和 AV1
+按客户端能力和编码器可写入的格式选择。PyroWave 使用单独的帧元数据映射，映射可用时按客户端能力、
+偏好和会话的传递函数选择。客户端须上报对应 DV 能力位才能选中 Dolby Vision。
 ```
 
 有效的能力报告优先。客户端明确选择基础 HDR、上报零或能力掩码无效时，保留基础 HDR 串流。
