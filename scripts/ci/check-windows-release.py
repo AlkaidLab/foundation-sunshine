@@ -16,6 +16,7 @@ MIN_STACK_RESERVE = 2 * 1024 * 1024
 # Microsoft adds API-set contracts independently of the OS release number.
 SYSTEM_DLLS = {
     "advapi32.dll",
+    "authz.dll",
     "avrt.dll",
     "bcrypt.dll",
     "cfgmgr32.dll",

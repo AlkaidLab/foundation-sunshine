@@ -48,6 +48,7 @@
   #ifndef NOMINMAX
     #define NOMINMAX
   #endif
+  #include "platform/windows/firewall_user_scope.h"
   #include <iphlpapi.h>
   #include <netfw.h>
   #include <oleauto.h>
@@ -570,6 +571,7 @@ namespace reachability {
     const CLSID CLSID_NetFwPolicy2_ = { 0xE2B3C97F, 0x6AE1, 0x41AC, { 0x81, 0x7A, 0xF6, 0xF9, 0x21, 0x66, 0xD7, 0xDD } };
     const IID IID_INetFwPolicy2_ = { 0x98325047, 0xC671, 0x4174, { 0x8D, 0x81, 0xDE, 0xFC, 0xD3, 0xF0, 0x31, 0x86 } };
     const IID IID_INetFwRule_ = { 0xAF230D27, 0xBABA, 0x4E42, { 0xAC, 0xED, 0xF5, 0x24, 0xF2, 0x2C, 0xFC, 0xE2 } };
+    const IID IID_INetFwRule3_ = { 0xB21563FF, 0xD696, 0x4222, { 0xAB, 0x46, 0x4E, 0x89, 0xB7, 0x3A, 0xB3, 0x4A } };
 
     // NET_FW_IP_PROTOCOL_ANY from icftypes.h; not exposed by every mingw-w64 header.
     constexpr long NET_FW_IP_PROTOCOL_ANY_ = 256;
@@ -652,9 +654,20 @@ namespace reachability {
       bool block = false;
       long profiles = 0;
       long protocol = 0;
-      bool program_match = false;
+      firewall_user_match_e user_match = firewall_user_match_e::unknown;
       std::string local_ports;
     };
+
+    firewall_user_match_e
+    firewall_rule_user_match(INetFwRule &rule, const firewall_user_scope_t &user_scope) {
+      com_ptr_t<INetFwRule3> rule3;
+      if (FAILED(rule.QueryInterface(IID_INetFwRule3_, reinterpret_cast<void **>(rule3.put()))) || !rule3) return firewall_user_match_e::unknown;
+      BSTR local_users = nullptr;
+      const auto result = rule3->get_LocalUserAuthorizedList(&local_users);
+      const auto match = SUCCEEDED(result) ? user_scope.match(local_users) : firewall_user_match_e::unknown;
+      SysFreeString(local_users);
+      return match;
+    }
 
     void
     apply_windows_firewall(std::vector<port_status_t> &ports) {
@@ -711,6 +724,7 @@ namespace reachability {
 
       const auto executable = lowercase(module_path());
       const auto executable_name = basename(executable);
+      const firewall_user_scope_t user_scope;
       std::vector<firewall_rule_t> compiled;
       VARIANT item;
       VariantInit(&item);
@@ -741,10 +755,11 @@ namespace reachability {
         }
         const auto application_text = lowercase(bstr_to_utf8(application));
         if (application) SysFreeString(application);
-        const bool any_program = application_text.empty();
-        const bool program_match = any_program ||
+        const bool program_match = application_text.empty() ||
                                    application_text == executable ||
                                    basename(application_text) == executable_name;
+        if (!program_match) continue;
+        const auto user_match = firewall_rule_user_match(*rule.value, user_scope);
 
         BSTR local_ports = nullptr;
         if (FAILED(rule->get_LocalPorts(&local_ports))) {
@@ -754,44 +769,18 @@ namespace reachability {
         auto ports_text = bstr_to_utf8(local_ports);
         if (local_ports) SysFreeString(local_ports);
 
-        compiled.push_back({ action == NET_FW_ACTION_BLOCK, profiles, protocol, program_match, std::move(ports_text) });
+        compiled.push_back({ action == NET_FW_ACTION_BLOCK, profiles, protocol, user_match, std::move(ports_text) });
       }
 
       for (auto &port : ports) {
-        bool blocked = false;
-        bool allowed_all = false;
-        bool allowed_partial = false;
+        firewall_port_policy_t port_policy;
         const long protocol = port.proto == "tcp" ? IPPROTO_TCP : IPPROTO_UDP;
         for (const auto &rule : compiled) {
-          if (!rule.program_match) continue;
           if (rule.protocol != 0 && rule.protocol != protocol && rule.protocol != NET_FW_IP_PROTOCOL_ANY_) continue;
           if (!ports_match(rule.local_ports, port.port)) continue;
-          if (rule.block) {
-            blocked = true;
-            continue;
-          }
-          if ((rule.profiles & enabled_mask) == enabled_mask) {
-            allowed_all = true;
-          }
-          else {
-            allowed_partial = true;
-          }
+          port_policy.consider(rule.block, (rule.profiles & enabled_mask) == enabled_mask, rule.user_match);
         }
-        if (blocked) {
-          port.firewall = firewall_e::blocked;
-        }
-        else if (allowed_all) {
-          port.firewall = firewall_e::allowed;
-        }
-        else if (default_allow) {
-          port.firewall = firewall_e::allowed;
-        }
-        else if (default_block && !allowed_partial) {
-          port.firewall = firewall_e::blocked;
-        }
-        else {
-          port.firewall = firewall_e::unknown;
-        }
+        port.firewall = port_policy.verdict(default_allow, default_block);
       }
     }
 #else
