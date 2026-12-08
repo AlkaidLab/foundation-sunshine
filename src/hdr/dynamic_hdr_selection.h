@@ -75,6 +75,9 @@ namespace hdr {
 
   /// Host-side gates known at ANNOUNCE time.
   struct dynamic_hdr_host_gates_t {
+    /// Scene-adaptive HDR must be enabled. The config parser treats auto as
+    /// off, so this gate disables every negotiated dynamic format.
+    bool luminance_analysis_enabled = true;
     /// config_t::videoFormat convention: 0 H.264, 1 HEVC, 2 AV1.
     int video_format = 0;
     /// x-nv-video[0].dynamicRangeMode: 0 SDR, 1 PQ, 2 HLG.

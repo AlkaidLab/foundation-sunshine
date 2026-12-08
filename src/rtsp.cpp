@@ -2245,6 +2245,7 @@ namespace rtsp_stream {
     const hdr::dynamic_hdr_selection_t dynamic_hdr_selection = hdr::select_dynamic_hdr(
       dynamic_hdr_request,
       {
+        .luminance_analysis_enabled = config::video.hdr_luminance_analysis != "off",
         .video_format = config.monitor.videoFormat,
         .dynamic_range_mode = config.monitor.dynamicRange,
         .synthetic_hdr_enabled = session.synthetic_hdr.enabled,

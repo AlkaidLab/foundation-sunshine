@@ -86,6 +86,21 @@ TEST(DynamicHdrSelection, SelectsDolbyVisionWhenEveryGatePasses) {
   EXPECT_EQ(selection.fallback_reason, dynamic_hdr_fallback_e::none);
 }
 
+TEST(DynamicHdrSelection, DisabledLuminanceAnalysisKeepsStaticHdr) {
+  auto gates = hevc_pq_host();
+  gates.luminance_analysis_enabled = false;
+  for (const auto preference : {
+         dynamic_hdr_preference_e::automatic,
+         dynamic_hdr_preference_e::dolby_vision,
+         dynamic_hdr_preference_e::hdr10_plus,
+         dynamic_hdr_preference_e::hdr10_only,
+       }) {
+    const auto selection = select_dynamic_hdr(full_dv_client(preference), gates);
+    EXPECT_EQ(selection.format, dynamic_hdr_format_e::none);
+    EXPECT_EQ(selection.fallback_reason, dynamic_hdr_fallback_e::none);
+  }
+}
+
 TEST(DynamicHdrSelection, ReportsEachRefusalReason) {
   struct case_t {
     dynamic_hdr_fallback_e reason;

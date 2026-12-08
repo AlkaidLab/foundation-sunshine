@@ -31,6 +31,9 @@ namespace hdr {
   select_dynamic_hdr(
     const dynamic_hdr_request_t &request,
     const dynamic_hdr_host_gates_t &gates) noexcept {
+    if (!gates.luminance_analysis_enabled) {
+      return {};
+    }
     const auto has = [&](dynamic_hdr_caps_e capability) {
       return request.caps_reported && (request.caps_mask & capability) != 0;
     };
