@@ -311,6 +311,14 @@ export default defineConfig(({ mode }) => {
         name: 'html-extension-middleware',
         configureServer(server) {
           server.middlewares.use(htmlExtensionMiddleware(htmlPages))
+          server.middlewares.use((req, _res, next) => {
+            const poster = req.url?.match(/^\/(privacy-screen\/(?:do-not-disturb\/)?[a-z-]+\.jpg)$/)?.[1]
+            if (poster) {
+              const source = new URL(`../../src_assets/windows/assets/${poster}`, import.meta.url)
+              req.url = `/@fs/${fileURLToPath(source).replaceAll('\\', '/')}`
+            }
+            next()
+          })
         },
       },
     ],

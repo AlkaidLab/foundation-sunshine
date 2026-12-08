@@ -360,6 +360,8 @@ TEST_F(ConfigHttpRoutes, EveryRegisteredRouteDispatchesItsMethodPathAndCapturesO
   std::vector<Case> cases;
   for (auto &[pattern, methods] : server->resource) {
     auto path = pattern.str.substr(1, pattern.str.size() - 2);
+    // The poster route has nested alternatives and only accepts packaged names.
+    if (path.starts_with("/(privacy-screen/")) path = "/privacy-screen/do-not-disturb/door-hanger.jpg";
     replace(path, "([0-9]+)", "42");
     // Captures with a narrower alphabet need a sample the pattern accepts.
     replace(path, "([0-9a-f]+)", "ab12");

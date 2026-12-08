@@ -889,7 +889,8 @@ target_link_libraries(session_auth_routes_unit_tests PRIVATE ${SUNSHINE_EXTERNAL
 set(_asset_route_test_definitions ${SUNSHINE_DEFINITIONS})
 list(FILTER _asset_route_test_definitions EXCLUDE REGEX "^SUNSHINE_ASSETS_DIR=")
 target_compile_definitions(session_auth_routes_unit_tests PRIVATE ${_asset_route_test_definitions}
-        SUNSHINE_ASSETS_DIR="${CMAKE_CURRENT_BINARY_DIR}/asset-route-fixture")
+        SUNSHINE_ASSETS_DIR="${CMAKE_CURRENT_BINARY_DIR}/asset-route-fixture"
+        SUNSHINE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(session_auth_routes_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(session_auth_routes_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)

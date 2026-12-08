@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MButton, MChoiceItem, MDisplayCards, MExpander, MFooter, MGroup, MInfo, MItem, MModeCard, MPrepSeg, MSection, MSeg, MSnackbar, MSwitchItem, MValueDialog, displayTreeTexts, vddOn } from 'foundation-ui/vue'
+import { MButton, MDisplayCards, MExpander, MFooter, MGroup, MInfo, MItem, MModeCard, MPrepSeg, MSection, MSeg, MSnackbar, MSwitchItem, MValueDialog, displayTreeTexts, vddOn } from 'foundation-ui/vue'
 import { vddPhysicalDisplays } from 'foundation-ui/settings/index.js'
 import { $tp } from '../../../platform-i18n'
 import CfgField from '../../../components/cfg/CfgField.vue'
@@ -61,22 +61,16 @@ const posters = [
   ['privacy-screen/do-not-disturb/pixel-den.jpg', 'vdd_privacy_pixel_den'],
   ['privacy-screen/do-not-disturb/arcade-comic.jpg', 'vdd_privacy_arcade_comic'],
 ]
-const posterPath = computed(() => props.config.vdd_privacy_image || posters[0][0])
+const posterPath = computed({
+  get: () => props.config.vdd_privacy_image || posters[0][0],
+  set: (value) => { props.config.vdd_privacy_image = value },
+})
 const isCustomPoster = computed(() => !posters.some(([path]) => path === posterPath.value))
-const posterOptions = computed(() => [
-  ...posters.map(([value, label]) => ({ value, label: t(`config.${label}`) })),
-  ...(isCustomPoster.value ? [{ value: posterPath.value, label: posterPath.value }] : []),
-  { value: '', label: t('config.vdd_privacy_custom') },
-])
 const pathDialog = ref(false)
 const browsePoster = browsePath('file', () => t('config.vdd_privacy_custom'))
-const selectPoster = (value) => {
-  if (value) props.config.vdd_privacy_image = value
-  else pathDialog.value = true
-}
 const customPath = computed({
   get: () => isCustomPoster.value ? posterPath.value : '',
-  set: (value) => { props.config.vdd_privacy_image = value || posters[0][0] },
+  set: (value) => { posterPath.value = value || posters[0][0] },
 })
 // 捕获目标: an experimental choice parked in the page's 高级 expander; window capture needs Windows
 // Graphics Capture, so the choice also selects the capture method.
@@ -117,7 +111,22 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
     </MGroup>
     <MGroup>
       <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="visibility_off" />
-      <MChoiceItem :model-value="posterPath" data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :options="posterOptions" :cancel-label="$t('_common.cancel')" @update:model-value="selectPoster" />
+      <MItem data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :text="customPath" wrap stack plain>
+        <template #trail>
+          <MButton variant="tonal" size="s" @click="pathDialog = true">{{ t('config.vdd_privacy_custom') }}</MButton>
+        </template>
+        <template #control>
+          <fieldset class="privacy-posters" :aria-label="t('config.vdd_privacy_image')">
+            <label v-for="[path, title] in posters" :key="path" class="privacy-poster" :class="{ 'privacy-poster--selected': posterPath === path }">
+              <img :src="`/${path}`" alt="" width="384" height="216" loading="lazy" />
+              <span class="privacy-poster__label">
+                <input v-model="posterPath" type="radio" name="vdd_privacy_image" :value="path" />
+                {{ t(`config.${title}`) }}
+              </span>
+            </label>
+          </fieldset>
+        </template>
+      </MItem>
       <MValueDialog v-model="customPath" v-model:open="pathDialog" redact="path" :title="$t('config.vdd_privacy_custom')" :help="$t('config.vdd_privacy_path_help')" placeholder="C:\Pictures\poster.jpg" :browse="browsePoster" :browse-label="$t('_common.browse')" :ok-label="$t('_common.ok')" :cancel-label="$t('_common.cancel')" />
     </MGroup>
     <MGroup>
@@ -162,3 +171,50 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 
   <MSnackbar v-model="screenoffSnack" :message="privacyEnabled ? t('config.vdd_privacy_applied') : t('config.screenoff_applied')" />
 </template>
+
+<style scoped>
+.privacy-posters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(11rem, 30%)), 1fr));
+  gap: 12px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.privacy-poster {
+  overflow: hidden;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 12px;
+  background: var(--md-sys-color-surface-container);
+  cursor: pointer;
+}
+.privacy-poster--selected {
+  border-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+.privacy-poster:focus-within {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.privacy-poster img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #151515;
+}
+.privacy-poster__label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+.privacy-poster__label input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--md-sys-color-primary);
+}
+</style>
