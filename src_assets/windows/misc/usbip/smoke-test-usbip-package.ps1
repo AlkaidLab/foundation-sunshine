@@ -343,13 +343,47 @@ try {
     & $module {
       function script:Get-UsbipOwnership { param([string]$Root, [string]$HostRoot, [switch]$ConfirmedReplace); [pscustomobject]@{ ownership = 'managed' } }
       function script:Set-UsbipDetachTask { param([string]$Root, [switch]$Remove); throw 'simulated detach failure' }
-      function script:Get-UsbipNodes { param([switch]$IncludeAbsent) }
+      function script:Get-UsbipNodes { param([switch]$IncludeAbsent, [switch]$RequireReadable) }
       function script:Get-UsbipOemPackages { }
       function script:Remove-UsbipFiles { param([string]$Root); throw 'files must not be removed after a failed cleanup stage' }
     }
     $message = $null
     try { Remove-UsbipPackage (Join-Path $scratch 'never-created') } catch { $message = $_.Exception.Message }
     Require ($message -like '*detach task: simulated detach failure*') "cleanup did not name the failing stage: $message"
+  }
+  Check 'a cleanup asks for an explicit failure when the node scan is unreadable' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $ErrorAction)
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0004' }
+      }
+      function script:Get-PnpDeviceProperty { param($InstanceId, $KeyName, $ErrorAction); throw 'transient CIM failure' }
+    }
+    $failure = $null
+    try { $null = @(Get-UsbipNodes -IncludeAbsent -RequireReadable) } catch { $failure = $_.Exception.Message }
+    Require ($failure -like '*cannot read the hardware IDs of ROOT\USB\0004*') "an unreadable scan was reported as an empty node list: $failure"
+  }
+  Check 'a transient read failure never makes a live controller look absent' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $ErrorAction)
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+      }
+      function script:Get-PnpDeviceProperty {
+        param($InstanceId, $KeyName, $ErrorAction)
+        if ($KeyName -ne 'DEVPKEY_Device_HardwareIds') { return [pscustomobject]@{ Data = 0 } }
+        $script:HardwareIdCalls++
+        # The first lookup fails, the next one succeeds, and the recheck fails too.
+        if ($script:HardwareIdCalls -ne 2) { throw 'transient CIM failure' }
+        return [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') }
+      }
+      $script:HardwareIdCalls = 0
+      $script:Removed = [Collections.Generic.List[string]]::new()
+      function script:Remove-UsbipAbsentNode { param([string]$InstanceId); $script:Removed.Add($InstanceId); $false }
+    }
+    Remove-UsbipAbsentLegacyNodes (Join-Path $scratch 'unreadable-host')
+    $removed = @(& $module { $script:Removed.ToArray() })
+    Require ($removed.Count -eq 0) "a transient read failure handed a live controller to removal: $($removed -join ', ')"
   }
   Write-Host "USB/IP package regressions: $passed passed, $skipped skipped, 0 failed"
 } finally {
