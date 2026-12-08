@@ -319,32 +319,40 @@ dynamic_hdr_caps:
                                         4 dolby_vision_profile_81）
   X-SS-Dynamic-HDR-Fallback:   <枚举名>  仅当客户端具备/请求了 DV 却未获选时出现
 
-主机侧开关：`hdr_luminance_analysis = off` 关闭协商；`auto` 与 `on` 都参与
-协商（结果由客户端能力和实际编码器可写入的格式决定）。安全边界由协商模型本身提供：客户端不报 DV 位
-就永远不会协商出 DV，任何门失败直落 HDR10。
+主机侧开关 `hdr_luminance_analysis = off` 关闭动态 HDR 协商。`auto` 与 `on` 都按客户端能力和
+实际编码器可写入的格式协商。客户端须上报对应 DV 能力位才能选中 Dolby Vision。
 ```
 
 有效的能力报告优先。客户端明确选择基础 HDR、上报零或能力掩码无效时，保留基础 HDR 串流。
 完全省略能力字段的旧客户端保留主机编码路径支持的 HDR10+ 和 HDR Vivid 兼容输出。
 纯 HDR10 会话保留静态元数据，并跳过动态亮度分析和动态元数据注入。
 
+PyroWave 会话有单独的拒绝条件。如果客户端上报了已知动态 HDR 能力、请求使用动态 HDR，
+但主机无法选出兼容格式，`ANNOUNCE` 返回 `415 Unsupported Media Type`。
+例如，HLG 会话只上报 HDR10+ 能力时会触发这个条件。要继续使用基础 HDR，客户端需重新请求基础 HDR。
+
 ### 4.2 主机选择逻辑
 
+以下以已上报能力的 HEVC 或 AV1 PQ 会话为例，客户端偏好为「自动」，主机已启用动态 HDR 协商。
+
 ```cpp
-if (client.dv81 && codec == HEVC && colorspace == BT2020_PQ && bit_depth == 10 &&
-    client.direct_surface && !client.frame_generation &&
-    host.rpu_generator_available && host.hevc_packet_injection_available) {
+if (codec == HEVC && client.dv81 && client.direct_surface && host.dv81) {
   selected = DOLBY_VISION_PROFILE_81;
 } else if (client.hdr10plus && host.hdr10plus) {
   selected = HDR10_PLUS;
+} else if (codec == HEVC && client.vivid_pq && host.vivid_pq) {
+  selected = VIVID_PQ;
 } else {
   selected = NONE;  // 普通 HDR10
 }
 ```
 
-优先级：用户选「自动」→ DV 8.1 → HDR10+ → 匹配的 HDR Vivid → 基础 HDR；用户明确选 HDR10+ → HDR10+ →
-HDR10；用户明确选 Dolby Vision → **DV 8.1 → HDR10（直落）** —— 客户端的 DV
-请求只携带 DV 能力位，主机任一门失败即裁决为纯 HDR10，不经过 HDR10+ 中转。
+这类会话按 **DV 8.1 → HDR10+ → HDR Vivid PQ → 基础 HDR10** 的顺序选择。
+每个候选格式都要满足客户端能力和编码器条件。例如，客户端上报 DV 8.1 和 HDR Vivid PQ、缺少
+Direct Surface 时，只要编码器支持 Vivid PQ，就会选中 Vivid PQ。
+
+在 HEVC 或 AV1 PQ 会话中，显式选择 HDR10+ 时，无法选中 HDR10+ 就回退到基础 HDR10。
+客户端显式选 Dolby Vision 且只上报 DV 能力位时，DV 条件不满足也会回退到基础 HDR10。
 
 服务器必须把最终结果回传：`selected_dynamic_hdr_format`、
 `selected_dolby_vision_profile`、`selected_dolby_vision_level`、`fallback_reason`。
