@@ -1437,6 +1437,7 @@
   },
   "connections": {
     "remote_enrollment_approved": "Allowed. Keep the phone on the same local network until V+ confirms that remote direct access is set up.",
+    "remote_enrollment_unavailable": "This request has already been handled or is no longer valid. If setup is still incomplete, keep the phone on the same local network and reopen the host.",
     "action_done": "Client action completed.",
     "action_failed": "The operation failed. Please try again.",
     "active": "Currently active",

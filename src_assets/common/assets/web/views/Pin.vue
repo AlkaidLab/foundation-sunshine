@@ -344,6 +344,7 @@ const refreshClients = async () => {
 const requestRemoteApproval = (client) => {
   clientError.value = ''
   remoteApprovalUnavailable.value = false
+  remoteApprovalApproved.value = false
   confirmAction.value = { type: 'remote-approval', client }
 }
 const requestUnpair = (client) => {

@@ -68,8 +68,9 @@ test('a chosen device size shows in the row even when it is the default (medium,
   assert.match(pin, /deviceSizeSet: _sizeSet/, 'the flag is not saved with the client')
 })
 
-test('remote approval keeps its follow-up visible until dismissed', () => {
+test('remote approval keeps its follow-up visible until dismissed or another request opens', () => {
   const view = readFileSync(new URL('../views/Pin.vue', import.meta.url), 'utf8')
   assert.match(view, /<MBanner v-if="remoteApprovalApproved"[^>]*>[\s\S]*?remote_enrollment_approved[\s\S]*?@click="remoteApprovalApproved = false"[\s\S]*?<\/MBanner>/)
   assert.match(view, /if \(action.type === 'remote-approval'\) remoteApprovalApproved.value = true/)
+  assert.match(view, /const requestRemoteApproval = \(client\) => \{[^}]*remoteApprovalApproved.value = false/)
 })

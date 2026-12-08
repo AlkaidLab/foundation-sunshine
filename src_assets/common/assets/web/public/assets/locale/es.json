@@ -1449,6 +1449,7 @@
   },
   "connections": {
     "remote_enrollment_approved": "Permiso concedido. Mantén el teléfono en la misma red local hasta que V+ confirme que el acceso remoto directo está configurado.",
+    "remote_enrollment_unavailable": "Esta solicitud ya se ha tramitado o ya no es válida. Si la configuración aún no se ha completado, mantén el teléfono en la misma red local y vuelve a abrir el mismo equipo.",
     "action_done": "Acción del cliente completada.",
     "action_failed": "La operación ha fallado. Inténtalo de nuevo.",
     "active": "Activo actualmente",

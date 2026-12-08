@@ -1449,6 +1449,7 @@
   },
   "connections": {
     "remote_enrollment_approved": "İzin verildi. V+ doğrudan uzaktan erişimin ayarlandığını onaylayana kadar telefonu aynı yerel ağda tutun.",
+    "remote_enrollment_unavailable": "Bu istek zaten işlendi veya artık geçerli değil. Kurulum henüz tamamlanmadıysa telefonu aynı yerel ağda tutun ve aynı ana bilgisayarı yeniden açın.",
     "action_done": "İstemci işlemi tamamlandı.",
     "action_failed": "İşlem başarısız oldu. Lütfen tekrar deneyin.",
     "active": "Şu anda etkin",
