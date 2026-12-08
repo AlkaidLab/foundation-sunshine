@@ -1542,9 +1542,6 @@ namespace config {
                          << "], valid options are: auto, on, off. Defaulting to 'auto'"sv;
       video.hdr_luminance_analysis = "auto";
     }
-    if (video.hdr_luminance_analysis == "auto") {
-      video.hdr_luminance_analysis = "off";
-    }
     bool_f(vars, "wgc_disable_secure_desktop", video.wgc_disable_secure_desktop);
     bool_f(vars, "dynamic_resolution_follow_display", video.dynamic_resolution_follow_display);
     int_between_f(vars, "video_pacing_threshold", video.video_pacing_threshold, { 0, 16 * 1024 * 1024 });

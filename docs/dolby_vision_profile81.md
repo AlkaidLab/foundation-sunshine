@@ -319,9 +319,9 @@ dynamic_hdr_caps:
                                         4 dolby_vision_profile_81）
   X-SS-Dynamic-HDR-Fallback:   <枚举名>  仅当客户端具备/请求了 DV 却未获选时出现
 
-主机侧开关：`hdr_luminance_analysis = on` 时才协商；`auto` 按关闭处理，
-`off` 也关闭协商。安全边界由协商模型本身提供：客户端不报 DV 位就永远不会
-协商出 DV，任何门失败直落 HDR10。
+主机侧开关：`hdr_luminance_analysis = off` 关闭协商；`auto` 与 `on` 都参与
+协商（结果由客户端能力决定）。安全边界由协商模型本身提供：客户端不报 DV 位
+就永远不会协商出 DV，任何门失败直落 HDR10。
 ```
 
 动态 HDR 需要客户端提供有效的能力报告。缺少报告、能力掩码无效或没有可用的动态格式时，
