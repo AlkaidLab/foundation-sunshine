@@ -274,6 +274,33 @@ namespace confighttp::assets {
       }
     }
 
+#ifdef _WIN32
+    void
+    getPrivacyPoster(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) return;
+
+      // The route supplies a packaged poster path. Custom artwork is read only by the host.
+      std::error_code ec;
+      const auto root = fs::weakly_canonical(file_handler::path_from_utf8(SUNSHINE_ASSETS_DIR), ec);
+      if (!ec && !root.empty()) {
+        const auto poster = root / file_handler::path_from_utf8(request->path_match[1].str());
+        if (is_child_path(poster, root) && fs::is_regular_file(poster, ec) && !ec) {
+          if (const auto contents = read_snapshot(poster)) {
+            web::CaseInsensitiveMultimap headers;
+            headers.emplace("Content-Type", "image/jpeg");
+            headers.emplace("Cache-Control", "private, no-cache");
+            headers.emplace("X-Content-Type-Options", "nosniff");
+            if (!respond_if_cached(response, request, headers, *contents)) {
+              response->write(web::StatusCode::ok, *contents, headers);
+            }
+            return;
+          }
+        }
+      }
+      response->write(web::StatusCode::not_found);
+    }
+#endif
+
     /**
      * 处理静态资源文件
      */
@@ -464,6 +491,9 @@ namespace confighttp::assets {
     server.resource["^/images/logo-alkaidlab.png$"]["GET"] = getAlkaidLabLogoImage;
     server.resource["^/images/logo-natpierce.png$"]["GET"] = getNatPierceLogoImage;
     server.resource["^/boxart/.+$"]["GET"] = getBoxArt;
+#ifdef _WIN32
+    server.resource[R"(^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic))\.jpg)$)"]["GET"] = getPrivacyPoster;
+#endif
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
   }
 

@@ -118,7 +118,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
         <template #control>
           <fieldset class="privacy-posters" :aria-label="t('config.vdd_privacy_image')">
             <label v-for="[path, title] in posters" :key="path" class="privacy-poster" :class="{ 'privacy-poster--selected': posterPath === path }">
-              <img :src="`/assets/${path.replace(/\.jpg$/, '.webp')}`" alt="" />
+              <img :src="`/${path}`" alt="" width="384" height="216" loading="lazy" />
               <span class="privacy-poster__label">
                 <input v-model="posterPath" type="radio" name="vdd_privacy_image" :value="path" />
                 {{ t(`config.${title}`) }}
@@ -201,6 +201,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 .privacy-poster img {
   display: block;
   width: 100%;
+  height: auto;
   aspect-ratio: 16 / 9;
   object-fit: contain;
   background: #151515;

@@ -65,13 +65,13 @@ test('the host can choose artwork for a Qt override while its own default is off
   assert.match(group, /k="vdd_privacy_screen" def="disabled"/)
   assert.match(group, /<MItem data-cfg="vdd_privacy_image"/)
   assert.match(group, /<label v-for="\[path, title\] in posters"/)
-  assert.match(group, /<img :src="\x60\/assets\/\$\{path\.replace/)
+  assert.ok(group.includes('<img :src="`/${path}`"'))
   assert.match(group, /<input v-model="posterPath" type="radio"[^>]+:value="path"/)
   assert.match(group, /<MValueDialog v-model="customPath" v-model:open="pathDialog"/)
   assert.doesNotMatch(group, /v-if|v-show/)
 })
 
-test('every bundled privacy image has both a Windows poster and a Web UI thumbnail', () => {
+test('the Web UI preview route serves exactly the packaged Windows poster presets', () => {
   const presets = [...page.matchAll(/\['(privacy-screen\/[^']+\.jpg)', '(vdd_privacy_[^']+)'\]/g)]
   assert.deepEqual(presets.map(([, path]) => path), [
     'privacy-screen/sunrise.jpg',
@@ -83,12 +83,17 @@ test('every bundled privacy image has both a Windows poster and a Web UI thumbna
   ])
   const en = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/zh.json'), 'utf8'))
+  const routes = readFileSync(join(WEB, '../../../../src/confighttp/assets.cpp'), 'utf8')
+  const previewRoute = routes.match(/server\.resource\[R"\(([^\r\n]+)\)"\]\["GET"\] = getPrivacyPoster;/)?.[1]
+  assert.ok(previewRoute)
+  const preview = new RegExp(previewRoute)
   for (const [, path, key] of presets) {
     const image = readFileSync(join(WEB, '../../../windows/assets', path))
     assert.deepEqual([...image.subarray(0, 3)], [0xff, 0xd8, 0xff], path)
-    const thumbnail = readFileSync(join(WEB, 'public/assets', path.replace(/\.jpg$/, '.webp')))
-    assert.equal(thumbnail.toString('ascii', 0, 4), 'RIFF', path)
-    assert.equal(thumbnail.toString('ascii', 8, 12), 'WEBP', path)
+    assert.equal(preview.exec('/' + path)?.[1], path)
     assert.ok(en.config[key] && zh.config[key], key)
+  }
+  for (const path of ['custom.jpg', '../sunrise.jpg', 'C:/Pictures/private.jpg', 'sunrise.jpg:secret']) {
+    assert.equal(preview.test('/privacy-screen/' + path), false, path)
   }
 })
