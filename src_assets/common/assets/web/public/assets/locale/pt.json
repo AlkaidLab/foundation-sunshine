@@ -1448,6 +1448,7 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Acesso autorizado. Mantenha o telemóvel na mesma rede local até o V+ confirmar que o acesso remoto direto está configurado.",
     "action_done": "Ação do cliente concluída.",
     "action_failed": "A operação falhou. Tente novamente.",
     "active": "Atualmente ativo",

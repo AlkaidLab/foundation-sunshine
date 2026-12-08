@@ -1448,10 +1448,11 @@
     "vb_cable_err_failed": "没有成功：VB-CABLE 仍不可用。可打开设备管理器查看，或手动安装。"
   },
   "connections": {
-    "remote_enrollment_approve": "确认异地直连",
-    "remote_enrollment_expired": "此请求已失效。请核对客户端上的新核对码后再确认。",
-    "remote_enrollment_title": "为 {name} 确认异地直连",
-    "remote_enrollment_body": "确认手机显示的核对码是 {code}。批准后此设备可异地直连，正在进行的异地串流可能短暂中断。",
+    "remote_enrollment_approve": "允许异地直连",
+    "remote_enrollment_approved": "已允许。请让手机保持同一局域网，直到 V+ 显示「异地直连已开通」。",
+    "remote_enrollment_expired": "请求已过期。请让手机连回同一局域网，打开原主机获取新核对码。",
+    "remote_enrollment_title": "允许 {name} 异地直连",
+    "remote_enrollment_body": "请核对手机上显示的 {code}。此设备只需确认一次。确认可能短暂中断正在进行的异地串流。",
     "waiting_client": "等待客户端的 PIN",
     "pairing": "正在配对…",
     "action_done": "客户端操作已完成。",

@@ -1436,6 +1436,7 @@
     "vb_cable_err_failed": "That did not work: VB-CABLE is still unavailable. Open Device Manager to look, or install it manually."
   },
   "connections": {
+    "remote_enrollment_approved": "Allowed. Keep the phone on the same local network until V+ confirms that remote direct access is set up.",
     "action_done": "Client action completed.",
     "action_failed": "The operation failed. Please try again.",
     "active": "Currently active",

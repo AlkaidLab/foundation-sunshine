@@ -1448,6 +1448,7 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Accesso consentito. Mantieni il telefono sulla stessa rete locale finché V+ non conferma che l’accesso remoto diretto è configurato.",
     "action_done": "Operazione sul client completata.",
     "action_failed": "Operazione non riuscita. Riprova.",
     "active": "Attualmente attivo",

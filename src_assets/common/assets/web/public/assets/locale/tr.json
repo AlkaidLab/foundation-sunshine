@@ -1448,6 +1448,7 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "İzin verildi. V+ doğrudan uzaktan erişimin ayarlandığını onaylayana kadar telefonu aynı yerel ağda tutun.",
     "action_done": "İstemci işlemi tamamlandı.",
     "action_failed": "İşlem başarısız oldu. Lütfen tekrar deneyin.",
     "active": "Şu anda etkin",

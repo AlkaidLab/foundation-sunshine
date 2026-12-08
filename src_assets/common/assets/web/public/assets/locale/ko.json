@@ -1448,6 +1448,7 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "허용했습니다. V+에서 원격 직접 연결 설정이 완료되었다고 표시할 때까지 휴대전화를 같은 로컬 네트워크에 연결해 두세요.",
     "action_done": "클라이언트 작업이 완료되었습니다.",
     "action_failed": "작업에 실패했습니다. 다시 시도해 주세요.",
     "active": "현재 적용 중",

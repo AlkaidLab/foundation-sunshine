@@ -142,8 +142,8 @@ namespace nvhttp::easytier_enrollment {
         }
       }
       const auto &locale = config::sunshine.locale;
-      const std::string title = locale == "zh" ? "异地串流确认" : locale == "zh_TW" ? "異地串流確認" : "Remote streaming request";
-      const std::string message = locale == "zh" ? "点击核对设备并确认。" : locale == "zh_TW" ? "點擊核對裝置並確認。" : "Click to review the paired device.";
+      const std::string title = locale == "zh" ? "允许此设备异地直连" : locale == "zh_TW" ? "允許此裝置遠端直連" : "Allow remote direct connections";
+      const std::string message = locale == "zh" ? "点击核对设备并完成一次性确认。" : locale == "zh_TW" ? "點擊核對裝置並完成一次性確認。" : "Click to verify the device and approve it once.";
       const auto heading = name.empty() ? title : title + " · " + name;
       tray_state::set_notification(heading, message, "locked", "open_remote-approval/" + new_approval_id);
     }

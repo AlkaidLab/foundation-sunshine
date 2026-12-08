@@ -1448,6 +1448,7 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "許可しました。V+ にリモート直接接続の設定完了が表示されるまで、スマートフォンを同じローカルネットワークに接続したままにしてください。",
     "action_done": "クライアントの操作が完了しました。",
     "action_failed": "操作に失敗しました。もう一度お試しください。",
     "active": "現在有効",
