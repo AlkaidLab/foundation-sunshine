@@ -1448,6 +1448,8 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Erlaubt. Lassen Sie das Telefon im selben lokalen Netzwerk, bis V+ die Einrichtung der direkten Fernverbindung bestätigt.",
+    "remote_enrollment_unavailable": "Diese Anfrage wurde bereits bearbeitet oder ist nicht mehr gültig. Falls die Einrichtung noch nicht abgeschlossen ist, lassen Sie das Telefon im selben lokalen Netzwerk und öffnen Sie denselben Host erneut.",
     "action_done": "Client-Aktion abgeschlossen.",
     "action_failed": "Der Vorgang ist fehlgeschlagen. Bitte versuche es erneut.",
     "active": "Derzeit aktiv",

@@ -1448,10 +1448,11 @@
     "vb_cable_err_failed": "That did not work: VB-CABLE is still unavailable. Open Device Manager to look, or install it manually."
   },
   "connections": {
-    "remote_enrollment_approve": "Approve remote access",
-    "remote_enrollment_expired": "The request is no longer valid. Check the new code on the client and try again.",
-    "remote_enrollment_title": "Approve remote access for {name}",
-    "remote_enrollment_body": "Check that the phone shows {code}. Approving allows this device to connect remotely and may interrupt remote streams.",
+    "remote_enrollment_approve": "Allow remote direct access",
+    "remote_enrollment_approved": "Allowed. Keep the phone on the same local network until V+ confirms that remote direct access is set up.",
+    "remote_enrollment_unavailable": "This request has already been handled or is no longer valid. If setup is still incomplete, keep the phone on the same local network and reopen the host.",
+    "remote_enrollment_title": "Allow remote direct access for {name}",
+    "remote_enrollment_body": "Check that the phone shows {code}. You only need to approve this device once. Approving may briefly interrupt active remote streams.",
     "waiting_client": "Waiting for the client's PIN",
     "pairing": "Pairing…",
     "action_done": "Client action completed.",

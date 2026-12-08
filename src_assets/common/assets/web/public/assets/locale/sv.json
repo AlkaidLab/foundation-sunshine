@@ -1448,6 +1448,8 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Åtkomst tillåten. Låt telefonen vara kvar i samma lokala nätverk tills V+ bekräftar att direkt fjärråtkomst har konfigurerats.",
+    "remote_enrollment_unavailable": "Den här begäran har redan hanterats eller är inte längre giltig. Om konfigurationen inte är klar, låt telefonen vara kvar i samma lokala nätverk och öppna samma värd igen.",
     "action_done": "Klientåtgärden slutförd.",
     "action_failed": "Åtgärden misslyckades. Försök igen.",
     "active": "Aktiv just nu",

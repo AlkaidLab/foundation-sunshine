@@ -1448,10 +1448,11 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
-    "remote_enrollment_approve": "確認遠端直連",
-    "remote_enrollment_expired": "此請求已失效。請核對用戶端上的新核對碼後再確認。",
-    "remote_enrollment_title": "為 {name} 確認遠端直連",
-    "remote_enrollment_body": "確認手機顯示的核對碼是 {code}。核准後此裝置可遠端直連，進行中的遠端串流可能短暫中斷。",
+    "remote_enrollment_approve": "允許遠端直連",
+    "remote_enrollment_approved": "已允許。請讓手機保持在同一區域網路，直到 V+ 顯示「遠端直連已啟用」。",
+    "remote_enrollment_unavailable": "此請求已處理或已失效。如果尚未完成設定，請讓手機保持在同一區域網路並重新開啟原主機。",
+    "remote_enrollment_title": "允許 {name} 遠端直連",
+    "remote_enrollment_body": "請核對手機上顯示的 {code}。此裝置只需確認一次。確認可能短暫中斷進行中的遠端串流。",
     "action_done": "用戶端操作已完成。",
     "action_failed": "操作失敗，請重試。",
     "active": "目前生效",

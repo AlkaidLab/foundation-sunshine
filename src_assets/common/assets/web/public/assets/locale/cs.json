@@ -1448,6 +1448,8 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Povoleno. Ponechte telefon ve stejné místní síti, dokud V+ nepotvrdí, že je vzdálené přímé připojení nastaveno.",
+    "remote_enrollment_unavailable": "Tato žádost již byla vyřízena nebo už není platná. Pokud nastavení ještě není dokončeno, ponechte telefon ve stejné místní síti a znovu otevřete stejného hostitele.",
     "action_done": "Akce klienta byla dokončena.",
     "action_failed": "Operace se nezdařila. Zkuste to znovu.",
     "active": "Právě aktivní",

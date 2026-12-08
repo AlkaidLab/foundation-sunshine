@@ -4,7 +4,13 @@
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-else-if="clientError && !showPairing && !selectedClient && !confirmAction" tone="error" icon="error">{{ clientError }}</MBanner>
 
-      <MBanner v-if="remoteApprovalExpired" tone="warn">{{ $t('connections.remote_enrollment_expired') }}</MBanner>
+      <MBanner v-if="remoteApprovalUnavailable" tone="warn">{{ $t('connections.remote_enrollment_unavailable') }}</MBanner>
+      <MBanner v-if="remoteApprovalApproved" tone="info" icon="verified_user">
+        {{ $t('connections.remote_enrollment_approved') }}
+        <template #actions>
+          <MButton variant="text" @click="remoteApprovalApproved = false">{{ $t('_common.close') }}</MButton>
+        </template>
+      </MBanner>
       <MSection v-if="pendingApprovals.length" :title="$t('connections.remote_enrollment_approve')">
         <MGroup>
           <MItem v-for="client in pendingApprovals" :key="client.uuid" icon="verified_user">
@@ -162,8 +168,8 @@
       :show="!!confirmAction"
       dialog-id="client-action"
       :title="confirmationTitle"
-      title-icon="warning"
-      tone="danger"
+      :title-icon="isRemoteApproval ? 'verified_user' : 'warning'"
+      :tone="isRemoteApproval ? 'info' : 'danger'"
       :dismissible="!actionBusy"
       :close-label="$t('_common.close')"
       @close="confirmAction = null"
@@ -173,7 +179,7 @@
       <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
       <template #actions>
         <MButton variant="text" :disabled="actionBusy" @click="confirmAction = null">{{ $t('_common.cancel') }}</MButton>
-        <MButton variant="danger" :disabled="actionBusy" @click="performAction">{{ confirmAction?.type === 'remote-approval' ? $t('connections.remote_enrollment_approve') : confirmAction?.type === 'disable' ? $t('connections.disable_action') : confirmAction?.type === 'unpair-all' ? $t('troubleshooting.unpair_all') : $t('connections.unpair') }}</MButton>
+        <MButton :variant="isRemoteApproval ? 'filled' : 'danger'" :disabled="actionBusy" @click="performAction">{{ isRemoteApproval ? $t('connections.remote_enrollment_approve') : confirmAction?.type === 'disable' ? $t('connections.disable_action') : confirmAction?.type === 'unpair-all' ? $t('troubleshooting.unpair_all') : $t('connections.unpair') }}</MButton>
       </template>
     </ConfirmDialog>
     <MSnackbar v-model="noticeOpen" :message="notice" />
@@ -250,7 +256,8 @@ const profileOptions = computed(() => {
   if (current && !hdrProfileList.value.includes(current)) list.push({ value: current, label: current })
   return list.concat(hdrProfileList.value.map((profile) => ({ value: profile, label: profile })))
 })
-const confirmationTitle = computed(() => (confirmAction.value?.type === 'remote-approval' ? t('connections.remote_enrollment_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })))
+const isRemoteApproval = computed(() => confirmAction.value?.type === 'remote-approval')
+const confirmationTitle = computed(() => (isRemoteApproval.value ? t('connections.remote_enrollment_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })))
 const confirmationBody = computed(() => {
   if (confirmAction.value?.type === 'remote-approval') {
     return t('connections.remote_enrollment_body', { code: confirmAction.value.client.remoteEnrollment.code })
@@ -318,7 +325,8 @@ const restoreClient = async (client) => {
   if (await setClientEnabled(client.uuid, true)) say(t('connections.restored', { name: client.name }))
 }
 const pendingApprovals = computed(() => clients.value.filter(client => client.remoteEnrollment))
-const remoteApprovalExpired = ref(false)
+const remoteApprovalUnavailable = ref(false)
+const remoteApprovalApproved = ref(false)
 const approvalParam = new URLSearchParams(window.location.search).get('remoteApproval')
 const approvalRequestId = /^[a-f0-9]{64}$/.test(approvalParam || '') ? approvalParam : null
 let approvalHandled = false
@@ -329,12 +337,14 @@ const refreshClients = async () => {
     approvalHandled = true
     const client = pendingApprovals.value.find(item => item.remoteEnrollment.requestId === approvalRequestId)
     if (client) requestRemoteApproval(client)
-    else remoteApprovalExpired.value = true
+    else remoteApprovalUnavailable.value = true
   }
   return loaded
 }
 const requestRemoteApproval = (client) => {
   clientError.value = ''
+  remoteApprovalUnavailable.value = false
+  remoteApprovalApproved.value = false
   confirmAction.value = { type: 'remote-approval', client }
 }
 const requestUnpair = (client) => {
@@ -354,7 +364,7 @@ const performAction = async () => {
       const result = await approveRemoteEnrollment(action.client.uuid, action.client.remoteEnrollment.requestId)
       if (result === false) {
         confirmAction.value = null
-        say(t('connections.remote_enrollment_expired'))
+        remoteApprovalUnavailable.value = true
         return
       }
       success = result === true
@@ -362,7 +372,8 @@ const performAction = async () => {
     else success = await unpairAll()
     if (success) {
       confirmAction.value = null
-      say(action.type === 'disable' ? t('connections.stopped_note', { name: action.client?.name }) : t('connections.action_done'))
+      if (action.type === 'remote-approval') remoteApprovalApproved.value = true
+      else say(action.type === 'disable' ? t('connections.stopped_note', { name: action.client?.name }) : t('connections.action_done'))
       if (!clients.value.length) openPairing()
     } else clientError.value ||= t('connections.action_failed')
   } finally {

@@ -1448,6 +1448,8 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Zezwolono. Pozostaw telefon w tej samej sieci lokalnej, aż V+ potwierdzi skonfigurowanie bezpośredniego dostępu zdalnego.",
+    "remote_enrollment_unavailable": "Ta prośba została już rozpatrzona lub jest już nieaktualna. Jeśli konfiguracja nie została jeszcze ukończona, pozostaw telefon w tej samej sieci lokalnej i ponownie otwórz tego samego hosta.",
     "action_done": "Operacja klienta zakończona.",
     "action_failed": "Operacja nie powiodła się. Spróbuj ponownie.",
     "active": "Obecnie aktywne",

@@ -1448,6 +1448,8 @@
     "usb_wired_platform_pc": "PC"
   },
   "connections": {
+    "remote_enrollment_approved": "Accès autorisé. Laissez le téléphone sur le même réseau local jusqu’à ce que V+ confirme que l’accès direct à distance est configuré.",
+    "remote_enrollment_unavailable": "Cette demande a déjà été traitée ou n’est plus valide. Si la configuration est encore incomplète, laissez le téléphone sur le même réseau local et ouvrez de nouveau le même hôte.",
     "action_done": "Action sur le client terminée.",
     "action_failed": "L’opération a échoué. Veuillez réessayer.",
     "active": "Actuellement actif",
