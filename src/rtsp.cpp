@@ -1752,10 +1752,8 @@ namespace rtsp_stream {
 
     // Dynamic HDR negotiation (Sunshine extension, opt-in by client).
     // Deliberately NO try_emplace defaults here: an absent attribute must
-    // reach the parser as absent, not as "0" — a defaulted "0" would look
-    // like a client that reported "no capabilities" and get it downgraded
-    // from the unconditional HDR10+ of previous versions (see
-    // parse_dynamic_hdr_request()'s caps_reported contract).
+    // reach the parser as absent. An explicit "0" opts out of all dynamic
+    // formats; only a missing attribute can use legacy compatibility.
 
     // Audio codec selection (Sunshine extension, opt-in by client).
     // 0 = Opus (default, backward compatible)
@@ -2246,12 +2244,15 @@ namespace rtsp_stream {
     const hdr::dynamic_hdr_selection_t dynamic_hdr_selection = hdr::select_dynamic_hdr(
       dynamic_hdr_request,
       {
+        .luminance_analysis_enabled = config::video.hdr_luminance_analysis != "off",
+        .encoder_caps = video::dynamic_hdr_encoder_caps(config.monitor),
         .video_format = config.monitor.videoFormat,
         .dynamic_range_mode = config.monitor.dynamicRange,
         .synthetic_hdr_enabled = session.synthetic_hdr.enabled,
         .pyrowave_dynamic_hdr_mapping = config.monitor.pyrowave_dynamic_hdr_mapping,
       });
     config.monitor.dynamic_hdr_format = hdr::to_wire(dynamic_hdr_selection.format);
+    config.monitor.dynamic_hdr_additional_payloads = dynamic_hdr_selection.additional_payloads;
     session.negotiated_dynamic_hdr_format = config.monitor.dynamic_hdr_format;
     session.negotiated_dynamic_hdr_fallback =
       dynamic_hdr_selection.fallback_reason != hdr::dynamic_hdr_fallback_e::none ? std::string(hdr::to_string(dynamic_hdr_selection.fallback_reason)) : std::string {};
@@ -2259,13 +2260,10 @@ namespace rtsp_stream {
         dynamic_hdr_request.caps_mask != 0 &&
         dynamic_hdr_request.preference != hdr::dynamic_hdr_preference_e::hdr10_only &&
         dynamic_hdr_selection.format == hdr::dynamic_hdr_format_e::none) {
-      BOOST_LOG(warning) << "Rejecting PyroWave dynamic HDR request: frame metadata mapping contract is unavailable"sv;
-      respond(sock, session, &option, 415, "UNSUPPORTED MEDIA TYPE", req->sequenceNumber, {});
-      return;
-    }
-    if (pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(config.monitor.videoFormat)) &&
-        config.monitor.dynamic_hdr_format != 0 && config::video.hdr_luminance_analysis == "off") {
-      BOOST_LOG(warning) << "Rejecting PyroWave dynamic HDR request: HDR luminance analysis is disabled"sv;
+      BOOST_LOG(warning) << "Rejecting PyroWave dynamic HDR request: "sv
+                         << (config::video.hdr_luminance_analysis == "off" ?
+                              "HDR luminance analysis is disabled"sv :
+                              "frame metadata mapping contract is unavailable"sv);
       respond(sock, session, &option, 415, "UNSUPPORTED MEDIA TYPE", req->sequenceNumber, {});
       return;
     }

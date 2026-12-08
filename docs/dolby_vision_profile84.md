@@ -67,9 +67,9 @@ RGB→PQ/P010 编码阶段产生 PQ 码流（HLG 会话不激活滤镜，rtsp.cp
 
 ### 3.3 信号
 
-8.4 会话 colorspace = bt2020hlg、10-bit，走现有 HLG 编码路径；
-HDR10+/Vivid SEI：8.4 时 HDR10+ 需 PQ 不再并行发送（Dual Carry 决策仅适用 8.1/PQ），
-Vivid HLG 可保留（vivid_hlg 枚举已存在，若分析器可用）。
+8.4 会话 colorspace = bt2020hlg、10-bit，走现有 HLG 编码路径，动态元数据写入 Dolby Vision RPU。
+HDR Vivid HLG 并行发送保留：客户端同时上报了 HDR Vivid HLG 能力位时，Vivid SEI 与 RPU 共存；
+未上报该能力位时只写 RPU。
 
 ## 4. 客户端侧（moonlight-common-c fork + moonlight-vplus）
 
