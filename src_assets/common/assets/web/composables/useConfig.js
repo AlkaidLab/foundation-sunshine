@@ -83,7 +83,7 @@ const DEFAULT_TABS = [
       stream_mic: true,
       install_steam_audio_drivers: 'enabled',
       output_name: '',
-      hdr_luminance_analysis: 'off',
+      hdr_luminance_analysis: 'auto',
       vdd_vulkan_hdr_bridge: 'enabled',
       nvenc_vdd_force_vsync: 'disabled',
       display_device_prep: 'no_operation',

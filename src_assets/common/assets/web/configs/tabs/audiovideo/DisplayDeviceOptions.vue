@@ -17,8 +17,9 @@ const { t } = useI18n()
 const hdrAnalysisMode = computed({
   get: () => {
     const value = props.config.hdr_luminance_analysis
-    if (value === true || ['true', 'enabled', 'yes', 'enable', '1', 'on'].includes(String(value))) return 'on'
-    return 'off'
+    if (value === true || value === 'true' || value === 'enabled' || value === 'on') return 'on'
+    if (value === false || value === 'false' || value === 'disabled' || value === 'off') return 'off'
+    return 'auto'
   },
   set: (mode) => {
     props.config.hdr_luminance_analysis = mode
@@ -91,6 +92,7 @@ const hdrRuntimeConversionLabel = computed(() => {
 })
 
 const hdrModes = computed(() => [
+  { value: 'auto', label: t('config.hdr_luminance_analysis_auto') },
   { value: 'on', label: t('_common.enabled') },
   { value: 'off', label: t('_common.disabled') },
 ])

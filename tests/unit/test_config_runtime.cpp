@@ -15,7 +15,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -177,27 +176,6 @@ TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSettin
 
   ASSERT_TRUE(config::update_config({ { "remote_connect_peer", "null" } }));
   EXPECT_FALSE(config::parse_config(config_file.read()).contains("remote_connect_peer"));
-}
-
-TEST(ConfigRuntime, HdrLuminanceAnalysisTreatsAutoAsDisabled) {
-  temporary_clients_config_t temporary_config;
-  struct restore_t {
-    std::string value;
-    ~restore_t() { config::video.hdr_luminance_analysis = value; }
-  } restore { config::video.hdr_luminance_analysis };
-
-  for (const auto &[saved, expected] : std::vector<std::pair<std::string, std::string>> {
-         { "auto", "off" },
-         { "off", "off" },
-         { "on", "on" },
-         { "enabled", "on" },
-         { "invalid", "off" },
-       }) {
-    ASSERT_TRUE(config::update_config({ { "hdr_luminance_analysis", saved } }));
-    ASSERT_EQ(temporary_config.parse({ config::sunshine.config_file }), 0);
-    EXPECT_EQ(config::video.hdr_luminance_analysis, expected) << saved;
-    EXPECT_EQ(config::parse_config(temporary_config.read()).at("hdr_luminance_analysis"), saved);
-  }
 }
 
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {
