@@ -573,7 +573,7 @@ namespace config {
     60,  // input_activity_boost_fps
     150,  // input_activity_boost_window_ms
     "balanced"s,  // downscaling_quality (default: bicubic for best quality/performance balance)
-    "auto"s,  // hdr_luminance_analysis (automatic for HDR streams, inactive for SDR)
+    "off"s,  // hdr_luminance_analysis (disabled by default; opt in to scene-adaptive metadata)
     "auto"s,  // capture_compute_shader (automatic capability and benefit detection)
     false,  // wgc_disable_secure_desktop (disabled by default for security)
     true,  // dynamic_resolution_follow_display (default: on; matches existing behavior. Set false for legacy clients like PSVita Moonlight.)
@@ -1533,14 +1533,14 @@ namespace config {
       video.hdr_luminance_analysis = "off";
     }
     if (video.hdr_luminance_analysis.empty()) {
-      video.hdr_luminance_analysis = "auto";
+      video.hdr_luminance_analysis = "off";
     }
     if (video.hdr_luminance_analysis != "auto" &&
         video.hdr_luminance_analysis != "on" &&
         video.hdr_luminance_analysis != "off") {
       BOOST_LOG(warning) << "Invalid hdr_luminance_analysis: ["sv << video.hdr_luminance_analysis
-                         << "], valid options are: auto, on, off. Defaulting to 'auto'"sv;
-      video.hdr_luminance_analysis = "auto";
+                         << "], valid options are: auto, on, off. Defaulting to 'off'"sv;
+      video.hdr_luminance_analysis = "off";
     }
     bool_f(vars, "wgc_disable_secure_desktop", video.wgc_disable_secure_desktop);
     bool_f(vars, "dynamic_resolution_follow_display", video.dynamic_resolution_follow_display);
