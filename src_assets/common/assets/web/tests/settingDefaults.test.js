@@ -76,7 +76,7 @@ const HOST_DEFAULTS = Object.freeze({
   minimum_fps_target: 0, microphone_redirect_backend: 'auto', display_device_prep: 'no_operation', resolution_change: 'automatic',
   vdd_privacy_screen: false, vdd_privacy_image: 'privacy-screen/sunrise.jpg',
   manual_resolution: null, refresh_rate_change: 'automatic', manual_refresh_rate: null, hdr_prep: 'automatic',
-  dynamic_resolution_follow_display: true, hdr_luminance_analysis: 'auto', nvenc_vdd_force_vsync: false,
+  dynamic_resolution_follow_display: true, hdr_luminance_analysis: 'off', nvenc_vdd_force_vsync: false,
   vdd_vulkan_hdr_bridge: true, mdns_broadcast: true, upnp: false, address_family: 'ipv4', bind_address: null,
   external_endpoints: null, port: 47989, fec_auto: false, fec_percentage: 20, fec_auto_max_percentage: 50,
   origin_web_ui_allowed: 'lan', lan_encryption_mode: '0', wan_encryption_mode: '1', pair_max_attempts: 10,
@@ -136,6 +136,7 @@ test('host-default table is anchored to the current C++ defaults', () => {
   assert.match(NVENC_HEADER, /int quality_preset = 4;/)
   assert.match(NVENC_HEADER, /bool adaptive_quantization = true;/)
   assert.match(CONFIG_CPP, /true,\s*\/\/ dynamic_resolution_follow_display/)
+  assert.match(CONFIG_CPP, /"off"s,\s*\/\/ hdr_luminance_analysis/)
   assert.match(CONFIG_CPP, /"fullscreen",\s*\/\/ pin_prompt/)
   assert.match(CONFIG_CPP, /qsv::medium,\s*\/\/ preset/)
   assert.match(CONFIG_CPP, /"superfast"s,\s*\/\/ preset/)

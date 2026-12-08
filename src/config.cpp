@@ -1525,7 +1525,8 @@ namespace config {
         video.hdr_luminance_analysis == "1") {
       video.hdr_luminance_analysis = "on";
     }
-    else if (video.hdr_luminance_analysis == "false" ||
+    else if (video.hdr_luminance_analysis == "auto" ||
+             video.hdr_luminance_analysis == "false" ||
              video.hdr_luminance_analysis == "disabled" ||
              video.hdr_luminance_analysis == "no" ||
              video.hdr_luminance_analysis == "disable" ||
@@ -1535,8 +1536,7 @@ namespace config {
     if (video.hdr_luminance_analysis.empty()) {
       video.hdr_luminance_analysis = "off";
     }
-    if (video.hdr_luminance_analysis != "auto" &&
-        video.hdr_luminance_analysis != "on" &&
+    if (video.hdr_luminance_analysis != "on" &&
         video.hdr_luminance_analysis != "off") {
       BOOST_LOG(warning) << "Invalid hdr_luminance_analysis: ["sv << video.hdr_luminance_analysis
                          << "], valid options are: auto, on, off. Defaulting to 'off'"sv;

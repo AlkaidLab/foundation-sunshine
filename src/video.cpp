@@ -3204,7 +3204,9 @@ namespace video {
       // Single source of truth for which dynamic formats this transfer function allows
       // and this codec can actually carry, shared with the native NVENC path so the two
       // cannot drift apart.
-      const auto dynamic_hdr_formats = hdr_metadata::formats_for(colorspace, config.videoFormat);
+      const auto dynamic_hdr_formats = config::video.hdr_luminance_analysis == "off"
+                                         ? hdr_metadata::formats_t {}
+                                         : hdr_metadata::formats_for(colorspace, config.videoFormat);
 
       SS_HDR_METADATA hdr_metadata;
       bool has_metadata = get_effective_hdr_metadata(disp, config, hdr_metadata);
