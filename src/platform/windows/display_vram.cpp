@@ -863,11 +863,11 @@ namespace platf::dxgi {
       hdr_analysis_frame_index = 0;
       hdr_analysis_sample_sequence = 0;
 
-      // init() builds the analyzer from the pixel format alone, because the
-      // client's colorspace and codec are not known yet at device creation. Both
-      // decide whether any dynamic metadata format can actually be carried, so
-      // that verdict has to be reached here, before init_compute_path() picks a
-      // conversion path based on whether analysis is running.
+      // init() builds the analyzer for HDR pixel formats when the session has
+      // negotiated dynamic metadata. The final colorspace and codec decide
+      // whether that format can actually be carried, so that verdict has to be
+      // reached here, before init_compute_path() picks a conversion path based
+      // on whether analysis is running.
       //
       // Two independent gates, and analysis is worth running only where they
       // overlap. The stream decides what may describe the content: HLG over AV1
@@ -877,10 +877,22 @@ namespace platf::dxgi {
       // comment in video.cpp), so HLG leaves them nothing either, even on HEVC.
       // (H.264 never reaches this at all — encoder.h264[DYNAMIC_RANGE] is false
       // unconditionally, so an HDR colorspace is impossible there.)
-      const auto stream_formats = ::video::hdr_metadata::formats_for(colorspace, video_format);
+      const auto stream_formats = ::video::hdr_metadata::negotiated_formats_for(
+        colorspace,
+        video_format,
+        negotiated_dynamic_hdr_format,
+        negotiated_dynamic_hdr_caps);
       hdr_metadata_formats = stream_formats.intersect(encoder_metadata_formats);
-      hdr_analysis_enabled = hdr_analysis_ready && hdr_metadata_formats.any();
-      if (hdr_analysis_ready && !hdr_metadata_formats.any()) {
+      const auto selected_format = static_cast<hdr::dynamic_hdr_format_e>(negotiated_dynamic_hdr_format);
+      const bool dolby_vision_analysis = encoder_supports_dolby_vision &&
+        ((selected_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 && ::video::colorspace_is_pq(colorspace)) ||
+         (selected_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_84 && ::video::colorspace_is_hlg(colorspace)));
+      hdr_analysis_enabled = hdr_analysis_ready && (hdr_metadata_formats.any() || dolby_vision_analysis);
+      if (selected_format == hdr::dynamic_hdr_format_e::none && ::video::colorspace_is_hdr(colorspace)) {
+        hdr_analysis_failure_reason = "not_negotiated";
+        BOOST_LOG(is_probe ? debug : info) << "HDR luminance analysis skipped: no dynamic HDR format negotiated";
+      }
+      else if (hdr_analysis_ready && !hdr_analysis_enabled) {
         // Which side vetoed it, so the Web UI can tell "this codec cannot carry it"
         // apart from "this encoder cannot write it".
         hdr_analysis_failure_reason = stream_formats.any() ? "encoder_unsupported" : "format_unsupported";
@@ -1231,8 +1243,12 @@ namespace platf::dxgi {
       adapter_t::pointer adapter_p,
       pix_fmt_e pix_fmt,
       ::video::hdr_metadata::formats_t supported_formats,
-      const ::video::config_t &config) {
+      const ::video::config_t &config,
+      bool supports_dolby_vision = false) {
       encoder_metadata_formats = supported_formats;
+      encoder_supports_dolby_vision = supports_dolby_vision;
+      negotiated_dynamic_hdr_format = config.dynamic_hdr_format;
+      negotiated_dynamic_hdr_caps = config.dynamic_hdr_caps_mask;
       switch (pix_fmt) {
         case pix_fmt_e::nv12:
           format = DXGI_FORMAT_NV12;
@@ -1416,7 +1432,7 @@ namespace platf::dxgi {
       hdr_analysis_failure_reason.clear();
       const bool hdr_format =
         format == DXGI_FORMAT_P010 || format == DXGI_FORMAT_Y410 || format == DXGI_FORMAT_R16_UINT;
-      if (hdr_format && config::video.hdr_luminance_analysis != "off") {
+      if (hdr_format && negotiated_dynamic_hdr_format != 0 && config::video.hdr_luminance_analysis != "off") {
         if (!encoder_metadata_formats.any()) {
           hdr_analysis_failure_reason = "encoder_unsupported";
           // Without this the analyzer simply never appears in the log, which reads
@@ -2101,6 +2117,9 @@ namespace platf::dxgi {
     // of what the stream would allow. Set at init(); intersected with the stream's
     // own verdict in init_output().
     ::video::hdr_metadata::formats_t encoder_metadata_formats { .hdr10plus = true, .vivid = true };
+    bool encoder_supports_dolby_vision = false;
+    int negotiated_dynamic_hdr_format = 0;
+    std::uint32_t negotiated_dynamic_hdr_caps = 0;
 
     // Must match HLSL GroupResult layout exactly
     static constexpr uint32_t HISTOGRAM_BINS = 256;
@@ -3225,7 +3244,7 @@ namespace platf::dxgi {
 
       const bool dynamic_metadata = config.dynamic_hdr_format != 0;
       if (base_.init(display, display->adapter.get(), pixel_format,
-            { .hdr10plus = dynamic_metadata, .vivid = dynamic_metadata }, config) != 0) {
+            { .hdr10plus = dynamic_metadata, .vivid = dynamic_metadata }, config, true) != 0) {
         return false;
       }
 
@@ -3507,7 +3526,7 @@ namespace platf::dxgi {
     bool
     init_device(std::shared_ptr<platf::display_t> display, adapter_t::pointer adapter_p, pix_fmt_e pix_fmt, const ::video::config_t &config) {
       // The native NVENC path hand-writes both T.35 payloads (nvenc_base.cpp).
-      if (base.init(display, adapter_p, pix_fmt, { .hdr10plus = true, .vivid = true }, config)) return false;
+      if (base.init(display, adapter_p, pix_fmt, { .hdr10plus = true, .vivid = true }, config, true)) return false;
 
       auto factory = nvenc::nvenc_dynamic_factory::get();
       if (!factory) return false;
@@ -3593,7 +3612,7 @@ namespace platf::dxgi {
       // the luminance analyzer that feeds it has to be switched on here. This was off
       // while AMF could only carry static metadata, and running the analyzer then
       // would have burned GPU time for nothing.
-      if (base.init(display, adapter_p, pix_fmt, { .hdr10plus = true, .vivid = true }, config)) return false;
+      if (base.init(display, adapter_p, pix_fmt, { .hdr10plus = true, .vivid = true }, config, true)) return false;
 
       amf_d3d = ::amf::create_amf_d3d11(base.device.get());
       if (!amf_d3d) return false;

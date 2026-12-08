@@ -1752,10 +1752,9 @@ namespace rtsp_stream {
 
     // Dynamic HDR negotiation (Sunshine extension, opt-in by client).
     // Deliberately NO try_emplace defaults here: an absent attribute must
-    // reach the parser as absent, not as "0" — a defaulted "0" would look
-    // like a client that reported "no capabilities" and get it downgraded
-    // from the unconditional HDR10+ of previous versions (see
-    // parse_dynamic_hdr_request()'s caps_reported contract).
+    // reach the parser as absent, not as "0". An explicit "0" is a valid
+    // report of "no capabilities" (see parse_dynamic_hdr_request()'s
+    // caps_reported contract). Both cases leave dynamic HDR disabled.
 
     // Audio codec selection (Sunshine extension, opt-in by client).
     // 0 = Opus (default, backward compatible)
@@ -2252,6 +2251,7 @@ namespace rtsp_stream {
         .pyrowave_dynamic_hdr_mapping = config.monitor.pyrowave_dynamic_hdr_mapping,
       });
     config.monitor.dynamic_hdr_format = hdr::to_wire(dynamic_hdr_selection.format);
+    config.monitor.dynamic_hdr_caps_mask = dynamic_hdr_request.caps_mask;
     session.negotiated_dynamic_hdr_format = config.monitor.dynamic_hdr_format;
     session.negotiated_dynamic_hdr_fallback =
       dynamic_hdr_selection.fallback_reason != hdr::dynamic_hdr_fallback_e::none ? std::string(hdr::to_string(dynamic_hdr_selection.fallback_reason)) : std::string {};

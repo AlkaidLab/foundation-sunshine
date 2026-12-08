@@ -4,8 +4,7 @@
  *
  * The matrix below is docs/dolby_vision_profile81.md §4.2: every gate that
  * can refuse Dolby Vision, the priority chain it falls through, and the
- * legacy-client compatibility rule that keeps unconditional HDR10+ for
- * clients that report no capabilities.
+ * requirement for a valid client capability report.
  */
 #include <src/hdr/dynamic_hdr_selection.h>
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
@@ -143,13 +142,27 @@ TEST(DynamicHdrSelection, ReportsEachRefusalReason) {
   }
 }
 
-TEST(DynamicHdrSelection, LegacyClientKeepsUnconditionalHdr10Plus) {
-  // No capability report at all: the client keeps what every previous
-  // Sunshine version sent.
-  dynamic_hdr_request_t legacy;
-  const auto selection = select_dynamic_hdr(legacy, hevc_pq_host());
-  EXPECT_EQ(selection.format, dynamic_hdr_format_e::hdr10_plus);
-  EXPECT_EQ(selection.fallback_reason, dynamic_hdr_fallback_e::none);
+TEST(DynamicHdrSelection, MissingReportKeepsStaticHdrEvenWithHdr10PlusPreference) {
+  // No capability report at all: even an explicit HDR10+ preference keeps
+  // the stream on the base HDR format.
+  for (const auto preference : {dynamic_hdr_preference_e::automatic, dynamic_hdr_preference_e::hdr10_plus}) {
+    const dynamic_hdr_request_t request { .preference = preference };
+    for (const int codec : {1, 2}) {
+      const auto selection = select_dynamic_hdr(request, { .video_format = codec, .dynamic_range_mode = 1 });
+      EXPECT_EQ(selection.format, dynamic_hdr_format_e::none);
+      EXPECT_EQ(selection.fallback_reason, dynamic_hdr_fallback_e::none);
+    }
+  }
+}
+
+TEST(DynamicHdrSelection, SelectsReportedVividForMatchingHevcTransfer) {
+  const dynamic_hdr_request_t request {
+    .caps_mask = hdr::DYNAMIC_HDR_CAPS_VIVID_PQ | hdr::DYNAMIC_HDR_CAPS_VIVID_HLG,
+    .caps_reported = true,
+  };
+  EXPECT_EQ(select_dynamic_hdr(request, hevc_pq_host()).format, dynamic_hdr_format_e::vivid_pq);
+  EXPECT_EQ(select_dynamic_hdr(request, { .video_format = 1, .dynamic_range_mode = 2 }).format, dynamic_hdr_format_e::vivid_hlg);
+  EXPECT_EQ(select_dynamic_hdr(request, { .video_format = 2, .dynamic_range_mode = 1 }).format, dynamic_hdr_format_e::none);
 }
 
 TEST(DynamicHdrSelection, ReportedClientGetsNegotiatedDowngrade) {
@@ -215,8 +228,7 @@ TEST(DynamicHdrSelection, ParsesSdpArguments) {
     DYNAMIC_HDR_CAPS_HDR10_PLUS | DYNAMIC_HDR_CAPS_DOLBY_VISION_84);
 
   // A report carrying ONLY unknown bits is still a report: it must land in
-  // the negotiated "no formats" downgrade, never back in the legacy path
-  // that keeps unconditional HDR10+.
+  // the negotiated "no formats" downgrade.
   const auto only_unknown = parse_dynamic_hdr_request(
     std::string_view("32"),      // unknown bit 5 alone
     std::string_view("0"),
@@ -227,17 +239,17 @@ TEST(DynamicHdrSelection, ParsesSdpArguments) {
   EXPECT_EQ(only_unknown_selection.format, dynamic_hdr_format_e::none);
 }
 
-TEST(DynamicHdrSelection, MalformedArgumentsFallBackToLegacy) {
-  // One bad field must not flip a legacy client into a negotiated downgrade.
+TEST(DynamicHdrSelection, MalformedCapabilityReportKeepsStaticHdr) {
+  // An invalid caps argument leaves the session on the base HDR format.
   const auto garbage = parse_dynamic_hdr_request(
     std::string_view("not-a-number"), {}, {});
   EXPECT_FALSE(garbage.caps_reported);
   EXPECT_EQ(garbage.caps_mask, 0u);
   EXPECT_EQ(garbage.preference, dynamic_hdr_preference_e::automatic);
+  EXPECT_EQ(select_dynamic_hdr(garbage, hevc_pq_host()).format, dynamic_hdr_format_e::none);
 
   // An explicitly sent "0" is a real report of "no dynamic formats": only
-  // the ANNOUNCE layer decides presence, so absent and explicit-zero must
-  // stay distinguishable (the legacy-client downgrade regression).
+  // the ANNOUNCE layer decides presence, so keep it distinguishable from absence.
   const auto explicit_zero = parse_dynamic_hdr_request(
     std::string_view("0"), {}, {});
   EXPECT_TRUE(explicit_zero.caps_reported);
@@ -251,7 +263,7 @@ TEST(DynamicHdrSelection, MalformedArgumentsFallBackToLegacy) {
   EXPECT_TRUE(bad_preference.dolby_vision_direct_surface);
   EXPECT_EQ(bad_preference.preference, dynamic_hdr_preference_e::automatic);
 
-  // Missing everything: the full legacy default.
+  // Missing everything leaves dynamic HDR disabled.
   const auto empty = parse_dynamic_hdr_request({}, {}, {});
   EXPECT_FALSE(empty.caps_reported);
   EXPECT_EQ(empty.preference, dynamic_hdr_preference_e::automatic);

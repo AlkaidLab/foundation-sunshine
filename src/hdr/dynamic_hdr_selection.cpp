@@ -31,14 +31,14 @@ namespace hdr {
   select_dynamic_hdr(
     const dynamic_hdr_request_t &request,
     const dynamic_hdr_host_gates_t &gates) noexcept {
+    const auto has = [&](dynamic_hdr_caps_e capability) {
+      return request.caps_reported && (request.caps_mask & capability) != 0;
+    };
     if (gates.video_format == static_cast<int>(LI_PYROWAVE_VIDEO_FORMAT)) {
       if (!gates.pyrowave_dynamic_hdr_mapping || !request.caps_reported ||
           request.preference == dynamic_hdr_preference_e::hdr10_only) {
         return {};
       }
-      const auto has = [&](dynamic_hdr_caps_e capability) {
-        return (request.caps_mask & capability) != 0;
-      };
       const bool pq = gates.dynamic_range_mode == 1;
       const bool hlg = gates.dynamic_range_mode == 2;
       const bool prefer_dv = request.preference == dynamic_hdr_preference_e::automatic ||
@@ -65,8 +65,13 @@ namespace hdr {
     }
     const bool dv_preferred = request.preference == dynamic_hdr_preference_e::automatic ||
                               request.preference == dynamic_hdr_preference_e::dolby_vision;
-    const bool caps_81 = (request.caps_mask & DYNAMIC_HDR_CAPS_DOLBY_VISION_81) != 0;
-    const bool caps_84 = (request.caps_mask & DYNAMIC_HDR_CAPS_DOLBY_VISION_84) != 0;
+    const bool caps_81 = has(DYNAMIC_HDR_CAPS_DOLBY_VISION_81);
+    const bool caps_84 = has(DYNAMIC_HDR_CAPS_DOLBY_VISION_84);
+    // HDR10+ needs PQ and a carriage (HEVC or AV1 — negotiated_formats_for()
+    // gates the same way), plus an explicit capability report from the client.
+    const bool hdr10_plus_available = has(DYNAMIC_HDR_CAPS_HDR10_PLUS) &&
+                                    gates.dynamic_range_mode == 1 &&
+                                    (gates.video_format == 1 || gates.video_format == 2);
     // "Requested" covers both a capability the client offered and an explicit
     // preference for Dolby Vision — the latter without the former is a client
     // bug worth a diagnostic, not silence.
@@ -118,18 +123,16 @@ namespace hdr {
       const dynamic_hdr_fallback_e reported =
         dv_requested ? *dv_fallback : dynamic_hdr_fallback_e::none;
 
-      if (request.preference == dynamic_hdr_preference_e::hdr10_only) {
-        return { dynamic_hdr_format_e::none, reported };
-      }
-
-      // HDR10+ needs PQ and a carriage (HEVC or AV1 — formats_for() gates
-      // the same way). A legacy client that reported nothing keeps the
-      // unconditional HDR10+ of previous Sunshine versions.
-      const bool hdr10_plus_capable =
-        !request.caps_reported || (request.caps_mask & DYNAMIC_HDR_CAPS_HDR10_PLUS) != 0;
-      const bool carriable = gates.video_format == 1 || gates.video_format == 2;
-      if (gates.dynamic_range_mode == 1 && carriable && hdr10_plus_capable) {
+      if (hdr10_plus_available) {
         return { dynamic_hdr_format_e::hdr10_plus, reported };
+      }
+      if (request.preference == dynamic_hdr_preference_e::automatic && gates.video_format == 1) {
+        if (gates.dynamic_range_mode == 1 && has(DYNAMIC_HDR_CAPS_VIVID_PQ)) {
+          return { dynamic_hdr_format_e::vivid_pq, reported };
+        }
+        if (gates.dynamic_range_mode == 2 && has(DYNAMIC_HDR_CAPS_VIVID_HLG)) {
+          return { dynamic_hdr_format_e::vivid_hlg, reported };
+        }
       }
       return { dynamic_hdr_format_e::none, reported };
     }
@@ -137,7 +140,7 @@ namespace hdr {
     // Non-DV preference: a DV-capable client that chose otherwise gets the
     // preference as the reason, for client-side "you disabled this" UI.
     const dynamic_hdr_fallback_e preference_reason =
-      (request.caps_mask & (DYNAMIC_HDR_CAPS_DOLBY_VISION_81 | DYNAMIC_HDR_CAPS_DOLBY_VISION_84)) != 0
+      (caps_81 || caps_84)
         ? dynamic_hdr_fallback_e::preference
         : dynamic_hdr_fallback_e::none;
 
@@ -145,10 +148,7 @@ namespace hdr {
       return { dynamic_hdr_format_e::none, preference_reason };
     }
 
-    const bool hdr10_plus_capable =
-      !request.caps_reported || (request.caps_mask & DYNAMIC_HDR_CAPS_HDR10_PLUS) != 0;
-    const bool carriable = gates.video_format == 1 || gates.video_format == 2;
-    if (gates.dynamic_range_mode == 1 && carriable && hdr10_plus_capable) {
+    if (hdr10_plus_available) {
       return { dynamic_hdr_format_e::hdr10_plus, preference_reason };
     }
     return { dynamic_hdr_format_e::none, preference_reason };
@@ -161,11 +161,10 @@ namespace hdr {
     std::optional<std::string_view> preference) noexcept {
     dynamic_hdr_request_t request;
 
-    // A well-formed caps argument switches the client into negotiated mode;
-    // anything wrong with it leaves the legacy behavior in place rather than
-    // downgrading the client behind its back. Bits this host does not know
-    // are masked off, not fatal: the report survives with the subset this
-    // host understands (an explicit 0 stays a valid "no formats" report).
+    // A well-formed caps argument switches the client into negotiated mode.
+    // Missing or malformed reports leave dynamic HDR disabled. Bits this host
+    // does not know are masked off, not fatal: the report survives with the
+    // subset this host understands (an explicit 0 stays a valid "no formats" report).
     if (caps) {
       if (const auto mask = parse_uint(*caps)) {
         constexpr std::uint64_t known_bits = DYNAMIC_HDR_CAPS_HDR10_PLUS |

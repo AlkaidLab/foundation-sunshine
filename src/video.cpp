@@ -937,12 +937,17 @@ namespace video {
 
   class nvenc_encode_session_t: public encode_session_t {
   public:
-    nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device, int video_format):
+    nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device, const config_t &config):
         device(std::move(encode_device)),
         vivid_gate(
           device ? device->colorspace : sunshine_colorspace_t {},
-          video_format,
-          device && hdr_luminance_analysis_usable(device->hdr_luminance_analysis_available)) {
+          config.videoFormat,
+          device && hdr_luminance_analysis_usable(device->hdr_luminance_analysis_available) &&
+            hdr_metadata::negotiated_formats_for(
+              device ? device->colorspace : sunshine_colorspace_t {},
+              config.videoFormat,
+              config.dynamic_hdr_format,
+              config.dynamic_hdr_caps_mask).vivid) {
       if (vivid_gate.prerolling()) {
         BOOST_LOG(info) << "NVENC: holding HLG startup for stable HDR Vivid metadata ("
                         << hdr_metadata::vivid_startup_guard_t::REQUIRED_SAMPLES
@@ -1122,12 +1127,17 @@ namespace video {
 
   class amf_encode_session_t: public encode_session_t {
   public:
-    amf_encode_session_t(std::unique_ptr<platf::amf_encode_device_t> encode_device, int video_format):
+    amf_encode_session_t(std::unique_ptr<platf::amf_encode_device_t> encode_device, const config_t &config):
         device(std::move(encode_device)),
         vivid_gate(
           device ? device->colorspace : sunshine_colorspace_t {},
-          video_format,
-          device && hdr_luminance_analysis_usable(device->hdr_luminance_analysis_available)) {
+          config.videoFormat,
+          device && hdr_luminance_analysis_usable(device->hdr_luminance_analysis_available) &&
+            hdr_metadata::negotiated_formats_for(
+              device ? device->colorspace : sunshine_colorspace_t {},
+              config.videoFormat,
+              config.dynamic_hdr_format,
+              config.dynamic_hdr_caps_mask).vivid) {
       if (vivid_gate.prerolling()) {
         BOOST_LOG(info) << "AMF: holding HLG startup for stable HDR Vivid metadata ("
                         << hdr_metadata::vivid_startup_guard_t::REQUIRED_SAMPLES
@@ -3204,7 +3214,11 @@ namespace video {
       // Single source of truth for which dynamic formats this transfer function allows
       // and this codec can actually carry, shared with the native NVENC path so the two
       // cannot drift apart.
-      const auto dynamic_hdr_formats = hdr_metadata::formats_for(colorspace, config.videoFormat);
+      const auto dynamic_hdr_formats = hdr_metadata::negotiated_formats_for(
+        colorspace,
+        config.videoFormat,
+        config.dynamic_hdr_format,
+        config.dynamic_hdr_caps_mask);
 
       SS_HDR_METADATA hdr_metadata;
       bool has_metadata = get_effective_hdr_metadata(disp, config, hdr_metadata);
@@ -3453,7 +3467,7 @@ namespace video {
       encode_device &&
       ((dv_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 && colorspace_is_pq(encode_device->colorspace)) ||
         (dv_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_84 && colorspace_is_hlg(encode_device->colorspace)));
-    auto session = std::make_unique<nvenc_encode_session_t>(std::move(encode_device), client_config.videoFormat);
+    auto session = std::make_unique<nvenc_encode_session_t>(std::move(encode_device), client_config);
 
     // Contract note: a negotiated-DV session that cannot carry the RPU still
     // serves a valid HDR10-compatible HEVC base layer; the client's decoder
@@ -3531,7 +3545,7 @@ namespace video {
       encode_device &&
       ((dv_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_81 && colorspace_is_pq(encode_device->colorspace)) ||
         (dv_format == hdr::dynamic_hdr_format_e::dolby_vision_profile_84 && colorspace_is_hlg(encode_device->colorspace)));
-    auto session = std::make_unique<amf_encode_session_t>(std::move(encode_device), client_config.videoFormat);
+    auto session = std::make_unique<amf_encode_session_t>(std::move(encode_device), client_config);
 
     // Contract note: a negotiated-DV session that cannot carry the RPU still
     // serves a valid HDR10-compatible HEVC base layer; the client's decoder

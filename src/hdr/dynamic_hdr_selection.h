@@ -65,8 +65,8 @@ namespace hdr {
 
   /// What the client asked for, parsed from the ANNOUNCE SDP.
   struct dynamic_hdr_request_t {
-    /// dynamic_hdr_caps_e bits. Zero with reported == false means a legacy
-    /// client that sent nothing and keeps today's unconditional behavior.
+    /// dynamic_hdr_caps_e bits. Zero with caps_reported == false means that
+    /// the client did not provide a valid report. Dynamic HDR stays disabled.
     std::uint32_t caps_mask = 0;
     bool caps_reported = false;
     bool dolby_vision_direct_surface = false;
@@ -110,10 +110,10 @@ namespace hdr {
    * 8.4 only when the client reports 8.4 alone and the session is HLG
    * (user-confirmed rule). Preference: dolby_vision/automatic → DV →
    * HDR10+ → HDR10; hdr10_plus → HDR10+ → HDR10; hdr10_only → HDR10.
+   * Automatic mode can also select reported HDR Vivid for matching HEVC HDR.
    * DV additionally requires HEVC and the client capability with a direct
-   * surface. HDR10+ requires PQ; a client that reported capabilities without
-   * the HDR10+ bit gets plain HDR10, while a legacy client (no report) keeps
-   * the unconditional HDR10+ of previous versions.
+   * surface. HDR10+ requires PQ and the client's HDR10+ capability bit.
+   * A missing capability report leaves the base HDR format in use.
    */
   [[nodiscard]] dynamic_hdr_selection_t
   select_dynamic_hdr(
@@ -121,12 +121,11 @@ namespace hdr {
     const dynamic_hdr_host_gates_t &gates) noexcept;
 
   /**
-   * Parse the three SDP arguments. Missing or malformed values fall back to
-   * the legacy defaults — caps_reported stays false unless the caps argument
-   * itself is present and well-formed, so one bad field cannot flip a legacy
-   * client into a negotiated downgrade. Unknown capability bits are masked
-   * off while keeping the report valid: a future client must not lose its
-   * whole negotiation because this host does not know the newest format.
+   * Parse the three SDP arguments. caps_reported stays false unless the caps
+   * argument itself is present and well-formed. Missing or malformed reports
+   * leave dynamic HDR disabled. Unknown capability bits are masked off while
+   * keeping the report valid: a future client must not lose its whole
+   * negotiation because this host does not know the newest format.
    */
   [[nodiscard]] dynamic_hdr_request_t
   parse_dynamic_hdr_request(
