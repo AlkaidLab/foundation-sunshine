@@ -369,6 +369,11 @@
     "method": "GET"
   },
   {
+    "pattern": "^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic))\\.jpg)$",
+    "method": "GET",
+    "windows": true
+  },
+  {
     "pattern": "^/assets\\/.+$",
     "method": "GET"
   },
