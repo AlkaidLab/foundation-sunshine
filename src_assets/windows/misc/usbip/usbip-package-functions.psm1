@@ -167,22 +167,27 @@ function Set-UsbipDetachTask([string]$Root, [switch]$Remove) {
 
 function Remove-UsbipPackage([string]$Root, [switch]$KeepFiles) {
   if ((Get-UsbipOwnership $Root (Split-Path -Parent $PSScriptRoot)).ownership -ne 'managed') { return }
+  # usbip-slim-ms-pnp-property-20261208: record which stage failed and why. The
+  # summary below used to report only "N failed steps", so whoever read it could
+  # not tell which cleanup step to retry on which device.
   $failures = @()
   # Each cleanup stage runs even if an earlier one failed; preserve recovery
   # tools and the receipt until all OS removal steps have succeeded.
-  try { Set-UsbipDetachTask $Root -Remove } catch { $failures += $_ }
+  try { Set-UsbipDetachTask $Root -Remove } catch { $failures += "detach task: $($_.Exception.Message)" }
   try {
     if ((Test-Path -LiteralPath (Join-Path $Root 'devnode.exe')) -and @(Get-UsbipNodes -IncludeAbsent).Count -gt 0) {
       Invoke-UsbipCommand (Join-Path $Root 'devnode.exe') @('remove', $script:HardwareId, 'root')
     }
-  } catch { $failures += $_ }
+  } catch { $failures += "root node removal: $($_.Exception.Message)" }
   try {
     foreach ($package in @(Get-UsbipOemPackages)) {
       try { Invoke-UsbipCommand "$env:SystemRoot\System32\pnputil.exe" @('/delete-driver', $package.Driver, '/uninstall', '/force') }
-      catch { $failures += $_ }
+      catch { $failures += "driver package $($package.Driver): $($_.Exception.Message)" }
     }
-  } catch { $failures += $_ }
-  if ($failures.Count -ne 0) { throw "USB/IP cleanup incomplete ($($failures.Count) failed steps); recovery files retained" }
+  } catch { $failures += "driver package enumeration: $($_.Exception.Message)" }
+  if ($failures.Count -ne 0) {
+    throw "USB/IP cleanup incomplete ($($failures.Count) failed steps); recovery files retained: $($failures -join '; ')"
+  }
   if (Test-Path -LiteralPath $script:RecordKey) { Remove-Item -LiteralPath $script:RecordKey -Recurse -Force }
   if (-not $KeepFiles) { Remove-UsbipFiles $Root }
 }
@@ -202,6 +207,24 @@ function Remove-UsbipFiles([string]$Root) {
   }
 }
 
+# usbip-slim-ms-pnp-property-20261208: a ROOT\* device can disappear between the
+# Get-PnpDevice enumeration and this query (USB/IP exists to hot-plug controllers,
+# so the race is routine), and some PnpDevice builds return a property object that
+# carries no Data member. Under Set-StrictMode -Version Latest a bare `.Data` then
+# throws PropertyNotFoundStrict, while a vanished instance throws
+# CmdletizationQuery_NotFound_DeviceID; either one aborted the whole scan and the
+# uninstall surfaced it as "USB/IP cleanup incomplete". A device whose property
+# cannot be read is simply not ours, so both cases yield "no value".
+function Get-UsbipPropertyData([string]$InstanceId, [string]$KeyName) {
+  $property = $null
+  try { $property = Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName $KeyName -ErrorAction Stop }
+  catch { return $null }
+  if ($null -eq $property) { return $null }
+  $member = $property.PSObject.Properties['Data']
+  if ($null -eq $member) { return $null }
+  return $member.Value
+}
+
 function Get-UsbipNodes([switch]$IncludeAbsent) {
   # usbip-slim-ms-pnp-property-20261117: hardware IDs are device properties,
   # not instance IDs. Upstream creates ROOT\USB instances; later repairs may
@@ -211,7 +234,7 @@ function Get-UsbipNodes([switch]$IncludeAbsent) {
   # root node behind. Omit the switch to include absent nodes.
   $devices = if ($IncludeAbsent) { Get-PnpDevice -ErrorAction Stop } else { Get-PnpDevice -PresentOnly -ErrorAction Stop }
   foreach ($device in @($devices | Where-Object { $_.InstanceId -like 'ROOT\*' })) {
-    $ids = @(Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction Stop).Data
+    $ids = @(Get-UsbipPropertyData $device.InstanceId DEVPKEY_Device_HardwareIds)
     if ($ids -contains $script:HardwareId) { $device }
   }
 }
@@ -226,7 +249,7 @@ function Test-UsbipReady([string]$Root, $Manifest, [switch]$External, [switch]$A
     # usbip-replace-ms-prob-removed-20261121: 21 means Windows is removing the device.
     $usable = 0
     foreach ($node in $nodes) {
-      $problem = (Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_ProblemCode -ErrorAction Stop).Data
+      $problem = Get-UsbipPropertyData $node.InstanceId DEVPKEY_Device_ProblemCode
       if ($problem -in 0, 14) { $usable++ }
       elseif (-not $AllowPendingNodes -or $problem -ne 21) { return $false }
     }

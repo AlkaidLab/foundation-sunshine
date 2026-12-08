@@ -313,6 +313,44 @@ try {
     $order = @(& $module { $script:Order.ToArray() })
     Require ($order.Count -eq 0) "nothing may be removed before the payload verified: $($order -join ' | ')"
   }
+  # usbip-slim-ms-pnp-property-20261208: a ROOT\* device may expose a property
+  # object that carries no Data member, or vanish between the enumeration and the
+  # query. Both used to throw out of Get-UsbipNodes and fail the entire install or
+  # uninstall with "USB/IP cleanup incomplete".
+  & $module {
+    function script:Get-PnpDevice {
+      param([switch]$PresentOnly, $ErrorAction)
+      [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+      [pscustomobject]@{ InstanceId = 'ROOT\USB\0002' }
+      [pscustomobject]@{ InstanceId = 'ROOT\USB\0003' }
+    }
+    function script:Get-PnpDeviceProperty {
+      param($InstanceId, $KeyName, $ErrorAction)
+      if ($InstanceId -eq 'ROOT\USB\0000') { return [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') } }
+      if ($InstanceId -eq 'ROOT\USB\0002') { return [pscustomobject]@{ KeyName = $KeyName } }
+      throw 'CmdletizationQuery_NotFound_DeviceID: no Win32_PnPEntity with that DeviceID'
+    }
+  }
+  Check 'a node without a Data member is skipped instead of aborting the scan' {
+    $nodes = @(Get-UsbipNodes)
+    Require ($nodes.Count -eq 1 -and $nodes[0].InstanceId -eq 'ROOT\USB\0000') 'a property object without Data aborted the whole node scan'
+  }
+  Check 'a node that vanishes mid-scan is skipped instead of aborting the scan' {
+    $nodes = @(Get-UsbipNodes -IncludeAbsent)
+    Require ($nodes.Count -eq 1 -and $nodes[0].InstanceId -eq 'ROOT\USB\0000') 'a vanished device aborted the whole node scan'
+  }
+  Check 'cleanup names the failing stage together with its message' {
+    & $module {
+      function script:Get-UsbipOwnership { param([string]$Root, [string]$HostRoot, [switch]$ConfirmedReplace); [pscustomobject]@{ ownership = 'managed' } }
+      function script:Set-UsbipDetachTask { param([string]$Root, [switch]$Remove); throw 'simulated detach failure' }
+      function script:Get-UsbipNodes { param([switch]$IncludeAbsent) }
+      function script:Get-UsbipOemPackages { }
+      function script:Remove-UsbipFiles { param([string]$Root); throw 'files must not be removed after a failed cleanup stage' }
+    }
+    $message = $null
+    try { Remove-UsbipPackage (Join-Path $scratch 'never-created') } catch { $message = $_.Exception.Message }
+    Require ($message -like '*detach task: simulated detach failure*') "cleanup did not name the failing stage: $message"
+  }
   Write-Host "USB/IP package regressions: $passed passed, $skipped skipped, 0 failed"
 } finally {
   Remove-Module $module -Force
