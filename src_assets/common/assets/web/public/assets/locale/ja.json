@@ -1936,7 +1936,7 @@
     "save_changes": "変更を保存",
     "save_failed": "クライアント設定の保存に失敗しました。もう一度お試しください。",
     "save_or_cancel_first": "まず編集を保存またはキャンセルしてください",
-    "send": "送信",
+    "send": "ペアリング",
     "system_color_profile": "システム既定（推奨）",
     "unknown_client": "不明なクライアント",
     "unsaved_changes": "保存されていない変更",
