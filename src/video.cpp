@@ -1887,11 +1887,11 @@ namespace video {
     &software
   };
 
-  bool
-  configured_encoder_is_nvenc() {
+  std::string_view
+  configured_encoder_backend() {
     const auto &configured = config::video.encoder;
     if (configured.empty()) {
-      return false;
+      return {};
     }
 
     const auto found = std::find_if(std::begin(encoders), std::end(encoders), [&](const encoder_t *encoder) {
@@ -1901,7 +1901,12 @@ namespace video {
              encoder->av1.name == configured;
     });
 
-    return found != std::end(encoders) && (*found)->name == "nvenc"sv;
+    return found != std::end(encoders) ? (*found)->name : std::string_view {};
+  }
+
+  bool
+  configured_encoder_is_nvenc() {
+    return configured_encoder_backend() == "nvenc"sv;
   }
 
   // The encoder the sessions use: an immutable snapshot published by probe_encoders, never reset to null (src/encoder_snapshot.h).
@@ -5157,8 +5162,10 @@ namespace video {
     // the other encoders run. A person who asked for this encoder, and a check the person started (every_codec), are not held back.
     // The marker of the previous process is read first, on every path (an encoder set in the settings, a check the person started): the marker written below would
     // otherwise replace it before it was ever read, and the next start would walk into the same crash again.
+    // The marker holds the backend name ("nvenc"); compare it with the backend the setting resolves
+    // to, so "hevc_nvenc" is honoured as the request for this encoder that it is.
     const auto &interrupted_by_previous = interrupted_probe_of_previous_process();
-    if (encoder_probe_guard::should_skip(interrupted_by_previous, std::string { encoder.name }, config::video.encoder, every_codec)) {
+    if (encoder_probe_guard::should_skip(interrupted_by_previous, std::string { encoder.name }, std::string { configured_encoder_backend() }, every_codec)) {
       BOOST_LOG(warning) << "Skipping encoder ["sv << encoder.name << "]: the previous start ended while it was being probed; it is tried again at the next start"sv;
       return fail_with("previous_start_crashed");
     }
@@ -5189,8 +5196,14 @@ namespace video {
       // We'll let the actual validation fail naturally
     }
 
-    auto test_hevc = every_codec ? !(encoder.flags & H264_ONLY) : active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-    auto test_av1 = every_codec ? !(encoder.flags & H264_ONLY) : active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
+    // A setting that names one of this encoder's codecs asks for that codec itself. The
+    // software encoder is H264_ONLY in auto mode because software HEVC is slow, yet
+    // "encoder=libx265" is a person choosing it, so it is probed here like mode 2 would.
+    const bool asked_for_hevc = !config::video.encoder.empty() && config::video.encoder == encoder.hevc.name;
+    const bool asked_for_av1 = !config::video.encoder.empty() && config::video.encoder == encoder.av1.name;
+
+    auto test_hevc = every_codec ? !(encoder.flags & H264_ONLY) : asked_for_hevc || active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
+    auto test_av1 = every_codec ? !(encoder.flags & H264_ONLY) : asked_for_av1 || active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
 
     encoder.h264.capabilities.set();
     encoder.hevc.capabilities.set();
@@ -5717,9 +5730,10 @@ namespace video {
       const int hevc_mode_before = active_hevc_mode;
       const int av1_mode_before = active_av1_mode;
       // Only an explicitly disabled codec (mode 1) needs promoting: mode 0 (auto)
-      // already probes every codec and keeps deriving from the capabilities, and
-      // modes >= 2 already probe the codec. Overriding auto here would change what
-      // "auto" means for everyone who sets an explicit codec name.
+      // already probes the codec whenever the encoder offers it by default (a codec
+      // name set in the setting is also probed in H264_ONLY encoders, see
+      // validate_encoder_detailed), and modes >= 2 already probe the codec. Overriding
+      // auto here would change what "auto" means for everyone who sets an explicit codec name.
       if (requested_hevc && active_hevc_mode == 1) {
         active_hevc_mode = 2;
       }
