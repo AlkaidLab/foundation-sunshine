@@ -309,6 +309,19 @@ TEST(Host, CreateImportWarningAndArt) {
   auto imported = sparxie::import_apps(env, { { "ids", { profiles.body["profiles"][0]["id"] } } });
   EXPECT_TRUE(imported.status.ok) << imported.status.error;
   EXPECT_EQ(imported.body["apps"].size(), 1u);
+  const auto original_apps_file = env.apps_file;
+  env.apps_file = root / "damaged-apps.json";
+  for (const std::string damaged : {"{", "[]", R"({"apps":{"invalid":true}})"}) {
+    std::ofstream(env.apps_file) << damaged;
+    const auto writes = env.apps_writes;
+    const auto refused = sparxie::import_apps(env, { { "ids", { profiles.body["profiles"][0]["id"] } } });
+    EXPECT_FALSE(refused.status.ok);
+    EXPECT_EQ(refused.status.error_code, "apps_read_failed");
+    EXPECT_EQ(env.apps_writes, writes);
+    std::ifstream in(env.apps_file);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), damaged);
+  }
+  env.apps_file = original_apps_file;
   auto ack = sparxie::acknowledge_warning(env);
   EXPECT_TRUE(ack.body["warned"]);
   EXPECT_FALSE(ack.body["statement"].get<std::string>().empty());

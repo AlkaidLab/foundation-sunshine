@@ -1053,22 +1053,25 @@ namespace proc {
   std::optional<proc::proc_t>
   parse(const std::string &file_name) {
     pt::ptree tree;
+    int app_index = -1;
+    int menu_index = -1;
 
     try {
       file_handler::read_json(file_name, tree);
 
       auto &apps_node = tree.get_child("apps"s);
-      auto &env_vars = tree.get_child("env"s);
       auto this_env = boost::this_process::environment();
 
-      for (auto &[name, val] : env_vars) {
-        this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
+      if (auto env_vars = tree.get_child_optional("env"s)) {
+        for (auto &[name, val] : *env_vars) {
+          this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
+        }
       }
 
       std::set<std::string> ids;
       std::vector<proc::ctx_t> apps;
-      int i = 0;
       for (auto &[_, app_node] : apps_node) {
+        ++app_index;
         proc::ctx_t ctx;
 
         auto prep_nodes_opt = app_node.get_child_optional("prep-cmd"s);
@@ -1125,12 +1128,14 @@ namespace proc {
 
           menu_cmds.reserve(menu_nodes.size());
           for (auto &[_, menu_node] : menu_nodes) {
+            ++menu_index;
             auto id = menu_node.get<std::string>("id"s);
             auto name = menu_node.get<std::string>("name"s);
             auto do_cmd = parse_env_val(this_env, menu_node.get<std::string>("cmd"s));
             auto elevated = menu_node.get_optional<bool>("elevated");
             menu_cmds.emplace_back(std::move(id), std::move(name), std::move(do_cmd), std::move(elevated.value_or(false)));
           }
+          menu_index = -1;
         }
 
         std::vector<std::string> detached;
@@ -1231,7 +1236,7 @@ namespace proc {
         }
 
         ctx.default_id = app_node.get<std::string>(std::string { default_apps::default_id_key }, "");
-        auto possible_ids = calculate_app_id(default_apps::id_name(app_node, name), ctx.image_path, i++);
+        auto possible_ids = calculate_app_id(default_apps::id_name(app_node, name), ctx.image_path, app_index);
         if (ids.count(std::get<0>(possible_ids)) == 0) {
           // Avoid using index to generate id if possible
           ctx.id = std::get<0>(possible_ids);
@@ -1262,7 +1267,10 @@ namespace proc {
       };
     }
     catch (std::exception &e) {
-      BOOST_LOG(error) << e.what();
+      std::ostringstream context;
+      if (app_index >= 0) context << " at apps[" << app_index << ']';
+      if (menu_index >= 0) context << ".menu-cmd[" << menu_index << ']';
+      BOOST_LOG(error) << "Could not load application list [" << file_name << "]" << context.str() << ": " << e.what();
     }
 
     return std::nullopt;
