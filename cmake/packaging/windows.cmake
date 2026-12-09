@@ -140,6 +140,8 @@ install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/migration/"
         COMPONENT assets)
 # Portable initialization and uninstall scripts and language files
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install_portable.bat"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/启动说明.txt"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/Startup Guide.txt"
         DESTINATION "."
         COMPONENT application)
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/uninstall_portable.bat"

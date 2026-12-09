@@ -74,7 +74,6 @@ LANG_RU=Русский
 # 脚本执行确认
 SCRIPT_CONFIRM_TITLE=脚本执行确认
 SCRIPT_CONFIRM_DESC=即将执行以下操作
-SCRIPT_CONFIRM_WARNING=注意：便携版仅适合有特殊需求的用户（如测试用途、无法使用标准安装程序的环境），运行需要管理员权限，容易触发授权或防火墙提示；程序内的部分功能不可用（如设置中的开机自启动开关），自启动仅能通过本脚本配置。普通用户建议使用 WindowsInstaller.exe 安装版。
 SCRIPT_CONFIRM_VDD=安装虚拟显示器驱动
 SCRIPT_CONFIRM_VSINK=安装虚拟麦克风
 SCRIPT_CONFIRM_FIREWALL=配置防火墙规则

@@ -1,9 +1,5 @@
 <template>
   <div class="m-app m-root welcome-page">
-    <div v-if="isPortableBuild" class="portable-notice" role="note">
-      <p class="portable-notice-title">{{ t('welcome.portable_title') }}</p>
-      <p class="portable-notice-text">{{ t('welcome.portable_notice') }}</p>
-    </div>
     <MGuideFlow
       :steps="steps"
       :state="flowState"
@@ -33,10 +29,6 @@ import { loadAutoTheme } from '../utils/theme.js'
 // no account; afterwards the sign-in leads to the Web UI, where the guide goes on with the next step.
 const { t, locale, setLocaleMessage } = useI18n()
 const selectedLocale = ref('en')
-
-// The host injects the package type while serving this page (build_info.h); a portable build
-// reminds the user of its limits right on the first screen.
-const isPortableBuild = window.__SUNSHINE_PACKAGE__ === 'portable'
 
 // Nothing is asked about what is sent: the first screen tells once (the notice of the shared guide) and 关于 › 隐私 holds the switches
 const steps = buildGuideSteps({ skip: ['update'] })

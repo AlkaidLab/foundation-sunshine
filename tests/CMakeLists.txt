@@ -871,7 +871,6 @@ add_test(NAME session_store_unit_tests COMMAND session_store_unit_tests)
 add_executable(session_auth_routes_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/unit/test_session_auth_routes.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_asset_https_routes.cpp
-        ${CMAKE_SOURCE_DIR}/src/build_info.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/assets.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/auth.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/local_auth_token.cpp
@@ -883,7 +882,7 @@ add_executable(session_auth_routes_unit_tests
         ${CMAKE_SOURCE_DIR}/src/http/client.cpp
         ${CMAKE_SOURCE_DIR}/src/http/types.cpp
         ${CMAKE_SOURCE_DIR}/src/http/tls_trust.cpp)
-target_include_directories(session_auth_routes_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}")
+target_include_directories(session_auth_routes_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(session_auth_routes_unit_tests PRIVATE ${SUNSHINE_EXTERNAL_LIBRARIES} gtest_main
         sunshine_project_options sunshine_coverage sunshine_crypto brotli_dec ${PLATFORM_LIBRARIES})
 # Both suites use the same test binary; asset files must stay under the test build tree.

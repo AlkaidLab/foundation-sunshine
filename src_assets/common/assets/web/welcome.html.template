@@ -11,8 +11,6 @@
 
   <!-- WELCOME_LOCALES_INLINE_PLACEHOLDER -->
 
-  <!-- SUNSHINE_PACKAGE_INLINE_PLACEHOLDER -->
-
   <script type="module">
     import { createApp } from 'vue'
     import { initApp } from './init'

@@ -9,7 +9,6 @@
 #include "asset_encoding.h"
 #include "asset_etag.h"
 #include "asset_paths.h"
-#include "src/build_info.h"
 #include "src/confighttp.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
@@ -102,17 +101,6 @@ namespace confighttp::assets {
         return;
       }
       std::string content = file_handler::read_file((std::string(WEB_DIR) + pageName).c_str());
-      // The first-run page is served before login, so it cannot read an authenticated API: the
-      // package type (installer | portable, decided from the install folder, build_info.h) is
-      // injected here as a global the page reads directly.
-      if (pageName == "welcome.html") {
-        const std::string marker = "<!-- SUNSHINE_PACKAGE_INLINE_PLACEHOLDER -->";
-        const auto marker_begin = content.find(marker);
-        if (marker_begin != std::string::npos) {
-          const std::string script = "<script>window.__SUNSHINE_PACKAGE__ = \"" + build_info::current().package + "\";</script>";
-          content.replace(marker_begin, marker.size(), script);
-        }
-      }
       web::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "text/html; charset=utf-8");
       headers.emplace("X-Content-Type-Options", "nosniff");

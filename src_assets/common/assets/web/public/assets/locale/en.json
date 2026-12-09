@@ -2190,8 +2190,6 @@
     "password": "Password",
     "password_match": "Passwords match",
     "password_mismatch": "Passwords do not match",
-    "portable_notice": "You are running the portable build: it needs administrator rights, often triggers UAC and firewall prompts, and lacks some in-app features such as the autostart toggle. Most users should use the WindowsInstaller.exe installer instead.",
-    "portable_title": "Portable mode",
     "server_error": "Server error",
     "show_password": "Show password",
     "success": "Success!",

@@ -73,7 +73,6 @@ LANG_RU=Русский
 # Script execution confirmation
 SCRIPT_CONFIRM_TITLE=Script Execution Confirmation
 SCRIPT_CONFIRM_DESC=The following operations will be performed
-SCRIPT_CONFIRM_WARNING=Note: the portable version is intended only for special needs, such as testing or environments where the standard installer cannot be used. It requires administrator rights, often triggers UAC and firewall prompts, and lacks some in-app features such as the autostart toggle in settings; autostart can only be configured by this script. Most users should use the WindowsInstaller.exe installer instead.
 SCRIPT_CONFIRM_VDD=Install virtual display driver
 SCRIPT_CONFIRM_VSINK=Install virtual microphone
 SCRIPT_CONFIRM_FIREWALL=Configure firewall rules

@@ -365,8 +365,6 @@ echo ================================================
 echo.
 echo %SCRIPT_CONFIRM_DESC%:
 echo.
-echo %SCRIPT_CONFIRM_WARNING%
-echo.
 echo 1. %SCRIPT_CONFIRM_VDD%
 echo 2. %SCRIPT_CONFIRM_FIREWALL%
 echo 3. %SCRIPT_CONFIRM_GAMEPAD%

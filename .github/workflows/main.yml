@@ -1664,6 +1664,8 @@ jobs:
           mkdir -p portable-check
           cmake -E chdir portable-check cmake -E tar xf ../cpack_artifacts/Sunshine.zip
           python3 ../tools/pe_symbols.py --check --recursive portable-check
+          test -s "portable-check/Sunshine/启动说明.txt"
+          test -s "portable-check/Sunshine/Startup Guide.txt"
           cmake -E tar tf ./cpack_artifacts/Sunshine.zip | tr '\\' '/' > portable-files.txt
           if [[ "$RTX_VIDEO_ADAPTER_BUILT" == "true" ]]; then
             grep -F "Sunshine/tools/hdr_enhanced/nvidia_rtx_video/foundation_rtx_video_adapter.dll" portable-files.txt
