@@ -175,11 +175,7 @@ set "autostart_choice=Y"
 set /p autostart_choice="%AUTOSTART_PROMPT% "
 if /i "!autostart_choice!"=="Y" (
     call :LogInfo "%INFO_AUTOSTART_INSTALL%..."
-    REM Create Sunshine shortcut
-    set "SHORTCUT_PATH=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Sunshine_portable.lnk"
-    echo !SHORTCUT_PATH!
-    REM Use PowerShell to create shortcut
-    powershell -Command "try { $WshShell = New-Object -comObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut('!SHORTCUT_PATH!'); $Shortcut.TargetPath = '!SUNSHINE_ROOT!start_sunshine.vbs'; $Shortcut.WorkingDirectory = '!SUNSHINE_ROOT!'; $Shortcut.Description = 'Sunshine Portable'; $Shortcut.Save(); exit 0 } catch { exit 1 }"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\portable-autostart.ps1" -Action Install -InstallRoot "%SUNSHINE_ROOT%."
     
     if !errorLevel! equ 0 (
         call :LogSuccess "%SUCCESS_AUTOSTART%"
