@@ -5,6 +5,7 @@
 #include "host_key.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -24,6 +25,10 @@
 
 namespace remote_connect {
   namespace {
+    using namespace std::chrono_literals;
+    using steady_clock = std::chrono::steady_clock;
+    constexpr auto first_retry_delay = 2s;
+
     std::mutex service_mutex;
     std::recursive_mutex pairing_mutex;
     lan_enrollment_t lan_enrollment;
@@ -32,6 +37,9 @@ namespace remote_connect {
     std::optional<host_key::public_key_t> running_host_key;
     bool restore_pending = false;
     bool bundled_runtime_available = false;
+    std::optional<steady_clock::time_point> retry_at;
+    std::optional<steady_clock::time_point> healthy_since;
+    auto retry_delay = first_retry_delay;
 
     // The active record is adopted before the core starts. The pairing
     // mutex protects its adoption and all grant or pairing changes.
@@ -202,6 +210,8 @@ namespace remote_connect {
       if (started) {
         running_host_key = host_key.public_key;
         restore_pending = false;
+        retry_at.reset();
+        healthy_since.reset();
         last_error.clear();
       }
       return started;
@@ -255,7 +265,7 @@ namespace remote_connect {
         // Restart applies the new key set and interrupts remote sessions.
         restore_pending = enabled_locked();
         if (!stop_locked()) return false;
-        if (!restore_pending) return true;
+        if (!restore_pending || retry_at) return true;
         return start_locked(keys);
       };
       effects.permits = [](const credential_transaction::device_t &device) {
@@ -336,6 +346,7 @@ namespace remote_connect {
       {
         std::lock_guard lock(service_mutex);
         if (!enabled_locked() || (!requested && !restore_pending && !running_host_key)) return true;
+        if (!requested && retry_at) return false;
         if (!restore_pending && running_host_key) {
           std::string error;
           if (runtime.running(error)) return true;
@@ -351,6 +362,13 @@ namespace remote_connect {
       if (start_locked(*keys)) return true;
       BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
       return false;
+    }
+
+    void
+    schedule_recovery_locked(steady_clock::time_point now) {
+      retry_at = now + retry_delay;
+      BOOST_LOG(warning) << "Retrying EasyTier in " << retry_delay.count() << " seconds";
+      retry_delay = std::min(retry_delay * 2, 60s);
     }
 
     // A revocation is safe once the old core has exited and its keys are
@@ -509,19 +527,22 @@ namespace remote_connect {
     std::lock_guard lock(service_mutex);
     restore_pending = false;
     bundled_runtime_available = false;
+    retry_at.reset();
+    healthy_since.reset();
+    retry_delay = first_retry_delay;
     lan_enrollment.clear_approvals();
     if (!stop_locked()) return false;
     devices_adopted = false;
     return true;
   }
 
-  void
+  bool
   start_if_enabled() {
     std::lock_guard pairing_lock(pairing_mutex);
     {
       std::lock_guard lock(service_mutex);
       bundled_runtime_available = !config::nvhttp.remote_connect_enabled.has_value() && runtime.bundled_available();
-      if (!enabled_locked()) return;
+      if (!enabled_locked()) return false;
     }
     if (!ensure_devices_adopted()) {
       std::string message;
@@ -530,9 +551,54 @@ namespace remote_connect {
         message = last_error;
       }
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
+      return false;
+    }
+    return restart_with_current_pairings(true);
+  }
+
+  void
+  check_runtime(steady_clock::time_point now) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    {
+      std::lock_guard lock(service_mutex);
+      if (!enabled_locked() || (!running_host_key && !restore_pending)) return;
+      std::string error;
+      const auto state = runtime.process_state(error);
+      if (state == easytier::process_state_e::running) {
+        if (!healthy_since) healthy_since = now;
+        if (now - *healthy_since >= 60s) retry_delay = first_retry_delay;
+        return;
+      }
+      healthy_since.reset();
+      // A failed query does not establish that the current core has exited.
+      if (state == easytier::process_state_e::unknown) return;
+      restore_pending = true;
+      if (!retry_at) {
+        schedule_recovery_locked(now);
+        return;
+      }
+      if (now < *retry_at) return;
+    }
+
+    // Read current pairings on each attempt and confirm the previous job has
+    // exited before starting another core.
+    if (ensure_devices_adopted() && restart_with_current_pairings(true)) {
+      BOOST_LOG(info) << "EasyTier restart launched";
       return;
     }
-    restart_with_current_pairings(true);
+    std::lock_guard lock(service_mutex);
+    schedule_recovery_locked(now);
+  }
+
+  void
+  supervise_runtime(std::stop_token stop) {
+    std::mutex wait_mutex;
+    std::unique_lock wait_lock(wait_mutex);
+    std::condition_variable_any wakeup;
+    while (!stop.stop_requested()) {
+      wakeup.wait_for(wait_lock, stop, 1s, [] { return false; });
+      if (!stop.stop_requested()) check_runtime(steady_clock::now());
+    }
   }
 
   bool

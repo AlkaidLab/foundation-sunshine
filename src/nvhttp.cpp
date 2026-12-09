@@ -1214,10 +1214,13 @@ namespace nvhttp {
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
-    remote_connect::start_if_enabled();
     auto remote_cleanup = util::fail_guard([]() {
       remote_connect::stop();
     });
+    std::jthread remote_worker;
+    if (remote_connect::start_if_enabled()) {
+      remote_worker = std::jthread { remote_connect::supervise_runtime };
+    }
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio

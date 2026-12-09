@@ -410,6 +410,8 @@ namespace remote_connect::easytier {
 #ifdef _WIN32
     std::unique_ptr<runtime_files_t> verified_files;
     std::unique_ptr<void, decltype(&CloseHandle)> job {nullptr, CloseHandle};
+    std::chrono::steady_clock::time_point started_at;
+    bool exit_logged = false;
 #endif
     std::optional<boost::process::v1::child> process;
   };
@@ -436,24 +438,43 @@ namespace remote_connect::easytier {
 #endif
   }
 
-  bool
-  runtime_t::running(std::string &error) {
-    if (!state_->process) return false;
+  process_state_e
+  runtime_t::process_state(std::string &error) {
+#ifdef _WIN32
+    if (!state_->process) return process_state_e::stopped;
     if (!state_->process->valid()) {
       error = "Unable to query EasyTier process state";
-      return false;
+      return process_state_e::unknown;
     }
 
-    std::error_code error_code;
-    const bool is_running = state_->process->running(error_code);
-    if (error_code) {
-      error = error_code.message();
-      return false;
+    const auto process = state_->process->native_handle();
+    const auto result = WaitForSingleObject(process, 0);
+    if (result == WAIT_TIMEOUT) return process_state_e::running;
+    if (result != WAIT_OBJECT_0) {
+      error = "Unable to query EasyTier process state: " +
+              std::error_code(static_cast<int>(GetLastError()), std::system_category()).message();
+      return process_state_e::unknown;
     }
-    if (!is_running && error.empty()) {
-      error = "Remote connection stopped unexpectedly";
+
+    DWORD exit_code;
+    error = "EasyTier core exited unexpectedly (PID " + std::to_string(state_->process->id());
+    if (GetExitCodeProcess(process, &exit_code)) {
+      error += ", exit code " + std::to_string(exit_code);
+    } else {
+      error += ", exit code unavailable: " + std::error_code(static_cast<int>(GetLastError()), std::system_category()).message();
     }
-    return is_running;
+    error += ')';
+    if (!state_->exit_logged) {
+      state_->exit_logged = true;
+      const auto elapsed = std::chrono::steady_clock::now() - state_->started_at;
+      BOOST_LOG(warning) << error << "; detected " <<
+        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms after launch";
+    }
+    return process_state_e::exited;
+#else
+    (void) error;
+    return process_state_e::stopped;
+#endif
   }
 
   bool
@@ -549,6 +570,8 @@ namespace remote_connect::easytier {
     }
 
     state_->process.emplace(std::move(child));
+    state_->started_at = std::chrono::steady_clock::now();
+    state_->exit_logged = false;
     state_->job = std::move(job);
     state_->verified_files = std::move(verified_files);
     return true;

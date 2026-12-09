@@ -28,6 +28,7 @@
 
 boost::log::sources::severity_logger<int> warning;
 boost::log::sources::severity_logger<int> error;
+boost::log::sources::severity_logger<int> info;
 
 namespace nvhttp {
   std::map<std::string, remote_connect::lan_bytes_t> paired_certificates;
@@ -73,6 +74,7 @@ namespace config {
 
 namespace {
   using namespace remote_connect;
+  using namespace std::chrono_literals;
   using credential_transaction::action_t;
   using credential_transaction::device_t;
   using credential_transaction::event_t;
@@ -86,6 +88,7 @@ namespace {
   bool runtime_exits_after_start = false;
   std::atomic<int> runtime_start_failures = 0;
   std::atomic<int> runtime_start_calls = 0;
+  int runtime_start_attempts = 0;
 
   // Every key set the fake core was started with, in order.
   std::mutex start_keys_mutex;
@@ -179,6 +182,7 @@ namespace {
     runtime_exits_after_start = false;
     runtime_start_failures.store(0);
     runtime_start_calls.store(0);
+    runtime_start_attempts = 0;
     {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.clear();
@@ -231,6 +235,7 @@ namespace config {
 namespace remote_connect::easytier {
   struct runtime_t::state_t {
     bool running = false;
+    bool launched = false;
   };
 
   // The fake state folder: a fresh temporary folder per test. The service
@@ -261,13 +266,18 @@ namespace remote_connect::easytier {
     return runtime_available && bundled_runtime_available;
   }
 
-  bool
-  runtime_t::running(std::string &error) {
+  process_state_e
+  runtime_t::process_state(std::string &error) {
     if (runtime_query_fails && state_->running) {
       error = "Unable to query process";
-      return false;
+      return process_state_e::unknown;
     }
-    return state_->running;
+    if (state_->running) return process_state_e::running;
+    if (state_->launched) {
+      error = "EasyTier core exited unexpectedly (PID 123, exit code 1)";
+      return process_state_e::exited;
+    }
+    return process_state_e::stopped;
   }
 
   bool
@@ -277,6 +287,7 @@ namespace remote_connect::easytier {
     const std::vector<std::string> &authorized_client_keys,
     const std::string &,
     std::string &error) {
+    ++runtime_start_attempts;
     if (!runtime_available || runtime_start_failures.load() > 0) {
       // A scheduled failure is consumed once, so a later restart can succeed.
       if (runtime_start_failures.load() > 0) runtime_start_failures.fetch_sub(1);
@@ -290,6 +301,7 @@ namespace remote_connect::easytier {
       last_started_discovery_peers = enrollment.discovery_peers;
     }
     runtime_start_calls.fetch_add(1);
+    state_->launched = true;
     state_->running = !runtime_exits_after_start;
     runtime_exits_after_start = false;
     return true;
@@ -299,6 +311,7 @@ namespace remote_connect::easytier {
   runtime_t::stop() {
     if (!runtime_stop_allowed) return false;
     state_->running = false;
+    state_->launched = false;
     return true;
   }
 }  // namespace remote_connect::easytier
@@ -633,6 +646,86 @@ TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) 
   ASSERT_TRUE(remote_connect::stop());
   EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
   EXPECT_EQ(runtime_start_calls.load(), 2);
+}
+
+TEST(RemoteConnectService, SupervisorRestoresCoreWithoutDuplicatingItOnStartupRequest) {
+  configure_remote_connect();
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
+  runtime_exits_after_start = true;
+  start_if_enabled();
+  const auto now = std::chrono::steady_clock::now();
+
+  check_runtime(now);
+  check_runtime(now + 1s);
+  EXPECT_EQ(runtime_start_attempts, 1);
+  check_runtime(now + 2s);
+  ASSERT_EQ(runtime_start_attempts, 2);
+  ASSERT_EQ(start_keys().size(), 2u);
+  EXPECT_EQ(start_keys().front(), start_keys().back());
+
+  start_if_enabled();
+  check_runtime(now + 3s);
+  check_runtime(now + 65s);
+  EXPECT_EQ(runtime_start_attempts, 2);
+}
+
+TEST(RemoteConnectService, SupervisorBacksOffAndReloadsPairingsBeforeRecovery) {
+  configure_remote_connect();
+  const auto phone = device("phone", 0x11, 0x43);
+  const auto tablet = device("tablet", 0x22, 0x65);
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone, tablet})));
+  runtime_exits_after_start = true;
+  start_if_enabled();
+  const auto now = std::chrono::steady_clock::now();
+  check_runtime(now);
+
+  runtime_start_failures = 1;
+  check_runtime(now + 2s);
+  ASSERT_EQ(runtime_start_attempts, 2);
+  ASSERT_TRUE(revoke_lan_pairing("phone"));
+  EXPECT_EQ(runtime_start_attempts, 2);
+  check_runtime(now + 5s);
+  EXPECT_EQ(runtime_start_attempts, 2);
+  check_runtime(now + 6s);
+  ASSERT_EQ(runtime_start_attempts, 3);
+  ASSERT_EQ(start_keys().size(), 2u);
+  EXPECT_EQ(start_keys().back(), std::vector<std::string> {std::string(64, '2')});
+}
+
+TEST(RemoteConnectService, SupervisorDoesNotRestartAfterStopOrAnUnknownProcessState) {
+  configure_remote_connect();
+  start_if_enabled();
+  const auto now = std::chrono::steady_clock::now();
+  runtime_query_fails = true;
+  check_runtime(now);
+  check_runtime(now + 10s);
+  EXPECT_EQ(runtime_start_attempts, 1);
+  runtime_query_fails = false;
+
+  ASSERT_TRUE(remote_connect::stop());
+  runtime_exits_after_start = true;
+  start_if_enabled();
+  check_runtime(now + 11s);
+  ASSERT_TRUE(remote_connect::stop());
+  check_runtime(now + 20s);
+  EXPECT_EQ(runtime_start_attempts, 2);
+}
+
+TEST(RemoteConnectService, SupervisorWaitsForPreviousJobToStop) {
+  configure_remote_connect();
+  runtime_exits_after_start = true;
+  start_if_enabled();
+  const auto now = std::chrono::steady_clock::now();
+  check_runtime(now);
+
+  runtime_stop_allowed = false;
+  check_runtime(now + 2s);
+  EXPECT_EQ(runtime_start_attempts, 1);
+  runtime_stop_allowed = true;
+  check_runtime(now + 5s);
+  EXPECT_EQ(runtime_start_attempts, 1);
+  check_runtime(now + 6s);
+  EXPECT_EQ(runtime_start_attempts, 2);
 }
 
 TEST(RemoteConnectService, UnknownRunningStatusStillRestoresAConfirmedStop) {

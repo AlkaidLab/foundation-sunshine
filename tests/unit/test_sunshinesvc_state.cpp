@@ -59,6 +59,18 @@ TEST(SessionBinding, GuiLoginAndLogoutDoNotChangeConsoleCapture) {
   EXPECT_FALSE(disconnect.retry);
 }
 
+TEST(SessionBinding, FirstSignInOnCurrentConsoleUpdatesOnlyTheGui) {
+  using namespace config_session_binding;
+  constexpr std::uint32_t console = 3;
+  for (const auto mode : {default_mode, mode_e::automatic}) {
+    const auto before = select_sessions(mode, console, invalid_session_id);
+    const auto sign_in = update_sessions(mode, before.capture, before.gui, console, console, false);
+    EXPECT_TRUE(sign_in.update_gui);
+    EXPECT_FALSE(sign_in.restart_capture);
+    EXPECT_EQ(sign_in.targets.capture, console);
+  }
+}
+
 TEST(SessionBinding, TransientQueriesDoNotMoveTheWrongSession) {
   using namespace config_session_binding;
   const auto console = update_sessions(mode_e::console, 3, 1, 3, invalid_session_id, true);

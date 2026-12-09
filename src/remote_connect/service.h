@@ -1,8 +1,10 @@
 #pragma once
 
-#include <string>
+#include <chrono>
 #include <mutex>
 #include <optional>
+#include <stop_token>
+#include <string>
 #include <vector>
 
 #include "credential_transaction.h"
@@ -46,8 +48,15 @@ namespace remote_connect {
   bool
   stop();
 
-  void
+  bool
   start_if_enabled();
+
+  // Polls the child and uses a monotonic timestamp for retry deadlines.
+  void
+  check_runtime(std::chrono::steady_clock::time_point now);
+
+  void
+  supervise_runtime(std::stop_token stop);
 
   bool
   enabled();
