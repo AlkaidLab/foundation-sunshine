@@ -1887,6 +1887,23 @@ namespace video {
     &software
   };
 
+  bool
+  configured_encoder_is_nvenc() {
+    const auto &configured = config::video.encoder;
+    if (configured.empty()) {
+      return false;
+    }
+
+    const auto found = std::find_if(std::begin(encoders), std::end(encoders), [&](const encoder_t *encoder) {
+      return encoder->name == configured ||
+             encoder->h264.name == configured ||
+             encoder->hevc.name == configured ||
+             encoder->av1.name == configured;
+    });
+
+    return found != std::end(encoders) && (*found)->name == "nvenc"sv;
+  }
+
   // The encoder the sessions use: an immutable snapshot published by probe_encoders, never reset to null (src/encoder_snapshot.h).
   static encoder_snapshot::slot_t<encoder_t> chosen_encoder_slot;
   // The fingerprint of the last probe that succeeded; a launch whose fingerprint matches reuses the snapshot instead of probing again.
