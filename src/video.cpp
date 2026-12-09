@@ -5146,6 +5146,13 @@ namespace video {
     return name;
   }
 
+  /// The encoder setting names this codec of an encoder ("libx265" for the software
+  /// encoder's HEVC): the codec is asked for, whatever the modes say.
+  static bool
+  setting_names_codec(const encoder_t::codec_t &codec) {
+    return !config::video.encoder.empty() && config::video.encoder == codec.name;
+  }
+
   static bool
   validate_encoder_detailed(
     encoder_t &encoder,
@@ -5197,13 +5204,14 @@ namespace video {
     }
 
     // A setting that names one of this encoder's codecs asks for that codec itself. The
-    // software encoder is H264_ONLY in auto mode because software HEVC is slow, yet
-    // "encoder=libx265" is a person choosing it, so it is probed here like mode 2 would.
-    const bool asked_for_hevc = !config::video.encoder.empty() && config::video.encoder == encoder.hevc.name;
-    const bool asked_for_av1 = !config::video.encoder.empty() && config::video.encoder == encoder.av1.name;
+    // software encoder is H264_ONLY by default because software HEVC is slow, yet
+    // "encoder=libx265" is a person choosing it, so it is probed here as well: at startup
+    // like mode 2 would, and in the doctor's check of every codec.
+    const bool asked_for_hevc = setting_names_codec(encoder.hevc);
+    const bool asked_for_av1 = setting_names_codec(encoder.av1);
 
-    auto test_hevc = every_codec ? !(encoder.flags & H264_ONLY) : asked_for_hevc || active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-    auto test_av1 = every_codec ? !(encoder.flags & H264_ONLY) : asked_for_av1 || active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
+    auto test_hevc = asked_for_hevc || (every_codec ? !(encoder.flags & H264_ONLY) : active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY)));
+    auto test_av1 = asked_for_av1 || (every_codec ? !(encoder.flags & H264_ONLY) : active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY)));
 
     encoder.h264.capabilities.set();
     encoder.hevc.capabilities.set();
@@ -5466,9 +5474,10 @@ namespace video {
       return out;
     };
     const bool more_codecs = result.usable && !(probe.flags & H264_ONLY);
+    // A codec the setting names was probed in spite of H264_ONLY (validate_encoder_detailed), so it is reported as tested too.
     result.h264 = codec(probe.h264, true);
-    result.hevc = codec(probe.hevc, more_codecs);
-    result.av1 = codec(probe.av1, more_codecs);
+    result.hevc = codec(probe.hevc, more_codecs || (result.usable && setting_names_codec(probe.hevc)));
+    result.av1 = codec(probe.av1, more_codecs || (result.usable && setting_names_codec(probe.av1)));
     if (!result.usable) result.h264.passed = false;
     result.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
     return result;
