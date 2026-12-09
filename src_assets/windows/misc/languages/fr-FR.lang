@@ -68,6 +68,7 @@ LANG_RU=Русский
 # Confirmation d'exécution du script
 SCRIPT_CONFIRM_TITLE=Confirmation d'exécution du script
 SCRIPT_CONFIRM_DESC=Les opérations suivantes seront effectuées
+SCRIPT_CONFIRM_WARNING=Remarque : la version portable est réservée aux besoins particuliers (par exemple à des fins de test ou dans les environnements où le programme d'installation standard ne peut pas être utilisé). Elle nécessite des droits administrateur, déclenche souvent des invites UAC et des alertes du pare-feu, et certaines fonctions du programme sont indisponibles, comme le commutateur de démarrage automatique dans les paramètres ; le démarrage automatique ne se configure que par ce script. La plupart des utilisateurs devraient préférer WindowsInstaller.exe.
 SCRIPT_CONFIRM_VDD=Installer le pilote d'écran virtuel
 SCRIPT_CONFIRM_VSINK=Installer le microphone virtuel
 SCRIPT_CONFIRM_FIREWALL=Configurer les règles de pare-feu

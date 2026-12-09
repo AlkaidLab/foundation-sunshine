@@ -68,6 +68,7 @@ LANG_RU=Русский
 # スクリプト実行確認
 SCRIPT_CONFIRM_TITLE=スクリプト実行確認
 SCRIPT_CONFIRM_DESC=以下の操作が実行されます
+SCRIPT_CONFIRM_WARNING=注意：ポータブル版は特殊な用途（テスト用途や標準インストーラーを使用できない環境など）向けです。管理者権限が必要で、UACやファイアウォールの確認が表示されやすく、プログラム内の一部機能（設定画面の自動起動スイッチなど）は使用できず、自動起動はこのスクリプトでのみ設定されます。通常は WindowsInstaller.exe の使用を推奨します。
 SCRIPT_CONFIRM_VDD=仮想ディスプレイドライバーをインストール
 SCRIPT_CONFIRM_VSINK=仮想マイクをインストール
 SCRIPT_CONFIRM_FIREWALL=ファイアウォールルールを設定

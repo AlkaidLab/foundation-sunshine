@@ -68,6 +68,7 @@ LANG_RU=Русский
 # Skript-Ausführungsbestätigung
 SCRIPT_CONFIRM_TITLE=Skript-Ausführungsbestätigung
 SCRIPT_CONFIRM_DESC=Die folgenden Operationen werden ausgeführt
+SCRIPT_CONFIRM_WARNING=Hinweis: Die portable Version ist nur für besondere Anforderungen gedacht (z. B. Testzwecke oder Umgebungen, in denen das Standard-Installationsprogramm nicht verwendet werden kann). Sie benötigt Administratorrechte, löst häufig UAC- und Firewall-Meldungen aus und bietet einige Programmfunktionen nicht, z. B. den Autostart-Schalter in den Einstellungen; der Autostart lässt sich nur über dieses Skript konfigurieren. Die meisten Benutzer sollten stattdessen WindowsInstaller.exe verwenden.
 SCRIPT_CONFIRM_VDD=Virtuellen Bildschirmtreiber installieren
 SCRIPT_CONFIRM_VSINK=Virtuelles Mikrofon installieren
 SCRIPT_CONFIRM_FIREWALL=Firewall-Regeln konfigurieren
