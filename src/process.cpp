@@ -1268,8 +1268,12 @@ namespace proc {
     }
     catch (std::exception &e) {
       std::ostringstream context;
-      if (app_index >= 0) context << " at apps[" << app_index << ']';
-      if (menu_index >= 0) context << ".menu-cmd[" << menu_index << ']';
+      if (app_index >= 0) {
+        context << " at apps[" << app_index << ']';
+      }
+      if (menu_index >= 0) {
+        context << ".menu-cmd[" << menu_index << ']';
+      }
       BOOST_LOG(error) << "Could not load application list [" << file_name << "]" << context.str() << ": " << e.what();
     }
 

@@ -20,14 +20,24 @@ namespace sparxie {
     std::optional<json>
     load_apps(const fs::path &path) {
       std::lock_guard apps_lock(apps_file_mutex);
-      if (path.empty() || !fs::exists(path)) return json { { "env", json::object() }, { "apps", json::array() } };
+      if (path.empty() || !fs::exists(path)) {
+        return json { { "env", json::object() }, { "apps", json::array() } };
+      }
       std::ifstream in(path);
-      if (!in) return std::nullopt;
+      if (!in) {
+        return std::nullopt;
+      }
       auto body = json::parse(in, nullptr, false);
-      if (!body.is_object() || !body.contains("apps")) return std::nullopt;
+      if (!body.is_object() || !body.contains("apps")) {
+        return std::nullopt;
+      }
       // PropertyTree writes an empty applications array as an empty string.
-      if (body["apps"] == "") body["apps"] = json::array();
-      if (!body["apps"].is_array()) return std::nullopt;
+      if (body["apps"] == "") {
+        body["apps"] = json::array();
+      }
+      if (!body["apps"].is_array()) {
+        return std::nullopt;
+      }
       // the generic apps writer stores every scalar of a sparxie block as a string: read it back as what it is
       normalize_apps(body);
       return body;
@@ -636,9 +646,13 @@ namespace sparxie {
     append_app(HostEnv &env, const json &app) {
       std::lock_guard apps_lock(apps_file_mutex);
       auto apps = load_apps(env.apps_file);
-      if (!apps) return -1;
+      if (!apps) {
+        return -1;
+      }
       (*apps)["apps"].push_back(app);
-      if (!commit_apps(env, *apps)) return -1;
+      if (!commit_apps(env, *apps)) {
+        return -1;
+      }
       return static_cast<int>((*apps)["apps"].size()) - 1;
     }
     bool
@@ -1562,9 +1576,15 @@ namespace sparxie {
     }
     std::lock_guard apps_lock(apps_file_mutex);
     auto apps = load_apps(env.apps_file);
-    if (!apps) return failure(Status::fail(500, "apps_read_failed", "The application list could not be read"));
-    for (const auto &app : created) (*apps)["apps"].push_back(app);
-    if (!commit_apps(env, *apps)) return failure(Status::fail(500, "apps_write_failed", "The application list could not be saved"));
+    if (!apps) {
+      return failure(Status::fail(500, "apps_read_failed", "The application list could not be read"));
+    }
+    for (const auto &app : created) {
+      (*apps)["apps"].push_back(app);
+    }
+    if (!commit_apps(env, *apps)) {
+      return failure(Status::fail(500, "apps_write_failed", "The application list could not be saved"));
+    }
     result.body = { { "ok", true }, { "apps", created }, { "saved", true } };
     return result;
   }
@@ -1727,7 +1747,9 @@ namespace sparxie {
       reconcile_official(env, app, true);
       ++updated;
     }
-    if (updated > 0 && !commit_apps(env, apps)) return failure(Status::fail(500, "apps_write_failed", "The application list could not be saved"));
+    if (updated > 0 && !commit_apps(env, apps)) {
+      return failure(Status::fail(500, "apps_write_failed", "The application list could not be saved"));
+    }
     result.body = { { "ok", true }, { "version", urls.version }, { "path", file.string() }, { "updated", updated } };
     return result;
   }
