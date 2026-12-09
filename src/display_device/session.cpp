@@ -953,28 +953,39 @@ namespace display_device {
     // Reuse requires the same driver identity and HDR capabilities. The shared
     // identity stays constant across clients; changing shared/dedicated mode
     // must rebuild even when the client and brightness remain the same.
-    if (!device_zako.empty() && (identity_changed || hdr_capabilities_changed)) {
-      BOOST_LOG(info) << "Rebuilding VDD to refresh session identity or HDR luminance capabilities"
-                      << " (identity: " << current_vdd_identifier << " -> " << vdd_identifier
-                      << ", HDR capabilities changed: " << hdr_capabilities_changed << ")";
-      const auto old_vdd_id = device_zako;
-      destroy_vdd_monitor();
-      device_zako.clear();
-      rebuild_old_vdd_id = old_vdd_id;
-
-      if (!config::video.vdd_keep_enabled) {
-        BOOST_LOG(debug) << "从initial拓扑中移除VDD: " << old_vdd_id;
-        settings.remove_vdd_from_initial_topology(old_vdd_id);
+    const bool rebuild_identity = !device_zako.empty() && (identity_changed || hdr_capabilities_changed);
+    if (rebuild_identity && config::video.vdd_keep_enabled && (!config.resolution || !config.refresh_rate)) {
+      // A replacement monitor gets a new Windows mode. Preserve each unspecified
+      // component of the active desktop before publishing modes or removing it.
+      const auto topology = get_current_topology();
+      if (topology.empty()) return vdd_stage_result_e::modes_failed;
+      if (get_device_ids_from_topology(topology).contains(device_zako)) {
+        const auto modes = get_current_display_modes({ device_zako });
+        const auto old = modes.find(device_zako);
+        if (old == modes.end()) return vdd_stage_result_e::modes_failed;
+        if (!config.resolution) config.resolution = old->second.resolution;
+        if (!config.refresh_rate) config.refresh_rate = old->second.refresh_rate;
+        BOOST_LOG(info) << "Using " << to_string(*config.resolution) << "@" << to_string(*config.refresh_rate)
+                        << " for the rebuilt persistent VDD";
       }
+    }
 
-      std::this_thread::sleep_for(500ms);
+    // SETMODES can also require a monitor replacement. Read the absolute
+    // percentage while the old source is active, before publishing new modes.
+    boost::optional<int> previous_scale;
+    if (config::video.vdd_keep_enabled && !device_zako.empty() &&
+        (rebuild_identity || (config.resolution && config.refresh_rate))) {
+      if (const auto scale = w_utils::get_display_scale_info({}, device_zako)) {
+        previous_scale = scale->current_scale_percent;
+      }
     }
 
     std::string mode_rebuild_old_vdd_id;
     // Update VDD resolution configuration
     if (auto vdd_settings = vdd_utils::prepare_vdd_settings(config);
       config.resolution && config.refresh_rate) {
-      const auto mode_update = update_vdd_resolution(config, vdd_settings, device_zako);
+      // Publish before removing the old monitor so a rejected mode leaves it available.
+      const auto mode_update = update_vdd_resolution(config, vdd_settings, rebuild_identity ? std::string {} : device_zako);
       if (mode_update == vdd_mode_update_e::failed) {
         return vdd_stage_result_e::modes_failed;
       }
@@ -993,6 +1004,23 @@ namespace display_device {
         }
         device_zako.clear();
       }
+    }
+
+    if (rebuild_identity) {
+      BOOST_LOG(info) << "Rebuilding VDD to refresh session identity or HDR luminance capabilities"
+                      << " (identity: " << current_vdd_identifier << " -> " << vdd_identifier
+                      << ", HDR capabilities changed: " << hdr_capabilities_changed << ")";
+      const auto old_vdd_id = device_zako;
+      if (!destroy_vdd_monitor()) return vdd_stage_result_e::create_failed;
+      device_zako.clear();
+      rebuild_old_vdd_id = old_vdd_id;
+
+      if (!config::video.vdd_keep_enabled) {
+        BOOST_LOG(debug) << "从initial拓扑中移除VDD: " << old_vdd_id;
+        settings.remove_vdd_from_initial_topology(old_vdd_id);
+      }
+
+      std::this_thread::sleep_for(500ms);
     }
 
     // Create VDD device if not present
@@ -1041,6 +1069,10 @@ namespace display_device {
 
     if (device_zako.empty()) {
       return vdd_stage_result_e::create_failed;
+    }
+
+    if (rebuild_identity || !mode_rebuild_old_vdd_id.empty()) {
+      config.inherited_vdd_scale_percent = previous_scale;
     }
 
     if (!mode_rebuild_old_vdd_id.empty() && mode_rebuild_old_vdd_id != device_zako) {

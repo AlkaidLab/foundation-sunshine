@@ -1120,6 +1120,19 @@ namespace display_device {
       current_settings.original_hdr_states = *original_hdr_states;
       filter_vdd_devices(current_settings.original_hdr_states);
 
+      // Windows can select a new recommended DPI when the mode changes.
+      // Restore the old percentage on the replacement source after mode and HDR setup.
+      if (config.inherited_vdd_scale_percent) {
+        const auto scale = w_utils::get_display_scale_info({}, config.device_id);
+        if (!scale || scale->current_scale_percent != config.inherited_vdd_scale_percent) {
+          const auto result = w_utils::set_display_scale({}, config.device_id, *config.inherited_vdd_scale_percent);
+          if (!result.success || !result.effective_immediately) {
+            BOOST_LOG(warning) << "Could not restore the persistent VDD scale to "
+                               << *config.inherited_vdd_scale_percent << "%: " << result.message;
+          }
+        }
+      }
+
       const bool wants_physical_profile = client_hdr_enabled &&
                                           !is_vdd_mode &&
                                           profile_setting.policy == color_profile::profile_policy_e::apply;
