@@ -5684,7 +5684,16 @@ namespace video {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
-        if (encoder->name == config::video.encoder) {
+        // A configured encoder may name either the top-level encoder ("nvenc") or one
+        // of the codecs it provides ("hevc_nvenc", "h264_nvenc", "av1_nvenc"). The
+        // control panel offers the per-codec names reported by the probe, so accept
+        // both forms instead of silently falling through to the fallback selection.
+        const auto &configured = config::video.encoder;
+        const bool matches_hevc = encoder->hevc.name == configured;
+        const bool matches_av1 = encoder->av1.name == configured;
+        const bool matches_h264 = encoder->h264.name == configured;
+
+        if (encoder->name == configured || matches_hevc || matches_av1 || matches_h264) {
           // Remove the encoder from the list entirely if it fails validation
           if (!validate_encoder(
                 *encoder,
@@ -5693,6 +5702,15 @@ namespace video {
                 probe_display_name)) {
             pos = encoder_list.erase(pos);
             break;
+          }
+
+          // Naming a codec explicitly is a request for that codec. Promote the mode so
+          // adjust_encoder_constraints() does not leave the requested codec disabled.
+          if (matches_hevc) {
+            active_hevc_mode = std::max(active_hevc_mode, 2);
+          }
+          if (matches_av1) {
+            active_av1_mode = std::max(active_av1_mode, 2);
           }
 
           // We will return an encoder here even if it fails one of the codec requirements specified by the user
