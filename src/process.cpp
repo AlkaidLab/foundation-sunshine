@@ -191,20 +191,39 @@ namespace proc {
     // Now that we have a complete path, we can just use parent_path()
     return cmd_path.parent_path();
   }
+  namespace {
+    // the list is replaced by a save on a request thread while others read it: the readers that take a snapshot and the replacement meet here
+    std::shared_mutex &
+    apps_guard() {
+      static std::shared_mutex guard;
+      return guard;
+    }
+  }  // namespace
+
   int
   proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     std::lock_guard lifecycle(_lifecycle_mutex);
-    // Ensure starting from a clean slate
+    std::shared_lock list_lock { apps_guard() };
+    const auto id = std::to_string(app_id);
+    const auto app = std::find_if(_apps.begin(), _apps.end(), [&](const auto &candidate) { return candidate.id == id; });
+    if (app == _apps.end()) return 404;
+    const auto selected = *app;
+    list_lock.unlock();
+    return execute_locked(selected, std::move(launch_session));
+  }
+
+  int
+  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    if (running()) return 409;
+    return execute_locked(app, std::move(launch_session));
+  }
+
+  int
+  proc_t::execute_locked(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     terminate();
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    if (iter == _apps.end()) {
-      BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
-      return 404;
-    }
-    _app_id = app_id;
-    _app = *iter;
+    _app_id = util::from_view(app.id);
+    _app = app;
     client_interface::record_session_start(_app.id);
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;
@@ -494,15 +513,6 @@ namespace proc {
   proc_t::get_apps() {
     return _apps;
   }
-  namespace {
-    // the list is replaced by a save on a request thread while others read it: the readers that take a snapshot and the replacement meet here
-    std::shared_mutex &
-    apps_guard() {
-      static std::shared_mutex guard;
-      return guard;
-    }
-  }  // namespace
-
   std::vector<ctx_t>
   apps_snapshot() {
     std::shared_lock lock { apps_guard() };
@@ -628,6 +638,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.rtx_hdr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;
@@ -640,6 +651,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.dlssnr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;

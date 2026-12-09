@@ -98,6 +98,9 @@ namespace proc {
     int
     execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
 
+    int
+    execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
+
     /**
      * @return `_app_id` if a process is running, otherwise returns `0`
      */
@@ -153,6 +156,9 @@ namespace proc {
       }
     };
     lifecycle_mutex_t _lifecycle_mutex;
+
+    int
+    execute_locked(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
 
     int _app_id;
 
