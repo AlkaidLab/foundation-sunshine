@@ -1,6 +1,13 @@
 #include "include/common.hlsl"
 #include "include/hdr_encoding_params.hlsl"
 
+// FXC cannot prove that the pow() bases below are non-negative, although every
+// value reaching them is already clamped by saturate(), max(), or an explicit
+// early-out. Clamping at each call site instead would change the numerics of
+// the HDR->SDR path, so suppress X3571 here; without this it fires four times
+// per shader that includes this header and floods the startup log.
+#pragma warning(disable : 3571)
+
 // BT.2100 LMS matrix composed with the linear primary conversions.
 static const float3x3 Rec709ToLms = {
     0.295809355, 0.623101305, 0.081089341,
@@ -30,24 +37,36 @@ float3 PqToSdrLinear(float3 signal)
 // scaling Ct and Cp together is equivalent to interpolating from (I,I,I).
 float3 LimitSdrGamut(float3 rgb709, float3 target, float3x3 lms_to_target)
 {
-    [branch] if (all(target >= 0.0) && all(target <= 1.0)) return target;
-    if (all(target >= 1.0)) return 1.0;
-    float3 lms_pq = NitsToPQ(mul(Rec709ToLms, rgb709) * 100.0);
-    float intensity = (lms_pq.x + lms_pq.y) * 0.5;
-    if (intensity >= 0.50807842) return 1.0; // PQ at 100 cd/m²
-    float lo = 0.0, hi = 1.0;
-    float3 boundary = target;
-    [loop] for (int step = 0; step < 12; ++step) {
-        float mid = (lo + hi) * 0.5;
-        float3 candidate = mul(lms_to_target, PqToSdrLinear(lerp(intensity, lms_pq, mid)));
-        if (all(candidate >= 0.0) && all(candidate <= 1.0)) {
-            lo = mid;
+    // Single exit: fxc cannot prove the result is initialized when the early
+    // returns below are reached through [branch]. Reshaping into one chain keeps
+    // the warning armed for a future path that forgets to assign.
+    float3 result;
+    [branch] if (all(target >= 0.0) && all(target <= 1.0)) {
+        result = target;
+    } else if (all(target >= 1.0)) {
+        result = float3(1.0, 1.0, 1.0);
+    } else {
+        float3 lms_pq = NitsToPQ(mul(Rec709ToLms, rgb709) * 100.0);
+        float intensity = (lms_pq.x + lms_pq.y) * 0.5;
+        if (intensity >= 0.50807842) {
+            result = float3(1.0, 1.0, 1.0); // PQ at 100 cd/m²
         } else {
-            hi = mid;
-            boundary = candidate;
+            float lo = 0.0, hi = 1.0;
+            float3 boundary = target;
+            [loop] for (int step = 0; step < 12; ++step) {
+                float mid = (lo + hi) * 0.5;
+                float3 candidate = mul(lms_to_target, PqToSdrLinear(lerp(intensity, lms_pq, mid)));
+                if (all(candidate >= 0.0) && all(candidate <= 1.0)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                    boundary = candidate;
+                }
+            }
+            result = saturate(boundary);
         }
     }
-    return saturate(boundary);
+    return result;
 }
 
 // Report ITU-R BT.2446-1, Method B, section 5.2 and Fig. 6.
@@ -56,7 +75,7 @@ float3 MethodBScRgbToSdr(float3 rgb)
     // scRGB already has BT.709 primaries. Changing only Y at fixed u'v'
     // scales all linear RGB components equally, including negative components.
     float y = dot(rgb, float3(0.212639, 0.715169, 0.072192));
-    if (y <= 0.0) return 0.0;
+    if (y <= 0.0) return float3(0.0, 0.0, 0.0);
 
     // Invert the 1000-nit HLG reference OOTF (gamma 1.2), then render
     // the same scene light at 291 nits with gamma 1.0 (section 5.2.1).
@@ -89,6 +108,12 @@ float3 MethodBScRgbToSdr(float3 rgb)
 
 float3 CONVERT_FUNCTION(float3 input)
 {
-    if (sdr_output_primaries != 0) return MethodBScRgbToSdr(input);
-    return ApplySRGBCurve(saturate(input));
+    // Single exit, same reason as LimitSdrGamut.
+    float3 result;
+    if (sdr_output_primaries != 0) {
+        result = MethodBScRgbToSdr(input);
+    } else {
+        result = ApplySRGBCurve(saturate(input));
+    }
+    return result;
 }
