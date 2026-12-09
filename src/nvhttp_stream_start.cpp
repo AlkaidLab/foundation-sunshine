@@ -724,7 +724,7 @@ namespace nvhttp::stream_start {
     // Display configuration can change the active capture target, so probe
     // encoders only after the display stack has settled.
     const auto display_started = std::chrono::steady_clock::now();
-    auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure);
+    auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure, &intent);
     telemetry::stream_stage(use_vdd ? "vdd_create" : "display_prepare", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - display_started).count());
     auto outcome = classify_configure_result(display_result.result);
 

@@ -121,7 +121,7 @@ namespace display_device {
      * ```
      */
     configure_result_t
-    configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false);
+    configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false, const display_intent_t *resolved_intent = nullptr);
 
 #ifdef _WIN32
     // Bind additional clients to the same protected capture until their tickets/streams end.

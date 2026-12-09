@@ -211,11 +211,12 @@ namespace display_device {
    * ```cpp
    * const std::shared_ptr<rtsp_stream::launch_session_t> launch_session; // Assuming ptr is properly initialized
    * const config::video_t &video_config { config::video };
-   * const auto parsed_config = make_parsed_config(video_config, *launch_session, false);
+   * const auto intent = resolve_display_intent(video_config, *launch_session);
+   * const auto parsed_config = make_parsed_config(video_config, *launch_session, false, intent);
    * ```
    */
   boost::optional<parsed_config_t>
-  make_parsed_config(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure);
+  make_parsed_config(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure, const display_intent_t &intent);
 
   /**
    * @brief Whether display preparation should put the source display in HDR mode.

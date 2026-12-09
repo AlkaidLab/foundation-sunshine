@@ -27,10 +27,17 @@ TEST(PhysicalScreenMode, LaunchAndResumeAcceptOnlyOneKnownValueAndOmissionFollow
 TEST(PhysicalScreenMode, HostArtworkReplacesOnlyAnExclusiveVddAndExplicitChoicesWin) {
   for (const bool exclusive_vdd : { false, true }) {
     for (const bool host_artwork : { false, true }) {
-      EXPECT_EQ(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, host_artwork, exclusive_vdd), host_artwork && exclusive_vdd);
-      EXPECT_TRUE(display_device::streams_physical_artwork(physical_screen_mode_e::artwork, host_artwork, exclusive_vdd));
-      EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::off, host_artwork, exclusive_vdd));
+      EXPECT_EQ(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, host_artwork, exclusive_vdd, -1), host_artwork && exclusive_vdd);
+      EXPECT_TRUE(display_device::streams_physical_artwork(physical_screen_mode_e::artwork, host_artwork, exclusive_vdd, -1));
+      EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::off, host_artwork, exclusive_vdd, -1));
     }
+  }
+}
+
+TEST(PhysicalScreenMode, ExplicitClientCombinationTakesPrecedenceOverHostArtwork) {
+  for (int combination : { 0, 1, 2, 3, 4 }) {
+    EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, true, true, combination));
+    EXPECT_TRUE(display_device::streams_physical_artwork(physical_screen_mode_e::artwork, false, false, combination));
   }
 }
 

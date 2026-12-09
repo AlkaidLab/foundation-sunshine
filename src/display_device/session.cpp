@@ -415,7 +415,7 @@ namespace display_device {
   session_t::configure_result_t
   session_t::configure_display(const config::video_t &config,
     const rtsp_stream::launch_session_t &session,
-    bool is_reconfigure) {
+    bool is_reconfigure, const display_intent_t *resolved_intent) {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
     if (privacy_.configured()) {
@@ -447,7 +447,8 @@ namespace display_device {
       }
     }
 
-    auto parsed_config = make_parsed_config(config, session, is_reconfigure);
+    auto parsed_config = make_parsed_config(config, session, is_reconfigure,
+      resolved_intent ? *resolved_intent : resolve_display_intent(config, session));
     if (!parsed_config) {
       BOOST_LOG(error) << "Failed to parse configuration for the display device settings!";
       restore_state_impl(revert_reason_e::config_cleanup);

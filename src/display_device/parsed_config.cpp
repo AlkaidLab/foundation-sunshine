@@ -460,16 +460,16 @@ namespace display_device {
     const bool exclusive_vdd = intent.target == display_intent_t::target_e::vdd &&
                                intent.device_prep == parsed_config_t::device_prep_e::ensure_only_display;
     if (intent.target != display_intent_t::target_e::unavailable &&
-        streams_physical_artwork(session.physical_screen_mode, config.vdd_privacy_screen, exclusive_vdd)) {
+        streams_physical_artwork(session.physical_screen_mode, config.vdd_privacy_screen, exclusive_vdd, session.custom_screen_mode)) {
       intent.privacy_artwork = true;
       if (intent.target == display_intent_t::target_e::vdd) {
         // The artwork covers the physical outputs, so capture the primary one instead of a VDD.
-        // Keep the other outputs active: an exclusive layout would switch them off instead.
         intent.target = display_intent_t::target_e::physical;
         intent.device_id.clear();
         intent.user_named_display = false;
-        intent.device_prep = parsed_config_t::device_prep_e::ensure_active;
       }
+      // Cover every active output even if the host normally disables secondary displays.
+      intent.device_prep = parsed_config_t::device_prep_e::ensure_active;
     }
 #endif
     return intent;
@@ -566,11 +566,10 @@ namespace display_device {
   }
 
   boost::optional<parsed_config_t>
-  make_parsed_config(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure) {
+  make_parsed_config(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure, const display_intent_t &intent) {
     parsed_config_t parsed_config;
 
     // 显示器目标、是否为VDD、以及device_prep统一在此解析
-    const auto intent = resolve_display_intent(config, session);
     if (intent.target == display_intent_t::target_e::unavailable) {
       return boost::none;
     }
