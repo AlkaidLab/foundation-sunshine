@@ -5680,11 +5680,45 @@ namespace video {
     };
 
     if (!config::video.encoder.empty()) {
+      const auto &configured = config::video.encoder;
+
+      // A configured encoder may name either the top-level encoder ("nvenc") or one of
+      // the codecs it provides ("hevc_nvenc", "h264_nvenc", "av1_nvenc"). The control
+      // panel offers the per-codec names reported by the probe, so accept both forms
+      // instead of silently falling through to the fallback selection.
+      //
+      // Detect an explicit codec request up front: validate_encoder() only probes a
+      // codec when its mode is >= 2 and clears the capability bits of codecs it did
+      // not probe, so promoting the mode after validation would be too late.
+      bool requested_hevc = false;
+      bool requested_av1 = false;
+      for (const auto &candidate : encoder_list) {
+        requested_hevc = requested_hevc || candidate->hevc.name == configured;
+        requested_av1 = requested_av1 || candidate->av1.name == configured;
+      }
+
+      const int hevc_mode_before = active_hevc_mode;
+      const int av1_mode_before = active_av1_mode;
+      // Only an explicitly disabled codec (mode 1) needs promoting: mode 0 (auto)
+      // already probes every codec and keeps deriving from the capabilities, and
+      // modes >= 2 already probe the codec. Overriding auto here would change what
+      // "auto" means for everyone who sets an explicit codec name.
+      if (requested_hevc && active_hevc_mode == 1) {
+        active_hevc_mode = 2;
+      }
+      if (requested_av1 && active_av1_mode == 1) {
+        active_av1_mode = 2;
+      }
+
       // If there is a specific encoder specified, use it if it passes validation
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
-        if (encoder->name == config::video.encoder) {
+        const bool matches_hevc = encoder->hevc.name == configured;
+        const bool matches_av1 = encoder->av1.name == configured;
+        const bool matches_h264 = encoder->h264.name == configured;
+
+        if (encoder->name == configured || matches_hevc || matches_av1 || matches_h264) {
           // Remove the encoder from the list entirely if it fails validation
           if (!validate_encoder(
                 *encoder,
@@ -5706,6 +5740,11 @@ namespace video {
       });
 
       if (selected == nullptr) {
+        // Nothing matched, or validation removed the only candidate: restore the modes
+        // so the fallback selection below starts from what the config actually asked
+        // for.
+        active_hevc_mode = hevc_mode_before;
+        active_av1_mode = av1_mode_before;
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
       }
     }
