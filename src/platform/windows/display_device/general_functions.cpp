@@ -185,8 +185,22 @@ namespace display_device {
       modified_modes.insert(*source_index);
     }
 
-    const UINT32 flags { SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE };
-    const LONG result { SetDisplayConfig(display_data->paths.size(), display_data->paths.data(), display_data->modes.size(), display_data->modes.data(), flags) };
+    const auto apply = [&](UINT32 extra_flags) {
+      const UINT32 flags { SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE | extra_flags };
+      return SetDisplayConfig(display_data->paths.size(), display_data->paths.data(), display_data->modes.size(), display_data->modes.data(), flags);
+    };
+    LONG result { apply(0) };
+    if (result == ERROR_GEN_FAILURE || result == ERROR_BAD_CONFIGURATION) {
+      // A virtual display that has just switched modes can report a desktop size that no longer
+      // matches its signal timing, and Windows then rejects the queried layout as it is. Let
+      // Windows derive the timing for the new primary again instead of failing the stream.
+      if (auto *path = w_utils::get_active_path(device_id, display_data->paths)) {
+        w_utils::set_target_index(*path, boost::none);
+        w_utils::set_desktop_index(*path, boost::none);
+        BOOST_LOG(warning) << w_utils::get_error_string(result) << " setting " << device_id << " as primary; retrying with a derived mode";
+        result = apply(SDC_ALLOW_CHANGES);
+      }
+    }
     if (result != ERROR_SUCCESS) {
       BOOST_LOG(error) << w_utils::get_error_string(result) << " failed to set primary mode for " << device_id << "!";
       return false;
