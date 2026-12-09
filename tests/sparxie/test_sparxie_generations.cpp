@@ -243,8 +243,10 @@ TEST(SparxieGenerations, WithoutThePluginNoEndfieldProfileIsMadeAndNothingIsTouc
   EXPECT_EQ(refused.status.http, 409);
   EXPECT_EQ(refused.state, "refused_endfield");
   EXPECT_NE(refused.status.error.find("需要终末地插件"), std::string::npos);
-  std::ifstream in(dir / "config.json");
-  EXPECT_EQ(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), before) << "the file is byte for byte what it was";
+  {
+    std::ifstream in(dir / "config.json");
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), before) << "the file is byte for byte what it was";
+  }
   for (const auto &entry : fs::directory_iterator(dir)) EXPECT_NE(entry.path().filename().string().rfind("config.backup-", 0), 0u) << "no backup for a write that did not happen";
   // the other titles are still written, in their own spelling
   sparxie::ProfileDraft genshin;
