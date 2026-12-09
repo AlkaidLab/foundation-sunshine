@@ -2179,6 +2179,7 @@
     "success": "Success!",
     "username": "Username",
     "welcome_success": "Account created. Taking you to Foundation Sunshine…",
-    "password_length": "Password must be 12 to 128 bytes (UTF-8 encoded)"
+    "password_length": "The password must be at least 12 characters.",
+    "password_length_max": "The password is too long."
   }
 }

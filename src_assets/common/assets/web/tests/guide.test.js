@@ -87,7 +87,7 @@ test('credentials: the host answer decides, a network failure has its own messag
   // the rule counts UTF-8 bytes, like the host: six é (12 bytes) or six hanzi (18 bytes) pass, 43 hanzi (129 bytes) do not
   assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'éééééé' }), { ok: true })
   assert.deepEqual(await postCredentials({ username: 'sunshine', password: '一二三四五六' }), { ok: true })
-  assert.deepEqual(await postCredentials({ username: 'sunshine', password: '一'.repeat(43) }), { ok: false, error: 'welcome.password_length' })
+  assert.deepEqual(await postCredentials({ username: 'sunshine', password: '一'.repeat(43) }), { ok: false, error: 'welcome.password_length_max' })
   restore()
   const taken = host({ '/api/auth/setup': new Response(JSON.stringify({ error: 'Setup already completed' }), { status: 409, headers: { 'content-type': 'application/json' } }) })
   assert.deepEqual(await postCredentials({ username: 'sunshine', password: 'a-long-password' }), { ok: false, alreadyDone: true })
