@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "display_device/windows_utils.h"
+#include "misc.h"
+#include "service_status.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/sparxie/platform.h"
@@ -126,17 +128,55 @@ namespace platf::privacy_screen {
       return image;
     }
 
-    bool
-    pointer_devices_covered(detail::pointer_redirections_t redirected) {
-      if (redirected.touch && redirected.pen) return true;
+    std::string
+    pointer_isolation_error(detail::pointer_redirections_t redirected, DWORD touch_error, DWORD pen_error) {
+      if (redirected.touch && redirected.pen) return {};
       UINT32 count {};
-      if (!GetPointerDevices(&count, nullptr)) return false;
-      if (!count) return true;
+      auto enumerate_error = [](DWORD error) {
+        return "Could not enumerate Windows pointer devices (GetPointerDevices error " + std::to_string(error) + ").";
+      };
+      if (!GetPointerDevices(&count, nullptr)) return enumerate_error(GetLastError());
+      if (!count) return {};
       std::vector<POINTER_DEVICE_INFO> devices(count);
-      if (!GetPointerDevices(&count, devices.data())) return false;
-      return std::all_of(devices.begin(), devices.begin() + count, [&](const auto &device) {
-        return redirected.covers(device.pointerDeviceType);
-      });
+      if (!GetPointerDevices(&count, devices.data())) return enumerate_error(GetLastError());
+
+      std::string message;
+      bool virtual_digitizer = false;
+      for (UINT32 i = 0; i < count; ++i) {
+        const auto &device = devices[i];
+        if (redirected.covers(device.pointerDeviceType)) continue;
+        const auto &product = device.productString;
+        const std::wstring name(product, wcsnlen(product, std::size(product)));
+        auto label = platf::to_utf8(name);
+        std::replace_if(label.begin(), label.end(), [](unsigned char c) { return c < 0x20; }, ' ');
+        if (!message.empty()) message += " ";
+        message += "Cannot isolate pointer device '" + (label.empty() ? std::string("unnamed") : label) + "': ";
+        switch (device.pointerDeviceType) {
+          case POINTER_DEVICE_TYPE_TOUCH:
+            message += "touch redirection failed (RegisterPointerInputTarget error " + std::to_string(touch_error) + ").";
+            virtual_digitizer |= _wcsicmp(name.c_str(), L"\\??\\VIRTUAL_DIGITIZER") == 0;
+            break;
+          case POINTER_DEVICE_TYPE_INTEGRATED_PEN:
+          case POINTER_DEVICE_TYPE_EXTERNAL_PEN:
+            message += "pen redirection failed (RegisterPointerInputTarget error " + std::to_string(pen_error) + ").";
+            break;
+          default:
+            message += "unrecognized Windows pointer device type " + std::to_string(device.pointerDeviceType) + ".";
+            break;
+        }
+      }
+      if (!message.empty()) {
+        DWORD ui_access {}, size {};
+        if (GetTokenInformation(GetCurrentProcessToken(), TokenUIAccess, &ui_access, sizeof(ui_access), &size)) {
+          message += " Sunshine UIAccess=" + std::to_string(ui_access) + ".";
+        }
+        if (virtual_digitizer && platf::service_state(L"GameViewerService") == SERVICE_RUNNING) {
+          message += " NetEase GameViewerService is running and may conflict with privacy artwork. "
+                     "When you can interrupt GameViewer remote access, pause its host service and retry. "
+                     "You can restart it after streaming.";
+        }
+      }
+      return message;
     }
 
     struct screen_t {
@@ -289,18 +329,18 @@ namespace platf::privacy_screen {
 
     // Failure during setup leaves nothing running. After the handshake, keep
     // existing windows and hooks alive until session teardown acknowledges loss.
-    void
+    std::string
     present(HANDLE leave, const std::string &capture_id, const std::filesystem::path &path, std::function<void()> &on_failure,
             const std::function<void()> &acknowledge) {
-      if (!on_user_desktop() || !SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return;
+      if (!on_user_desktop()) return "Privacy artwork requires the active console desktop.";
+      if (!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return "Could not set per-monitor DPI awareness for privacy artwork.";
       std::string capture_path;
       const auto layout = query_layout(capture_id, capture_path);
-      if (!layout) return;
+      if (!layout) return "Could not resolve the physical capture display and active monitor layout.";
       screen_t screen;
       screen.image = load_picture(path);
       if (screen.image.px.empty()) {
-        BOOST_LOG(warning) << "Failed to load the privacy screen artwork";
-        return;
+        return "Could not load the configured privacy artwork image.";
       }
 
       WNDCLASSW wc {};
@@ -308,7 +348,7 @@ namespace platf::privacy_screen {
       wc.hInstance = GetModuleHandleW(nullptr);
       wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
       wc.lpszClassName = window_class;
-      if (!RegisterClassW(&wc)) return;
+      if (!RegisterClassW(&wc)) return "Could not register the privacy artwork window class.";
       auto unregister = util::fail_guard([&] { UnregisterClassW(window_class, wc.hInstance); });
       std::vector<HWND> windows;
       auto destroy = util::fail_guard([&] {
@@ -320,30 +360,29 @@ namespace platf::privacy_screen {
         // window underneath. The cover stays visible on the monitors only, never in capture.
         HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
           window_class, L"", WS_POPUP, left, top, right - left, bottom - top, nullptr, nullptr, wc.hInstance, &screen);
-        if (!window) return;
+        if (!window) return "Could not create the privacy artwork window.";
         windows.push_back(window);
-        if (!SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA)) return;
+        if (!SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA)) return "Could not make the privacy artwork window opaque.";
         if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)) {
-          BOOST_LOG(warning) << "Windows cannot exclude the privacy artwork from capture; Windows 10 2004 or later is required";
-          return;
+          return "Windows could not exclude the privacy artwork window from capture (SetWindowDisplayAffinity error " + std::to_string(GetLastError()) + ").";
         }
         if (!SetWindowPos(window, HWND_TOPMOST, left, top, right - left, bottom - top, SWP_SHOWWINDOW | SWP_NOACTIVATE) ||
-            !UpdateWindow(window)) return;
+            !UpdateWindow(window)) return "Could not show and update the privacy artwork window.";
       }
 
       // Sunshine's own injected pointers bypass its redirection target.
       // Windows releases both redirections when the owning window is destroyed.
       // Register for hardware changes before checking for unprotected devices.
       HWND input_sink = windows.front();
-      const detail::pointer_redirections_t pointers {
-        RegisterPointerInputTarget(input_sink, PT_TOUCH) != FALSE,
-        RegisterPointerInputTarget(input_sink, PT_PEN) != FALSE
-      };
-      if ((!pointers.touch || !pointers.pen) && !RegisterPointerDeviceNotifications(input_sink, FALSE)) return;
-      if (!pointer_devices_covered(pointers)) {
-        BOOST_LOG(warning) << "Cannot isolate local touch or pen input for the privacy screen";
-        return;
+      const bool touch = RegisterPointerInputTarget(input_sink, PT_TOUCH) != FALSE;
+      const DWORD touch_error = touch ? ERROR_SUCCESS : GetLastError();
+      const bool pen = RegisterPointerInputTarget(input_sink, PT_PEN) != FALSE;
+      const DWORD pen_error = pen ? ERROR_SUCCESS : GetLastError();
+      const detail::pointer_redirections_t pointers { touch, pen };
+      if ((!touch || !pen) && !RegisterPointerDeviceNotifications(input_sink, FALSE)) {
+        return "Could not monitor changes to pointer devices (RegisterPointerDeviceNotifications error " + std::to_string(GetLastError()) + ").";
       }
+      if (auto error = pointer_isolation_error(pointers, touch_error, pen_error); !error.empty()) return error;
 
       auto visible = [&] {
         auto bounds = layout->covered.begin();
@@ -359,7 +398,10 @@ namespace platf::privacy_screen {
         }
         return true;
       };
-      if (screen.paint_failed || !visible() || !on_user_desktop() || query_layout(capture_id, capture_path) != layout) return;
+      if (screen.paint_failed) return "Could not paint the privacy artwork.";
+      if (!visible()) return "Could not verify capture-excluded artwork coverage on all active outputs.";
+      if (!on_user_desktop()) return "The active console desktop changed while starting privacy artwork.";
+      if (query_layout(capture_id, capture_path) != layout) return "The monitor layout changed while starting privacy artwork.";
       std::promise<bool> input_ready;
       auto installed = input_ready.get_future();
       std::thread input_thread(filter_input, leave, std::move(input_ready));
@@ -367,8 +409,8 @@ namespace platf::privacy_screen {
         SetEvent(leave);
         input_thread.join();
       });
-      if (!installed.get()) return;
-      if (!SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)) return;
+      if (!installed.get()) return "Could not install the local keyboard and mouse hooks for privacy artwork.";
+      if (!SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)) return "Could not keep the display awake for privacy artwork.";
       auto allow_sleep = util::fail_guard([] { SetThreadExecutionState(ES_CONTINUOUS); });
       cursor_guard_t cursor { layout->capture };
       cursor.update();
@@ -380,7 +422,7 @@ namespace platf::privacy_screen {
       auto next_topology_check = next_check;
       for (;;) {
         auto wait = MsgWaitForMultipleObjects(1, &leave, FALSE, 250, QS_ALLINPUT);
-        if (wait == WAIT_OBJECT_0) return;
+        if (wait == WAIT_OBJECT_0) return {};
         MSG msg {};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
         if (!on_failure) continue;
@@ -391,9 +433,11 @@ namespace platf::privacy_screen {
         // Windows need not broadcast a resolution change when adding a clone.
         const bool verify_paths = changed || now >= next_topology_check;
         if (verify_paths) next_topology_check = now + std::chrono::seconds(1);
+        const auto pointer_error = verify_paths ? pointer_isolation_error(pointers, touch_error, pen_error) : std::string {};
         if (wait == WAIT_FAILED || !filtering.load() || screen.paint_failed || !on_user_desktop() ||
-            !visible() || (verify_paths && (!pointer_devices_covered(pointers) || query_layout(capture_id, capture_path) != layout))) {
+            !visible() || (verify_paths && (!pointer_error.empty() || query_layout(capture_id, capture_path) != layout))) {
           BOOST_LOG(warning) << "Ending the stream after loss of privacy screen coverage";
+          if (!pointer_error.empty()) BOOST_LOG(warning) << pointer_error;
           auto notify = std::exchange(on_failure, {});
           notify();
         }
@@ -417,37 +461,39 @@ namespace platf::privacy_screen {
     std::unique_ptr<worker_t> worker;
   }  // namespace
 
-  bool
+  std::expected<void, std::string>
   start(const std::string &capture_device_id, const std::filesystem::path &image_path, std::function<void()> on_failure) {
     std::lock_guard lock(worker_mutex);
-    if (worker || capture_device_id.empty() || !on_failure) return false;
+    if (worker) return std::unexpected("A privacy artwork worker is already running.");
+    if (capture_device_id.empty() || !on_failure) return std::unexpected("Missing privacy artwork capture device or failure handler.");
     auto next = std::make_unique<worker_t>();
-    if (!next->leave) return false;
-    std::promise<bool> ready;
+    if (!next->leave) return std::unexpected("Could not create the privacy artwork shutdown event.");
+    std::promise<std::expected<void, std::string>> ready;
     auto result = ready.get_future();
     try {
       next->thread = std::thread([leave = next->leave, on_failure = std::move(on_failure), started = std::move(ready),
                                    capture = capture_device_id, path = image_path]() mutable {
         bool acknowledged = false;
         try {
-          present(leave, capture, path, on_failure, [&] {
-            started.set_value(true);
+          auto error = present(leave, capture, path, on_failure, [&] {
+            started.set_value({});
             acknowledged = true;
           });
+          if (!acknowledged) started.set_value(std::unexpected(std::move(error)));
         }
         catch (const std::exception &ex) {
           BOOST_LOG(error) << "Privacy screen worker failed: " << ex.what();
-          if (acknowledged && on_failure) on_failure();
+          if (!acknowledged) started.set_value(std::unexpected("The privacy artwork worker failed during setup."));
+          else if (on_failure) on_failure();
         }
-        if (!acknowledged) started.set_value(false);
       });
-      if (!result.get()) return false;
+      if (auto started = result.get(); !started) return started;
     }
     catch (const std::exception &) {
-      return false;
+      return std::unexpected("Could not start the privacy artwork worker.");
     }
     worker = std::move(next);
-    return true;
+    return {};
   }
 
   void

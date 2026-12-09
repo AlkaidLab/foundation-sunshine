@@ -731,12 +731,12 @@ namespace display_device {
             "Check the console display layout and reconnect." };
         }
         const auto &display_id = parsed_config->device_id;
-        result.privacy_lease = display_id.empty() ? nullptr : start_physical_screen_session(mode, display_id, config.vdd_privacy_image);
+        std::string failure;
+        if (!display_id.empty()) result.privacy_lease = start_physical_screen_session(mode, display_id, config.vdd_privacy_image, failure);
         if (!result.privacy_lease) {
           restore_state_impl(revert_reason_e::config_cleanup);
           return { configure_result_t::result_e::privacy_screen_fail,
-            "Sunshine could not cover the physical displays and isolate local input.",
-            "Check the privacy image, active console desktop and display layout, then reconnect." };
+            display_id.empty() ? "No capture display was selected for physical screen mode." : std::move(failure), {} };
         }
         result.privacy_display_id = display_id;
       }
@@ -766,7 +766,7 @@ namespace display_device {
 
 #ifdef _WIN32
   std::shared_ptr<std::atomic_bool>
-  session_t::start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image) {
+  session_t::start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image, std::string &failure) {
     // Tickets can expire under the RTSP registry lock. Restore off the releasing thread.
     auto lease = privacy_.begin(mode, [this](auto generation) {
       task_pool.push([this, generation]() {
@@ -788,7 +788,9 @@ namespace display_device {
     };
 
     const auto path = file_handler::path_from_utf8(SUNSHINE_ASSETS_DIR) / file_handler::path_from_utf8(image);
-    if (!platf::privacy_screen::start(device_id, path, on_failure)) {
+    if (auto started = platf::privacy_screen::start(device_id, path, on_failure); !started) {
+      failure = std::move(started.error());
+      BOOST_LOG(warning) << failure;
       privacy_.revoke();
       return {};
     }

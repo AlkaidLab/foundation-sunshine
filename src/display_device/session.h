@@ -286,7 +286,7 @@ namespace display_device {
     std::string privacy_display_id_; /**< Display captured by the current privacy session. */
 
     std::shared_ptr<std::atomic_bool>
-    start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image);
+    start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image, std::string &failure);
 
     void
     stop_privacy_screen();

@@ -159,7 +159,7 @@ namespace nvhttp::stream_start {
       const std::string status_message = display_result.message.empty() ?
                                            "Sunshine could not apply the requested display configuration." :
                                            display_result.message;
-      const std::string hint = display_result.hint.empty() ?
+      const std::string hint = display_result.hint.empty() && display_result.result != display_device::session_t::configure_result_t::result_e::privacy_screen_fail ?
                                  "Set display, VDD, resolution, refresh rate, and HDR options to Auto, then try again." :
                                  display_result.hint;
 
