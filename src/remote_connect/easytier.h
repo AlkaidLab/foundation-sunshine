@@ -76,6 +76,11 @@ namespace remote_connect::easytier {
     bool
     stop();
 
+    // Stop a standalone runtime. A runtime owned by the Windows service
+    // stays available for the replacement Sunshine process to adopt.
+    void
+    release();
+
   private:
     struct state_t;
     std::unique_ptr<state_t> state_;

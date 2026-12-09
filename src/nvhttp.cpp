@@ -1215,7 +1215,7 @@ namespace nvhttp {
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
     auto remote_cleanup = util::fail_guard([]() {
-      remote_connect::stop();
+      remote_connect::release_for_host_shutdown();
     });
     std::jthread remote_worker;
     if (remote_connect::start_if_enabled()) {

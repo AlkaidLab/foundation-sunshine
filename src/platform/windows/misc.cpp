@@ -42,6 +42,7 @@
 #define NTDDI_VERSION NTDDI_WIN10
 #include <Shlwapi.h>
 
+#include "src/remote_connect/windows_service_job.h"
 #include "misc.h"
 
 #include "src/config.h"
@@ -804,7 +805,7 @@ namespace platf {
    * @param ec A reference to a `std::error_code` object that will store any error that occurred during the creation of the structure.
    */
   void
-  create_startup_info(STARTUPINFOEXW &startup_info, FILE *file, HANDLE *job, std::error_code &ec) {
+  create_startup_info(STARTUPINFOEXW &startup_info, FILE *file, HANDLE *job, std::error_code &ec, std::size_t job_count = 1) {
     startup_info.StartupInfo.cb = sizeof(startup_info);
 
     // Allocate a process attribute list with space for 2 elements
@@ -851,7 +852,7 @@ namespace platf {
             0,
             PROC_THREAD_ATTRIBUTE_JOB_LIST,
             job,
-            sizeof(*job),
+            sizeof(*job) * job_count,
             nullptr,
             nullptr)) {
         ec = {static_cast<int>(GetLastError()), std::system_category()};
@@ -1278,7 +1279,7 @@ namespace platf {
   static bp::child
   launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
                  const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
-                 const std::filesystem::path &application, elevated_command_token_e token_source);
+                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job = nullptr);
 
   /**
    * @brief Run a command on the users profile.
@@ -1308,18 +1309,18 @@ namespace platf {
   bp::child
   run_elevated_command_in_job(const std::filesystem::path &application, const std::string &cmd,
                               boost::filesystem::path &working_dir, const bp::environment &env,
-                              std::error_code &ec, HANDLE job, elevated_command_token_e token_source) {
+                              std::error_code &ec, HANDLE job, elevated_command_token_e token_source, HANDLE parent_job) {
     if (!application.is_absolute() || !job || job == INVALID_HANDLE_VALUE) {
       ec = std::make_error_code(std::errc::invalid_argument);
       return {};
     }
-    return launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application, token_source);
+    return launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application, token_source, parent_job);
   }
 
   static bp::child
   launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
                  const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
-                 const std::filesystem::path &application, elevated_command_token_e token_source) {
+                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job) {
     const bool exact = !application.empty();
     const auto *application_name = exact ? application.c_str() : nullptr;
     std::wstring start_dir = working_dir.wstring();
@@ -1342,7 +1343,8 @@ namespace platf {
     }
 
     STARTUPINFOEXW startup_info {};
-    create_startup_info(startup_info, file, job ? &job : nullptr, ec);
+    HANDLE jobs[] {parent_job ? parent_job : job, job};
+    create_startup_info(startup_info, file, job ? jobs : nullptr, ec, parent_job ? 2 : 1);
     auto attr_list_free = util::fail_guard([list = startup_info.lpAttributeList]() {
       if (list) free_proc_thread_attr_list(list);
     });
@@ -1387,7 +1389,52 @@ namespace platf {
 
     BOOL ret = FALSE;
     DWORD launch_error = ERROR_SUCCESS;
-    if (token_source == elevated_command_token_e::user_session && is_running_as_system()) {
+    if (token_source == elevated_command_token_e::system_session) {
+      using remote_connect::windows_service_job::handle_t;
+      using remote_connect::windows_service_job::process_environment_name;
+      std::array<wchar_t, 16> pid_text {};
+      const auto length = GetEnvironmentVariableW(process_environment_name, pid_text.data(), static_cast<DWORD>(pid_text.size()));
+      if (!is_running_as_system() || !length || length >= pid_text.size()) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+      wchar_t *end = nullptr;
+      const auto pid = std::wcstoul(pid_text.data(), &end, 10);
+      DWORD session = 0;
+      if (!pid || *end || !ProcessIdToSessionId(pid, &session) || session != 0) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+
+      const auto report_error = [&ec](std::string_view operation) {
+        ec = {static_cast<int>(GetLastError()), std::system_category()};
+        if (!ec) ec = std::make_error_code(std::errc::permission_denied);
+        BOOST_LOG(warning) << operation << " for the background process: " << ec.value();
+      };
+      handle_t service(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
+      HANDLE current = nullptr;
+      HANDLE token = nullptr;
+      alignas(TOKEN_USER) std::array<std::byte, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> user {};
+      DWORD user_size = 0;
+      if (!service || !OpenProcessToken(service.get(), TOKEN_QUERY | TOKEN_DUPLICATE, &current)) {
+        report_error("Opening the service token");
+      } else if (!GetTokenInformation(current, TokenUser, user.data(), static_cast<DWORD>(user.size()), &user_size) ||
+                 !IsWellKnownSid(reinterpret_cast<const TOKEN_USER *>(user.data())->User.Sid, WinLocalSystemSid)) {
+        ec = std::make_error_code(std::errc::permission_denied);
+      } else if (!DuplicateTokenEx(current, TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY,
+                                   nullptr, SecurityImpersonation, TokenPrimary, &token)) {
+        report_error("DuplicateTokenEx");
+      } else {
+        auto env_block = create_environment_block(cloned_env);
+        auto wcmd = from_utf8(cmd);
+        ret = CreateProcessAsUserW(token, application_name, wcmd.data(), nullptr, nullptr, FALSE, creation_flags,
+                                   env_block.data(), start_dir.c_str(), &startup_info.StartupInfo, &process_info);
+        if (!ret) report_error("CreateProcessAsUserW");
+      }
+      if (token) CloseHandle(token);
+      if (current) CloseHandle(current);
+      if (ec) return {};
+    } else if (token_source == elevated_command_token_e::user_session && is_running_as_system()) {
       // Duplicate the current user's token
       HANDLE user_token = retrieve_users_token(elevated);
       if (!user_token) {

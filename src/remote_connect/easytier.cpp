@@ -20,6 +20,7 @@
 #include <boost/filesystem/path.hpp>
 #include <boost/process/v1.hpp>
 #include <openssl/evp.h>
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
   #include <winsock2.h>
@@ -28,6 +29,8 @@
   #include <aclapi.h>
   #include <sddl.h>
   #include <shlobj.h>
+
+#include "windows_service_job.h"
 #endif
 
 #include "core_config.h"
@@ -276,36 +279,16 @@ namespace remote_connect::easytier {
       std::vector<std::string> excluded_variables;
       for (const auto &entry : environment) {
         const auto name = entry.get_name();
-        if (boost::istarts_with(name, "ET_") || boost::iequals(name, "PATH")) excluded_variables.push_back(name);
+        if (boost::istarts_with(name, "ET_") || boost::iequals(name, "PATH") ||
+            boost::istarts_with(name, "SUNSHINE_SERVICE_EASYTIER_")) excluded_variables.push_back(name);
       }
       for (const auto &name : excluded_variables) environment.erase(name);
       return environment;
     }
 
-    // `authorized_client_keys` is what the core will be told: the EasyTier
-    // public keys of the devices the host authorizes, as lowercase hex. The
-    // caller passes the set it wants in force; nothing is read from storage
-    // here, so the files always say what the caller considers authorized.
-    bool
-    write_config(
-      const enrollment_t &enrollment,
-      const host_key::key_pair_t &host_key,
-      const std::vector<std::string> &authorized_client_keys,
-      const std::string &hostname,
-      runtime_files_t &locked
-    ) {
-      // A malformed key would change what the credential file says, or break
-      // it. Leaving the file out instead would quietly turn a host that means
-      // to check device keys into one that does not, so the start fails.
-      const auto credentials = core_config::render_credentials(
-        authorized_client_keys,
-        static_cast<std::int64_t>(std::time(nullptr))
-      );
-      if (!credentials) {
-        BOOST_LOG(error) << "An authorized remote client key is not well-formed; refusing to start EasyTier with it";
-        return false;
-      }
-
+    std::optional<std::string>
+    render_runtime_config(const enrollment_t &enrollment, const host_key::key_pair_t &host_key,
+                          const std::vector<std::string> &authorized_client_keys, const std::string &hostname) {
       const auto credential_file = credential_path();
       // The core takes a path with forward slashes.
       auto credential_text = file_handler::path_to_utf8(credential_file);
@@ -328,14 +311,113 @@ namespace remote_connect::easytier {
       config.host_public_key = file_mapping::base64::encode(host_key.public_key.data(), host_key.public_key.size());
       config.credential_file = std::move(credential_text);
 
-      const auto rendered = core_config::render_config(config, authorized_client_keys);
-      if (!rendered) return false;
+      return core_config::render_config(config, authorized_client_keys);
+    }
+
+    bool
+    write_config(std::string_view configuration, std::string_view credentials, runtime_files_t &locked) {
       locked.config_directory = lock_directory(config_path().parent_path());
       if (locked.config_directory == INVALID_HANDLE_VALUE) return false;
-      locked.credentials = protected_file::store_locked(credential_file, *credentials);
+      locked.credentials = protected_file::store_locked(credential_path(), credentials);
       if (!locked.credentials) return false;
-      locked.config = protected_file::store_locked(config_path(), *rendered);
+      locked.config = protected_file::store_locked(config_path(), configuration);
       return locked.config != nullptr;
+    }
+
+    std::wstring
+    service_job_name() {
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+      std::array<wchar_t, 128> name {};
+      const auto length = GetEnvironmentVariableW(windows_service_job::environment_name, name.data(), static_cast<DWORD>(name.size()));
+      if (length && length < name.size()) {
+        std::wstring result(name.data(), length);
+        if (result.starts_with(windows_service_job::name_prefix)) return result;
+      }
+  #endif
+      return {};
+    }
+
+    using windows_service_job::handle_t;
+
+    std::string
+    read_runtime_file(const fs::path &path) {
+      const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (file == INVALID_HANDLE_VALUE) return {};
+      handle_t handle(file, CloseHandle);
+      LARGE_INTEGER size {};
+      if (!plain_file_or_directory(file, false) || !GetFileSizeEx(file, &size) ||
+          size.QuadPart <= 0 || size.QuadPart > 2 * 1024 * 1024) return {};
+      std::string contents(static_cast<std::size_t>(size.QuadPart), '\0');
+      DWORD read = 0;
+      if (!ReadFile(file, contents.data(), static_cast<DWORD>(contents.size()), &read, nullptr) || read != contents.size()) return {};
+      return contents;
+    }
+
+    bool
+    runtime_configuration_matches(std::string_view configuration, const std::vector<std::string> &keys) {
+      if (read_runtime_file(config_path()) != configuration) return false;
+      auto current = nlohmann::json::parse(read_runtime_file(credential_path()), nullptr, false);
+      const auto expected = core_config::render_credentials(keys, 0);
+      if (!current.is_object() || !expected) return false;
+      for (auto &entry : current) {
+        if (!entry.is_object() || !entry.contains("created_at_unix") || !entry["created_at_unix"].is_number_integer()) return false;
+        entry["created_at_unix"] = 0;
+      }
+      return current == nlohmann::json::parse(*expected, nullptr, false);
+    }
+
+    bool
+    pin_for_process(const runtime_files_t &files, HANDLE job, HANDLE process) {
+      const auto pin = [process](HANDLE file) {
+        HANDLE duplicate = nullptr;
+        return DuplicateHandle(GetCurrentProcess(), file, process, &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS) != FALSE;
+      };
+      // Keep the named inner job open until its core exits so the next host can find it.
+      HANDLE keep_job = nullptr;
+      if (!DuplicateHandle(GetCurrentProcess(), job, process, &keep_job, JOB_OBJECT_QUERY, FALSE, 0) ||
+          !pin(files.directory) || !pin(files.config_directory) || !pin(files.config) ||
+          !pin(files.credentials) || !std::all_of(files.files.begin(), files.files.end(), pin)) return false;
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+      if (!std::all_of(files.ancestors.begin(), files.ancestors.end(), pin)) return false;
+  #endif
+      return true;
+    }
+
+    handle_t
+    open_runtime_job(const std::wstring &name) {
+      return {OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, FALSE, name.c_str()), CloseHandle};
+    }
+
+    handle_t
+    find_runtime_process(HANDLE job, const fs::path &executable) {
+      struct {
+        DWORD assigned;
+        DWORD count;
+        ULONG_PTR pids[16];
+      } list {};
+      if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &list, sizeof(list), nullptr) ||
+          list.count > std::size(list.pids)) return {nullptr, CloseHandle};
+
+      handle_t found(nullptr, CloseHandle);
+      const auto expected = executable.native();
+      for (DWORD index = 0; index < list.count; ++index) {
+        const auto pid = static_cast<DWORD>(list.pids[index]);
+        handle_t process(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
+        if (!process) continue;
+        BOOL member = FALSE;
+        DWORD session = 0;
+        if (!IsProcessInJob(process.get(), job, &member) || !member || !ProcessIdToSessionId(pid, &session) ||
+            session != 0 || WaitForSingleObject(process.get(), 0) != WAIT_TIMEOUT) continue;
+        std::wstring path(expected.size() + 1, L'\0');
+        DWORD length = static_cast<DWORD>(path.size());
+        if (!QueryFullProcessImageNameW(process.get(), 0, path.data(), &length)) continue;
+        path.resize(length);
+        if (CompareStringOrdinal(path.c_str(), -1, expected.c_str(), -1, TRUE) != CSTR_EQUAL) continue;
+        if (found) return {nullptr, CloseHandle};
+        found = std::move(process);
+      }
+      return found;
     }
 #else
     fs::path
@@ -408,12 +490,13 @@ namespace remote_connect::easytier {
 
   struct runtime_t::state_t {
 #ifdef _WIN32
+    const std::wstring service_job = service_job_name();
     std::unique_ptr<runtime_files_t> verified_files;
-    std::unique_ptr<void, decltype(&CloseHandle)> job {nullptr, CloseHandle};
+    handle_t job {nullptr, CloseHandle};
+    handle_t process {nullptr, CloseHandle};
     std::chrono::steady_clock::time_point started_at;
     bool exit_logged = false;
 #endif
-    std::optional<boost::process::v1::child> process;
   };
 
   runtime_t::runtime_t():
@@ -421,7 +504,7 @@ namespace remote_connect::easytier {
   }
 
   runtime_t::~runtime_t() {
-    stop();
+    release();
   }
 
   bool
@@ -442,12 +525,7 @@ namespace remote_connect::easytier {
   runtime_t::process_state(std::string &error) {
 #ifdef _WIN32
     if (!state_->process) return process_state_e::stopped;
-    if (!state_->process->valid()) {
-      error = "Unable to query EasyTier process state";
-      return process_state_e::unknown;
-    }
-
-    const auto process = state_->process->native_handle();
+    const auto process = state_->process.get();
     const auto result = WaitForSingleObject(process, 0);
     if (result == WAIT_TIMEOUT) return process_state_e::running;
     if (result != WAIT_OBJECT_0) {
@@ -457,7 +535,7 @@ namespace remote_connect::easytier {
     }
 
     DWORD exit_code;
-    error = "EasyTier core exited unexpectedly (PID " + std::to_string(state_->process->id());
+    error = "EasyTier core exited unexpectedly (PID " + std::to_string(GetProcessId(process));
     if (GetExitCodeProcess(process, &exit_code)) {
       error += ", exit code " + std::to_string(exit_code);
     } else {
@@ -494,20 +572,49 @@ namespace remote_connect::easytier {
     return false;
 #else
     if (running(error)) return true;
+    error.clear();
+    const auto executable = find_core();
+    const auto configuration = render_runtime_config(enrollment, host_key, authorized_client_keys, hostname);
+    const auto credentials = core_config::render_credentials(authorized_client_keys, static_cast<std::int64_t>(std::time(nullptr)));
+    handle_t parent(nullptr, CloseHandle);
+    std::wstring job_name;
+    if (!state_->service_job.empty()) {
+      parent.reset(OpenJobObjectW(JOB_OBJECT_ALL_ACCESS, FALSE, state_->service_job.c_str()));
+      if (!parent) {
+        error = "Unable to open the service's EasyTier job";
+        return false;
+      }
+      job_name = state_->service_job + L"-core";
+      if (!state_->job) state_->job = open_runtime_job(job_name);
+      if (state_->job && !executable.empty() && configuration && credentials) {
+        auto running = find_runtime_process(state_->job.get(), executable);
+        auto verified = running ? verify_core(executable) : nullptr;
+        if (verified && runtime_configuration_matches(*configuration, authorized_client_keys) &&
+            WaitForSingleObject(running.get(), 0) == WAIT_TIMEOUT) {
+          state_->process = std::move(running);
+          state_->verified_files = std::move(verified);
+          state_->started_at = std::chrono::steady_clock::now();
+          state_->exit_logged = false;
+          BOOST_LOG(info) << "Continuing with the service's EasyTier core (PID " << GetProcessId(state_->process.get()) << ')';
+          return true;
+        }
+      }
+    }
+
     if (!stop()) {
       error = "Unable to confirm the previous EasyTier process stopped";
       return false;
     }
-    error.clear();
-
-    if (virtual_subnet_conflicts(enrollment.virtual_ip)) {
-      error = "The remote virtual subnet overlaps an active local network. Reset remote access to choose a safe address.";
-      return false;
-    }
-
-    const auto executable = find_core();
     if (executable.empty()) {
       error = installation_required_error;
+      return false;
+    }
+    if (!configuration || !credentials) {
+      error = "Unable to render the authorized EasyTier configuration";
+      return false;
+    }
+    if (virtual_subnet_conflicts(enrollment.virtual_ip)) {
+      error = "The remote virtual subnet overlaps an active local network. Reset remote access to choose a safe address.";
       return false;
     }
 
@@ -533,18 +640,19 @@ namespace remote_connect::easytier {
       return false;
     }
 
-    std::unique_ptr<void, decltype(&CloseHandle)> job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
+    handle_t job = parent ? windows_service_job::create_private_job(job_name) :
+                            handle_t(CreateJobObjectW(nullptr, nullptr), CloseHandle);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
-    // The core and its descendants must die if Sunshine releases the last
-    // handle, including if Sunshine crashes.
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+    // Standalone Sunshine owns the runtime job. Under the service, its
+    // parent job owns the process lifetime across capture-session changes.
+    if (!parent) limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || (!parent && !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))) {
       error = "Unable to configure the EasyTier process job: " +
               std::error_code(static_cast<int>(GetLastError()), std::system_category()).message();
       return false;
     }
 
-    if (!write_config(enrollment, host_key, authorized_client_keys, hostname, *verified_files)) {
+    if (!write_config(*configuration, *credentials, *verified_files)) {
       error = "Unable to write or protect the EasyTier configuration";
       return false;
     }
@@ -559,17 +667,27 @@ namespace remote_connect::easytier {
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
     // The verified bundled runtime is a background network component. Let it
     // start with the service before an interactive user signs in.
-    constexpr auto token_source = platf::elevated_command_token_e::current_process;
+    const auto token_source = parent ? platf::elevated_command_token_e::system_session :
+                                       platf::elevated_command_token_e::current_process;
   #else
     constexpr auto token_source = platf::elevated_command_token_e::user_session;
   #endif
-    auto child = platf::run_elevated_command_in_job(executable, command, working_dir, environment, error_code, job.get(), token_source);
+    auto child = platf::run_elevated_command_in_job(executable, command, working_dir, environment, error_code, job.get(), token_source, parent.get());
     if (error_code || !child.valid()) {
       error = error_code ? error_code.message() : "Unable to start EasyTier core";
       return false;
     }
 
-    state_->process.emplace(std::move(child));
+    HANDLE process = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), child.native_handle(), GetCurrentProcess(), &process, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS) || (parent && !pin_for_process(*verified_files, job.get(), child.native_handle()))) {
+      if (process) CloseHandle(process);
+      TerminateJobObject(job.get(), 1);
+      error = "Unable to retain the verified EasyTier process resources";
+      return false;
+    }
+    child.detach();
+    state_->process.reset(process);
     state_->started_at = std::chrono::steady_clock::now();
     state_->exit_logged = false;
     state_->job = std::move(job);
@@ -581,29 +699,41 @@ namespace remote_connect::easytier {
   bool
   runtime_t::stop() {
 #ifdef _WIN32
-    if (state_->process && !state_->process->valid()) return false;
-    if (state_->process && state_->process->valid()) {
-      if (!state_->job) return false;
-      const auto process = state_->process->native_handle();
-      const auto job = state_->job.get();
-      JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting {};
-      if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr)) return false;
-      if (accounting.ActiveProcesses != 0 && !TerminateJobObject(job, 1)) return false;
-      auto result = WaitForSingleObject(process, 0);
-      if (result == WAIT_TIMEOUT) {
-        result = WaitForSingleObject(process, 5000);
-      }
-      if (result != WAIT_OBJECT_0) return false;
-      if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr) ||
-          accounting.ActiveProcesses != 0) return false;
+    if (!state_->job && !state_->service_job.empty()) {
+      state_->job = open_runtime_job(state_->service_job + L"-core");
+      if (!state_->job && GetLastError() != ERROR_FILE_NOT_FOUND) return false;
     }
-#endif
+    if (state_->job) {
+      JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting {};
+      if (!QueryInformationJobObject(state_->job.get(), JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr)) return false;
+      if (accounting.ActiveProcesses != 0 && !TerminateJobObject(state_->job.get(), 1)) return false;
+      const auto deadline = GetTickCount64() + 5000;
+      if (state_->process && WaitForSingleObject(state_->process.get(), 5000) != WAIT_OBJECT_0) return false;
+      do {
+        if (!QueryInformationJobObject(state_->job.get(), JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), nullptr)) return false;
+        if (accounting.ActiveProcesses == 0) break;
+        Sleep(10);
+      } while (GetTickCount64() < deadline);
+      if (accounting.ActiveProcesses != 0) return false;
+    }
     state_->process.reset();
-#ifdef _WIN32
     state_->job.reset();
     state_->verified_files.reset();
 #endif
     return true;
+  }
+
+  void
+  runtime_t::release() {
+#ifdef _WIN32
+    if (state_->service_job.empty()) {
+      stop();
+      return;
+    }
+    state_->process.reset();
+    state_->job.reset();
+    state_->verified_files.reset();
+#endif
   }
 
 }  // namespace remote_connect::easytier

@@ -33,6 +33,7 @@ namespace platf {
   enum class elevated_command_token_e {
     user_session,
     current_process,
+    system_session,
   };
 
   // Start a verified absolute application with literal arguments and the caller's
@@ -45,7 +46,8 @@ namespace platf {
                               const boost::process::v1::environment &env,
                               std::error_code &ec,
                               boost::winapi::HANDLE_ job,
-                              elevated_command_token_e token_source);
+                              elevated_command_token_e token_source,
+                              boost::winapi::HANDLE_ parent_job = nullptr);
 #endif
 }  // namespace platf
 

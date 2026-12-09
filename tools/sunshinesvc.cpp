@@ -9,6 +9,8 @@
 #include <Windows.h>
 #include <TlHelp32.h>
 // clang-format on
+#include <objbase.h>
+#include <sddl.h>
 #include <userenv.h>
 #include <wtsapi32.h>
 
@@ -16,11 +18,13 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "src/crash/crash.h"
 #include "src/config_session_binding.h"
+#include "src/remote_connect/windows_service_job.h"
 #include "sunshinesvc_lifecycle.h"
 #include "sunshinesvc_log.h"
 #include "sunshinesvc_state.h"
@@ -745,6 +749,31 @@ LifecycleFile() {
   return std::filesystem::path(install) / L"config" / L"telemetry" / L"service_lifecycle.jsonl";
 }
 
+using job_handle_t = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+job_handle_t
+CreateRemoteAccessJob() {
+  using namespace remote_connect::windows_service_job;
+  SetEnvironmentVariableW(environment_name, nullptr);
+  SetEnvironmentVariableW(process_environment_name, nullptr);
+  GUID identifier;
+  wchar_t text[39];
+  if (FAILED(CoCreateGuid(&identifier)) || !StringFromGUID2(identifier, text, 39)) {
+    return {nullptr, CloseHandle};
+  }
+  const auto name = std::wstring(name_prefix) + text;
+  auto job = create_private_job(name);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
+      !SetEnvironmentVariableW(process_environment_name, std::to_wstring(GetCurrentProcessId()).c_str()) ||
+      !SetEnvironmentVariableW(environment_name, name.c_str())) {
+    SetEnvironmentVariableW(process_environment_name, nullptr);
+    return {nullptr, CloseHandle};
+  }
+  return job;
+}
+
 void
 NoteLifecycle(const std::string &line) {
   const auto file = LifecycleFile();
@@ -870,6 +899,8 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   service_status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE;
   service_status.dwCurrentState = SERVICE_RUNNING;
   SetServiceStatus(service_status_handle, &service_status);
+  // The remote core stays in session 0 while Sunshine.exe moves between desktops.
+  const auto remote_access_job = CreateRemoteAccessJob();
   NoteLifecycle(sunshinesvc::lifecycle::svc_start_line(sunshinesvc::lifecycle::unix_ms()));
 
   GuiAgentProcess gui_agent;
@@ -1267,6 +1298,9 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
             continue;
           }
           // Fall-through to terminate Sunshine.exe and start it again.
+          WriteServiceLog(log_file_handle,
+            "Changing Sunshine capture session from " + std::to_string(session_id) +
+              " to " + std::to_string(update.targets.capture));
           exit_for_session_change = true;
           [[fallthrough]];
         }

@@ -342,7 +342,7 @@ namespace remote_connect {
     // The caller owns pairing_mutex, so the pairing snapshot cannot change
     // during start.
     bool
-    restart_with_current_pairings(bool requested = false) {
+    restart_with_current_pairings(bool requested = false, bool initial_start = false) {
       {
         std::lock_guard lock(service_mutex);
         if (!enabled_locked() || (!requested && !restore_pending && !running_host_key)) return true;
@@ -356,10 +356,17 @@ namespace remote_connect {
         }
       }
       auto keys = authorizer->authorized_keys();
-      if (!keys) return false;
       std::lock_guard lock(service_mutex);
-      if (!stop_locked()) return false;
+      if (!keys) {
+        if (initial_start) stop_locked();
+        return false;
+      }
+      if (!initial_start && !stop_locked()) return false;
       if (start_locked(*keys)) return true;
+      if (initial_start) {
+        auto startup_error = last_error;
+        if (stop_locked()) last_error = std::move(startup_error);
+      }
       BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
       return false;
     }
@@ -536,13 +543,23 @@ namespace remote_connect {
     return true;
   }
 
+  void
+  release_for_host_shutdown() {
+    std::lock_guard pairing_lock(pairing_mutex);
+    std::lock_guard lock(service_mutex);
+    runtime.release();
+  }
+
   bool
   start_if_enabled() {
     std::lock_guard pairing_lock(pairing_mutex);
     {
       std::lock_guard lock(service_mutex);
       bundled_runtime_available = !config::nvhttp.remote_connect_enabled.has_value() && runtime.bundled_available();
-      if (!enabled_locked()) return false;
+      if (!enabled_locked()) {
+        stop_locked();
+        return false;
+      }
     }
     if (!ensure_devices_adopted()) {
       std::string message;
@@ -553,7 +570,7 @@ namespace remote_connect {
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
       return false;
     }
-    return restart_with_current_pairings(true);
+    return restart_with_current_pairings(true, true);
   }
 
   void

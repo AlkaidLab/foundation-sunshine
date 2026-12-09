@@ -314,7 +314,26 @@ namespace remote_connect::easytier {
     state_->launched = false;
     return true;
   }
+
+  void
+  runtime_t::release() {
+    stop();
+  }
+
 }  // namespace remote_connect::easytier
+
+TEST(RemoteConnectService, StartupLetsTheRuntimeAdoptBeforeStoppingAnExistingCore) {
+  configure_remote_connect();
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
+
+  runtime_stop_allowed = false;
+  const bool started = start_if_enabled();
+  runtime_stop_allowed = true;
+
+  EXPECT_TRUE(started);
+  ASSERT_EQ(start_keys().size(), 1U);
+  EXPECT_EQ(start_keys().front().size(), 1U);
+}
 
 class RemoteConnectLanEnrollment: public testing::TestWithParam<bool> {};
 

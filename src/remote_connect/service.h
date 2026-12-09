@@ -48,6 +48,9 @@ namespace remote_connect {
   bool
   stop();
 
+  void
+  release_for_host_shutdown();
+
   bool
   start_if_enabled();
 
