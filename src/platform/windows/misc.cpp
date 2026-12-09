@@ -1278,7 +1278,7 @@ namespace platf {
   static bp::child
   launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
                  const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
-                 const std::filesystem::path &application);
+                 const std::filesystem::path &application, elevated_command_token_e token_source);
 
   /**
    * @brief Run a command on the users profile.
@@ -1302,24 +1302,24 @@ namespace platf {
       ec = std::make_error_code(std::errc::invalid_argument);
       return {};
     }
-    return launch_command(elevated, interactive, cmd, working_dir, env, file, ec, job, {});
+    return launch_command(elevated, interactive, cmd, working_dir, env, file, ec, job, {}, elevated_command_token_e::user_session);
   }
 
   bp::child
   run_elevated_command_in_job(const std::filesystem::path &application, const std::string &cmd,
                               boost::filesystem::path &working_dir, const bp::environment &env,
-                              std::error_code &ec, HANDLE job) {
+                              std::error_code &ec, HANDLE job, elevated_command_token_e token_source) {
     if (!application.is_absolute() || !job || job == INVALID_HANDLE_VALUE) {
       ec = std::make_error_code(std::errc::invalid_argument);
       return {};
     }
-    return launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application);
+    return launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application, token_source);
   }
 
   static bp::child
   launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
                  const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
-                 const std::filesystem::path &application) {
+                 const std::filesystem::path &application, elevated_command_token_e token_source) {
     const bool exact = !application.empty();
     const auto *application_name = exact ? application.c_str() : nullptr;
     std::wstring start_dir = working_dir.wstring();
@@ -1387,7 +1387,7 @@ namespace platf {
 
     BOOL ret = FALSE;
     DWORD launch_error = ERROR_SUCCESS;
-    if (is_running_as_system()) {
+    if (token_source == elevated_command_token_e::user_session && is_running_as_system()) {
       // Duplicate the current user's token
       HANDLE user_token = retrieve_users_token(elevated);
       if (!user_token) {

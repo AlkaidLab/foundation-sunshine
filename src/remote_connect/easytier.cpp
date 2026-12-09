@@ -535,7 +535,14 @@ namespace remote_connect::easytier {
                                 " --rpc-portal-whitelist 192.0.2.0/24"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
-    auto child = platf::run_elevated_command_in_job(executable, command, working_dir, environment, error_code, job.get());
+  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
+    // The verified bundled runtime is a background network component. Let it
+    // start with the service before an interactive user signs in.
+    constexpr auto token_source = platf::elevated_command_token_e::current_process;
+  #else
+    constexpr auto token_source = platf::elevated_command_token_e::user_session;
+  #endif
+    auto child = platf::run_elevated_command_in_job(executable, command, working_dir, environment, error_code, job.get(), token_source);
     if (error_code || !child.valid()) {
       error = error_code ? error_code.message() : "Unable to start EasyTier core";
       return false;

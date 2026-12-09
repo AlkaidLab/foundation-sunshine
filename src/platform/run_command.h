@@ -30,16 +30,22 @@ namespace platf {
               boost::process::v1::group *group);
 
 #ifdef _WIN32
-  // Start a verified absolute application as an elevated administrator, with
-  // literal arguments and the caller's environment. The child is created
-  // inside the supplied Windows job or is not created at all.
+  enum class elevated_command_token_e {
+    user_session,
+    current_process,
+  };
+
+  // Start a verified absolute application with literal arguments and the caller's
+  // environment. In service mode, use the requested token source. The token
+  // must have administrator access, and the child is created inside the supplied job.
   boost::process::v1::child
   run_elevated_command_in_job(const std::filesystem::path &application,
                               const std::string &cmd,
                               boost::filesystem::path &working_dir,
                               const boost::process::v1::environment &env,
                               std::error_code &ec,
-                              boost::winapi::HANDLE_ job);
+                              boost::winapi::HANDLE_ job,
+                              elevated_command_token_e token_source);
 #endif
 }  // namespace platf
 
