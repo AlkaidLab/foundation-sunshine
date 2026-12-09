@@ -18,7 +18,7 @@
 
 constexpr UINT WM_WEB_LINE = WM_APP + 41;  // lParam: std::string * (one line from the UI)
 constexpr UINT WM_WEB_GONE = WM_APP + 42;  // the UI closed its stdout (it exited)
-constexpr UINT_PTR kWebWatchdog = 9, kWebTick = 10;
+constexpr UINT_PTR kWebWatchdog = 9;
 constexpr DWORD kWebLoadTimeoutMs = 15000;
 constexpr int kWebFallback = -77;
 
@@ -444,6 +444,11 @@ web_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
       }
       return 0;
     case WM_TIMER:
+      if (wparam == kCloseTimer) {
+        KillTimer(window, kCloseTimer);
+        if (S.v.page == pg::done && !S.v.panel_failed) web_quit(0);
+        return 0;
+      }
       if (wparam == kWebWatchdog) {
         KillTimer(window, kWebWatchdog);
         if (!W.loaded) {
@@ -457,9 +462,8 @@ web_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
       if (wparam == kTimer) {
         poll_run();
         if (S.v.page != pg::uac && S.v.page != pg::installing) KillTimer(window, kTimer);
+        web_push();
       }
-      if (S.v.page == pg::done && S.v.opening && GetTickCount64() - S.opening_since > 1800) S.v.opening = false;
-      web_push();
       return 0;
     case WM_DESTROY:
       PostQuitMessage(0);
@@ -627,7 +631,6 @@ web_main() {
   web_push(true);  // waits in the pipe until the UI reads it
   W.reader = CreateThread(nullptr, 0, web_reader, S.window, 0, nullptr);
   SetTimer(S.window, kWebWatchdog, kWebLoadTimeoutMs, nullptr);
-  SetTimer(S.window, kWebTick, 250, nullptr);  // the done page's "opening" state ends on time
   MSG message;
   while (GetMessageW(&message, nullptr, 0, 0) > 0) {
     TranslateMessage(&message);
