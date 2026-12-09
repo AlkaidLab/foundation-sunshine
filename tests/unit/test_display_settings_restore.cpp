@@ -19,21 +19,6 @@ namespace display_device {
     const active_topology_t cloned { { "dummy", "monitor" } };
     const active_topology_t monitor_only { { "monitor" } };
 
-    TEST(PrivacyResume, ArtworkReactivatesOnlyConnectedOutputsFromTheSavedLayout) {
-      display_restore_state_t state {};
-      state.topology.initial = { { "panel", "unplugged" } };
-      device_info_map_t connected {};
-      connected["panel"].device_state = device_state_e::inactive;
-      connected["disabled"].device_state = device_state_e::inactive;
-      connected["active"].device_state = device_state_e::active;
-      const auto desired = state.artwork_devices(connected);
-      EXPECT_EQ(desired.at("panel").device_state, device_state_e::active);
-      EXPECT_EQ(desired.at("disabled").device_state, device_state_e::inactive);
-      EXPECT_EQ(desired.at("active").device_state, device_state_e::active);
-      EXPECT_FALSE(desired.contains("unplugged"));
-      EXPECT_TRUE(state.artwork_devices({}).empty());
-    }
-
     TEST(PrivacyResume, RebuiltVirtualDisplayRetainsSavedPrimary) {
       display_restore_state_t state {};
       state.topology.initial = { { "old" }, { "panel" } };

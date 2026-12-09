@@ -284,7 +284,7 @@ namespace nvhttp {
     launch_session->custom_screen_mode = util::from_view(get_arg(args, "customScreenMode", "-1"));
     launch_session->physical_screen_mode = physical_screen_mode;
 #ifdef _WIN32
-    if (physical_screen_mode != display_device::physical_screen_mode_e::follow_host) {
+    if (physical_screen_mode == display_device::physical_screen_mode_e::off) {
       launch_session->use_vdd = true;
       launch_session->custom_screen_mode = static_cast<int>(display_device::parsed_config_t::device_prep_e::ensure_only_display);
     }
@@ -325,7 +325,7 @@ namespace nvhttp {
     // Get display_name from query parameter if provided
     std::string display_name = get_arg(args, "display_name", "");
 #ifdef _WIN32
-    if (physical_screen_mode != display_device::physical_screen_mode_e::follow_host) display_name = VDD_NAME;
+    if (physical_screen_mode == display_device::physical_screen_mode_e::off) display_name = VDD_NAME;
 #endif
     if (!display_name.empty()) {
       launch_session->env["SUNSHINE_CLIENT_DISPLAY_NAME"] = display_name;

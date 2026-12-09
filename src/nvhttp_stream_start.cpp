@@ -159,7 +159,7 @@ namespace nvhttp::stream_start {
       const std::string status_message = display_result.message.empty() ?
                                            "Sunshine could not apply the requested display configuration." :
                                            display_result.message;
-      const std::string hint = display_result.hint.empty() ?
+      const std::string hint = display_result.hint.empty() && display_result.result != display_device::session_t::configure_result_t::result_e::privacy_screen_fail ?
                                  "Set display, VDD, resolution, refresh rate, and HDR options to Auto, then try again." :
                                  display_result.hint;
 
@@ -724,20 +724,19 @@ namespace nvhttp::stream_start {
     // Display configuration can change the active capture target, so probe
     // encoders only after the display stack has settled.
     const auto display_started = std::chrono::steady_clock::now();
-    auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure);
+    auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure, &intent);
     telemetry::stream_stage(use_vdd ? "vdd_create" : "display_prepare", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - display_started).count());
     auto outcome = classify_configure_result(display_result.result);
 
 #ifdef _WIN32
-    if (launch_session.physical_screen_mode != display_device::physical_screen_mode_e::follow_host ||
-        intent.requests_privacy_screen(config::video.vdd_privacy_screen)) {
+    if (launch_session.physical_screen_mode == display_device::physical_screen_mode_e::off || intent.privacy_artwork) {
       if (outcome != configure_outcome_e::ok || !display_result.privacy_lease) {
         if (display_result.cleanup_on_failure) display_device::session_t::get().restore_state();
         set_display_config_error(tree, display_result);
         return false;
       }
-      const video::probe_target_t exact_vdd { config::video.output_name, video::probe_target_policy_e::exact };
-      if (video::probe_encoders(exact_vdd)) {
+      const video::probe_target_t protected_display { display_result.privacy_display_id, video::probe_target_policy_e::exact };
+      if (video::probe_encoders(protected_display)) {
         set_video_probe_error(tree);
         display_result.privacy_lease.reset();
         display_device::session_t::get().restore_state();

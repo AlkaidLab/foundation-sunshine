@@ -30,6 +30,7 @@ namespace display_device {
 
     lease_t acquire() const { return current_.lock(); }
     bool configured() const { return configured_; }
+    physical_screen_mode_e mode() const { return mode_; }
     bool allows(physical_screen_mode_e request) const {
       return configured_ && (request == physical_screen_mode_e::follow_host || request == mode_);
     }

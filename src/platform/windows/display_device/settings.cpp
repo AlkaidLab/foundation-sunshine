@@ -858,7 +858,7 @@ namespace display_device {
   settings_t::~settings_t() = default;
 
   bool
-  settings_t::save_privacy_baseline(device_info_map_t *artwork_devices) {
+  settings_t::save_privacy_baseline() {
     if (filepath.empty()) return false;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
@@ -887,7 +887,6 @@ namespace display_device {
     // a working-layout primary during apply_config would make the launch fail.
     snapshot.original_primary_display.clear();
     if (!save_settings(filepath, snapshot)) return false;
-    if (artwork_devices) *artwork_devices = snapshot.artwork_devices(*devices);
     persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
     return true;
   }
@@ -1120,6 +1119,19 @@ namespace display_device {
       }
       current_settings.original_hdr_states = *original_hdr_states;
       filter_vdd_devices(current_settings.original_hdr_states);
+
+      // Windows can select a new recommended DPI when the mode changes.
+      // Restore the old percentage on the replacement source after mode and HDR setup.
+      if (config.inherited_vdd_scale_percent) {
+        const auto scale = w_utils::get_display_scale_info({}, config.device_id);
+        if (!scale || scale->current_scale_percent != config.inherited_vdd_scale_percent) {
+          const auto result = w_utils::set_display_scale({}, config.device_id, *config.inherited_vdd_scale_percent);
+          if (!result.success || !result.effective_immediately) {
+            BOOST_LOG(warning) << "Could not restore the persistent VDD scale to "
+                               << *config.inherited_vdd_scale_percent << "%: " << result.message;
+          }
+        }
+      }
 
       const bool wants_physical_profile = client_hdr_enabled &&
                                           !is_vdd_mode &&

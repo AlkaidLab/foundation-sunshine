@@ -97,6 +97,7 @@ namespace display_device {
       std::string hint;
       bool cleanup_on_failure { false };
       std::shared_ptr<std::atomic_bool> privacy_lease {};
+      std::string privacy_display_id; /**< The display captured under the privacy lease. */
     };
 
     /**
@@ -120,7 +121,7 @@ namespace display_device {
      * ```
      */
     configure_result_t
-    configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false);
+    configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false, const display_intent_t *resolved_intent = nullptr);
 
 #ifdef _WIN32
     // Bind additional clients to the same protected capture until their tickets/streams end.
@@ -282,9 +283,10 @@ namespace display_device {
 
 #ifdef _WIN32
     privacy_session_t privacy_;
+    std::string privacy_display_id_; /**< Display captured by the current privacy session. */
 
     std::shared_ptr<std::atomic_bool>
-    start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image);
+    start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image, std::string &failure);
 
     void
     stop_privacy_screen();

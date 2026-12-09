@@ -1976,7 +1976,7 @@ namespace video {
       disp = platf::display(type, display_name, config);
       if (disp && config.pin_display &&
           (display_name.empty() || disp->captured_display_name() != display_name || resolve_capture_display(config) != display_name)) {
-        BOOST_LOG(error) << "Privacy screen capture did not open the prepared virtual display";
+        BOOST_LOG(error) << "Privacy screen capture did not open the prepared display";
         disp.reset();
       }
       if (disp) {

@@ -20,6 +20,8 @@
   #include <propidl.h>
   #include <setupapi.h>
   #include <windows.h>
+
+  #include "src/platform/windows/service_status.h"
   #include <winsvc.h>
 #else
   #include <cerrno>
@@ -112,21 +114,6 @@ namespace doctor::os {
       return RegGetValueW(root, path, name, RRF_RT_ANY, nullptr, nullptr, &size) == ERROR_SUCCESS && size > sizeof(wchar_t) * 2;
     }
 
-    /** Service state, or 0 when the service does not exist or cannot be queried. */
-    DWORD
-    service_state(const wchar_t *name) {
-      SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-      if (!manager) return 0;
-      DWORD state = 0;
-      if (SC_HANDLE service = OpenServiceW(manager, name, SERVICE_QUERY_STATUS)) {
-        SERVICE_STATUS status {};
-        if (QueryServiceStatus(service, &status)) state = status.dwCurrentState;
-        CloseServiceHandle(service);
-      }
-      CloseServiceHandle(manager);
-      return state;
-    }
-
     // Property keys of an audio endpoint (functiondiscoverykeys_devpkey.h), spelled out so the file needs no extra header.
     constexpr PROPERTYKEY doctor_key_friendly_name { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
     constexpr PROPERTYKEY doctor_key_device_desc { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 2 };
@@ -183,7 +170,7 @@ namespace doctor::os {
     result.synced = lower(mode) != "nosync";
     const auto server = registry_string(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\W32Time\\Parameters", L"NtpServer");
     result.source = mode == "NT5DS" ? "Domain (NT5DS)" : mode + (server ? " " + utf8(server->c_str()) : "");
-    const auto state = service_state(L"W32Time");
+    const auto state = platf::service_state(L"W32Time");
     result.detail = state == SERVICE_RUNNING ? "W32Time running" : state == 0 ? "W32Time missing" :
                                                                                 "W32Time stopped (trigger start)";
     if (state == 0) result.synced = false;
