@@ -334,12 +334,19 @@ TEST(Host, CreateImportWarningAndArt) {
   EXPECT_TRUE(art.status.ok) << art.status.error;
   auto custom = sparxie::set_cover(env, 0, "custom");
   EXPECT_TRUE(custom.status.ok) << custom.status.error;
+  auto custom_only = sparxie::json::parse(std::ifstream(env.apps_file));
+  custom_only["apps"] = sparxie::json::array({custom_only["apps"][0]});
+  std::ofstream(env.apps_file) << custom_only.dump();
   urls.version = "poster2";
   auto again = sparxie::publish_art(env, "genshin-bili", urls, textured(30, 30, 9, 9, 9), solid(8, 4, 1, 1, 1), {});
   EXPECT_TRUE(again.status.ok);
+  EXPECT_EQ(again.body["updated"], 0);
   std::ifstream apps_in(env.apps_file);
   sparxie::json apps;
   apps_in >> apps;
+  EXPECT_EQ(apps["apps"][0]["sparxie"]["artVersion"], urls.version);
+  EXPECT_EQ(apps["apps"][0]["sparxie"]["artUpdated"], urls.version);
+  EXPECT_EQ(apps["apps"][0]["image-path"], custom_only["apps"][0]["image-path"]);
   EXPECT_EQ(apps["apps"][0]["sparxie"]["cover"], "custom");
   EXPECT_EQ(apps["apps"][0].value("image-path", std::string()).find("poster2"), std::string::npos);
 }
