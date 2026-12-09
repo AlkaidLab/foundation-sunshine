@@ -2194,6 +2194,6 @@
     "success": "Succès !",
     "username": "Nom d'utilisateur",
     "welcome_success": "Compte créé. Ouverture de Foundation Sunshine…",
-    "password_length": "Le mot de passe doit contenir entre 12 et 128 octets (encodage UTF-8)"
+    "password_length": "Le mot de passe doit contenir au moins 12 caractères."
   }
 }

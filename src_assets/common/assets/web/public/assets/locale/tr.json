@@ -2194,6 +2194,6 @@
     "success": "Başarılı!",
     "username": "Kullanıcı Adı",
     "welcome_success": "Hesap oluşturuldu. Foundation Sunshine açılıyor…",
-    "password_length": "Şifre UTF-8 olarak kodlanmış 12-128 bayt arasında olmalıdır"
+    "password_length": "Parola en az 12 karakter olmalı."
   }
 }

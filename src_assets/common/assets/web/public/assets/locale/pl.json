@@ -2194,6 +2194,6 @@
     "success": "Sukces!",
     "username": "Nazwa użytkownika",
     "welcome_success": "Konto utworzone. Przechodzimy do Foundation Sunshine…",
-    "password_length": "Hasło musi mieć od 12 do 128 bajtów (kodowanie UTF-8)"
+    "password_length": "Hasło musi mieć co najmniej 12 znaków."
   }
 }

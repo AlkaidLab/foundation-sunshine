@@ -2194,6 +2194,6 @@
     "success": "Úspěch!",
     "username": "Uživatelské jméno",
     "welcome_success": "Účet vytvořen. Otevíráme Foundation Sunshine…",
-    "password_length": "Heslo musí mít 12 až 128 bajtů (kódování UTF-8)"
+    "password_length": "Heslo musí mít alespoň 12 znaků."
   }
 }
