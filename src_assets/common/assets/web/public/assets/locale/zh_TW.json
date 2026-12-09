@@ -2195,6 +2195,7 @@
     "success": "成功！",
     "username": "使用者名稱",
     "welcome_success": "帳號建立成功，正在進入 Foundation Sunshine…",
-    "password_length": "密碼長度至少 12 個字元。"
+    "password_length": "密碼長度至少 12 個字元。",
+    "password_length_max": "密碼長度過長。"
   }
 }

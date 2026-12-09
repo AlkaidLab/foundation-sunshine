@@ -2194,6 +2194,7 @@
     "success": "Operazione riuscita!",
     "username": "Nome utente",
     "welcome_success": "Account creato. Accesso a Foundation Sunshine…",
-    "password_length": "La password deve contenere almeno 12 caratteri."
+    "password_length": "La password deve contenere almeno 12 caratteri.",
+    "password_length_max": "La password è troppo lunga."
   }
 }

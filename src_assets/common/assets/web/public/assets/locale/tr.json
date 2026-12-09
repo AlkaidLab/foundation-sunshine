@@ -2194,6 +2194,7 @@
     "success": "Başarılı!",
     "username": "Kullanıcı Adı",
     "welcome_success": "Hesap oluşturuldu. Foundation Sunshine açılıyor…",
-    "password_length": "Parola en az 12 karakter olmalı."
+    "password_length": "Parola en az 12 karakter olmalı.",
+    "password_length_max": "Parola çok uzun."
   }
 }

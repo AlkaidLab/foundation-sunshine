@@ -2194,6 +2194,7 @@
     "success": "成功！",
     "username": "ユーザー名",
     "welcome_success": "アカウントを作成しました。Foundation Sunshine を開いています…",
-    "password_length": "パスワードは 12 文字以上で入力してください。"
+    "password_length": "パスワードは 12 文字以上で入力してください。",
+    "password_length_max": "パスワードが長すぎます。"
   }
 }

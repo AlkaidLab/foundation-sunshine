@@ -2194,6 +2194,7 @@
     "success": "Klart!",
     "username": "Användarnamn",
     "welcome_success": "Kontot har skapats. Öppnar Foundation Sunshine…",
-    "password_length": "Lösenordet måste vara minst 12 tecken."
+    "password_length": "Lösenordet måste vara minst 12 tecken.",
+    "password_length_max": "Lösenordet är för långt."
   }
 }

@@ -2194,6 +2194,7 @@
     "success": "Успешно!",
     "username": "Имя пользователя",
     "welcome_success": "Аккаунт создан. Открываем Foundation Sunshine…",
-    "password_length": "Пароль должен содержать не менее 12 символов."
+    "password_length": "Пароль должен содержать не менее 12 символов.",
+    "password_length_max": "Пароль слишком длинный."
   }
 }

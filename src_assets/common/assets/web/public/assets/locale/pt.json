@@ -2194,6 +2194,7 @@
     "success": "Sucesso!",
     "username": "Usuário:",
     "welcome_success": "Conta criada. A abrir o Foundation Sunshine…",
-    "password_length": "A palavra-passe precisa de ter pelo menos 12 caracteres."
+    "password_length": "A palavra-passe precisa de ter pelo menos 12 caracteres.",
+    "password_length_max": "A palavra-passe é demasiado comprida."
   }
 }

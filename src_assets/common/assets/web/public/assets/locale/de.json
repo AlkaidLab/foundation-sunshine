@@ -2194,6 +2194,7 @@
     "success": "Erfolgreich!",
     "username": "Benutzername",
     "welcome_success": "Konto erstellt. Weiter zu Foundation Sunshine…",
-    "password_length": "Das Passwort muss mindestens 12 Zeichen lang sein."
+    "password_length": "Das Passwort muss mindestens 12 Zeichen lang sein.",
+    "password_length_max": "Das Passwort ist zu lang."
   }
 }
