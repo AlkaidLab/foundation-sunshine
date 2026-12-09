@@ -165,7 +165,6 @@ namespace display_device {
     boost::optional<bool> change_hdr_state; /**< Parsed HDR state value we need to switch to (true == ON, false == OFF). Empty optional if no action is required. */
     boost::optional<bool> use_vdd; /**< Parsed VDD state value we need to switch to (true == ON, false == OFF). */
     boost::optional<int> inherited_vdd_scale_percent; /**< Desktop scale of the persistent VDD before monitor replacement. */
-    bool privacy_artwork = false; /**< Cover the physical outputs with artwork that is excluded from capture. */
   };
 
   /**

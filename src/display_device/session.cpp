@@ -448,8 +448,8 @@ namespace display_device {
       }
     }
 
-    auto parsed_config = make_parsed_config(config, session, is_reconfigure,
-      resolved_intent ? *resolved_intent : resolve_display_intent(config, session));
+    const auto intent = resolved_intent ? *resolved_intent : resolve_display_intent(config, session);
+    auto parsed_config = make_parsed_config(config, session, is_reconfigure, intent);
     if (!parsed_config) {
       BOOST_LOG(error) << "Failed to parse configuration for the display device settings!";
       restore_state_impl(revert_reason_e::config_cleanup);
@@ -468,8 +468,7 @@ namespace display_device {
     const bool should_prepare_vdd = use_vdd && !is_rdp_blocking_vdd;
     const bool is_system_rdp_vdd_session = should_prepare_vdd && is_running_as_system_user && rdp_session_active;
 #ifdef _WIN32
-    const bool privacy_requested = parsed_config->privacy_artwork;
-    if (privacy_requested) {
+    if (intent.privacy_artwork) {
       parsed_config->device_id = select_artwork_display(enum_available_devices(), parsed_config->device_id);
       if (parsed_config->device_id.empty()) {
         return { configure_result_t::result_e::privacy_screen_fail,
@@ -478,7 +477,7 @@ namespace display_device {
       }
     }
     const bool exclusive_vdd_off = session.physical_screen_mode == physical_screen_mode_e::off;
-    const bool protect_topology = privacy_requested || exclusive_vdd_off;
+    const bool protect_topology = intent.privacy_artwork || exclusive_vdd_off;
     if (protect_topology && (rdp_session_active || config.capture_target == "window" || settings.is_changing_settings_going_to_fail())) {
       return { configure_result_t::result_e::privacy_screen_fail,
         "The physical screen mode requires an accessible console desktop and monitor capture.",
@@ -707,7 +706,7 @@ namespace display_device {
 
     auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
 #ifdef _WIN32
-    if (privacy_requested && apply_result.result == settings_t::apply_result_t::result_e::modes_fail &&
+    if (intent.privacy_artwork && apply_result.result == settings_t::apply_result_t::result_e::modes_fail &&
         (parsed_config->resolution || parsed_config->refresh_rate)) {
       // A monitor need not offer the client's mode. Cover it at its current mode instead of refusing the stream.
       BOOST_LOG(warning) << "The physical display rejected the requested mode; keeping its current mode for the privacy artwork stream";
@@ -722,7 +721,7 @@ namespace display_device {
       pending_vdd_.reset();
 #ifdef _WIN32
       if (protect_topology) {
-        const auto mode = privacy_requested ? physical_screen_mode_e::artwork : physical_screen_mode_e::off;
+        const auto mode = intent.privacy_artwork ? physical_screen_mode_e::artwork : physical_screen_mode_e::off;
         if (mode == physical_screen_mode_e::off &&
             get_current_topology() != active_topology_t { { parsed_config->device_id } }) {
           restore_state_impl(revert_reason_e::config_cleanup);
@@ -739,6 +738,7 @@ namespace display_device {
             display_id.empty() ? "No capture display was selected for physical screen mode." : std::move(failure), {} };
         }
         result.privacy_display_id = display_id;
+        privacy_display_id_ = display_id;
       }
       if (vulkan_hdr_bridge_requested) {
         if (!platf::vulkan_hdr_bridge::enable_for_vdd_hdr_session()) {
@@ -775,7 +775,6 @@ namespace display_device {
       });
     });
     if (mode == physical_screen_mode_e::off) {
-      privacy_display_id_ = device_id;
       return lease;
     }
     const auto on_failure = [this, generation = privacy_.generation(), weak = std::weak_ptr(lease)]() {
@@ -794,7 +793,6 @@ namespace display_device {
       privacy_.revoke();
       return {};
     }
-    privacy_display_id_ = device_id;
     return lease;
   }
 

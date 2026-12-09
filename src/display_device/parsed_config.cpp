@@ -576,7 +576,6 @@ namespace display_device {
 
     parsed_config.device_id = intent.device_id;
     parsed_config.device_prep = intent.device_prep;
-    parsed_config.privacy_artwork = intent.privacy_artwork;
     parsed_config.change_hdr_state = parse_hdr_option(config, session);
 
     // Resume 的任意零值模式都不能用于显示配置；保持现有分辨率和刷新率。
