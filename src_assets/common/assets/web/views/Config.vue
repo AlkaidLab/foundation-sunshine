@@ -94,8 +94,8 @@ const offSettingMenu = registerContext('setting', ({ id, el, T, cb }) => {
   const info = el?.querySelector?.('.m-info__btn')
   const spec = pinning ? pinSpecForSetting(id, { title: el?.querySelector?.('.m-item__title')?.textContent?.trim() || '', locale: String(uiLocale.value) }) : null
   return [
-    ...(info ? [{ id: 'what-is-this', label: T.whatIsThis, icon: 'help', run: () => setTimeout(() => { info.focus({ preventScroll: true }); showTip(info) }, 300) }] : []),
     ...(spec ? [{ id: 'pin-setting', label: pinning.isPinned(spec) ? T.unpin : T.pin, icon: 'keep', run: () => pinning.toggle(spec) }] : []),
+    ...(info ? [{ id: 'what-is-this', label: T.whatIsThis, icon: 'help', run: () => setTimeout(() => { info.focus({ preventScroll: true }); showTip(info) }, 300) }] : []),
     ...(config.value && id in config.value ? [{ id: 'restore-default', label: T.restoreDefault, icon: 'restart_alt', run: () => { delete config.value[id] } }] : []),
     { id: 'copy-setting-link', label: T.copySettingLink, icon: 'link', run: () => navigator.clipboard?.writeText(`${location.origin}${location.pathname}${settingsHash(entry.params)}`).then(() => cb.notice?.(T.copied)).catch(() => {}) },
     ...(cb.search ? [{ id: 'locate-in-search', label: T.locateInSearch, icon: 'search', run: () => cb.search(id) }] : []),
