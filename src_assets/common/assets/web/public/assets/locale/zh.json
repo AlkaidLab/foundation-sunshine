@@ -1937,7 +1937,7 @@
     "save_changes": "保存更改",
     "save_failed": "保存客户端设置失败。请重试。",
     "save_or_cancel_first": "请先保存或取消编辑",
-    "send": "发送",
+    "send": "配对",
     "system_color_profile": "系统默认（推荐）",
     "unknown_client": "未知客户端",
     "unsaved_changes": "未保存的更改",
