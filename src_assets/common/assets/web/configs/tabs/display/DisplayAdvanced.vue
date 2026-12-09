@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MButton, MFooter, MGroup, MItem, MSection, displayTreeTexts } from 'foundation-ui/vue'
-import { SETTING_META } from 'foundation-ui/settings/index.js'
+import { SETTING_META } from '../../../config/settingsData/hostSettings.js'
 import { SEARCH_INDEX } from '../../../config/settingsData/index.js'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
 import VddPrerequisiteNotice from '../../../components/common/VddPrerequisiteNotice.vue'

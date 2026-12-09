@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import './helpers/foundationUi.mjs'
 const { SEARCH_INDEX } = await import('../config/settingsData/index.js')
-const { SETTING_META } = await import('foundation-ui/settings/index.js')
+const { SETTING_META } = await import('../config/settingsData/hostSettings.js')
 const { OWN_SAVE } = await import('../composables/settingsBinding.js')
 
 test('each indexed setting has shared metadata unless its card handles saving itself', () => {

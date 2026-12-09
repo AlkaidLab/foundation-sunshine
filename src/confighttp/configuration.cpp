@@ -8,7 +8,6 @@
 #include "src/build_info.h"
 #include "src/config.h"
 #include "src/confighttp/apps.h"
-#include "src/globals.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
 #include "src/display_device/session.h"
@@ -16,10 +15,11 @@
 #include "src/display_device/vdd_settings.h"
 #include "src/doctor/doctor_os.h"
 #include "src/file_handler.h"
+#include "src/globals.h"
 #include "src/logging.h"
+#include "src/network.h"
 #include "src/nvenc/frame_budget.h"
 #include "src/nvhttp.h"
-#include "src/network.h"
 #include "src/platform/common.h"
 #include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
@@ -278,6 +278,7 @@ namespace confighttp::configuration {
       }
     }
 
+    /** @brief Validate EDID choices before the existing, separate VDD and host saves. */
     void
     saveConfig(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json")) return;
@@ -310,8 +311,15 @@ namespace confighttp::configuration {
         if (const auto upnp = inputTree.get_optional<std::string>("upnp"); upnp && *upnp != "enabled" && *upnp != "disabled" && *upnp != "true" && *upnp != "false") {
           throw std::invalid_argument("invalid upnp value");
         }
-        std::string resArray = inputTree.get<std::string>("resolutions", "[]");
-        std::string fpsArray = inputTree.get<std::string>("fps", "[]");
+        const auto snapshot = config::get_config_snapshot();
+        if (!snapshot) throw std::runtime_error("failed to read configuration");
+        // 将 inputTree 转换为 std::map（保证有序）
+        std::map<std::string, std::string> fullConfig;
+        for (const auto &kv : inputTree) {
+          if (kv.first == "usb_forwarding_config_version" || kv.first == "mat_live_pipe" || kv.first == "mat_live_producer") continue;
+          std::string value = inputTree.get<std::string>(kv.first);
+          fullConfig[kv.first] = value;
+        }
         std::string gpu_name = inputTree.get<std::string>("adapter_name", "");
 
         // Validate config field lengths to prevent abuse
@@ -327,15 +335,23 @@ namespace confighttp::configuration {
           return;
         }
 
-        display_device::vdd_settings::save(resArray, fpsArray, gpu_name);
-
-        // 将 inputTree 转换为 std::map（保证有序）
-        std::map<std::string, std::string> fullConfig;
-        for (const auto &kv : inputTree) {
-          if (kv.first == "usb_forwarding_config_version" || kv.first == "mat_live_pipe" || kv.first == "mat_live_producer") continue;
-          std::string value = inputTree.get<std::string>(kv.first);
-          fullConfig[kv.first] = value;
+        // Validate early, then recheck the final file under the write lock.
+        const auto submitted = fullConfig.find("vdd_edid_native_resolution");
+        const auto retained = snapshot->find("vdd_edid_native_resolution");
+        std::string_view selection = "default";
+        if (submitted != fullConfig.end()) {
+          selection = submitted->second;
         }
+        else if (retained != snapshot->end()) {
+          selection = retained->second;
+        }
+        if (!config::vdd_edid_selection_supported(selection, fullConfig)) {
+          throw std::invalid_argument("EDID native resolution is unavailable in the mode lists after saving; submit compatible resolutions and refresh rates or choose Default");
+        }
+
+        // Keep the legacy XML arguments, save order and error handling unchanged.
+        display_device::vdd_settings::save(inputTree.get<std::string>("resolutions", "[]"),
+          inputTree.get<std::string>("fps", "[]"), gpu_name);
 
         // 更新配置
         std::string previous_locale;

@@ -106,6 +106,7 @@ Du HDR dynamique et du calibrage d'écran à la capture à faible latence et à 
 - **Plusieurs clients en même temps :** plusieurs appareils peuvent streamer le même PC simultanément, chacun gardant ses réglages d'écran et de qualité, pour que famille et amis partagent un même hôte (un seul bureau Windows partagé).
 - **La palette complète de capture et d'encodage :** NVIDIA NVENC, AMD AMF et Intel Quick Sync, avec Zako Direct récupérant les images de l'écran virtuel directement depuis le GPU ; améliorations NVIDIA (RTX HDR, DLSS NR) et voies expérimentales PyroWave et AMD VPE en expansion continue.
  - **Bureau et jeux complets :** un écran de lancement affiche le nom du jeu et sa progression au démarrage ; Away Mode éteint l'écran avec réveil instantané, tandis que la veille classique demande un événement de réveil comme le Wake-on-LAN, avec commandes hôte et contrôle de session ; presse-papiers bidirectionnel, partage de fichiers et dossiers, redirection USB pour le travail à distance ; une interface de bureau dédiée gère bibliothèque de jeux, écrans, composants et mises à jour, avec diagnostic des journaux et assistance IA optionnelle.
+- **Résolution native EDID :** Avec un pilote ZakoVDD compatible, choisissez la [résolution native EDID](../en/vdd-edid-native-resolution.md) parmi les résolutions annoncées pour améliorer les choix en plein écran dans certains jeux ; la valeur par défaut reste 1080p.
 
 Prérequis et activation : [features and setup (anglais)](../en/features.md) — et beaucoup de petits détails à découvrir.
 

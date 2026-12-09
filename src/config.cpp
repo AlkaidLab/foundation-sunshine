@@ -23,6 +23,9 @@
 #include <boost/property_tree/ptree.hpp>
 
 #include "config.h"
+#ifdef SUNSHINE_TESTS
+  #include "config_test_support.h"
+#endif
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -37,6 +40,7 @@
 #include "utility.h"
 
 #include "display_device/parsed_config.h"
+#include "display_device/vdd_edid_resolution.h"
 #include "doctor/doctor.h"
 #include "platform/common.h"
 
@@ -512,6 +516,7 @@ namespace config {
     false,  // vdd_keep_enabled
     false,  // vdd_headless_create_enabled
     false,  // vdd_reuse (default: recreate VDD for each client)
+    "default"s,  // vdd_edid_native_resolution (preserve the original 1080p EDID)
     true,  // vdd_vulkan_hdr_bridge (automatic for HDR VDD sessions)
     false,  // vdd_privacy_screen
     "privacy-screen/sunrise.jpg",  // vdd_privacy_image, relative to bundled assets
@@ -607,6 +612,21 @@ namespace config {
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
   };
 
+  namespace {
+    const std::vector<std::string> default_resolutions {
+      "1280x720"s,
+      "1920x1080"s,
+      "2560x1080"s,
+      "2560x1440"s,
+      "2560x1600"s,
+      "3440x1440"s,
+      "1920x1200"s,
+      "3840x2160"s,
+      "3840x1600"s,
+    };
+    const std::vector<std::string> default_fps { "60", "90", "120", "144" };
+  }  // namespace
+
   nvhttp_t nvhttp {
     "lan",  // origin web manager
 
@@ -634,19 +654,8 @@ namespace config {
     "enabled",  // network_external_check
     {},  // network_external_endpoint
     "enabled",  // network_bypass_proxy
-    {
-      "1280x720"s,
-      "1920x1080"s,
-      "2560x1080"s,
-      "2560x1440"s,
-      "2560x1600"s,
-      "3440x1440"s,
-      "1920x1200"s,
-      "3840x2160"s,
-      "3840x1600"s,
-    },  // supported resolutions
-
-    { "60", "90", "120", "144" },  // supported fps (支持小数刷新率)
+    default_resolutions,
+    default_fps,
 
     SLEEP_MODE_SUSPEND,  // sleep_mode: default to S3 suspend
 
@@ -1319,6 +1328,7 @@ namespace config {
     return opts;
   }
 
+  /** @brief Apply parsed startup options to runtime settings, rejecting malformed EDID preference syntax. */
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
     for (auto &[name, val] : vars) {
@@ -1549,6 +1559,11 @@ namespace config {
     bool_f(vars, "vdd_keep_enabled", video.vdd_keep_enabled);
     bool_f(vars, "vdd_headless_create", video.vdd_headless_create_enabled);
     bool_f(vars, "vdd_reuse", video.vdd_reuse);
+    string_f(vars, "vdd_edid_native_resolution", video.vdd_edid_native_resolution);
+    if (!display_device::vdd_edid::valid_value(video.vdd_edid_native_resolution)) {
+      BOOST_LOG(warning) << "Invalid vdd_edid_native_resolution; using the original EDID";
+      video.vdd_edid_native_resolution = "default";
+    }
     bool_f(vars, "vdd_vulkan_hdr_bridge", video.vdd_vulkan_hdr_bridge);
     bool_f(vars, "vdd_privacy_screen", video.vdd_privacy_screen);
     string_f(vars, "vdd_privacy_image", video.vdd_privacy_image);
@@ -2208,6 +2223,7 @@ namespace config {
     }
   }
 
+  /** @brief Overlay startup command-line policy on the latest saved settings for runtime decisions. */
   std::optional<std::map<std::string, std::string>>
   get_effective_config_snapshot() {
     auto snapshot = get_config_snapshot();
@@ -2217,6 +2233,17 @@ namespace config {
     }
     return snapshot;
   }
+
+#ifdef SUNSHINE_TESTS
+  namespace test_support {
+    /** @brief Swap only the in-memory startup override map and return its previous value. */
+    std::unordered_map<std::string, std::string>
+    exchange_command_line_overrides(std::unordered_map<std::string, std::string> overrides) {
+      std::lock_guard lock { config_file_mutex };
+      return std::exchange(command_line_config_overrides, std::move(overrides));
+    }
+  }  // namespace test_support
+#endif
 
   int
   host_max_bitrate_kbps() {
@@ -2234,6 +2261,13 @@ namespace config {
     return generated_cover_style_live ? *generated_cover_style_live : nvhttp.generated_cover_style;
   }
 
+  bool
+  vdd_edid_selection_supported(std::string_view selection, const std::map<std::string, std::string> &saved) {
+    static const auto defaults = display_device::vdd_edid::with_mode_list_defaults({}, default_resolutions, default_fps);
+    return display_device::vdd_edid::saved_selection_supported(selection, saved, defaults);
+  }
+
+  /** @brief Validate the EDID preference against effective modes and persist the host configuration. */
   bool
   update_full_config(const std::map<std::string, std::string> &fullConfig, std::string *previous_locale) {
     std::lock_guard lock { config_file_mutex };
@@ -2312,6 +2346,21 @@ namespace config {
         if (clients != originalMap.end() && !clients->second.empty() && clients->second != "null") {
           resultMap.insert(*clients);
         }
+      }
+
+      // Older API clients cannot send this preference. Preserve the on-disk
+      // value under the same lock as the write; explicit Default still resets it.
+      if (!fullConfig.count("vdd_edid_native_resolution")) {
+        const auto existing = originalMap.find("vdd_edid_native_resolution");
+        if (existing != originalMap.end()) {
+          resultMap.emplace(*existing);
+        }
+      }
+
+      if (const auto preference = resultMap.find("vdd_edid_native_resolution");
+        preference != resultMap.end() && !vdd_edid_selection_supported(preference->second, resultMap)) {
+        BOOST_LOG(warning) << "EDID native resolution is not supported by the saved mode lists";
+        return false;
       }
 
       // 添加受保护字段（使用本地配置文件中的原有值）
