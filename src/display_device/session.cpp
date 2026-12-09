@@ -6,6 +6,7 @@
 #include <utility>
 
 // local includes
+#include "artwork_display.h"
 #include "bounded_call.h"
 #include "parsed_config.h"
 #include "session.h"
@@ -468,6 +469,14 @@ namespace display_device {
     const bool is_system_rdp_vdd_session = should_prepare_vdd && is_running_as_system_user && rdp_session_active;
 #ifdef _WIN32
     const bool privacy_requested = parsed_config->privacy_artwork;
+    if (privacy_requested) {
+      parsed_config->device_id = select_artwork_display(enum_available_devices(), parsed_config->device_id);
+      if (parsed_config->device_id.empty()) {
+        return { configure_result_t::result_e::privacy_screen_fail,
+          "No physical display is available for the privacy artwork.",
+          "Connect a physical display or choose the exclusive virtual display mode." };
+      }
+    }
     const bool exclusive_vdd_off = session.physical_screen_mode == physical_screen_mode_e::off;
     const bool protect_topology = privacy_requested || exclusive_vdd_off;
     if (protect_topology && (rdp_session_active || config.capture_target == "window" || settings.is_changing_settings_going_to_fail())) {
@@ -721,8 +730,7 @@ namespace display_device {
             "Windows did not confirm that only the virtual display is active.",
             "Check the console display layout and reconnect." };
         }
-        // An empty physical target means the primary display; pin the capture to its identity.
-        const auto display_id = mode == physical_screen_mode_e::off ? parsed_config->device_id : find_one_of_the_available_devices(parsed_config->device_id);
+        const auto &display_id = parsed_config->device_id;
         result.privacy_lease = display_id.empty() ? nullptr : start_physical_screen_session(mode, display_id, config.vdd_privacy_image);
         if (!result.privacy_lease) {
           restore_state_impl(revert_reason_e::config_cleanup);

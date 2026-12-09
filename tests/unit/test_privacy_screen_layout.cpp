@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "src/display_device/artwork_display.h"
 #include "src/platform/windows/privacy_screen_layout.h"
 #ifdef _WIN32
   #include "src/platform/windows/privacy_screen_input.h"
@@ -8,6 +9,19 @@
 namespace platf::privacy_screen::detail {
   namespace {
 #ifdef _WIN32
+    TEST(PrivacyInput, RejectsAnyUnprotectedLocalDigitizer) {
+      for (bool touch : { false, true }) {
+        for (bool pen : { false, true }) {
+          const pointer_redirections_t routes { touch, pen };
+          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_TOUCH), touch);
+          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_INTEGRATED_PEN), pen);
+          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_EXTERNAL_PEN), pen);
+          EXPECT_TRUE(routes.covers(POINTER_DEVICE_TYPE_TOUCH_PAD));
+          EXPECT_FALSE(routes.covers(POINTER_DEVICE_TYPE_MAX));
+        }
+      }
+    }
+
     TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {
       held_inputs_t held;
       held.snapshot([](unsigned vk) { return vk == VK_LSHIFT || vk == VK_LBUTTON || vk == VK_XBUTTON2; });
@@ -25,6 +39,20 @@ namespace platf::privacy_screen::detail {
     }
 
 #endif
+
+    TEST(PrivacyScreenLayout, ArtworkUsesPhysicalOutputsOnly) {
+      using namespace display_device;
+      device_info_map_t devices;
+      devices["vdd"] = { "virtual", "Zako HDR", device_state_e::primary, hdr_state_e::disabled, false };
+      EXPECT_TRUE(select_artwork_display(devices, "").empty());
+      devices["secondary"] = { "physical", "Monitor", device_state_e::active, hdr_state_e::disabled, true };
+      EXPECT_EQ(select_artwork_display(devices, ""), "secondary");
+      EXPECT_TRUE(select_artwork_display(devices, "vdd").empty());
+      EXPECT_TRUE(select_artwork_display(devices, "disconnected").empty());
+      devices["primary"] = { "physical2", "Monitor", device_state_e::primary, hdr_state_e::disabled, true };
+      EXPECT_EQ(select_artwork_display(devices, ""), "primary");
+      EXPECT_EQ(select_artwork_display(devices, "secondary"), "secondary");
+    }
 
     constexpr bounds_t vdd { 0, 0, 2560, 1440 };
 

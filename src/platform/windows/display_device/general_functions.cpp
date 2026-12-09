@@ -185,20 +185,23 @@ namespace display_device {
       modified_modes.insert(*source_index);
     }
 
-    const auto apply = [&](UINT32 extra_flags) {
-      const UINT32 flags { SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE | extra_flags };
+    const auto apply = [&]() {
+      const UINT32 flags { SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE };
       return SetDisplayConfig(display_data->paths.size(), display_data->paths.data(), display_data->modes.size(), display_data->modes.data(), flags);
     };
-    LONG result { apply(0) };
+    LONG result { apply() };
     if (result == ERROR_GEN_FAILURE || result == ERROR_BAD_CONFIGURATION) {
       // A virtual display that has just switched modes can report a desktop size that no longer
       // matches its signal timing, and Windows then rejects the queried layout as it is. Let
       // Windows derive the timing for the new primary again instead of failing the stream.
-      if (auto *path = w_utils::get_active_path(device_id, display_data->paths)) {
+      if (auto *path = w_utils::get_active_path(device_id, display_data->paths);
+          path && path->targetInfo.refreshRate.Numerator && path->targetInfo.refreshRate.Denominator) {
+        // Derive the signal timing only. Keep the source dimensions and the
+        // explicit path refresh rate binding for this and all other outputs.
         w_utils::set_target_index(*path, boost::none);
         w_utils::set_desktop_index(*path, boost::none);
         BOOST_LOG(warning) << w_utils::get_error_string(result) << " setting " << device_id << " as primary; retrying with a derived mode";
-        result = apply(SDC_ALLOW_CHANGES);
+        result = apply();
       }
     }
     if (result != ERROR_SUCCESS) {

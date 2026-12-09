@@ -34,6 +34,14 @@ TEST(PhysicalScreenMode, HostArtworkReplacesOnlyAnExclusiveVddAndExplicitChoices
   }
 }
 
+TEST(PhysicalScreenMode, UnknownCombinationUsesHostPolicy) {
+  for (int combination : { -2, 5, 99 }) {
+    EXPECT_TRUE(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, true, true, combination));
+    EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, false, true, combination));
+    EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::off, true, true, combination));
+  }
+}
+
 TEST(PhysicalScreenMode, ExplicitClientCombinationTakesPrecedenceOverHostArtwork) {
   for (int combination : { 0, 1, 2, 3, 4 }) {
     EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, true, true, combination));

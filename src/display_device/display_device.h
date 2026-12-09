@@ -49,6 +49,7 @@ namespace display_device {
     std::string friendly_name; /**< A human-readable name for the device. */
     device_state_e device_state; /**< Device's state. @see device_state_e */
     hdr_state_e hdr_state; /**< Device's HDR state. @see hdr_state_e */
+    bool physical_artwork_output = false;
   };
 
   /**

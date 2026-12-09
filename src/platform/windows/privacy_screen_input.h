@@ -5,6 +5,25 @@
 #include <bitset>
 
 namespace platf::privacy_screen::detail {
+  struct pointer_redirections_t {
+    bool touch;
+    bool pen;
+
+    bool covers(POINTER_DEVICE_TYPE type) const {
+      switch (type) {
+        case POINTER_DEVICE_TYPE_TOUCH:
+          return touch;
+        case POINTER_DEVICE_TYPE_INTEGRATED_PEN:
+        case POINTER_DEVICE_TYPE_EXTERNAL_PEN:
+          return pen;
+        case POINTER_DEVICE_TYPE_TOUCH_PAD:
+          return true;  // Precision touchpad mouse events go through the mouse hook.
+        default:
+          return false;
+      }
+    }
+  };
+
   class held_inputs_t {
   public:
     template<class IsDown>

@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Motiv auf physischen Bildschirmen zeigen",
-    "vdd_privacy_screen_desc": "Wenn ein Stream sonst nur die virtuelle Anzeige nutzen würde und der Client der Host-Einstellung folgt oder keinen Modus angibt, streamt „Ein“ stattdessen die physische Anzeige: Das gewählte Bild deckt die physischen Bildschirme lokal ab, ist im Stream aber nicht sichtbar, und normale lokale Tastatur- und Mauseingaben werden gefiltert. Der Stream nutzt die Auflösung und Anzeigeeinstellungen der physischen Anzeige. Erfordert Windows 10 Version 2004 oder neuer. „Aus“ streamt nur die virtuelle Anzeige und schaltet die Bildschirme aus. Drücken Sie am Host Strg+Alt+Entf, um die Kontrolle zu übernehmen.",
+    "vdd_privacy_screen_desc": "Wenn ein Stream sonst nur die virtuelle Anzeige nutzen würde und der Client der Host-Einstellung folgt oder keinen Modus angibt, streamt „Ein“ stattdessen die physische Anzeige: Das gewählte Bild deckt die physischen Bildschirme lokal ab, ist im Stream aber nicht sichtbar, und normale lokale Tastatur- und Mauseingaben werden gefiltert. Lehnt der Monitor den angeforderten Modus ab, bleibt der Desktop im aktuellen Modus. Bei gleicher Ausrichtung wird der Stream weiterhin in der vom Client angeforderten Auflösung codiert. Erfordert Windows 10 Version 2004 oder neuer. „Aus“ streamt nur die virtuelle Anzeige und schaltet die Bildschirme aus. Drücken Sie am Host Strg+Alt+Entf, um die Kontrolle zu übernehmen.",
     "vdd_privacy_image": "Motiv für den Sichtschutz",
     "vdd_privacy_sunrise": "Sonnenaufgang am Meer",
     "vdd_privacy_night_shift": "Mitternachtsradio",

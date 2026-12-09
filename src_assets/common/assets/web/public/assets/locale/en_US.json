@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Show artwork on physical displays",
-    "vdd_privacy_screen_desc": "When a stream would otherwise use only the virtual display and the client follows the host setting or leaves the mode unspecified, On streams the physical display instead: the selected artwork covers the physical screens locally but is hidden from the stream, and ordinary local keyboard and mouse input is filtered. The stream uses the physical display's resolution and display settings. Requires Windows 10 version 2004 or later. Off streams only the virtual display and turns the screens off. Press Ctrl+Alt+Del on the host to take control.",
+    "vdd_privacy_screen_desc": "When a stream would otherwise use only the virtual display and the client follows the host setting or leaves the mode unspecified, On streams the physical display instead: the selected artwork covers the physical screens locally but is hidden from the stream, and ordinary local keyboard and mouse input is filtered. If the monitor rejects the requested mode, it keeps its current desktop mode. With matching orientations, the stream is still encoded at the client’s requested size. Requires Windows 10 version 2004 or later. Off streams only the virtual display and turns the screens off. Press Ctrl+Alt+Del on the host to take control.",
     "vdd_privacy_image": "Privacy screen artwork",
     "vdd_privacy_sunrise": "Sunrise at Sea",
     "vdd_privacy_night_shift": "Midnight Radio",

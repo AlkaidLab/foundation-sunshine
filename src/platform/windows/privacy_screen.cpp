@@ -58,7 +58,7 @@ namespace platf::privacy_screen {
         if (device_path.empty()) return {};
         const bool captured = first_query ? wu::get_device_id(path) == capture_device_id : device_path == capture_path;
         if (captured) {
-          if (capture) return {};
+          if (capture || !wu::is_physical_artwork_output(path, wu::get_friendly_name(path))) return {};
           capture = bounds;
           if (first_query) capture_path = device_path;
         }
@@ -126,6 +126,19 @@ namespace platf::privacy_screen {
       return image;
     }
 
+    bool
+    pointer_devices_covered(detail::pointer_redirections_t redirected) {
+      if (redirected.touch && redirected.pen) return true;
+      UINT32 count {};
+      if (!GetPointerDevices(&count, nullptr)) return false;
+      if (!count) return true;
+      std::vector<POINTER_DEVICE_INFO> devices(count);
+      if (!GetPointerDevices(&count, devices.data())) return false;
+      return std::all_of(devices.begin(), devices.begin() + count, [&](const auto &device) {
+        return redirected.covers(device.pointerDeviceType);
+      });
+    }
+
     struct screen_t {
       sparxie::Rgba image;
       bool geometry_changed = false;
@@ -174,6 +187,7 @@ namespace platf::privacy_screen {
           SetWindowLongPtrW(window, GWLP_USERDATA,
             reinterpret_cast<LONG_PTR>(reinterpret_cast<const CREATESTRUCTW *>(lparam)->lpCreateParams));
           break;
+        case WM_POINTERDEVICECHANGE:
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
           if (screen) screen->geometry_changed = true;
@@ -317,6 +331,20 @@ namespace platf::privacy_screen {
             !UpdateWindow(window)) return;
       }
 
+      // Sunshine's own injected pointers bypass its redirection target.
+      // Windows releases both redirections when the owning window is destroyed.
+      // Register for hardware changes before checking for unprotected devices.
+      HWND input_sink = windows.front();
+      const detail::pointer_redirections_t pointers {
+        RegisterPointerInputTarget(input_sink, PT_TOUCH) != FALSE,
+        RegisterPointerInputTarget(input_sink, PT_PEN) != FALSE
+      };
+      if ((!pointers.touch || !pointers.pen) && !RegisterPointerDeviceNotifications(input_sink, FALSE)) return;
+      if (!pointer_devices_covered(pointers)) {
+        BOOST_LOG(warning) << "Cannot isolate local touch or pen input for the privacy screen";
+        return;
+      }
+
       auto visible = [&] {
         auto bounds = layout->covered.begin();
         for (auto window : windows) {
@@ -364,7 +392,7 @@ namespace platf::privacy_screen {
         const bool verify_paths = changed || now >= next_topology_check;
         if (verify_paths) next_topology_check = now + std::chrono::seconds(1);
         if (wait == WAIT_FAILED || !filtering.load() || screen.paint_failed || !on_user_desktop() ||
-            !visible() || (verify_paths && query_layout(capture_id, capture_path) != layout)) {
+            !visible() || (verify_paths && (!pointer_devices_covered(pointers) || query_layout(capture_id, capture_path) != layout))) {
           BOOST_LOG(warning) << "Ending the stream after loss of privacy screen coverage";
           auto notify = std::exchange(on_failure, {});
           notify();
