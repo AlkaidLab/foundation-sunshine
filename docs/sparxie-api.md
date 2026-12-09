@@ -30,6 +30,7 @@ A JSON error has HTTP status 4xx and this body:
 | `endfield_plugin_missing` | 409 | The installed Sparxie loads Endfield as a plugin and the Endfield plugin is not installed: no Endfield profile is written (see "Two Sparxie generations"). |
 | `endfield_unsupported` | 409 | The installed Sparxie has no Endfield at all: no Endfield profile is written. |
 | `write_failed` | 500 | The temp file could not be committed, or the read-back check failed and the backup was restored. |
+| `apps_read_failed` | 500 | Import could not read the existing application list. The file is preserved. |
 | `apps_write_failed` | 500 | The application list (apps.json) could not be saved. A Sparxie profile that the same request had added is taken out of Sparxie's config again. |
 | `internal_error` | 500 | The host raised an exception while handling the request; `error` carries its text. |
 | `unrecognised` | 404 | The path has none of the known game executables. |
