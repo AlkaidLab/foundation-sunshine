@@ -2190,6 +2190,8 @@
     "password": "密码",
     "password_match": "密码匹配",
     "password_mismatch": "密码不匹配",
+    "portable_notice": "你正在运行便携版：需要管理员权限，容易触发授权或防火墙提示，程序内的部分功能（如开机自启动开关）不可用。普通用户建议使用 WindowsInstaller.exe 安装版。",
+    "portable_title": "便携版模式",
     "server_error": "服务器错误",
     "show_password": "显示密码",
     "success": "成功！",
