@@ -5,6 +5,10 @@
 #include <windows.h>
 #include <dwmapi.h>
 
+#ifndef WDA_EXCLUDEFROMCAPTURE
+  #define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -30,20 +34,21 @@ namespace platf::privacy_screen {
     using detail::layout_t;
 
     struct monitor_layout_t {
-      bounds_t vdd;
+      bounds_t capture;
       layout_t covered;
       bool operator==(const monitor_layout_t &) const = default;
     };
 
+    // Every active output is covered, including the captured one: the covers are excluded from capture.
     std::optional<monitor_layout_t>
-    query_layout(const std::string &vdd_device_id, std::string &vdd_path) {
+    query_layout(const std::string &capture_device_id, std::string &capture_path) {
       namespace wu = display_device::w_utils;
       const auto config = wu::query_display_config(wu::ACTIVE_ONLY_DEVICES);
       if (!config) return {};
 
       layout_t covered;
       std::optional<bounds_t> capture;
-      const bool first_query = vdd_path.empty();
+      const bool first_query = capture_path.empty();
       for (const auto &path : config->paths) {
         const auto *mode = wu::get_source_mode(wu::get_source_index(path, config->modes), config->modes);
         if (!mode || !mode->width || !mode->height) return {};
@@ -51,17 +56,15 @@ namespace platf::privacy_screen {
           mode->position.x + static_cast<LONG>(mode->width), mode->position.y + static_cast<LONG>(mode->height) };
         const auto device_path = wu::get_monitor_device_path(path);
         if (device_path.empty()) return {};
-        const bool is_vdd = first_query ? wu::get_friendly_name(path) == ZAKO_NAME : device_path == vdd_path;
-        if (is_vdd) {
-          if (capture || (first_query && wu::get_device_id(path) != vdd_device_id)) return {};
+        const bool captured = first_query ? wu::get_device_id(path) == capture_device_id : device_path == capture_path;
+        if (captured) {
+          if (capture) return {};
           capture = bounds;
-          if (first_query) vdd_path = device_path;
+          if (first_query) capture_path = device_path;
         }
-        else {
-          covered.insert(bounds);
-        }
+        covered.insert(bounds);
       }
-      if (!detail::has_separate_outputs(capture, covered)) return {};
+      if (!capture) return {};
       return monitor_layout_t { *capture, std::move(covered) };
     }
 
@@ -129,10 +132,10 @@ namespace platf::privacy_screen {
       bool paint_failed = false;
     };
 
-    // Constrain relative remote mouse input while it shares an extended desktop
-    // with the posters. Only take ownership of an unrestricted cursor.
+    // Constrain relative remote mouse input to the captured output while the
+    // desktop spans other covered outputs. Only take ownership of an unrestricted cursor.
     struct cursor_guard_t {
-      bounds_t vdd;
+      bounds_t capture;
       bool owned = false;
 
       void
@@ -141,12 +144,12 @@ namespace platf::privacy_screen {
         if (!GetClipCursor(&clip)) return;
         const auto x = GetSystemMetrics(SM_XVIRTUALSCREEN), y = GetSystemMetrics(SM_YVIRTUALSCREEN);
         const bounds_t desktop { x, y, x + GetSystemMetrics(SM_CXVIRTUALSCREEN), y + GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-        const auto action = detail::cursor_clip_action({ clip.left, clip.top, clip.right, clip.bottom }, desktop, vdd, owned);
+        const auto action = detail::cursor_clip_action({ clip.left, clip.top, clip.right, clip.bottom }, desktop, capture, owned);
         if (action == detail::cursor_clip_e::session_limit) return;
-        const RECT target { vdd.left, vdd.top, vdd.right, vdd.bottom };
-        owned = action == detail::cursor_clip_e::confine_to_vdd && ClipCursor(&target);
+        const RECT target { capture.left, capture.top, capture.right, capture.bottom };
+        owned = action == detail::cursor_clip_e::confine_to_capture && ClipCursor(&target);
 
-        // An explicit game limit always wins. Rehome a cursor left on a poster
+        // An explicit game limit always wins. Rehome a cursor left on another output
         // only if the requested point is also within the game's allowed area.
         RECT usable {};
         POINT p {};
@@ -157,7 +160,7 @@ namespace platf::privacy_screen {
 
       ~cursor_guard_t() {
         RECT current {};
-        if (owned && GetClipCursor(&current) && bounds_t { current.left, current.top, current.right, current.bottom } == vdd) {
+        if (owned && GetClipCursor(&current) && bounds_t { current.left, current.top, current.right, current.bottom } == capture) {
           ClipCursor(nullptr);
         }
       }
@@ -273,19 +276,17 @@ namespace platf::privacy_screen {
     // Failure during setup leaves nothing running. After the handshake, keep
     // existing windows and hooks alive until session teardown acknowledges loss.
     void
-    present(HANDLE leave, const std::string &vdd, const std::filesystem::path &path, std::function<void()> &on_failure,
+    present(HANDLE leave, const std::string &capture_id, const std::filesystem::path &path, std::function<void()> &on_failure,
             const std::function<void()> &acknowledge) {
       if (!on_user_desktop() || !SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return;
-      std::string vdd_path;
-      const auto layout = query_layout(vdd, vdd_path);
+      std::string capture_path;
+      const auto layout = query_layout(capture_id, capture_path);
       if (!layout) return;
       screen_t screen;
-      if (!layout->covered.empty()) {
-        screen.image = load_picture(path);
-        if (screen.image.px.empty()) {
-          BOOST_LOG(warning) << "Failed to load the privacy screen artwork";
-          return;
-        }
+      screen.image = load_picture(path);
+      if (screen.image.px.empty()) {
+        BOOST_LOG(warning) << "Failed to load the privacy screen artwork";
+        return;
       }
 
       WNDCLASSW wc {};
@@ -301,10 +302,17 @@ namespace platf::privacy_screen {
       });
       windows.reserve(layout->covered.size());
       for (const auto &[left, top, right, bottom] : layout->covered) {
-        HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, window_class, L"",
-          WS_POPUP, left, top, right - left, bottom - top, nullptr, nullptr, wc.hInstance, &screen);
+        // Layered and transparent: remote input injected at the covered point reaches the
+        // window underneath. The cover stays visible on the monitors only, never in capture.
+        HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+          window_class, L"", WS_POPUP, left, top, right - left, bottom - top, nullptr, nullptr, wc.hInstance, &screen);
         if (!window) return;
         windows.push_back(window);
+        if (!SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA)) return;
+        if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE)) {
+          BOOST_LOG(warning) << "Windows cannot exclude the privacy artwork from capture; Windows 10 2004 or later is required";
+          return;
+        }
         if (!SetWindowPos(window, HWND_TOPMOST, left, top, right - left, bottom - top, SWP_SHOWWINDOW | SWP_NOACTIVATE) ||
             !UpdateWindow(window)) return;
       }
@@ -313,16 +321,17 @@ namespace platf::privacy_screen {
         auto bounds = layout->covered.begin();
         for (auto window : windows) {
           RECT r {};
-          DWORD cloaked {};
+          DWORD cloaked {}, affinity {};
           if (!IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, &r) ||
               bounds_t { r.left, r.top, r.right, r.bottom } != *bounds++ ||
+              !GetWindowDisplayAffinity(window, &affinity) || affinity != WDA_EXCLUDEFROMCAPTURE ||
               FAILED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || cloaked) return false;
           // Keep notifications and other ordinary topmost windows behind the artwork.
           if (!SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)) return false;
         }
         return true;
       };
-      if (screen.paint_failed || !visible() || !on_user_desktop() || query_layout(vdd, vdd_path) != layout) return;
+      if (screen.paint_failed || !visible() || !on_user_desktop() || query_layout(capture_id, capture_path) != layout) return;
       std::promise<bool> input_ready;
       auto installed = input_ready.get_future();
       std::thread input_thread(filter_input, leave, std::move(input_ready));
@@ -333,7 +342,7 @@ namespace platf::privacy_screen {
       if (!installed.get()) return;
       if (!SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED)) return;
       auto allow_sleep = util::fail_guard([] { SetThreadExecutionState(ES_CONTINUOUS); });
-      cursor_guard_t cursor { layout->vdd };
+      cursor_guard_t cursor { layout->capture };
       cursor.update();
       acknowledge();
 
@@ -355,7 +364,7 @@ namespace platf::privacy_screen {
         const bool verify_paths = changed || now >= next_topology_check;
         if (verify_paths) next_topology_check = now + std::chrono::seconds(1);
         if (wait == WAIT_FAILED || !filtering.load() || screen.paint_failed || !on_user_desktop() ||
-            !visible() || (verify_paths && query_layout(vdd, vdd_path) != layout)) {
+            !visible() || (verify_paths && query_layout(capture_id, capture_path) != layout)) {
           BOOST_LOG(warning) << "Ending the stream after loss of privacy screen coverage";
           auto notify = std::exchange(on_failure, {});
           notify();
@@ -381,19 +390,19 @@ namespace platf::privacy_screen {
   }  // namespace
 
   bool
-  start(const std::string &vdd_device_id, const std::filesystem::path &image_path, std::function<void()> on_failure) {
+  start(const std::string &capture_device_id, const std::filesystem::path &image_path, std::function<void()> on_failure) {
     std::lock_guard lock(worker_mutex);
-    if (worker || vdd_device_id.empty() || !on_failure) return false;
+    if (worker || capture_device_id.empty() || !on_failure) return false;
     auto next = std::make_unique<worker_t>();
     if (!next->leave) return false;
     std::promise<bool> ready;
     auto result = ready.get_future();
     try {
       next->thread = std::thread([leave = next->leave, on_failure = std::move(on_failure), started = std::move(ready),
-                                   vdd = vdd_device_id, path = image_path]() mutable {
+                                   capture = capture_device_id, path = image_path]() mutable {
         bool acknowledged = false;
         try {
-          present(leave, vdd, path, on_failure, [&] {
+          present(leave, capture, path, on_failure, [&] {
             started.set_value(true);
             acknowledged = true;
           });

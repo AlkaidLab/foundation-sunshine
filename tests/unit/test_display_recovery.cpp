@@ -24,11 +24,13 @@ TEST(PhysicalScreenMode, LaunchAndResumeAcceptOnlyOneKnownValueAndOmissionFollow
   }
 }
 
-TEST(PhysicalScreenMode, ExplicitChoicesOverrideBothHostDefaults) {
-  for (const bool host_artwork : { false, true }) {
-    EXPECT_EQ(display_device::use_physical_screen_artwork(physical_screen_mode_e::follow_host, host_artwork), host_artwork);
-    EXPECT_TRUE(display_device::use_physical_screen_artwork(physical_screen_mode_e::artwork, host_artwork));
-    EXPECT_FALSE(display_device::use_physical_screen_artwork(physical_screen_mode_e::off, host_artwork));
+TEST(PhysicalScreenMode, HostArtworkReplacesOnlyAnExclusiveVddAndExplicitChoicesWin) {
+  for (const bool exclusive_vdd : { false, true }) {
+    for (const bool host_artwork : { false, true }) {
+      EXPECT_EQ(display_device::streams_physical_artwork(physical_screen_mode_e::follow_host, host_artwork, exclusive_vdd), host_artwork && exclusive_vdd);
+      EXPECT_TRUE(display_device::streams_physical_artwork(physical_screen_mode_e::artwork, host_artwork, exclusive_vdd));
+      EXPECT_FALSE(display_device::streams_physical_artwork(physical_screen_mode_e::off, host_artwork, exclusive_vdd));
+    }
   }
 }
 

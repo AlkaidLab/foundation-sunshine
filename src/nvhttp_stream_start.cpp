@@ -729,15 +729,14 @@ namespace nvhttp::stream_start {
     auto outcome = classify_configure_result(display_result.result);
 
 #ifdef _WIN32
-    if (launch_session.physical_screen_mode != display_device::physical_screen_mode_e::follow_host ||
-        intent.requests_privacy_screen(config::video.vdd_privacy_screen)) {
+    if (launch_session.physical_screen_mode == display_device::physical_screen_mode_e::off || intent.privacy_artwork) {
       if (outcome != configure_outcome_e::ok || !display_result.privacy_lease) {
         if (display_result.cleanup_on_failure) display_device::session_t::get().restore_state();
         set_display_config_error(tree, display_result);
         return false;
       }
-      const video::probe_target_t exact_vdd { config::video.output_name, video::probe_target_policy_e::exact };
-      if (video::probe_encoders(exact_vdd)) {
+      const video::probe_target_t protected_display { display_result.privacy_display_id, video::probe_target_policy_e::exact };
+      if (video::probe_encoders(protected_display)) {
         set_video_probe_error(tree);
         display_result.privacy_lease.reset();
         display_device::session_t::get().restore_state();

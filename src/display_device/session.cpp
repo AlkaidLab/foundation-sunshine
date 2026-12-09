@@ -465,19 +465,14 @@ namespace display_device {
     const bool use_vdd = parsed_config->use_vdd.value_or(false);
     const bool should_prepare_vdd = use_vdd && !is_rdp_blocking_vdd;
     const bool is_system_rdp_vdd_session = should_prepare_vdd && is_running_as_system_user && rdp_session_active;
-    const bool privacy_requested = use_physical_screen_artwork(session.physical_screen_mode, config.vdd_privacy_screen) && use_vdd &&
-                                   parsed_config->device_prep == parsed_config_t::device_prep_e::ensure_only_display;
 #ifdef _WIN32
-    const bool protect_topology = privacy_requested || session.physical_screen_mode == physical_screen_mode_e::off;
+    const bool privacy_requested = parsed_config->privacy_artwork;
+    const bool exclusive_vdd_off = session.physical_screen_mode == physical_screen_mode_e::off;
+    const bool protect_topology = privacy_requested || exclusive_vdd_off;
     if (protect_topology && (rdp_session_active || config.capture_target == "window" || settings.is_changing_settings_going_to_fail())) {
       return { configure_result_t::result_e::privacy_screen_fail,
         "The physical screen mode requires an accessible console desktop and monitor capture.",
         "Unlock the host, select display capture, then reconnect." };
-    }
-    if (privacy_requested) {
-      // Keep the pre-stream physical outputs on extended sources. The stream stays on the VDD.
-      parsed_config->device_prep = parsed_config_t::device_prep_e::ensure_primary;
-      parsed_config->vdd_prep = parsed_config_t::vdd_prep_e::vdd_as_primary;
     }
 #endif
     if (use_vdd && is_rdp_blocking_vdd) {
@@ -511,9 +506,8 @@ namespace display_device {
     // 在创建 VDD 可能使 Windows 自动激活显示器、Sunshine 应用目标布局之前保存拓扑。
     if (should_prepare_vdd) {
 #ifdef _WIN32
-      device_info_map_t artwork_devices;
-      if (protect_topology) {
-        if (!settings.save_privacy_baseline(privacy_requested ? &artwork_devices : nullptr)) {
+      if (exclusive_vdd_off) {
+        if (!settings.save_privacy_baseline()) {
           return { configure_result_t::result_e::privacy_screen_fail,
             "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
         }
@@ -542,11 +536,6 @@ namespace display_device {
 
       boost::optional<device_info_map_t> captured_pre_vdd_devices;
       const auto prepare_result = prepare_vdd(*parsed_config, session, captured_pre_vdd_devices);
-      // Use the connected outputs from before VDD preparation, including those
-      // in the saved physical layout when resuming from an exclusive stream.
-#ifdef _WIN32
-      if (privacy_requested) captured_pre_vdd_devices = std::move(artwork_devices);
-#endif
       if (captured_pre_vdd_devices) {
         pending_vdd_.pre_vdd_devices = std::move(*captured_pre_vdd_devices);
       }
@@ -706,7 +695,17 @@ namespace display_device {
       }
     }
 
-    const auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+    auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+#ifdef _WIN32
+    if (privacy_requested && apply_result.result == settings_t::apply_result_t::result_e::modes_fail &&
+        (parsed_config->resolution || parsed_config->refresh_rate)) {
+      // A monitor need not offer the client's mode. Cover it at its current mode instead of refusing the stream.
+      BOOST_LOG(warning) << "The physical display rejected the requested mode; keeping its current mode for the privacy artwork stream";
+      parsed_config->resolution.reset();
+      parsed_config->refresh_rate.reset();
+      apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+    }
+#endif
     if (apply_result) {
       auto result = make_apply_configure_result(apply_result);
       timer->setup_timer(nullptr);
@@ -721,13 +720,16 @@ namespace display_device {
             "Windows did not confirm that only the virtual display is active.",
             "Check the console display layout and reconnect." };
         }
-        result.privacy_lease = start_physical_screen_session(mode, parsed_config->device_id, config.vdd_privacy_image);
+        // An empty physical target means the primary display; pin the capture to its identity.
+        const auto display_id = mode == physical_screen_mode_e::off ? parsed_config->device_id : find_one_of_the_available_devices(parsed_config->device_id);
+        result.privacy_lease = display_id.empty() ? nullptr : start_physical_screen_session(mode, display_id, config.vdd_privacy_image);
         if (!result.privacy_lease) {
           restore_state_impl(revert_reason_e::config_cleanup);
           return { configure_result_t::result_e::privacy_screen_fail,
             "Sunshine could not cover the physical displays and isolate local input.",
             "Check the privacy image, active console desktop and display layout, then reconnect." };
         }
+        result.privacy_display_id = display_id;
       }
       if (vulkan_hdr_bridge_requested) {
         if (!platf::vulkan_hdr_bridge::enable_for_vdd_hdr_session()) {
@@ -763,7 +765,10 @@ namespace display_device {
         if (privacy_.owns(generation)) restore_state_impl();
       });
     });
-    if (mode == physical_screen_mode_e::off) return lease;
+    if (mode == physical_screen_mode_e::off) {
+      privacy_display_id_ = device_id;
+      return lease;
+    }
     const auto on_failure = [this, generation = privacy_.generation(), weak = std::weak_ptr(lease)]() {
       auto live = weak.lock();
       if (!live || !live->exchange(false)) return;
@@ -778,6 +783,7 @@ namespace display_device {
       privacy_.revoke();
       return {};
     }
+    privacy_display_id_ = device_id;
     return lease;
   }
 
@@ -807,18 +813,17 @@ namespace display_device {
     std::lock_guard lock { mutex };
     if (!privacy_.configured()) {
       // A stream without a lease may be sharing the host's ordinary desktop.
-      // An explicit choice must establish (or join) a verified VDD topology.
+      // An explicit choice must establish (or join) a verified protected capture.
       if (session.privacy_lease || session.physical_screen_mode != physical_screen_mode_e::follow_host) return false;
-      return !config::video.vdd_privacy_screen ||
-             !resolve_display_intent(config::video, session).requests_privacy_screen(true);
+      return !resolve_display_intent(config::video, session).privacy_artwork;
     }
     if (!privacy_.allows(session.physical_screen_mode)) return false;
     auto lease = privacy_.acquire();
     if (!lease || !lease->load() || (session.privacy_lease && session.privacy_lease != lease)) return false;
     session.privacy_lease = std::move(lease);
-    session.use_vdd = true;
-    session.env["SUNSHINE_CLIENT_USE_VDD"] = "true";
-    session.env["SUNSHINE_CLIENT_DISPLAY_NAME"] = current_vdd_device_id;
+    session.use_vdd = privacy_.mode() == physical_screen_mode_e::off;
+    session.env["SUNSHINE_CLIENT_USE_VDD"] = session.use_vdd ? "true" : "false";
+    session.env["SUNSHINE_CLIENT_DISPLAY_NAME"] = privacy_display_id_;
     return true;
   }
 #endif

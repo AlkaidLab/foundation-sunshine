@@ -858,7 +858,7 @@ namespace display_device {
   settings_t::~settings_t() = default;
 
   bool
-  settings_t::save_privacy_baseline(device_info_map_t *artwork_devices) {
+  settings_t::save_privacy_baseline() {
     if (filepath.empty()) return false;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
@@ -887,7 +887,6 @@ namespace display_device {
     // a working-layout primary during apply_config would make the launch fail.
     snapshot.original_primary_display.clear();
     if (!save_settings(filepath, snapshot)) return false;
-    if (artwork_devices) *artwork_devices = snapshot.artwork_devices(*devices);
     persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
     return true;
   }

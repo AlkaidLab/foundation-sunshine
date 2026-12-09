@@ -164,6 +164,7 @@ namespace display_device {
     boost::optional<refresh_rate_t> refresh_rate; /**< Parsed refresh rate value we need to switch to. Empty optional if no action is required. */
     boost::optional<bool> change_hdr_state; /**< Parsed HDR state value we need to switch to (true == ON, false == OFF). Empty optional if no action is required. */
     boost::optional<bool> use_vdd; /**< Parsed VDD state value we need to switch to (true == ON, false == OFF). */
+    bool privacy_artwork = false; /**< Cover the physical outputs with artwork that is excluded from capture. */
   };
 
   /**
@@ -185,11 +186,7 @@ namespace display_device {
     std::string device_id; /**< Resolved device id. Empty means "whichever display is primary". */
     bool user_named_display; /**< The device id above is an existing display the user picked on purpose. */
     parsed_config_t::device_prep_e device_prep; /**< Config value, overridden by the client's custom screen mode. */
-
-    bool
-    requests_privacy_screen(bool enabled) const {
-      return enabled && target == target_e::vdd && device_prep == parsed_config_t::device_prep_e::ensure_only_display;
-    }
+    bool privacy_artwork = false; /**< Stream a physical display behind the privacy artwork instead of a VDD. */
   };
 
   /**

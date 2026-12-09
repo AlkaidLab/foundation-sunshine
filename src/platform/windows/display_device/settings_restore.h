@@ -11,7 +11,6 @@ namespace display_device {
     hdr_state_map_t original_hdr_states;
     std::string privacy_primary;  // Restore after the original physical outputs are active again.
 
-    device_info_map_t artwork_devices(device_info_map_t connected) const;
     void replace_vdd_id(const std::string &old_id, const std::string &new_id);
   };
 

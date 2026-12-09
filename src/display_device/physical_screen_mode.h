@@ -18,8 +18,10 @@ namespace display_device {
     return std::nullopt;
   }
 
+  // Artwork streams a physical display under a capture-excluded cover. With the
+  // host setting, it replaces a stream that would otherwise own an exclusive VDD.
   constexpr bool
-  use_physical_screen_artwork(physical_screen_mode_e mode, bool host_setting) {
-    return mode == physical_screen_mode_e::follow_host ? host_setting : mode == physical_screen_mode_e::artwork;
+  streams_physical_artwork(physical_screen_mode_e mode, bool host_setting, bool exclusive_vdd) {
+    return mode == physical_screen_mode_e::artwork || (mode == physical_screen_mode_e::follow_host && host_setting && exclusive_vdd);
   }
 }  // namespace display_device
