@@ -44,7 +44,7 @@ namespace remote_connect {
 
     bool
     enabled_locked() {
-      return settings && settings->enabled.value_or(bundled_runtime_available);
+      return settings && settings->global_enabled && settings->easytier_enabled.value_or(bundled_runtime_available);
     }
 
     std::string
@@ -564,7 +564,7 @@ namespace remote_connect {
         restore_pending = false;
       }
       settings = std::move(next);
-      bundled_runtime_available = !settings->enabled.has_value() && runtime.bundled_available();
+      bundled_runtime_available = settings->global_enabled && !settings->easytier_enabled.has_value() && runtime.bundled_available();
       settings_start_pending = enabled_locked() && !startup;
       if (!enabled_locked()) {
         return;

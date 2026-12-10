@@ -29,7 +29,7 @@ namespace remote_connect {
       return !ec && ip.to_bytes()[3] == 1;
     }
 
-    std::optional<settings_t> read_settings() {
+    std::optional<json> read_document() {
       std::error_code ec;
       const auto size = std::filesystem::file_size(path(), ec);
       if (ec || size > max_size) {
@@ -40,15 +40,23 @@ namespace remote_connect {
       if (!in.read(bytes.data(), size) || in.peek() != std::ifstream::traits_type::eof()) {
         return {};
       }
-      const auto doc = json::parse(bytes, nullptr, false);
-      if (!doc.is_object() || doc.at("version") != 1) {
+      return json::parse(bytes);
+    }
+
+    std::optional<settings_t> read_settings(const json &doc) {
+      if (!doc.is_object() || (doc.at("version") != 1 && doc.at("version") != 2)) {
         return {};
       }
       settings_t s;
-      if (!doc.at("enabled").is_null()) {
-        s.enabled = doc.at("enabled").get<bool>();
+      const bool legacy = doc.at("version") == 1;
+      if (!legacy) {
+        s.global_enabled = doc.at("enabled").get<bool>();
       }
-      for (auto [key, member] : fields) doc.at(key).get_to(s.*member);
+      const auto &provider = legacy ? doc : doc.at("providers").at("easytier");
+      if (!provider.at("enabled").is_null()) {
+        s.easytier_enabled = provider.at("enabled").get<bool>();
+      }
+      for (auto [key, member] : fields) provider.at(key).get_to(s.*member);
       const auto effective = with_startup_overrides(s);
       if (!valid(effective)) {
         return {};
@@ -66,7 +74,7 @@ namespace remote_connect {
   settings_t with_startup_overrides(settings_t s) {
     const auto &overrides = config::startup_overrides();
     if (auto it = overrides.find("remote_connect_enabled"); it != overrides.end() && !it->second.empty()) {
-      s.enabled = config::to_bool(it->second);
+      s.easytier_enabled = config::to_bool(it->second);
     }
     for (auto [key, member] : fields) {
       if (auto it = overrides.find(std::string("remote_connect_") + key); it != overrides.end() && !it->second.empty()) {
@@ -78,8 +86,23 @@ namespace remote_connect {
 
   bool save_settings(const settings_t &s) {
     try {
-      json doc = {{"version", 1}, {"enabled", s.enabled ? json(*s.enabled) : json(nullptr)}};
-      for (auto [key, member] : fields) doc[key] = s.*member;
+      json doc = json::object();
+      if (std::filesystem::exists(path())) {
+        auto existing = read_document();
+        if (!existing || !read_settings(*existing)) {
+          return false;
+        }
+        if (existing->at("version") == 2) {
+          doc = std::move(*existing);
+        }
+      }
+      doc["version"] = 2;
+      doc["enabled"] = s.global_enabled;
+      auto &provider = doc["providers"]["easytier"];
+      provider["enabled"] = s.easytier_enabled ? json(*s.easytier_enabled) : json(nullptr);
+      for (auto [key, member] : fields) {
+        provider[key] = s.*member;
+      }
       auto bytes = doc.dump(2) + "\n";
       return valid(with_startup_overrides(s)) && bytes.size() <= max_size && protected_file::store(path(), bytes);
     } catch (const std::exception &) { return false; }
@@ -88,7 +111,8 @@ namespace remote_connect {
   std::optional<settings_t> load_settings(bool startup) {
     try {
       if (!startup) {
-        return read_settings();
+        const auto doc = read_document();
+        return doc ? read_settings(*doc) : std::nullopt;
       }
       auto disk = config::get_config_snapshot();
       if (!disk) {
@@ -105,14 +129,20 @@ namespace remote_connect {
       };
       import("enabled", [&](const auto &v) {
         if (!v.empty()) {
-          legacy.enabled = config::to_bool(v);
+          legacy.easytier_enabled = config::to_bool(v);
         }
       });
       for (auto [key, member] : fields) import(key, [&](const auto &v) { legacy.*member = v; });
 
       std::optional<settings_t> result;
       if (std::filesystem::exists(path())) {
-        result = read_settings();
+        const auto doc = read_document();
+        if (doc) {
+          result = read_settings(*doc);
+          if (result && doc->at("version") == 1 && !save_settings(*result)) {
+            return {};
+          }
+        }
       } else {
         // Missing settings on a previously paired host must not rotate credentials.
         if (with_startup_overrides(legacy).network_secret.empty() && std::filesystem::exists(easytier::state_directory() / "remote-host-key.json")) {

@@ -20,6 +20,7 @@
 
 #include "src/config.h"
 #include "src/remote_connect/settings.h"
+#include <nlohmann/json.hpp>
 #include "src/logging_severity.h"
 #include "src/remote_connect/credential_transaction.h"
 #include "src/remote_connect/device_record_store.h"
@@ -723,16 +724,19 @@ TEST(RemoteConnectService, HotReloadKeepsWorkingConfigurationUntilAnEditIsComple
   EXPECT_TRUE(config::legacy.empty());
   const auto key = started_host_key();
   ASSERT_TRUE(key);
-  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  const auto path = appdata_directory / "remote-connect.json";
+  const auto complete = nlohmann::json::parse(std::ifstream(path));
+  std::ofstream(path) << "{";
   reload_settings();
   EXPECT_TRUE(remote_connect::enabled());
   EXPECT_EQ(runtime_start_calls.load(), 1);
 
-  original->enabled = false;
+  std::ofstream(path) << complete;
+  original->easytier_enabled = false;
   ASSERT_TRUE(save_settings(*original));
   reload_settings();
   EXPECT_FALSE(remote_connect::enabled());
-  original->enabled = true;
+  original->easytier_enabled = true;
   original->peer = "tcp://new.example:11010";
   ASSERT_TRUE(save_settings(*original));
   reload_settings();
@@ -797,4 +801,31 @@ TEST(RemoteConnectService, ValidateOverriddenAddressButMigrateOnlyTheDiskValue) 
   EXPECT_EQ(saved->virtual_ip, "100.64.10.2");
   config::overrides.clear();
   EXPECT_FALSE(load_settings(false));
+}
+
+TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitchesAndMigration) {
+  configure_remote_connect();
+  const auto path = appdata_directory / "remote-connect.json";
+  nlohmann::json legacy = {{"version", 1}, {"enabled", false}, {"virtual_ip", "100.64.10.1"},
+                           {"network_name", "existing"}, {"network_secret", "private"}, {"peer", ""}, {"profile", ""}};
+  std::ofstream(path) << legacy;
+  start_if_enabled();
+  EXPECT_FALSE(remote_connect::enabled());
+  auto doc = nlohmann::json::parse(std::ifstream(path));
+  ASSERT_EQ(doc.at("version"), 2);
+  EXPECT_EQ(doc.at("providers").at("easytier").at("network_secret"), "private");
+  doc["providers"]["future"] = {{"enabled", true}, {"option", 7}};
+  std::ofstream(path) << doc;
+  auto settings = load_settings(false);
+  ASSERT_TRUE(settings);
+  settings->global_enabled = false;
+  settings->easytier_enabled = true;
+  ASSERT_TRUE(save_settings(*settings));
+  reload_settings();
+  EXPECT_FALSE(remote_connect::enabled());
+  settings->global_enabled = true;
+  ASSERT_TRUE(save_settings(*settings));
+  reload_settings();
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)).at("providers").at("future"), doc.at("providers").at("future"));
 }
