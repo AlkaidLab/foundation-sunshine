@@ -121,8 +121,8 @@ TEST(VideoCcfb, MatchesWrappedReportsAndKeepsMissingSeparateFromUnknown) {
   auto host = std::make_unique<streaming::video_ccfb_t>();
   auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
   host->prepare(65534, 3, 17, true, 65536);
-  host->submitted(65534, 2, now);
-  host->submitted(65536, 1, now + 2ms);
+  host->submitted(65534, 2, now, 1200);
+  host->submitted(65536, 1, now + 2ms, 1200);
   host->finish(17);
   // Independent wire fixture with a covered hole and an unseen packet.
   std::array<std::uint8_t, 24> report { 0x8b, 205, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0xff, 0xfe, 0, 2, 0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xc0 };
@@ -162,7 +162,7 @@ TEST(VideoCcfb, FeedbackRacingSubmissionOnlyCountsAcceptedPackets) {
   auto stats = host->feedback(wire, now);
   ASSERT_TRUE(stats);
   EXPECT_EQ(stats->received, 0u);
-  host->submitted(1, 1, now);
+  host->submitted(1, 1, now, 1200);
   host->finish(0);
   stats = host->feedback(wire, now + 5s);
   ASSERT_TRUE(stats);
@@ -186,7 +186,7 @@ TEST(VideoCcfb, ClientReportsCrossMtuAndReorderedFeedbackRepairsCoverage) {
   constexpr unsigned packet_count = 600;
   const auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
   host->prepare(65500, packet_count, 3, true, 66000);
-  host->submitted(65500, packet_count, now);
+  host->submitted(65500, packet_count, now, 1200);
   host->finish(3);
   for (unsigned i = 0; i < packet_count; ++i) {
     ccfbRecord(client.get(), std::uint16_t(65500 + i), 3, 10000 + i * 100, i == 4 ? 3 : 2);
@@ -216,10 +216,111 @@ TEST(VideoCcfb, ClientReportsCrossMtuAndReorderedFeedbackRepairsCoverage) {
   // Recycle the wire IDs, then receive the old report again after new feedback.
   auto next = begin + 65536;
   host->prepare(65500 + 65536, packet_count, 4, false, 66000 + 65536);
-  host->submitted(65500 + 65536, packet_count, now + 6s);
+  host->submitted(65500 + 65536, packet_count, now + 6s, 1200);
   auto latest = report(next + limit, packet_count - limit, 600000);
   stats = host->feedback(latest, now + 10s);
   ASSERT_TRUE(stats);
   EXPECT_EQ(stats->covered, 2 * packet_count - limit);
   EXPECT_FALSE(host->feedback(first, now + 15s));
+}
+
+TEST(VideoCcfb, ObservesSettledSendCohortsWithoutTreatingUnknownAsLoss) {
+  using host_t = streaming::video_ccfb_t;
+  auto host = std::make_unique<host_t>();
+  auto client = std::make_unique<CCFB_RECEIVER>();
+  const auto epoch = host_t::clock::time_point {} + 10s;
+  const auto submit = [&](std::uint64_t seq, auto offset, std::size_t bytes) {
+    host->prepare(seq, 1, seq, false, seq + 1);
+    host->submitted(seq, 1, epoch + offset, bytes);
+    host->finish(seq);
+  };
+  EXPECT_FALSE(host->observe(epoch + 750ms).recent.retained);
+  submit(65534, 0ms, 1200);
+  submit(65535, 100ms, 1000);
+  submit(65536, 250ms, 1100);
+  submit(65537, 300ms, 1300);
+  submit(65538, 350ms, 1400);
+  submit(65539, 450ms, 1500);
+  // Both RTP sequence and compact NTP cross their wrap boundary.
+  constexpr std::uint64_t base_us = 65536ULL * 1000000 - 300000;
+  ccfbRecord(client.get(), 65534, 65534, base_us + 20000, 0);
+  ccfbRecord(client.get(), 65535, 65535, base_us + 120000, 0);
+  ccfbRecord(client.get(), 0, 65536, base_us + 310000, 3);
+  ccfbRecord(client.get(), 2, 65538, base_us + 410000, 0);
+  auto report = [&](std::int64_t begin, unsigned count, std::uint64_t time_us) {
+    std::array<std::uint8_t, CCFB_MAX_BYTES> buf;
+    auto size = ccfbEncode(client.get(), begin, count, time_us, ccfbCompactNtp(time_us), buf.data());
+    return std::string(reinterpret_cast<const char *>(buf.data()), size);
+  };
+  const auto wire = report(65536 + 65534, 5, base_us + 500000);
+  host->feedback(wire, epoch + 600ms);
+  auto o = host->observe(epoch + 750ms);
+  EXPECT_TRUE(o.earlier.retained && o.recent.retained);
+  EXPECT_EQ(o.earlier.sent, 2u);
+  EXPECT_EQ(o.earlier.received, 2u);
+  EXPECT_EQ(o.earlier.submitted_bytes, 2200u);
+  EXPECT_EQ(o.earlier.confirmed_bytes, 2200u);
+  EXPECT_EQ(o.recent.sent, 4u);
+  EXPECT_EQ(o.recent.covered, 3u);
+  EXPECT_EQ(o.recent.received, 2u);
+  EXPECT_EQ(o.recent.ce, 1u);
+  EXPECT_EQ(o.recent.timed, 2u);
+  EXPECT_EQ(o.recent.submitted_bytes, 5300u);
+  EXPECT_EQ(o.recent.confirmed_bytes, 2500u);
+  ASSERT_TRUE(o.relative_delay_change_ms);
+  EXPECT_NEAR(*o.relative_delay_change_ms, 40.0, 1.1);
+  ASSERT_TRUE(o.newest_covered_submit_age_ms);
+  EXPECT_DOUBLE_EQ(*o.newest_covered_submit_age_ms, 400.0);
+
+  // A repair updates an existing hole; a duplicate does not refresh its age.
+  ccfbRecord(client.get(), 1, 65537, base_us + 360000, 0);
+  host->feedback(report(65536 + 65537, 1, base_us + 600000), epoch + 750ms);
+  o = host->observe(epoch + 750ms);
+  EXPECT_EQ(o.recent.received, 3u);
+  EXPECT_EQ(o.recent.confirmed_bytes, 3800u);
+  EXPECT_EQ(o.recent.sent - o.recent.covered, 1u);
+  EXPECT_EQ(o.recent.covered - o.recent.received, 0u);
+  host->feedback(wire, epoch + 760ms);
+  EXPECT_EQ(host->observe(epoch + 760ms).newest_covered_submit_age_ms, 410.0);
+  EXPECT_EQ(host->observe(epoch + 2000ms).newest_covered_submit_age_ms, 1650.0);
+}
+
+TEST(VideoCcfb, ObservationMarksEvictedCohortIncomplete) {
+  using host_t = streaming::video_ccfb_t;
+  auto host = std::make_unique<host_t>();
+  const auto now = host_t::clock::time_point {} + 10s;
+  host->prepare(0, 16384, 0, false, 16384);
+  host->submitted(0, 16384, now, 1000);
+  host->finish(0);
+  host->prepare(16384, 1, 1, false, 16385);
+  host->submitted(16384, 1, now + 300ms, 1000);
+  host->finish(1);
+  const auto o = host->observe(now + 750ms);
+  EXPECT_FALSE(o.earlier.retained);
+  EXPECT_TRUE(o.recent.retained);
+  EXPECT_FALSE(o.relative_delay_change_ms);
+}
+
+TEST(VideoCcfb, ObservationCountsOnlySubmittedPacketsAfterRacingFeedback) {
+  using host_t = streaming::video_ccfb_t;
+  auto host = std::make_unique<host_t>();
+  auto client = std::make_unique<CCFB_RECEIVER>();
+  const auto now = host_t::clock::time_point {} + 10s;
+  host->prepare(0, 1, 0, false, 1);
+  host->submitted(0, 1, now, 1000);
+  host->finish(0);
+  host->prepare(1, 2, 1, false, 3);
+  ccfbRecord(client.get(), 1, 1, 200000, 3);
+  ccfbRecord(client.get(), 2, 1, 200000, 3);
+  std::array<std::uint8_t, CCFB_MAX_BYTES> buf;
+  auto size = ccfbEncode(client.get(), 65537, 2, 210000, ccfbCompactNtp(210000), buf.data());
+  host->feedback({ reinterpret_cast<const char *>(buf.data()), size }, now + 250ms);
+  host->submitted(2, 1, now + 300ms, 1250);
+  host->finish(1);
+  const auto o = host->observe(now + 750ms);
+  EXPECT_EQ(o.recent.sent, 1u);
+  EXPECT_EQ(o.recent.covered, 1u);
+  EXPECT_EQ(o.recent.received, 1u);
+  EXPECT_EQ(o.recent.ce, 1u);
+  EXPECT_EQ(o.recent.confirmed_bytes, 1250u);
 }
