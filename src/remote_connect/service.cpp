@@ -339,14 +339,20 @@ namespace remote_connect {
       return true;
     }
 
+    enum class start_reason_e { startup, scheduled_recovery, on_demand };
+
     // The caller owns pairing_mutex, so the pairing snapshot cannot change
     // during start.
     bool
-    restart_with_current_pairings(bool requested = false, bool initial_start = false) {
+    restart_with_current_pairings(start_reason_e reason) {
+      const bool initial_start = reason == start_reason_e::startup;
       {
         std::lock_guard lock(service_mutex);
-        if (!enabled_locked() || (!requested && !restore_pending && !running_host_key)) return true;
-        if (!requested && retry_at) return false;
+        if (!enabled_locked()) return true;
+        if (reason == start_reason_e::on_demand) {
+          if (!restore_pending && !running_host_key) return true;
+          if (retry_at) return false;
+        }
         if (!restore_pending && running_host_key) {
           std::string error;
           if (runtime.running(error)) return true;
@@ -398,7 +404,7 @@ namespace remote_connect {
           if (!authorizer->revoke(device.id).success) return false;
         }
       }
-      restart_with_current_pairings();
+      restart_with_current_pairings(start_reason_e::on_demand);
       return true;
     }
 
@@ -410,7 +416,7 @@ namespace remote_connect {
   issue_lan_challenge(const lan_client_identity_t &identity) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
@@ -425,7 +431,7 @@ namespace remote_connect {
     if (new_approval_id) new_approval_id->clear();
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
@@ -491,7 +497,7 @@ namespace remote_connect {
     if (!enabled) lan_enrollment.clear_approvals(client_uuid);
     const auto update = [&](bool restore = false) {
       const bool saved = nvhttp::set_client_enabled(client_uuid, enabled);
-      const bool restored = !restore || restart_with_current_pairings();
+      const bool restored = !restore || restart_with_current_pairings(start_reason_e::on_demand);
       if (!saved) return pairing_update_e::update_failed;
       return restored ? pairing_update_e::success : pairing_update_e::restore_failed;
     };
@@ -570,7 +576,7 @@ namespace remote_connect {
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
       return false;
     }
-    return restart_with_current_pairings(true, true);
+    return restart_with_current_pairings(start_reason_e::startup);
   }
 
   void
@@ -599,7 +605,7 @@ namespace remote_connect {
 
     // Read current pairings on each attempt and confirm the previous job has
     // exited before starting another core.
-    if (ensure_devices_adopted() && restart_with_current_pairings(true)) {
+    if (ensure_devices_adopted() && restart_with_current_pairings(start_reason_e::scheduled_recovery)) {
       BOOST_LOG(info) << "EasyTier restart launched";
       return;
     }
