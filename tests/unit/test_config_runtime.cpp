@@ -18,6 +18,10 @@
 #include <system_error>
 #include <vector>
 
+#ifdef _WIN32
+  #include <windows.h>
+#endif
+
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -386,3 +390,24 @@ TEST(ConfigRuntime, SavedTelemetryAndGuideStateAreRecognizedAtStartup) {
     EXPECT_EQ(std::ranges::find(problems, message) != problems.end(), key == "telemetry_error") << key;
   }
 }
+
+#ifdef _WIN32
+TEST(ConfigRuntime, MigrationPreservesOriginalWhenReplacementIsBlocked) {
+  temporary_clients_config_t file;
+  const std::filesystem::path path = config::sunshine.config_file;
+  std::ofstream(path, std::ios::app) << "remote_connect_enabled = true\n";
+  const auto original = file.read();
+  // Allow normal reads and writes, but deny replacement (no FILE_SHARE_DELETE).
+  auto reader = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(reader, INVALID_HANDLE_VALUE);
+  const std::map<std::string, std::string> remove {{ "remote_connect_enabled", "" }};
+  EXPECT_FALSE(config::update_config_for_migration(remove));
+  CloseHandle(reader);
+  EXPECT_EQ(file.read(), original);
+  ASSERT_TRUE(config::update_config_for_migration(remove));
+  const auto saved = config::parse_config(file.read());
+  EXPECT_FALSE(saved.contains("remote_connect_enabled"));
+  EXPECT_EQ(saved.at("sunshine_name"), "retained");
+}
+#endif

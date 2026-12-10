@@ -227,7 +227,7 @@ namespace config {
   std::optional<std::map<std::string, std::string>> get_config_snapshot() { return legacy; }
 
   bool
-  update_config(const std::map<std::string, std::string> &updates) {
+  update_config_for_migration(const std::map<std::string, std::string> &updates) {
     {
       std::lock_guard lock(last_update_mutex);
       last_update = updates;
@@ -762,4 +762,33 @@ TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredential
   EXPECT_FALSE(disk->virtual_ip.empty());
   EXPECT_EQ(disk->network_secret, "remote-secret");
   EXPECT_EQ(with_startup_overrides(*disk).network_secret, "temporary-override");
+}
+
+TEST(RemoteConnectService, FailedHotReloadRetriesUnchangedSettings) {
+  configure_remote_connect();
+  start_if_enabled();
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  saved->peer = "tcp://new.example:11010";
+  ASSERT_TRUE(save_settings(*saved));
+  runtime_start_failures = 1;
+  reload_settings();
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  reload_settings();
+  reload_settings();
+  EXPECT_EQ(runtime_start_calls.load(), 2);
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{saved->peer});
+}
+
+TEST(RemoteConnectService, ValidateOverriddenAddressButMigrateOnlyTheDiskValue) {
+  configure_remote_connect();
+  config::legacy["remote_connect_virtual_ip"] = "100.64.10.2";
+  config::overrides["remote_connect_virtual_ip"] = "100.64.10.1";
+  start_if_enabled();
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->virtual_ip, "100.64.10.2");
+  config::overrides.clear();
+  EXPECT_FALSE(load_settings(false));
 }

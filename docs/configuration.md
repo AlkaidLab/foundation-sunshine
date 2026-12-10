@@ -28,7 +28,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
 Edit `remote-connect.json` in Sunshine's application data directory, beside
 `remote-host-key.json`. Sunshine creates the file with restricted access. On upgrade,
 it imports the old `remote_connect_*` settings from `sunshine.conf` before removing them.
-If both files exist, the independent file takes precedence.
+If both files exist, the independent file takes precedence. If the host key exists but
+the network settings are lost, restore `remote-connect.json` from a private backup.
 
 Keep the generated JSON structure and edit its values: `enabled` is `true`, `false`,
 or `null` (use the bundled runtime when available). `virtual_ip`, `network_name`, and
@@ -36,6 +37,7 @@ or `null` (use the bundled runtime when available). `virtual_ip`, `network_name`
 discovery endpoints; `profile` is retained for compatibility only. Existing command-line
 overrides still take precedence for the current process and are never copied into this file.
 
+To disable remote access, set only `enabled` to `false` and keep the network credentials.
 Sunshine checks for changes every three seconds. Changing an active setting restarts only
 EasyTier and may disconnect remote clients. A missing or incomplete file during editing
 does not replace the running settings. Back up the file privately; do not include it in

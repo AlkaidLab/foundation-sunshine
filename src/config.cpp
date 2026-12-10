@@ -43,6 +43,9 @@
 #ifdef _WIN32
   #include "platform/windows/misc.h"
   #include <shellapi.h>
+#else
+  #include <fcntl.h>
+  #include <unistd.h>
 #endif
 
 #ifndef __APPLE__
@@ -2102,8 +2105,45 @@ namespace config {
     }
   }
 
-  bool
-  update_config(const std::map<std::string, std::string> &updates) {
+  // Migration is automatic at startup. Stage the rewrite beside the original
+  // and only replace it after the entire write and close succeed.
+  static bool
+  replace_for_migration(const std::string &filename, const std::string &contents) {
+    const auto path = fs::canonical(file_handler::path_from_utf8(filename));
+    auto staged = path;
+    staged += boost::filesystem::unique_path(".%%%%-%%%%-%%%%.tmp").string();
+#ifdef _WIN32
+    // Create the temporary file with the source ACL before writing private settings.
+    DWORD size = 0;
+    GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &size);
+    std::vector<BYTE> descriptor(size);
+    if (!size || !GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, descriptor.data(), size, &size) ||
+        !SetSecurityDescriptorControl(descriptor.data(), SE_DACL_PROTECTED, SE_DACL_PROTECTED)) return false;
+    SECURITY_ATTRIBUTES security {sizeof(SECURITY_ATTRIBUTES), descriptor.data(), FALSE};
+    auto out = CreateFileW(staged.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return false;
+    auto cleanup = util::fail_guard([&] { DeleteFileW(staged.c_str()); });
+    DWORD written = 0;
+    const bool ok = contents.size() <= MAXDWORD &&
+                    WriteFile(out, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
+                    written == contents.size();
+    if (!CloseHandle(out) || !ok) return false;
+    // Preserve the original file's ACL when publishing the staged contents.
+    return ReplaceFileW(path.c_str(), staged.c_str(), nullptr, 0, nullptr, nullptr) != 0;
+#else
+    const int fd = ::open(staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    auto cleanup = util::fail_guard([&] { ::unlink(staged.c_str()); });
+    const auto written = ::write(fd, contents.data(), contents.size());
+    if (::close(fd) != 0 || written < 0 || static_cast<size_t>(written) != contents.size()) return false;
+    std::error_code error;
+    fs::rename(staged, path, error);
+    return !error;
+#endif
+  }
+
+  static bool
+  update_config_impl(const std::map<std::string, std::string> &updates, bool migration) {
     std::lock_guard lock { config_file_mutex };
     try {
       // update_config treats an empty/null value as an explicit deletion, unlike
@@ -2156,7 +2196,8 @@ namespace config {
 
       const auto serialized = configStream.str();
       if (!preserves_protected_settings(configMap, serialized)) return false;
-      if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
+      if (migration ? !replace_for_migration(sunshine.config_file, serialized) :
+                      file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
         BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
         return false;
       }
@@ -2174,6 +2215,16 @@ namespace config {
       BOOST_LOG(warning) << "Failed to update config: " << e.what();
       return false;
     }
+  }
+
+  bool
+  update_config(const std::map<std::string, std::string> &updates) {
+    return update_config_impl(updates, false);
+  }
+
+  bool
+  update_config_for_migration(const std::map<std::string, std::string> &updates) {
+    return update_config_impl(updates, true);
   }
 
   void

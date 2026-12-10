@@ -342,6 +342,9 @@ namespace config {
   bool
   update_config(const std::map<std::string, std::string> &updates);
 
+  bool
+  update_config_for_migration(const std::map<std::string, std::string> &updates);
+
   /**
    * Run `work` while no other save of the settings file runs (the lock of update_config and update_full_config), so that a reset of the settings file does not
    * interleave with a save. `work` must not call back into the functions of this header that save.

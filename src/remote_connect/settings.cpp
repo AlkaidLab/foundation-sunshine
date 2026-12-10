@@ -39,10 +39,10 @@ namespace remote_connect {
       settings_t s;
       if (!doc.at("enabled").is_null()) s.enabled = doc.at("enabled").get<bool>();
       for (auto [key, member] : fields) doc.at(key).get_to(s.*member);
-      if (!valid(s)) return {};
+      const auto effective = with_startup_overrides(s);
+      if (!valid(effective)) return {};
       if ((s.virtual_ip.empty() || s.network_name.empty() || s.network_secret.empty()) &&
           std::filesystem::exists(easytier::state_directory() / "remote-host-key.json")) {
-        auto effective = with_startup_overrides(s);
         if (effective.virtual_ip.empty() || effective.network_name.empty() || effective.network_secret.empty()) return {};
       }
       return s;
@@ -65,7 +65,7 @@ namespace remote_connect {
       json doc = {{"version", 1}, {"enabled", s.enabled ? json(*s.enabled) : json(nullptr)}};
       for (auto [key, member] : fields) doc[key] = s.*member;
       auto bytes = doc.dump(2) + "\n";
-      return valid(s) && bytes.size() <= max_size && protected_file::store(path(), bytes);
+      return valid(with_startup_overrides(s)) && bytes.size() <= max_size && protected_file::store(path(), bytes);
     } catch (const std::exception &) { return false; }
   }
 
@@ -95,7 +95,7 @@ namespace remote_connect {
         if (!save_settings(legacy)) return {};
         result = std::move(legacy);
       }
-      if (result && !remove.empty() && !config::update_config(remove)) {
+      if (result && !remove.empty() && !config::update_config_for_migration(remove)) {
         BOOST_LOG(warning) << "Remote connection settings were migrated, but their old entries could not be removed";
       }
       return result;

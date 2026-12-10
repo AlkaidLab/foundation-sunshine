@@ -33,6 +33,7 @@ namespace remote_connect {
     std::optional<host_key::public_key_t> running_host_key;
     std::optional<settings_t> settings;
     settings_t disk_settings;
+    bool settings_start_pending = false;  // Guarded by pairing_mutex. Retry on the next settings poll.
     bool restore_pending = false;
     bool bundled_runtime_available = false;
 
@@ -520,6 +521,7 @@ namespace remote_connect {
     lan_enrollment.clear_approvals();
     if (!stop_locked()) return false;
     devices_adopted = false;
+    settings_start_pending = false;
     settings.reset();
     return true;
   }
@@ -538,7 +540,7 @@ namespace remote_connect {
       *next = with_startup_overrides(std::move(*next));
       // Profile is kept only for compatibility. Editing it does not restart the core.
       if (settings) settings->profile = next->profile;
-      if (!startup && next == settings) return;
+      if (!startup && next == settings && !settings_start_pending) return;
       if (settings && *settings != *next) {
         if ((!settings->virtual_ip.empty() && next->virtual_ip.empty()) ||
             (!settings->network_name.empty() && next->network_name.empty()) ||
@@ -549,6 +551,7 @@ namespace remote_connect {
       }
       settings = std::move(next);
       bundled_runtime_available = !settings->enabled.has_value() && runtime.bundled_available();
+      settings_start_pending = enabled_locked() && !startup;
       if (!enabled_locked()) return;
     }
     if (!ensure_devices_adopted()) {
@@ -560,7 +563,7 @@ namespace remote_connect {
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
       return;
     }
-    restart_with_current_pairings(true);
+    if (restart_with_current_pairings(true)) settings_start_pending = false;
   }
 
   void start_if_enabled() { apply_settings(true); }
