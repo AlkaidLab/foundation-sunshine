@@ -64,6 +64,8 @@ set(SUNSHINE_HOST_SOURCES
     src/stream.cpp src/stream.h
     src/clipboard_bridge.cpp src/clipboard_bridge.h
     src/cursor_channel.cpp src/cursor_channel.h
+    src/mouse_mode_channel.cpp src/mouse_mode_channel.h
+    src/mouse_mode_logic.h src/platform/mouse_mode.h
     src/clipboard_blob_store.cpp src/clipboard_blob_store.h
     src/clipboard_http.cpp src/clipboard_http.h
     src/file_transfer/file_transfer.cpp src/file_transfer/file_transfer.h
@@ -217,6 +219,7 @@ set(SUNSHINE_HOST_SOURCES
     src/streaming/abr.cpp src/streaming/abr.h
     src/streaming/bitrate.cpp src/streaming/bitrate.h
     src/streaming/fec.cpp src/streaming/fec.h
+    src/streaming/mouse_mode_protocol.h
     src/streaming/perf_recorder.cpp src/streaming/perf_recorder.h
     src/streaming/frame_rate_tracker.h
 

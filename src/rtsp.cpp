@@ -58,6 +58,7 @@ extern "C" {
 #include "streaming/client_framerate.h"
 #include "streaming/expected_failures.h"
 #include "streaming/fec.h"
+#include "streaming/mouse_mode_protocol.h"
 #include "sync.h"
 #include "text_context/bridge.h"
 #include "video.h"
@@ -1273,6 +1274,11 @@ namespace rtsp_stream {
       if (cursor_channel::producer_available()) {
         caps |= platf::platform_caps::cursor_shape;
       }
+      if (streaming::mouse_mode_protocol::should_advertise(config::input.mouse, platf::mouse_mode_hint_available())) {
+        static_assert(platf::platform_caps::mouse_mode_hint == streaming::mouse_mode_protocol::feature_flag);
+        caps |= platf::platform_caps::mouse_mode_hint;
+        ss << "a=" << streaming::mouse_mode_protocol::host_attribute << ':' << streaming::mouse_mode_protocol::sdp_version << std::endl;
+      }
       if (text_context::bridge_t::instance().gui_alive()) {
         caps |= platf::platform_caps::remote_text_context;
       }
@@ -1889,6 +1895,10 @@ namespace rtsp_stream {
       config.packetsize = getArg("x-nv-video[0].packetSize"sv);
       config.minRequiredFecPackets = getArg("x-nv-vqos[0].fec.minRequiredFecPackets"sv);
       config.mlFeatureFlags = getArg("x-ml-general.featureFlags"sv);
+      if (const auto hint = args.find(streaming::mouse_mode_protocol::client_attribute); hint != args.end()) {
+        config.mouse_mode_hint = streaming::mouse_mode_protocol::should_advertise(config::input.mouse, platf::mouse_mode_hint_available()) &&
+                                 streaming::mouse_mode_protocol::client_opted_in(config.controlProtocolType, config.mlFeatureFlags, hint->second);
+      }
       // The client offers its DualSense extensions in x-ml-general.ds5Extensions. Without the
       // attribute the mask stays empty and neither new message is ever sent or accepted.
       if (const auto offered = args.find(ds5::control_extension::client_attribute); offered != args.end()) {

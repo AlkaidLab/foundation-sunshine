@@ -1083,4 +1083,14 @@ namespace platf {
   query_session_locked() {
     return std::nullopt;
   }
+
+  bool
+  mouse_mode_hint_available() {
+    return false;
+  }
+
+  bool
+  set_mouse_mode_sampling_active(bool active) {
+    return !active;
+  }
 }  // namespace platf

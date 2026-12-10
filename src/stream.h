@@ -67,6 +67,7 @@ namespace stream {
     bool fec_feedback = false;
     bool video_ccfb = false;  ///< Negotiated RFC 8888 feedback on the encrypted control channel.
     bool endpoint_auto_refresh = false;
+    bool mouse_mode_hint = false;
     int mlFeatureFlags;
     /// ds5::control_extension::mask_* directions the client offered in x-ml-general.ds5Extensions.
     std::uint32_t ds5ExtensionMask = 0;

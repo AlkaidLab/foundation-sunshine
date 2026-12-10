@@ -70,6 +70,7 @@ extern "C" {
 #include "launch_splash/launch_splash.h"
 #include "logging.h"
 #include "mic_mixer.h"
+#include "mouse_mode_channel.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "rtsp.h"
@@ -749,6 +750,7 @@ namespace stream {
       bool cursor_visible = false;
       std::uint64_t cursor_failed_revision = 0;
       std::uint32_t cursor_send_failures = 0;
+      std::optional<mouse_mode_channel::delivery_t> mouse_mode_hints;
 
       // Last lock state delivered to a client that negotiated ML_FF_HOST_SESSION_STATE.
       std::optional<bool> host_session_locked_sent;
@@ -1190,6 +1192,16 @@ namespace stream {
       rtsp_stream::launch_session_clear(session_p->launch_session_id);
 
       session_p->control.peer = peer;
+      if (session_p->config.mouse_mode_hint) {
+        mouse_mode_channel::set_session_enabled(session_p->launch_session_id, true);
+        if (platf::set_mouse_mode_sampling_active(true)) {
+          session_p->control.mouse_mode_hints.emplace();
+        }
+        else {
+          mouse_mode_channel::remove_session(session_p->launch_session_id);
+          BOOST_LOG(warning) << "Could not start mouse mode sampling for session "sv << session_p->launch_session_id;
+        }
+      }
 
       // Use the local address from the control connection as the source address
       // for other communications to the client. This is necessary to ensure
@@ -1999,6 +2011,34 @@ namespace stream {
     return 0;
   }
 
+  static void
+  send_pending_mouse_mode_hint(session_t *session) {
+    if (auto &delivery = session->control.mouse_mode_hints; delivery) {
+      delivery->send_pending([session](const mouse_mode_channel::snapshot_t &hint) {
+        const auto payload = streaming::mouse_mode_protocol::encode_hint(hint.mode, hint.reason);
+        if (send_control_payload(session, streaming::mouse_mode_protocol::control_type,
+              std::string_view { reinterpret_cast<const char *>(payload.data()), payload.size() }, "mouse mode hint"sv) != 0) {
+          return false;
+        }
+        BOOST_LOG(info) << "Mouse mode hint queued: "sv << streaming::mouse_mode_protocol::mode_name(hint.mode)
+                        << ", reason="sv << streaming::mouse_mode_protocol::reason_name(hint.reason)
+                        << ", evidence="sv << mouse_mode::detail_reason_name(hint.detail) << ", session="sv << session->launch_session_id;
+        return true;
+      });
+    }
+  }
+
+  static void
+  stop_mouse_mode_hints(session_t *session) {
+    if (session->control.mouse_mode_hints) {
+      session->control.mouse_mode_hints.reset();
+      mouse_mode_channel::remove_session(session->launch_session_id);
+      if (!mouse_mode_channel::active()) {
+        platf::set_mouse_mode_sampling_active(false);
+      }
+    }
+  }
+
   int
   send_text_context(session_t *session, const text_context::payload_t &payload) {
     if (payload.size() != text_context::kWireSize) {
@@ -2653,6 +2693,7 @@ namespace stream {
             file_transfer_pull::session_stopped(session->launch_session_id);
             text_context::bridge_t::instance().session_stopped(session->launch_session_id);
             cursor_channel::remove_session(session->launch_session_id);
+            stop_mouse_mode_hints(session);
             pos = server->_sessions->erase(pos);
 
             if (session->control.peer) {
@@ -2675,6 +2716,7 @@ namespace stream {
             has_session_awaiting_peer = true;
           }
           else {
+            send_pending_mouse_mode_hint(session);
             if (session->config.mlFeatureFlags & ML_FF_HOST_SESSION_STATE) {
               // Polled lazily so hosts without opted-in clients never query WTS.
               if (now >= next_host_session_poll) {
@@ -2842,16 +2884,13 @@ namespace stream {
         break;
       }
 
-      // Cursor shapes are low-frequency, but pointer role transitions should
-      // still feel immediate. Poll the latest-value bridge once per frame while
-      // local cursor mode is active without adding another control thread.
+      // Poll cursor shapes and confirmed input-mode changes within a frame only while a client needs them.
       // Text-context sends ride the same wakeups instead of raising the cadence
       // permanently: every observation is preceded by that client's touch/mouse
       // packets, and enet_host_service returns per incoming event, so the drain
       // runs on traffic; the idle timeout bounds delivery on a quiet socket.
-      server->iterate(has_ds5_haptics_session             ? 5ms :
-                      cursor_channel::local_mode_active() ? 16ms :
-                                                            150ms);
+      const bool has_cursor_updates = cursor_channel::local_mode_active() || mouse_mode_channel::active();
+      server->iterate(has_ds5_haptics_session ? 5ms : has_cursor_updates ? 16ms : 150ms);
     }
 
     // Let all remaining connections know the server is shutting down
@@ -2879,6 +2918,7 @@ namespace stream {
       file_transfer_pull::session_stopped(session->launch_session_id);
       text_context::bridge_t::instance().session_stopped(session->launch_session_id);
       cursor_channel::remove_session(session->launch_session_id);
+      stop_mouse_mode_hints(session);
 
       // We may not have gotten far enough to have an ENet connection yet
       if (session->control.peer) {

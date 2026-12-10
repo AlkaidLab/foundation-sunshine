@@ -361,6 +361,17 @@ target_link_libraries(dynamic_param_protocol_unit_tests PRIVATE gtest_main sunsh
 set_target_properties(dynamic_param_protocol_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME dynamic_param_protocol_unit_tests COMMAND dynamic_param_protocol_unit_tests)
 
+add_executable(mouse_mode_unit_tests
+        ${CMAKE_SOURCE_DIR}/src/mouse_mode_channel.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_mouse_mode.cpp)
+target_link_libraries(mouse_mode_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+if (WIN32)
+    target_sources(mouse_mode_unit_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/windows/mouse_mode.cpp)
+    target_link_libraries(mouse_mode_unit_tests PRIVATE user32 shell32)
+endif ()
+set_target_properties(mouse_mode_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME mouse_mode_unit_tests COMMAND mouse_mode_unit_tests)
+
 add_executable(web_install_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_web_install.cpp)
 target_include_directories(web_install_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(web_install_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
@@ -1716,6 +1727,7 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/usbip/external_readonly_
         ${CMAKE_SOURCE_DIR}/tests/unit/test_http_util.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_input_activity.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_loopback_usbip_bridge.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_mouse_mode.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_pen_barrel_roll.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_perf_frame_rates.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_pyrowave.cpp
