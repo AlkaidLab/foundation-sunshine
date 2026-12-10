@@ -85,7 +85,6 @@ namespace {
   using credential_transaction::transaction_id_t;
 
   bool runtime_available;
-  bool bundled_runtime_available;
   bool runtime_query_fails = false;
   bool runtime_stop_allowed = true;
   bool runtime_exits_after_start = false;
@@ -178,7 +177,6 @@ namespace {
     nvhttp::recently_paired_clients.clear();
     nvhttp::save_pairing_allowed = true;
     runtime_available = true;
-    bundled_runtime_available = false;
     runtime_query_fails = false;
     runtime_stop_allowed = true;
     runtime_exits_after_start = false;
@@ -270,11 +268,6 @@ namespace remote_connect::easytier {
   bool
   runtime_t::available() const {
     return runtime_available;
-  }
-
-  bool
-  runtime_t::bundled_available() const {
-    return runtime_available && bundled_runtime_available;
   }
 
   bool
@@ -442,23 +435,20 @@ TEST(RemoteConnectService, ExplicitDiscoveryPeerReplacesPresets) {
   EXPECT_TRUE(config::legacy.empty());
 }
 
-TEST(RemoteConnectService, BundledRuntimeEnablesRemoteAccessByDefault) {
+TEST(RemoteConnectService, FreshInstallWritesExplicitDisabledSwitch) {
   configure_remote_connect();
-  config::legacy.erase("remote_connect_enabled");
+  config::legacy.clear();
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
   EXPECT_EQ(runtime_start_calls.load(), 0);
-
-  bundled_runtime_available = true;
-  start_if_enabled();
-  EXPECT_TRUE(remote_connect::enabled());
-  EXPECT_EQ(runtime_start_calls.load(), 1);
+  const auto doc = nlohmann::json::parse(std::ifstream(appdata_directory / "remote-connect.json"));
+  EXPECT_EQ(doc.at("version"), 1);
+  EXPECT_EQ(doc.at("providers").at("easytier").at("enabled"), false);
 }
 
 TEST(RemoteConnectService, ExplicitDisableSkipsBundledRuntime) {
   configure_remote_connect();
   config::legacy["remote_connect_enabled"] = "false";
-  bundled_runtime_available = true;
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
   EXPECT_EQ(runtime_start_calls.load(), 0);
@@ -810,7 +800,7 @@ TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitchesAndMigratio
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
   auto doc = nlohmann::json::parse(std::ifstream(path));
-  ASSERT_EQ(doc.at("version"), 2);
+  ASSERT_EQ(doc.at("version"), 1);
   EXPECT_EQ(doc.at("providers").at("easytier").at("network_secret"), "remote-secret");
   EXPECT_TRUE(config::legacy.empty());
   doc["providers"]["future"] = {{"enabled", true}, {"option", 7}};
