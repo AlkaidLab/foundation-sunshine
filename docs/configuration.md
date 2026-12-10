@@ -31,16 +31,15 @@ it imports the old `remote_connect_*` settings from `sunshine.conf` before remov
 If both files exist, the independent file takes precedence. If the host key exists but
 the network settings are lost, restore `remote-connect.json` from a private backup.
 
-The top-level `enabled` switch controls all providers. Each entry in `providers` has its own
+Each entry in `providers` has its own
 `enabled` switch; they are independent, not a selection list. Only EasyTier is implemented today.
 In version 1, `providers.easytier.enabled` is always a boolean and defaults to `false`.
 Set it to `true` to enable EasyTier. Inside that entry, `virtual_ip`, `network_name`, and
 `network_secret` identify the host's overlay network. An empty `peer` uses the built-in
 discovery endpoints; `profile` is retained for compatibility only. Existing EasyTier command-line
-overrides apply only to that entry for the current process. They cannot bypass the global switch
-or change the saved values.
+overrides apply only to that entry for the current process. They do not change the saved values.
 
-To disable remote access, set only `enabled` to `false` and keep the network credentials.
+To disable EasyTier, set only `providers.easytier.enabled` to `false` and keep the network credentials.
 If `remote-host-key.json` exists and any of `virtual_ip`, `network_name`, or `network_secret`
 is empty after command-line overrides, Sunshine rejects the entire edit, including `enabled`.
 Sunshine checks for changes every three seconds. Changing an active setting restarts only

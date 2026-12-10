@@ -44,11 +44,10 @@ namespace remote_connect {
     }
 
     std::optional<settings_t> read_settings(const json &doc) {
-      if (!doc.is_object() || doc.at("version") != 1) {
+      if (!doc.is_object() || doc.at("version") != 1 || doc.contains("enabled")) {
         return {};
       }
       settings_t s;
-      s.global_enabled = doc.at("enabled").get<bool>();
       const auto &provider = doc.at("providers").at("easytier");
       s.easytier_enabled = provider.at("enabled").get<bool>();
       for (auto [key, member] : fields) provider.at(key).get_to(s.*member);
@@ -90,7 +89,6 @@ namespace remote_connect {
         doc = std::move(*existing);
       }
       doc["version"] = 1;
-      doc["enabled"] = s.global_enabled;
       auto &provider = doc["providers"]["easytier"];
       provider["enabled"] = s.easytier_enabled;
       for (auto [key, member] : fields) {

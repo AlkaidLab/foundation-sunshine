@@ -5,7 +5,6 @@
 
 namespace remote_connect {
   struct settings_t {
-    bool global_enabled = true;
     bool easytier_enabled = false;
     std::string virtual_ip, network_name, network_secret, peer, profile;
     bool operator==(const settings_t &) const = default;

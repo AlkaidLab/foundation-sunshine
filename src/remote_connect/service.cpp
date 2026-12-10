@@ -43,7 +43,7 @@ namespace remote_connect {
 
     bool
     enabled_locked() {
-      return settings && settings->global_enabled && settings->easytier_enabled;
+      return settings && settings->easytier_enabled;
     }
 
     std::string
