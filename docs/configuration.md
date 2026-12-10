@@ -2249,19 +2249,19 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            4
+            1
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            nvenc_preset = 4
+            nvenc_preset = 1
             @endcode</td>
     </tr>
     <tr>
         <td rowspan="7">Choices</td>
         <td>1</td>
-        <td>P1 (fastest)</td>
+        <td>P1 (fastest, default)</td>
     </tr>
     <tr>
         <td>2</td>
@@ -2273,7 +2273,7 @@ provide the desktop of a separate RDP session.
     </tr>
     <tr>
         <td>4</td>
-        <td>P4 (default)</td>
+        <td>P4</td>
     </tr>
     <tr>
         <td>5</td>
@@ -2335,10 +2335,8 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Automatically lowers the performance preset when its estimated encode time would not fit within a fixed
-            fraction of the frame interval (for example, 4K 120fps clamps the default P4 down to P1 on a single-NVENC
-            GPU). This keeps encoding from falling behind the stream regardless of the configured preset.
-            Estimates are calibrated on recent high-end GPUs with a conservative margin.
+            At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
+            It does not monitor GPU load or video memory during streaming.
             @note{This option only applies when using NVENC [encoder](#encoderhttpslocalhost47990configencoder).}
             @note{The effective preset of the latest session is reported in the @code{active_nvenc_frame_budget}@endcode
             field of the config API, and clamping is logged at warning level.}
@@ -2347,7 +2345,7 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            enabled
+            disabled
             @endcode</td>
     </tr>
     <tr>
