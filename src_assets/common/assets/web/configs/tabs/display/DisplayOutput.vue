@@ -50,9 +50,10 @@ const prepEffect = computed(() => x.value.prep.effect?.[prepModel.value] || '')
 const prepRestore = computed(() => (prepModel.value === 'no_operation' ? '' : t('config.prep_restore')))
 // 息屏串流 (streaming with the physical screen off) needs the virtual display as the streamed output,
 // 仅使用此显示器 as the layout and the whole-display capture; all three together are the ready state.
-const screenoffReady = computed(() => chosen.value === 'virtual' && prepModel.value === 'ensure_only_display' && (props.config.capture_target || 'display') === 'display')
+const exclusiveReady = computed(() => chosen.value === 'virtual' && prepModel.value === 'ensure_only_display' && (props.config.capture_target || 'display') === 'display')
 const screenoffSnack = ref(false)
 const privacyEnabled = computed(() => vddOn(props.config.vdd_privacy_screen))
+const screenoffReady = computed(() => exclusiveReady.value && !privacyEnabled.value)
 const posters = [
   ['privacy-screen/sunrise.jpg', 'vdd_privacy_sunrise'],
   ['privacy-screen/night-shift.jpg', 'vdd_privacy_night_shift'],
@@ -65,13 +66,23 @@ const posterPath = computed({
   get: () => props.config.vdd_privacy_image || posters[0][0],
   set: (value) => { props.config.vdd_privacy_image = value },
 })
-const isCustomPoster = computed(() => !posters.some(([path]) => path === posterPath.value))
+const selectedPreset = computed(() => posters.find(([path]) => path === posterPath.value))
 const pathDialog = ref(false)
 const browsePoster = browsePath('file', () => t('config.vdd_privacy_custom'))
 const customPath = computed({
-  get: () => isCustomPoster.value ? posterPath.value : '',
+  get: () => selectedPreset.value ? '' : posterPath.value,
   set: (value) => { posterPath.value = value || posters[0][0] },
 })
+async function chooseHostImage() {
+  if (browsePoster) {
+    try {
+      const path = await browsePoster()
+      if (path && privacyEnabled.value) posterPath.value = path
+      return
+    } catch { /* The native picker is unavailable; allow entering a host path. */ }
+  }
+  pathDialog.value = true
+}
 // 捕获目标: an experimental choice parked in the page's 高级 expander; window capture needs Windows
 // Graphics Capture, so the choice also selects the capture method.
 const targets = computed(() => ['display', 'window'].map((value) => ({ value, label: t(`config.capture_target_${value}`) })))
@@ -79,11 +90,15 @@ const captureTarget = computed({ get: () => props.config.capture_target || 'disp
 watch(() => props.config.capture_target, (value) => { if (value === 'window' && props.config.capture !== 'wgc') props.config.capture = 'wgc' })
 // one click applies the screen-off combination: it writes through the reactive setters (chosen/prepModel/
 // captureTarget), so the change lands in the same unsaved-changes flow as a manual edit
-const applyScreenoff = () => {
+const prepareExclusive = () => {
   chosen.value = 'virtual'
   prepModel.value = 'ensure_only_display'
   if ((props.config.capture_target || 'display') !== 'display') captureTarget.value = 'display'
   screenoffSnack.value = true
+}
+const applyScreenoff = () => {
+  props.config.vdd_privacy_screen = 'disabled'
+  prepareExclusive()
 }
 
 const headless = computed({ get: () => vddOn(props.config?.vdd_headless_create), set: (value) => store.set({ vdd_headless_create: value }) })
@@ -104,16 +119,27 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 
   <MSection v-if="windows" :title="x.sections.output.prep" :description="prepRestore">
     <MPrepSeg v-model="prepModel" data-cfg="display_device_prep" :label="$tp('config.display_device_prep')" :options="prepOptions" />
-    <MFooter v-if="prepEffect && !(privacyEnabled && screenoffReady)">{{ t('config.prep_effect_prefix', { effect: prepEffect }) }}</MFooter>
+    <MFooter v-if="prepEffect && !(privacyEnabled && exclusiveReady)">{{ t('config.prep_effect_prefix', { effect: prepEffect }) }}</MFooter>
     <MGroup>
       <CfgSwitch :config="config" k="stop_on_last_video_session" :on="true" :off="false" def="false" icon="logout" />
       <CfgSwitch v-if="String(config?.stop_on_last_video_session ?? 'false') === 'true'" :config="config" k="stop_and_terminate_on_last_video_session" :on="true" :off="false" def="false" />
     </MGroup>
     <MGroup>
-      <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="visibility_off" />
-      <MItem data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :text="customPath" wrap stack plain>
+      <MItem icon="dark_mode" wrap :title="t('config.screenoff_card_title')" :text="privacyEnabled ? t('_common.disabled') : screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
         <template #trail>
-          <MButton variant="tonal" size="s" @click="pathDialog = true">{{ t('config.vdd_privacy_custom') }}</MButton>
+          <MInfo :text="t('config.screenoff_tip')" />
+          <MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">{{ t('config.screenoff_action') }}</MButton>
+        </template>
+      </MItem>
+    </MGroup>
+    <MGroup>
+      <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="visibility_off" />
+      <MItem v-if="privacyEnabled && !exclusiveReady" :title="t('config.vdd_privacy_setup')" :text="t('config.screenoff_status_todo')">
+        <template #trail><MButton variant="tonal" size="s" @click="prepareExclusive">{{ t('config.screenoff_action') }}</MButton></template>
+      </MItem>
+      <MItem v-if="privacyEnabled" data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :text="selectedPreset ? t('config.' + selectedPreset[1]) : customPath" wrap stack plain>
+        <template #trail>
+          <MButton variant="tonal" size="s" @click="chooseHostImage">{{ t('config.vdd_privacy_custom') }}</MButton>
         </template>
         <template #control>
           <fieldset class="privacy-posters" :aria-label="t('config.vdd_privacy_image')">
@@ -127,16 +153,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
           </fieldset>
         </template>
       </MItem>
-      <MValueDialog v-model="customPath" v-model:open="pathDialog" redact="path" :title="$t('config.vdd_privacy_custom')" :help="$t('config.vdd_privacy_path_help')" placeholder="C:\Pictures\poster.jpg" :browse="browsePoster" :browse-label="$t('_common.browse')" :ok-label="$t('_common.ok')" :cancel-label="$t('_common.cancel')" />
-    </MGroup>
-    <MGroup>
-      <MItem :icon="privacyEnabled ? 'wallpaper' : 'dark_mode'" wrap :title="privacyEnabled ? t('config.vdd_privacy_setup') : t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
-        <template #trail>
-          <MInfo v-if="privacyEnabled" :text="t('config.vdd_privacy_screen_desc')" />
-          <MInfo v-else :text="t('config.screenoff_tip')" />
-          <MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">{{ t('config.screenoff_action') }}</MButton>
-        </template>
-      </MItem>
+      <MValueDialog v-if="privacyEnabled" v-model="customPath" v-model:open="pathDialog" redact="path" :title="$t('config.vdd_privacy_custom')" :help="$t('config.vdd_privacy_path_help')" placeholder="C:\Pictures\poster.jpg" :browse="browsePoster" :browse-label="$t('_common.browse')" :ok-label="$t('_common.ok')" :cancel-label="$t('_common.cancel')" />
     </MGroup>
   </MSection>
 
@@ -175,14 +192,17 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 <style scoped>
 .privacy-posters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(11rem, 30%)), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 8px;
   min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 .privacy-poster {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
   overflow: hidden;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 12px;
@@ -200,9 +220,9 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 }
 .privacy-poster img {
   display: block;
-  width: 100%;
-  height: auto;
-  aspect-ratio: 16 / 9;
+  flex: none;
+  width: 4rem;
+  height: 2.5rem;
   object-fit: contain;
   background: #151515;
 }
@@ -210,7 +230,9 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  padding: 6px 8px;
 }
 .privacy-poster__label input {
   flex: none;

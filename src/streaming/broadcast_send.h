@@ -69,13 +69,29 @@ namespace streaming {
     if (!active()) return {};
     batch.submitted_prefix = 0;
     batch.would_block = false;
-    if (send_batch(batch)) {
-      submitted(batch.block_offset, batch.block_count);
-      return { batch.block_count, 0 };
-    }
+    struct submission_state_t {
+      Submitted &callback;
+      std::size_t notified = 0;
+    } state { submitted };
+    // The observer is valid only during this synchronous call. A shallow copy
+    // keeps its stack context out of the caller's reusable batch descriptor.
+    auto request = batch;
+    request.submission_context = &state;
+    request.on_submitted = [](void *context, std::size_t first, std::size_t count) {
+      auto &state = *static_cast<submission_state_t *>(context);
+      state.callback(first, count);
+      state.notified += count;
+    };
+    const bool complete = send_batch(request);
+    batch.submitted_prefix = request.submitted_prefix;
+    batch.would_block = request.would_block;
+    const auto accepted = complete ? batch.block_count : batch.submitted_prefix;
+    // Single-call backends (or an unreported accepted prefix) are accounted
+    // at return. Never count a range already observed inside send_batch().
+    if (accepted > state.notified) submitted(batch.block_offset + state.notified, accepted - state.notified);
+    if (complete) return { accepted, 0 };
     video_batch_result_t result;
-    result.sent = batch.submitted_prefix;
-    if (result.sent) submitted(batch.block_offset, result.sent);
+    result.sent = accepted;
     if (batch.would_block) return { result.sent, batch.block_count - result.sent };
     for (std::size_t i = batch.submitted_prefix; i < batch.block_count && active(); ++i) {
       const auto block = batch.block_offset + i;

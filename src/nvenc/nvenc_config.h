@@ -72,10 +72,8 @@ namespace nvenc {
    */
   struct nvenc_config {
     // Quality preset from 1 to 7, higher is slower.
-    // Default P4: matches the former GeForce Experience GameStream preset and the
-    // NVIDIA "low latency" quality tier (legacy ll_hq). The frame budget guard
-    // clamps it down automatically when the session framerate cannot keep up.
-    int quality_preset = 4;
+    // Default to the fastest preset to leave headroom for the game and capture.
+    int quality_preset = 1;
 
     // Use optional preliminary pass for better motion vectors, bitrate distribution and stricter VBV(HRD), uses CUDA cores
     nvenc_two_pass two_pass = nvenc_two_pass::quarter_resolution;
@@ -137,7 +135,7 @@ namespace nvenc {
     // Lower the quality preset automatically when its estimated encode time would
     // not fit within a fixed fraction of the frame interval (e.g. 4K120 clamps P4
     // down to P2/P1). Applies to the configured preset whatever its origin.
-    bool frame_budget_guard = true;
+    bool frame_budget_guard = false;
   };
 
 }  // namespace nvenc

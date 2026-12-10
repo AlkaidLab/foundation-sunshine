@@ -428,15 +428,6 @@ namespace remote_connect::easytier {
   }
 
   bool
-  runtime_t::bundled_available() const {
-#ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
-    return available();
-#else
-    return false;
-#endif
-  }
-
-  bool
   runtime_t::running(std::string &error) {
     if (!state_->process) return false;
     if (!state_->process->valid()) {

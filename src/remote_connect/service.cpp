@@ -3,6 +3,7 @@
 #include "device_record_store.h"
 #include "easytier.h"
 #include "host_key.h"
+#include "settings.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -30,8 +31,10 @@ namespace remote_connect {
     easytier::runtime_t runtime;
     std::string last_error;
     std::optional<host_key::public_key_t> running_host_key;
+    std::optional<settings_t> settings;
+    settings_t disk_settings;
+    bool settings_start_pending = false;  // Guarded by pairing_mutex. Retry on the next settings poll.
     bool restore_pending = false;
-    bool bundled_runtime_available = false;
 
     // The active record is adopted before the core starts. The pairing
     // mutex protects its adoption and all grant or pairing changes.
@@ -40,7 +43,7 @@ namespace remote_connect {
 
     bool
     enabled_locked() {
-      return config::nvhttp.remote_connect_enabled.value_or(bundled_runtime_available);
+      return settings && settings->easytier_enabled;
     }
 
     std::string
@@ -74,8 +77,8 @@ namespace remote_connect {
 
     std::vector<std::string>
     discovery_peers() {
-      if (!config::nvhttp.remote_connect_peer.empty()) {
-        return { config::nvhttp.remote_connect_peer };
+      if (!settings->peer.empty()) {
+        return { settings->peer };
       }
       return {
         "udp://dreamlife.indevs.in:11010",
@@ -86,39 +89,46 @@ namespace remote_connect {
     enrollment_t
     current_enrollment() {
       return {
-        config::nvhttp.remote_connect_virtual_ip,
-        config::nvhttp.remote_connect_network_name,
-        config::nvhttp.remote_connect_network_secret,
+        settings->virtual_ip,
+        settings->network_name,
+        settings->network_secret,
         discovery_peers(),
       };
     }
 
     void
     apply_enrollment(const enrollment_t &value) {
-      config::nvhttp.remote_connect_virtual_ip = value.virtual_ip;
-      config::nvhttp.remote_connect_network_name = value.network_name;
-      config::nvhttp.remote_connect_network_secret = value.network_secret;
+      settings->virtual_ip = value.virtual_ip;
+      settings->network_name = value.network_name;
+      settings->network_secret = value.network_secret;
     }
 
     bool
     ensure_config_locked() {
       const auto previous = current_enrollment();
 
-      std::map<std::string, std::string> updates;
+      auto generated = disk_settings;
+      bool changed = false;
       try {
-        if (config::nvhttp.remote_connect_virtual_ip.empty()) {
-          config::nvhttp.remote_connect_virtual_ip = random_virtual_ip();
-          updates["remote_connect_virtual_ip"] = config::nvhttp.remote_connect_virtual_ip;
+        if (settings->virtual_ip.empty()) {
+          generated.virtual_ip = settings->virtual_ip = random_virtual_ip();
+          changed = true;
         }
-        if (config::nvhttp.remote_connect_network_name.empty()) {
-          config::nvhttp.remote_connect_network_name = "remote-" + random_hex(10);
-          updates["remote_connect_network_name"] = config::nvhttp.remote_connect_network_name;
+        if (settings->network_name.empty()) {
+          generated.network_name = settings->network_name = "remote-" + random_hex(10);
+          changed = true;
         }
-        if (config::nvhttp.remote_connect_network_secret.empty()) {
-          config::nvhttp.remote_connect_network_secret = random_hex(32);
-          updates["remote_connect_network_secret"] = config::nvhttp.remote_connect_network_secret;
+        if (settings->network_secret.empty()) {
+          generated.network_secret = settings->network_secret = random_hex(32);
+          changed = true;
         }
-        if (updates.empty() || config::update_config(updates)) return true;
+        if (!changed) {
+          return true;
+        }
+        if (save_settings(generated)) {
+          disk_settings = std::move(generated);
+          return true;
+        }
         last_error = "Unable to persist remote connection configuration";
       }
       catch (const std::exception &e) {
@@ -431,12 +441,12 @@ namespace remote_connect {
     std::lock_guard lock(service_mutex);
     std::string ignored;
     if (!enabled_locked() || !running_host_key || !runtime.running(ignored)) return std::nullopt;
-    const auto &host_ip = config::nvhttp.remote_connect_virtual_ip;
+    const auto &host_ip = settings->virtual_ip;
     const auto last_dot = host_ip.rfind('.');
     if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
-        config::nvhttp.remote_connect_network_name.empty()) return std::nullopt;
+        settings->network_name.empty()) return std::nullopt;
     return lan_enrollment_result_t {
-      config::nvhttp.remote_connect_network_name,
+      settings->network_name,
       core_config::key_hex(*running_host_key),
       host_ip,
       host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
@@ -508,20 +518,54 @@ namespace remote_connect {
     std::lock_guard pairing_lock(pairing_mutex);
     std::lock_guard lock(service_mutex);
     restore_pending = false;
-    bundled_runtime_available = false;
     lan_enrollment.clear_approvals();
-    if (!stop_locked()) return false;
+    if (!stop_locked()) {
+      return false;
+    }
     devices_adopted = false;
+    settings_start_pending = false;
+    settings.reset();
     return true;
   }
 
-  void
-  start_if_enabled() {
+  static void
+  apply_settings(bool startup) {
     std::lock_guard pairing_lock(pairing_mutex);
+    auto next = load_settings(startup);
+    if (!next) {
+      if (startup) {
+        BOOST_LOG(warning) << "Unable to load remote-connect.json; remote access stays off";
+      }
+      return;
+    }
     {
       std::lock_guard lock(service_mutex);
-      bundled_runtime_available = !config::nvhttp.remote_connect_enabled.has_value() && runtime.bundled_available();
-      if (!enabled_locked()) return;
+      disk_settings = *next;
+      *next = with_startup_overrides(std::move(*next));
+      // Profile is kept only for compatibility. Editing it does not restart the core.
+      if (settings) {
+        settings->profile = next->profile;
+      }
+      if (!startup && next == settings && !settings_start_pending) {
+        return;
+      }
+      if (settings && *settings != *next) {
+        if ((!settings->virtual_ip.empty() && next->virtual_ip.empty()) ||
+            (!settings->network_name.empty() && next->network_name.empty()) ||
+            (!settings->network_secret.empty() && next->network_secret.empty())) {
+          return;
+        }
+        if (!stop_locked()) {
+          return;
+        }
+        lan_enrollment.clear_approvals();
+        restore_pending = false;
+      }
+      settings = std::move(next);
+      settings_start_pending = enabled_locked() && !startup;
+      if (!enabled_locked()) {
+        return;
+      }
     }
     if (!ensure_devices_adopted()) {
       std::string message;
@@ -532,8 +576,13 @@ namespace remote_connect {
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
       return;
     }
-    restart_with_current_pairings(true);
+    if (restart_with_current_pairings(true)) {
+      settings_start_pending = false;
+    }
   }
+
+  void start_if_enabled() { apply_settings(true); }
+  void reload_settings() { apply_settings(false); }
 
   bool
   enabled() {

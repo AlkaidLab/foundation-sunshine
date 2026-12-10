@@ -201,11 +201,6 @@ namespace config {
     bool usb_forwarding_enabled;
     std::uint16_t usb_forwarding_port;  // 0: main port + 7; otherwise explicit override
     bool usb_wired_streaming_enabled;  // Windows VoidLink usbmux streaming
-    std::optional<bool> remote_connect_enabled;
-    std::string remote_connect_virtual_ip;
-    std::string remote_connect_network_name;
-    std::string remote_connect_network_secret;
-    std::string remote_connect_peer;
 
     std::string external_ip;  ///< legacy single public address; external_endpoints wins when both are set
     std::string external_endpoints;  ///< public endpoints, `host[:port]` separated by commas
@@ -347,6 +342,9 @@ namespace config {
   bool
   update_config(const std::map<std::string, std::string> &updates);
 
+  bool
+  update_config_for_migration(const std::map<std::string, std::string> &updates);
+
   /**
    * Run `work` while no other save of the settings file runs (the lock of update_config and update_full_config), so that a reset of the settings file does not
    * interleave with a save. `work` must not call back into the functions of this header that save.
@@ -356,6 +354,9 @@ namespace config {
 
   std::optional<std::map<std::string, std::string>>
   get_config_snapshot();
+
+  // Immutable once configuration parsing finishes, before services start.
+  const std::unordered_map<std::string, std::string> &startup_overrides();
 
   /** Overlay immutable startup command-line values on a newly read configuration. */
   template <typename Settings>

@@ -66,19 +66,22 @@ test('the configuration difference list uses the NVENC defaults filled by the se
   const state = useConfig()
   state.initTabs()
 
-  const preset = { key: 'nvenc_preset', value: '1', def: '4' }
+  const preset = { key: 'nvenc_preset', value: '4', def: '1' }
+  const guard = { key: 'nvenc_frame_budget_guard', value: 'enabled', def: 'disabled' }
   const spatialAq = { key: 'nvenc_spatial_aq', value: 'disabled', def: 'enabled' }
   for (const [settings, expected] of [
     [{}, []],
-    [{ nvenc_preset: '4', nvenc_spatial_aq: 'true' }, []],
-    [{ nvenc_preset: '4', nvenc_spatial_aq: '1' }, []],
-    [{ nvenc_preset: '1', nvenc_spatial_aq: 'enabled' }, [preset]],
-    [{ nvenc_preset: '4', nvenc_spatial_aq: 'disabled' }, [spatialAq]],
+    [{ nvenc_preset: '1', nvenc_spatial_aq: 'true' }, []],
+    [{ nvenc_preset: '1', nvenc_spatial_aq: '1' }, []],
+    [{ nvenc_preset: '4', nvenc_spatial_aq: 'enabled' }, [preset]],
+    [{ nvenc_frame_budget_guard: 'disabled' }, []],
+    [{ nvenc_frame_budget_guard: 'enabled' }, [guard]],
+    [{ nvenc_preset: '1', nvenc_spatial_aq: 'disabled' }, [spatialAq]],
   ]) {
     saved = settings
     await state.loadConfig()
     const rows = differences(state.config.value)
-      .filter(({ key }) => key === preset.key || key === spatialAq.key)
+      .filter(({ key }) => key === preset.key || key === guard.key || key === spatialAq.key)
       .map(({ key, value, def }) => ({ key, value, def }))
     assert.deepEqual(rows, expected, JSON.stringify(settings))
   }
