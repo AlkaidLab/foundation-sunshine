@@ -315,7 +315,10 @@ namespace abr {
   build_llm_prompt(const session_state_t &state) {
     // Format recent feedback
     std::ostringstream feedback_ss;
-    for (auto it = state.recent_feedback.rbegin(); it != state.recent_feedback.rend(); ++it) {
+    for (auto it = state.recent_feedback.rbegin();
+         it != state.recent_feedback.rend() &&
+         it - state.recent_feedback.rbegin() < static_cast<std::ptrdiff_t>(session_state_t::MAX_LLM_FEEDBACK_HISTORY);
+         ++it) {
       auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
                        std::chrono::steady_clock::now() - it->timestamp)
                        .count();
@@ -1059,6 +1062,24 @@ TEST(AbrDelayGuardTests, RequiresSustainedRiseAndValidReference) {
   EXPECT_FALSE(holds({ 20, 20, 25, 25 }));  // Small fluctuation.
   EXPECT_FALSE(holds({ 20, 20, 45, 45, 20 }));  // Recovery.
   EXPECT_FALSE(holds({ 45, 45, 45, 45 }));  // New steady reference.
+}
+
+TEST(AbrDelayGuardTests, RetainsGradualRiseAcrossReportCadences) {
+  for (int cadence : { 1, 3 }) {
+    std::deque<abr::feedback_snapshot_t> history;
+    auto append = [&](int t, int rtt) {
+      history.push_back({ { .host_rtt_ms = rtt }, std::chrono::steady_clock::time_point {} + std::chrono::seconds { t } });
+      if (history.size() > abr::session_state_t::MAX_FEEDBACK_HISTORY) history.pop_front();
+    };
+
+    for (int t = 0; t <= 18; t += cadence) append(t, 20 + t);
+    EXPECT_TRUE(abr::delay_probe_hold(history));
+
+    // A persistently changed path eventually establishes its own baseline,
+    // even if the larger count cap still retains some old low observations.
+    for (int t = 18 + cadence; t <= 60; t += cadence) append(t, 65);
+    EXPECT_FALSE(abr::delay_probe_hold(history));
+  }
 }
 
 TEST(AbrDelayGuardTests, SuppressesProbeButPreservesLossProtection) {
