@@ -67,6 +67,7 @@ namespace abr {
       std::max(raw.decode_fps, 0.0),
       std::max(raw.dropped_frames, 0),
       std::max(raw.current_bitrate_kbps, 0),
+      std::max(raw.host_rtt_ms, 0),
     };
   }
 
@@ -494,11 +495,55 @@ namespace abr {
     return action;
   }
 
+  // A short-lived guard against probing up during a sustained control-channel
+  // RTT rise. This is not an estimate of video queue delay or path capacity.
+  // Use the existing bounded history; a new steady path can establish its
+  // own reference as old samples age out. Missing samples break the run.
+  static bool
+  delay_probe_hold(const std::deque<feedback_snapshot_t> &history) {
+    const auto n = history.size();
+    if (n < 4) return false;
+
+    const auto valid_gap = [](const feedback_snapshot_t &older, const feedback_snapshot_t &newer) {
+      const auto gap = newer.timestamp - older.timestamp;
+      return gap >= std::chrono::milliseconds { 750 } && gap <= std::chrono::seconds { 6 };
+    };
+    const auto &latest = history[n - 1];
+    const auto &previous = history[n - 2];
+    if (latest.feedback.host_rtt_ms <= 0 || previous.feedback.host_rtt_ms <= 0 ||
+        !valid_gap(previous, latest)) return false;
+
+    // Require two reference observations; the second-lowest avoids treating
+    // a single unusually low RTT sample as a path baseline.
+    int lowest = 0;
+    int reference = 0;
+    for (std::size_t i = n - 2; i > 0; --i) {
+      const auto &sample = history[i - 1];
+      const auto rtt = sample.feedback.host_rtt_ms;
+      if (rtt <= 0 || !valid_gap(sample, history[i]) ||
+          latest.timestamp - sample.timestamp > std::chrono::seconds { 30 }) break;
+      if (lowest == 0 || rtt < lowest) {
+        reference = lowest;
+        lowest = rtt;
+      }
+      else if (reference == 0 || rtt < reference) {
+        reference = rtt;
+      }
+    }
+    if (reference == 0) return false;
+
+    // Initial conservative experiment: require both a meaningful absolute
+    // increase and a relative rise. These are not GFN-derived thresholds.
+    const auto increase = std::max(10.0, reference * 0.25);
+    return latest.feedback.host_rtt_ms - reference >= increase &&
+           previous.feedback.host_rtt_ms - reference >= increase;
+  }
+
   /**
    * @brief Simple fallback when LLM is unavailable.
    */
   static action_t
-  fallback_decision(session_state_t &state, const network_feedback_t &feedback) {
+  fallback_decision(session_state_t &state, const network_feedback_t &feedback, bool delay_hold = false) {
     action_t action;
 
     if (feedback.packet_loss > 5.0) {
@@ -517,7 +562,7 @@ namespace abr {
       action.new_bitrate_kbps = new_bitrate;
       action.reason = "fallback: moderate_drop";
     }
-    else if (feedback.packet_loss < 0.5) {
+    else if (feedback.packet_loss < 0.5 && !delay_hold) {
       state.consecutive_high_loss = 0;
       state.stable_ticks++;
       if (state.stable_ticks >= 5) {
@@ -737,9 +782,10 @@ namespace abr {
       }
     }
 
-    // A non-healthy report breaks the probe-up streak even when the next
-    // bitrate decision is rate-limited. Only consecutive healthy ticks count.
-    if (feedback.packet_loss >= 0.5) {
+    // A non-healthy report or sustained RTT rise breaks the probe-up streak
+    // even when the next bitrate decision is rate-limited.
+    const bool delay_hold = delay_probe_hold(state.recent_feedback);
+    if (feedback.packet_loss >= 0.5 || delay_hold) {
       state.stable_ticks = 0;
     }
 
@@ -762,7 +808,10 @@ namespace abr {
     // Regular fallback: moderate loss, probe-up, etc.
     if (can_fallback) {
       state.last_fallback_time = now;
-      auto action = fallback_decision(state, feedback);
+      if (delay_hold && feedback.packet_loss < 0.5) {
+        result_action.reason = "fallback: delay_hold";
+      }
+      auto action = fallback_decision(state, feedback, delay_hold);
       if (action.new_bitrate_kbps > 0) {
         // When probing up with LLM target, don't exceed the target
         if (state.llm_target_bitrate_kbps > 0 && action.reason.find("probe_up") != std::string::npos) {
@@ -985,5 +1034,73 @@ TEST(AbrFallbackTests, IntermediateLossBreaksProbeUpStreak) {
   }
 }
 
+
+
+TEST(AbrDelayGuardTests, RequiresSustainedRiseAndValidReference) {
+  auto holds = [](std::initializer_list<int> samples, int interval_ms = 3000) {
+    std::deque<abr::feedback_snapshot_t> history;
+    auto time = std::chrono::steady_clock::time_point {};
+    for (auto rtt : samples) {
+      history.push_back({ { .host_rtt_ms = rtt }, time });
+      time += std::chrono::milliseconds { interval_ms };
+    }
+    return abr::delay_probe_hold(history);
+  };
+  EXPECT_FALSE(holds({ 20, 20, 45 }));  // Not enough history.
+  EXPECT_FALSE(holds({ 100, 100, 100, 100 }));  // Stable high-latency path.
+  EXPECT_FALSE(holds({ 20, 20, 20, 45 }));  // One spike.
+  EXPECT_FALSE(holds({ 10, 100, 100, 100, 100 }));  // One low outlier.
+  EXPECT_TRUE(holds({ 20, 20, 45, 45 }));  // Qt cadence.
+  EXPECT_TRUE(holds({ 20, 20, 45, 45 }, 1000));  // Mobile cadence.
+  EXPECT_FALSE(holds({ 20, 20, 0, 45, 45 }));  // Missing reference interval.
+  EXPECT_FALSE(holds({ 20, 20, 45, 0 }));  // Unavailable latest sample.
+  EXPECT_FALSE(holds({ 20, 20, 45, 45 }, 7000));  // Stale reports.
+  EXPECT_FALSE(holds({ 20, 20, 45, 45 }, 100));  // Report burst.
+  EXPECT_FALSE(holds({ 20, 20, 25, 25 }));  // Small fluctuation.
+  EXPECT_FALSE(holds({ 20, 20, 45, 45, 20 }));  // Recovery.
+  EXPECT_FALSE(holds({ 45, 45, 45, 45 }));  // New steady reference.
+}
+
+TEST(AbrDelayGuardTests, SuppressesProbeButPreservesLossProtection) {
+  const std::string client_name = "abr-delay-guard-test";
+  abr::config_t cfg;
+  cfg.enabled = true;
+  cfg.min_bitrate_kbps = 2000;
+  cfg.max_bitrate_kbps = 50000;
+  abr::enable(client_name, cfg, 20000, "Test Game");
+  {
+    std::lock_guard lock(abr::sessions_mutex);
+    auto &state = abr::sessions.at(client_name);
+    const auto now = std::chrono::steady_clock::now();
+    state.recent_feedback = {
+      { { .host_rtt_ms = 20 }, now - std::chrono::seconds { 9 } },
+      { { .host_rtt_ms = 20 }, now - std::chrono::seconds { 6 } },
+      { { .host_rtt_ms = 45 }, now - std::chrono::seconds { 3 } },
+    };
+    state.stable_ticks = 4;
+    state.last_fallback_time = {};
+  }
+
+  auto action = abr::process_feedback(client_name, {
+    .packet_loss = 0.0,
+    .rtt_ms = 10.0,  // Client RTT is deliberately different.
+    .current_bitrate_kbps = 20000,
+    .host_rtt_ms = 45,
+  });
+  EXPECT_EQ(action.new_bitrate_kbps, 0);
+  EXPECT_EQ(action.reason, "fallback: delay_hold");
+  {
+    std::lock_guard lock(abr::sessions_mutex);
+    EXPECT_EQ(abr::sessions.at(client_name).stable_ticks, 0);
+  }
+
+  action = abr::process_feedback(client_name, {
+    .packet_loss = 6.0,
+    .current_bitrate_kbps = 20000,
+    .host_rtt_ms = 45,
+  });
+  EXPECT_EQ(action.new_bitrate_kbps, 14000);
+  abr::cleanup(client_name);
+}
 
 #endif
