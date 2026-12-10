@@ -2292,6 +2292,7 @@ namespace stream {
       };
       log_span("peak_regular_frame", stats->peak_regular);
       log_span("peak_IDR", stats->peak_idr);
+      if (config::sunshine.min_log_level > debug.default_severity()) return;
       const auto observation = session->video.ccfb->observe(now);
       const auto log_cohort = [&](const char *kind, const auto &cohort) {
         const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
