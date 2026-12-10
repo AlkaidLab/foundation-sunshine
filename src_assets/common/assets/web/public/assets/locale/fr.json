@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Windows uniquement. Envoie les images 4:4:4 10 bits à NVENC via un tableau CUDA linéaire par blocs plutôt que le pointeur de périphérique linéaire par pas. Nécessite un pilote avec NVENC 13.1 ou ultérieur ; les anciens pilotes ignorent l'option. Expérimental : certains pilotes produisent des images fantômes et d'autres se bloquent pendant que Sunshine teste les encodeurs au démarrage, rendant Web UI inaccessible. Dans ce cas, vous ne pourrez plus désactiver l'option ici : arrêtez le service Sunshine, définissez nvenc_cuda_array_input = disabled dans sunshine.conf, puis redémarrez le service. Laissez cette option désactivée sauf pour la tester.",
     "nvenc_frame_budget_clamped": "Le gardien du budget par image a réduit le préréglage de cette session de P{configured} à P{effective} ({width}x{height} {fps}ips : budget {budget} ms, estimé à {estimated} ms pour P{configured}). Réduisez le préréglage manuellement ou désactivez le gardien pour l'imposer.",
     "nvenc_frame_budget_guard": "Gardien du budget par image",
-    "nvenc_frame_budget_guard_desc": "Au démarrage du flux, estime le temps d’encodage selon la résolution et la fréquence d’images et peut réduire le préréglage. Ne surveille pas la charge du GPU ni la mémoire vidéo pendant le flux.",
+    "nvenc_frame_budget_guard_desc": "Au démarrage du flux, estime le temps d’encodage selon la résolution et la fréquence d’images et peut réduire le préréglage.",
     "nvenc_frame_budget_guard_disabled": "Désactivé",
     "nvenc_frame_budget_guard_enabled": "Activé",
     "nvenc_h264_cavlc": "Préférer CAVLC sur CABAC en H.264",

@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "僅 Windows。將 10-bit 4:4:4 畫面透過區塊線性（block-linear）CUDA array 送給 NVENC，而不是使用線性記憶體指標。需要驅動支援 NVENC 13.1 以上；舊驅動程式會忽略此項，繼續走顯存指標。實驗功能：部分驅動開啟後會出現重影，也有驅動會在 Sunshine 啟動偵測編碼器時卡住，導致管理介面打不開。一旦出現這種情況就沒辦法在這裡關回去了 —— 請停止 Sunshine 服務，在 sunshine.conf 裡寫 nvenc_cuda_array_input = disabled，然後重新啟動服務。除非你正在協助測試，否則請保持關閉。",
     "nvenc_frame_budget_clamped": "幀預算護欄已將本工作階段的預設從 P{configured} 降到 P{effective}（{width}x{height} {fps} fps：預算 {budget} ms，P{configured} 預估 {estimated} ms）。如需強制使用原檔位，可手動下調預設或關閉護欄。",
     "nvenc_frame_budget_guard": "幀預算護欄",
-    "nvenc_frame_budget_guard_desc": "串流開始時依解析度和幀率估算編碼時間，必要時降低預設。串流期間不會監測顯示卡負載或顯示記憶體，也不會自動調整。",
+    "nvenc_frame_budget_guard_desc": "串流開始時依解析度和幀率估算編碼時間，必要時降低預設。",
     "nvenc_frame_budget_guard_disabled": "停用",
     "nvenc_frame_budget_guard_enabled": "已啟用",
     "nvenc_h264_cavlc": "在 H.264 中選擇 CAVLC 而非 CABAC",

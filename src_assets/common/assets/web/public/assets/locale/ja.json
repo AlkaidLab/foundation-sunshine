@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Windowsのみ。 10 ビット 4:4:4 フレームを、ピッチリニア デバイス ポインタの代わりにブロックリニア CUDA アレイを通じて NVENC にフィードします。 NVENC 13.1 以降のドライバーが必要です。古いドライバーはこれを無視し、デバイス ポインターを使用し続けます。実験的: 一部のドライバーはゴースト出力を生成し、一部のドライバーは起動時に Sunshine がエンコーダーをプローブしている間に停止し、Web UI にアクセスできなくなります。その場合は、ここからこれをオフに戻すことはできません。Sunshine サービスを停止し、sunshine.conf に nvenc_cuda_array_input = disabled を設定してから、サービスを再度開始します。テストする場合を除き、無効のままにしてください。",
     "nvenc_frame_budget_clamped": "フレーム予算ガードにより、このセッションのプリセットが P{configured} から P{effective} に引き下げられました（{width}x{height} {fps} fps：予算 {budget} ms、P{configured} の推定 {estimated} ms）。元のプリセットを強制するには、手動で下げるかガードを無効にしてください。",
     "nvenc_frame_budget_guard": "フレーム予算ガード",
-    "nvenc_frame_budget_guard_desc": "配信開始時に解像度とフレームレートからエンコード時間を推定し、プリセットを下げる場合があります。配信中のGPU負荷やビデオメモリは監視しません。",
+    "nvenc_frame_budget_guard_desc": "配信開始時に解像度とフレームレートからエンコード時間を推定し、プリセットを下げる場合があります。",
     "nvenc_frame_budget_guard_disabled": "無効",
     "nvenc_frame_budget_guard_enabled": "有効",
     "nvenc_h264_cavlc": "H.264よりCAVLCを優先する",

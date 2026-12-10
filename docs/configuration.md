@@ -2336,7 +2336,6 @@ provide the desktop of a separate RDP session.
         <td>Description</td>
         <td colspan="2">
             At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
-            It does not monitor GPU load or video memory during streaming.
             @note{This option only applies when using NVENC [encoder](#encoderhttpslocalhost47990configencoder).}
             @note{The effective preset of the latest session is reported in the @code{active_nvenc_frame_budget}@endcode
             field of the config API, and clamping is logged at warning level.}

@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Endast Windows. Skickar 10-bitars 4:4:4-bildrutor till NVENC via en blocklinjär CUDA-matris i stället för en pitchlinjär enhetspekare. Kräver en drivrutin med NVENC 13.1 eller senare; äldre drivrutiner ignorerar alternativet och fortsätter använda enhetspekaren. Experimentellt: vissa drivrutiner ger spökbilder och andra kraschar när Sunshine testar kodare vid start, vilket hindrar åtkomst till webbgränssnittet. Om det händer kan du inte inaktivera alternativet här: stoppa Sunshine-tjänsten, ange nvenc_cuda_array_input = disabled i sunshine.conf och starta sedan tjänsten igen. Lämna det inaktiverat om du inte testar funktionen.",
     "nvenc_frame_budget_clamped": "Bildrutbudget-vakten sänkte sessionens förinställning från P{configured} till P{effective} ({width}x{height} {fps} fps: budget {budget} ms, uppskattat {estimated} ms för P{configured}). Sänk förinställningen manuellt eller inaktivera vakten för att tvinga fram den.",
     "nvenc_frame_budget_guard": "Bildrutbudget-vakt",
-    "nvenc_frame_budget_guard_desc": "Vid strömmens start uppskattas kodningstiden utifrån upplösning och bildfrekvens och förinställningen kan sänkas. GPU-belastning och videominne övervakas inte under strömningen.",
+    "nvenc_frame_budget_guard_desc": "Vid strömmens start uppskattas kodningstiden utifrån upplösning och bildfrekvens och förinställningen kan sänkas.",
     "nvenc_frame_budget_guard_disabled": "Inaktiverad",
     "nvenc_frame_budget_guard_enabled": "Aktiverad",
     "nvenc_h264_cavlc": "Föredrar CAVLC över CABAC i H.264",

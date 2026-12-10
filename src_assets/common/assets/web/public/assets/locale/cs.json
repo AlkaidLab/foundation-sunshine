@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Pouze Windows. Předává 10bitové snímky 4:4:4 do NVENC prostřednictvím blokově lineárního pole CUDA namísto lineárního ukazatele zařízení. Vyžaduje ovladač s NVENC 13.1 nebo novějším; starší ovladače volbu ignorují. Experimentální: některé ovladače vytvářejí duchy v obraze a jiné se zaseknou, když Sunshine při spuštění testuje kodéry, takže Web UI nebude dostupné. V takovém případě zde již volbu nevypnete — zastavte službu Sunshine, nastavte nvenc_cuda_array_input = disabled v sunshine.conf a službu znovu spusťte. Ponechte vypnuté, pokud funkci přímo netestujete.",
     "nvenc_frame_budget_clamped": "Strážce časového rozpočtu snímku snížil preset této relace z P{configured} na P{effective} ({width}x{height} {fps} fps: rozpočet {budget} ms, pro P{configured} odhad {estimated} ms). Chcete-li preset vynutit, snižte jej ručně nebo strážce vypněte.",
     "nvenc_frame_budget_guard": "Strážce časového rozpočtu snímku",
-    "nvenc_frame_budget_guard_desc": "Při spuštění odhadne dobu kódování podle rozlišení a snímkové frekvence a může snížit předvolbu. Během streamování nesleduje zatížení GPU ani videopaměť.",
+    "nvenc_frame_budget_guard_desc": "Při spuštění odhadne dobu kódování podle rozlišení a snímkové frekvence a může snížit předvolbu.",
     "nvenc_frame_budget_guard_disabled": "Zakázáno",
     "nvenc_frame_budget_guard_enabled": "Povoleno",
     "nvenc_h264_cavlc": "Preferovat CAVLC před CABAC v H.264",

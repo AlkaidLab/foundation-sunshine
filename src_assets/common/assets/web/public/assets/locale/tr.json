@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Yalnızca Windows. 10 bit 4:4:4 kareleri, adım doğrusal aygıt işaretçisi yerine blok doğrusal CUDA dizisi üzerinden NVENC'e gönderir. NVENC 13.1 veya daha yeni bir sürücü gerektirir; eski sürücüler bu seçeneği yok sayar ve aygıt işaretçisini kullanmayı sürdürür. Deneyseldir: bazı sürücüler gölgeli görüntüler üretir, bazıları ise Sunshine başlangıçta kodlayıcıları sınarken çökerek Web arayüzüne erişimi engeller. Bu olursa seçeneği buradan devre dışı bırakamazsınız: Sunshine hizmetini durdurun, sunshine.conf içinde nvenc_cuda_array_input = disabled değerini ayarlayın ve hizmeti yeniden başlatın. Sınama yapmıyorsanız devre dışı bırakın.",
     "nvenc_frame_budget_clamped": "Kare bütçesi koruması, bu oturumun ön ayarını P{configured} → P{effective} olarak düşürdü ({width}x{height} {fps} fps: bütçe {budget} ms, P{configured} için tahmini {estimated} ms). Ön ayarı zorlamak için elle düşürün veya korumayı devre dışı bırakın.",
     "nvenc_frame_budget_guard": "Kare bütçesi koruması",
-    "nvenc_frame_budget_guard_desc": "Yayın başlangıcında çözünürlük ve kare hızına göre kodlama süresini tahmin eder ve ön ayarı düşürebilir. Yayın sırasında GPU yükünü veya video belleğini izlemez.",
+    "nvenc_frame_budget_guard_desc": "Yayın başlangıcında çözünürlük ve kare hızına göre kodlama süresini tahmin eder ve ön ayarı düşürebilir.",
     "nvenc_frame_budget_guard_disabled": "Devre dışı",
     "nvenc_frame_budget_guard_enabled": "Etkin",
     "nvenc_h264_cavlc": "H.264'te CAVLC'yi CABAC'a tercih edin",

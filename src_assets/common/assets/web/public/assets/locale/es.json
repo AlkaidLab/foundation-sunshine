@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Solo Windows. Envía fotogramas 4:4:4 de 10 bits a NVENC mediante una matriz CUDA lineal por bloques en vez del puntero lineal por paso del dispositivo. Requiere un controlador con NVENC 13.1 o posterior; los anteriores ignoran la opción. Experimental: algunos controladores producen imágenes fantasma y otros se bloquean mientras Sunshine prueba los codificadores al iniciar, impidiendo acceder a Web UI. Si ocurre, no podrá desactivarlo desde aquí: detenga el servicio Sunshine, establezca nvenc_cuda_array_input = disabled en sunshine.conf y vuelva a iniciar el servicio. Déjelo desactivado salvo que lo esté probando.",
     "nvenc_frame_budget_clamped": "La protección de presupuesto por fotograma redujo el preajuste de esta sesión de P{configured} a P{effective} ({width}x{height} {fps} fps: presupuesto {budget} ms, estimado {estimated} ms para P{configured}). Baje el preajuste manualmente o deshabilite la protección para forzarlo.",
     "nvenc_frame_budget_guard": "Protección de presupuesto por fotograma",
-    "nvenc_frame_budget_guard_desc": "Al iniciar la transmisión, estima el tiempo de codificación según la resolución y la frecuencia de fotogramas y puede reducir el ajuste. No supervisa la carga de la GPU ni la memoria de vídeo durante la transmisión.",
+    "nvenc_frame_budget_guard_desc": "Al iniciar la transmisión, estima el tiempo de codificación según la resolución y la frecuencia de fotogramas y puede reducir el ajuste.",
     "nvenc_frame_budget_guard_disabled": "Deshabilitado",
     "nvenc_frame_budget_guard_enabled": "Habilitado",
     "nvenc_h264_cavlc": "Preferir CAVLC sobre CABAC en H.264",

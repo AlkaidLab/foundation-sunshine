@@ -1301,7 +1301,6 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
 
 **Description**
    At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
-   It does not monitor GPU load or video memory during streaming.
 
    .. note:: This option only applies when using NVENC `encoder`_.
 

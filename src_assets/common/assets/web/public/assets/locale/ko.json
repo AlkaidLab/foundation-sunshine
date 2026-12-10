@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Windows 전용입니다. 피치 선형 장치 포인터 대신 블록 선형 CUDA 어레이를 통해 NVENC에 10비트 4:4:4 프레임을 공급합니다. NVENC 13.1 이상의 드라이버가 필요합니다. 이전 드라이버는 이를 무시하고 장치 포인터를 계속 사용합니다. 실험적: 일부 드라이버는 고스트 출력을 생성하고 Sunshine이 시작 시 인코더를 검색하는 동안 일부 드라이버가 정지하여 웹 UI에 접근할 수 없게 됩니다. 그런 일이 발생하면 여기에서 다시 끌 수 없습니다. Sunshine 서비스를 중지하고 sunshine.conf에 nvenc_cuda_array_input = disabled을 설정한 다음 서비스를 다시 시작하세요. 테스트하지 않는 한 비활성화된 상태로 두십시오.",
     "nvenc_frame_budget_clamped": "프레임 예산 가드가 이 세션의 프리셋을 P{configured}에서 P{effective}(으)로 낮췄습니다({width}x{height} {fps} fps: 예산 {budget} ms, P{configured} 추정 {estimated} ms). 원래 프리셋을 강제하려면 직접 낮추거나 가드를 비활성화하세요.",
     "nvenc_frame_budget_guard": "프레임 예산 가드",
-    "nvenc_frame_budget_guard_desc": "스트리밍 시작 시 해상도와 프레임 속도로 인코딩 시간을 추정하여 프리셋을 낮출 수 있습니다. 스트리밍 중 GPU 부하나 비디오 메모리는 감시하지 않습니다.",
+    "nvenc_frame_budget_guard_desc": "스트리밍 시작 시 해상도와 프레임 속도로 인코딩 시간을 추정하여 프리셋을 낮출 수 있습니다.",
     "nvenc_frame_budget_guard_disabled": "비활성화됨",
     "nvenc_frame_budget_guard_enabled": "활성화",
     "nvenc_h264_cavlc": "H.264에서 CABAC보다 CAVLC 선호",

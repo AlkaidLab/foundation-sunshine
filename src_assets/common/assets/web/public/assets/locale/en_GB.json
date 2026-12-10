@@ -944,7 +944,7 @@
     "nvenc_cuda_array_input_desc": "Windows only. Feed 10-bit 4:4:4 frames to NVENC through a block-linear CUDA array instead of the pitch-linear device pointer. Requires a driver with NVENC 13.1 or newer; older drivers ignore this and keep using the device pointer. Experimental: some drivers produce ghosted output, and some stall while Sunshine probes encoders at startup, which prevents the Web UI from becoming reachable. If that happens you cannot turn this back off from here — stop the Sunshine service, set nvenc_cuda_array_input = disabled in sunshine.conf, then start the service again. Leave disabled unless you are testing it.",
     "nvenc_frame_budget_clamped": "Frame budget guard lowered this session's preset from P{configured} to P{effective} ({width}x{height} {fps} fps: budget {budget} ms, P{configured} estimated at {estimated} ms). Lower the preset manually or disable the guard to override.",
     "nvenc_frame_budget_guard": "Frame budget guard",
-    "nvenc_frame_budget_guard_desc": "At stream start, estimates encoding time from resolution and frame rate and may lower the preset. It does not monitor GPU load or video memory during streaming.",
+    "nvenc_frame_budget_guard_desc": "At stream start, estimates encoding time from resolution and frame rate and may lower the preset.",
     "nvenc_frame_budget_guard_disabled": "Disabled",
     "nvenc_frame_budget_guard_enabled": "Enabled",
     "nvenc_h264_cavlc": "Prefer CAVLC over CABAC in H.264",

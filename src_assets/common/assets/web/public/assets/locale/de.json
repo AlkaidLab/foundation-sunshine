@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Nur Windows. Übergibt 10-Bit-4:4:4-Frames über ein blocklineares CUDA-Array statt über den pitchlinearen Gerätezeiger an NVENC. Erfordert einen Treiber mit NVENC 13.1 oder neuer; ältere Treiber ignorieren die Option. Experimentell: Einige Treiber erzeugen Geisterbilder, andere bleiben hängen, während Sunshine beim Start Encoder prüft, sodass das Web UI nicht erreichbar wird. In diesem Fall kann die Option hier nicht mehr deaktiviert werden — beenden Sie den Sunshine-Dienst, setzen Sie nvenc_cuda_array_input = disabled in sunshine.conf und starten Sie den Dienst erneut. Lassen Sie die Option deaktiviert, sofern Sie sie nicht gezielt testen.",
     "nvenc_frame_budget_clamped": "Der Frame-Budget-Wächter hat die Voreinstellung dieser Sitzung von P{configured} auf P{effective} gesenkt ({width}x{height} {fps} fps: Budget {budget} ms, für P{configured} geschätzt {estimated} ms). Senken Sie die Voreinstellung manuell oder deaktivieren Sie den Wächter, um sie zu erzwingen.",
     "nvenc_frame_budget_guard": "Frame-Budget-Wächter",
-    "nvenc_frame_budget_guard_desc": "Schätzt beim Streamstart die Kodierzeit anhand von Auflösung und Bildrate und kann die Voreinstellung senken. GPU-Auslastung und Videospeicher werden während des Streams nicht überwacht.",
+    "nvenc_frame_budget_guard_desc": "Schätzt beim Streamstart die Kodierzeit anhand von Auflösung und Bildrate und kann die Voreinstellung senken.",
     "nvenc_frame_budget_guard_disabled": "Deaktiviert",
     "nvenc_frame_budget_guard_enabled": "Aktiviert",
     "nvenc_h264_cavlc": "CAVLC gegenüber CABAC in H.264 bevorzugen",

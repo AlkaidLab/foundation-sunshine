@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Tylko Windows. Przesyłaj 10-bitowe ramki 4:4:4 do NVENC poprzez blokowo-liniową tablicę CUDA zamiast wskaźnika urządzenia o liniowej wysokości tonu. Wymaga sterownika z NVENC 13.1 lub nowszego; starsze sterowniki ignorują to i nadal używają wskaźnika urządzenia. Eksperymentalne: niektóre sterowniki generują widmo, a inne zatrzymują się, podczas gdy Sunshine sonduje kodery podczas uruchamiania, co uniemożliwia dostęp do interfejsu internetowego. Jeśli tak się stanie, nie możesz tego stąd wyłączyć — zatrzymaj usługę Sunshine, ustaw nvenc_cuda_array_input = disabled w sunshine.conf, a następnie uruchom usługę ponownie. Pozostaw opcję wyłączoną, chyba że ją testujesz.",
     "nvenc_frame_budget_clamped": "Strażnik budżetu klatki obniżył preset tej sesji z P{configured} do P{effective} ({width}x{height} {fps} fps: budżet {budget} ms, szacowane {estimated} ms dla P{configured}). Aby wymusić preset, obniż go ręcznie lub wyłącz strażnika.",
     "nvenc_frame_budget_guard": "Strażnik budżetu klatki",
-    "nvenc_frame_budget_guard_desc": "Przy rozpoczęciu transmisji szacuje czas kodowania na podstawie rozdzielczości i liczby klatek oraz może obniżyć preset. Nie monitoruje obciążenia GPU ani pamięci wideo podczas transmisji.",
+    "nvenc_frame_budget_guard_desc": "Przy rozpoczęciu transmisji szacuje czas kodowania na podstawie rozdzielczości i liczby klatek oraz może obniżyć preset.",
     "nvenc_frame_budget_guard_disabled": "Wyłączone",
     "nvenc_frame_budget_guard_enabled": "Włączone",
     "nvenc_h264_cavlc": "Preferowanie CAVLC nad CABAC w H.264",

@@ -941,7 +941,7 @@
     "nvenc_cuda_array_input_desc": "Apenas Windows. Alimente quadros 4:4:4 de 10 bits para NVENC através de uma matriz CUDA linear de bloco em vez do ponteiro de dispositivo linear de pitch. Requer driver com NVENC 13.1 ou mais recente; os drivers mais antigos ignoram isso e continuam a usar o ponteiro do dispositivo. Experimental: alguns drivers produzem saída fantasma e alguns param enquanto o Sunshine testa os codificadores no arranque, o que impede que a UI web se torne acessível. Se isto acontecer, não poderá desativar isto aqui - pare o serviço Sunshine, defina nvenc_cuda_array_input = disabled para sunshine.conf e inicie o serviço novamente. Deixe desativado, a menos que esteja a testar.",
     "nvenc_frame_budget_clamped": "A proteção de orçamento de fotograma reduziu o predefinido desta sessão de P{configured} para P{effective} ({width}x{height} {fps} fps: orçamento {budget} ms, estimado {estimated} ms para P{configured}). Baixe o predefinido manualmente ou desative a proteção para forçá-lo.",
     "nvenc_frame_budget_guard": "Proteção de orçamento de fotograma",
-    "nvenc_frame_budget_guard_desc": "No início da transmissão, estima o tempo de codificação a partir da resolução e frequência de fotogramas e pode reduzir a predefinição. Não monitoriza a carga da GPU nem a memória de vídeo durante a transmissão.",
+    "nvenc_frame_budget_guard_desc": "No início da transmissão, estima o tempo de codificação a partir da resolução e frequência de fotogramas e pode reduzir a predefinição.",
     "nvenc_frame_budget_guard_disabled": "Desativado",
     "nvenc_frame_budget_guard_enabled": "Ativado",
     "nvenc_h264_cavlc": "Preferir CAVLC ao CABAC no H.264",
