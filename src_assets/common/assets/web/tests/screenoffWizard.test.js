@@ -8,18 +8,20 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
 const page = readFileSync(join(WEB, 'configs/tabs/display/DisplayOutput.vue'), 'utf8')
 
 test('息屏串流就绪状态由统一的 computed 判定：虚拟显示器 + 仅使用此显示器 + 整屏捕获', () => {
-  assert.match(page, /const screenoffReady = computed\(\(\) => chosen\.value === 'virtual' && prepModel\.value === 'ensure_only_display' && \(props\.config\.capture_target \|\| 'display'\) === 'display'\)/)
+  assert.match(page, /const exclusiveReady = computed\(\(\) => chosen\.value === 'virtual' && prepModel\.value === 'ensure_only_display' && \(props\.config\.capture_target \|\| 'display'\) === 'display'\)/)
 })
 
 test('一键配置不做二次确认，点击直接写入配置', () => {
   assert.doesNotMatch(page, /<MDialog[\s\S]*?息屏串流/)
   assert.match(page, /<MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">/)
-  assert.match(page, /const applyScreenoff = \(\) => \{\s*\n\s*chosen\.value = 'virtual'\s*\n\s*prepModel\.value = 'ensure_only_display'\s*\n\s*if \(\(props\.config\.capture_target \|\| 'display'\) !== 'display'\) captureTarget\.value = 'display'/)
+  assert.ok(page.includes("const screenoffReady = computed(() => exclusiveReady.value && !privacyEnabled.value)"))
+  assert.ok(page.includes("props.config.vdd_privacy_screen = 'disabled'\n  prepareExclusive()"))
+  assert.match(page, /const prepareExclusive = \(\) => \{\s*\n\s*chosen\.value = 'virtual'\s*\n\s*prepModel\.value = 'ensure_only_display'\s*\n\s*if \(\(props\.config\.capture_target \|\| 'display'\) !== 'display'\) captureTarget\.value = 'display'/)
 })
 
 test('卡片文案与状态随 screenoffReady 切换，已就绪时不再显示配置按钮', () => {
-  assert.match(page, /:text="screenoffReady \? t\('config\.screenoff_status_ready'\) : t\('config\.screenoff_status_todo'\)"/)
-  assert.match(page, /<MInfo v-else :text="t\('config\.screenoff_tip'\)" \/>/)
+  assert.match(page, /screenoffReady \? t\('config\.screenoff_status_ready'\) : t\('config\.screenoff_status_todo'\)"/)
+  assert.match(page, /<MInfo :text="t\('config\.screenoff_tip'\)" \/>/)
   assert.match(page, /<MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">/)
 })
 
@@ -59,16 +61,16 @@ test('模板里的 displayTreeTexts 与计算属性不带多余 .value（模板�
   assert.doesNotMatch(template, /prepModel\.value \}\}/)
 })
 
-test('the host can choose artwork for a Qt override while its own default is off', () => {
+test('the mask follows screen-off setup and only shows image controls when enabled', () => {
   const group = page.match(/<MGroup>\s*<CfgSwitch :config="config" k="vdd_privacy_screen"[\s\S]*?<\/MGroup>/)?.[0]
   assert.ok(group)
   assert.match(group, /k="vdd_privacy_screen" def="disabled"/)
-  assert.match(group, /<MItem data-cfg="vdd_privacy_image"/)
+  assert.match(group, /<MItem v-if="privacyEnabled" data-cfg="vdd_privacy_image"/)
   assert.match(group, /<label v-for="\[path, title\] in posters"/)
   assert.ok(group.includes('<img :src="`/${path}`"'))
   assert.match(group, /<input v-model="posterPath" type="radio"[^>]+:value="path"/)
-  assert.match(group, /<MValueDialog v-model="customPath" v-model:open="pathDialog"/)
-  assert.doesNotMatch(group, /v-if|v-show/)
+  assert.match(group, /<MValueDialog v-if="privacyEnabled" v-model="customPath" v-model:open="pathDialog"/)
+  assert.ok(page.indexOf('icon="dark_mode"') < page.indexOf(group))
 })
 
 test('the Web UI preview route serves exactly the packaged Windows poster presets', () => {
