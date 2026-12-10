@@ -38,6 +38,8 @@ discovery endpoints; `profile` is retained for compatibility only. Existing comm
 overrides still take precedence for the current process and are never copied into this file.
 
 To disable remote access, set only `enabled` to `false` and keep the network credentials.
+If `remote-host-key.json` exists and any of `virtual_ip`, `network_name`, or `network_secret`
+is empty after command-line overrides, Sunshine rejects the entire edit, including `enabled`.
 Sunshine checks for changes every three seconds. Changing an active setting restarts only
 EasyTier and may disconnect remote clients. A missing or incomplete file during editing
 does not replace the running settings. Back up the file privately; do not include it in

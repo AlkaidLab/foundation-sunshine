@@ -2118,24 +2118,50 @@ namespace config {
     GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &size);
     std::vector<BYTE> descriptor(size);
     if (!size || !GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, descriptor.data(), size, &size) ||
-        !SetSecurityDescriptorControl(descriptor.data(), SE_DACL_PROTECTED, SE_DACL_PROTECTED)) return false;
+        !SetSecurityDescriptorControl(descriptor.data(), SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+      return false;
+    }
     SECURITY_ATTRIBUTES security {sizeof(SECURITY_ATTRIBUTES), descriptor.data(), FALSE};
     auto out = CreateFileW(staged.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (out == INVALID_HANDLE_VALUE) return false;
+    if (out == INVALID_HANDLE_VALUE) {
+      return false;
+    }
     auto cleanup = util::fail_guard([&] { DeleteFileW(staged.c_str()); });
     DWORD written = 0;
     const bool ok = contents.size() <= MAXDWORD &&
                     WriteFile(out, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
                     written == contents.size();
-    if (!CloseHandle(out) || !ok) return false;
+    if (!CloseHandle(out) || !ok) {
+      return false;
+    }
     // Preserve the original file's ACL when publishing the staged contents.
-    return ReplaceFileW(path.c_str(), staged.c_str(), nullptr, 0, nullptr, nullptr) != 0;
+    auto backup = staged;
+    backup += ".bak";
+    if (ReplaceFileW(path.c_str(), staged.c_str(), backup.c_str(), 0, nullptr, nullptr)) {
+      if (!DeleteFileW(backup.c_str())) {
+        BOOST_LOG(warning) << "Could not remove private pre-migration config backup: " << backup;
+      }
+      return true;
+    }
+    // Windows can move the original to the backup before replacement fails.
+    // Restore without overwriting a config that another writer has created.
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      if (GetLastError() != ERROR_FILE_NOT_FOUND || !MoveFileW(backup.c_str(), path.c_str())) {
+        cleanup.disable();
+        BOOST_LOG(error) << "Could not confirm config recovery; retaining migration files beside " << path;
+      }
+    }
+    return false;
 #else
     const int fd = ::open(staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return false;
+    if (fd < 0) {
+      return false;
+    }
     auto cleanup = util::fail_guard([&] { ::unlink(staged.c_str()); });
     const auto written = ::write(fd, contents.data(), contents.size());
-    if (::close(fd) != 0 || written < 0 || static_cast<size_t>(written) != contents.size()) return false;
+    if (::close(fd) != 0 || written < 0 || static_cast<size_t>(written) != contents.size()) {
+      return false;
+    }
     std::error_code error;
     fs::rename(staged, path, error);
     return !error;

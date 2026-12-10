@@ -231,7 +231,13 @@ namespace config {
     {
       std::lock_guard lock(last_update_mutex);
       last_update = updates;
-      if (update_allowed) for (const auto &[key, val] : updates) if (val.empty()) legacy.erase(key);
+      if (update_allowed) {
+        for (const auto &[key, val] : updates) {
+          if (val.empty()) {
+            legacy.erase(key);
+          }
+        }
+      }
     }
     return update_allowed.load();
   }

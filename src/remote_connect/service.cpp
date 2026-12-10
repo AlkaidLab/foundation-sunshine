@@ -123,7 +123,9 @@ namespace remote_connect {
           generated.network_secret = settings->network_secret = random_hex(32);
           changed = true;
         }
-        if (!changed) return true;
+        if (!changed) {
+          return true;
+        }
         if (save_settings(generated)) {
           disk_settings = std::move(generated);
           return true;
@@ -519,7 +521,9 @@ namespace remote_connect {
     restore_pending = false;
     bundled_runtime_available = false;
     lan_enrollment.clear_approvals();
-    if (!stop_locked()) return false;
+    if (!stop_locked()) {
+      return false;
+    }
     devices_adopted = false;
     settings_start_pending = false;
     settings.reset();
@@ -531,7 +535,9 @@ namespace remote_connect {
     std::lock_guard pairing_lock(pairing_mutex);
     auto next = load_settings(startup);
     if (!next) {
-      if (startup) BOOST_LOG(warning) << "Unable to load remote-connect.json; remote access stays off";
+      if (startup) {
+        BOOST_LOG(warning) << "Unable to load remote-connect.json; remote access stays off";
+      }
       return;
     }
     {
@@ -539,20 +545,30 @@ namespace remote_connect {
       disk_settings = *next;
       *next = with_startup_overrides(std::move(*next));
       // Profile is kept only for compatibility. Editing it does not restart the core.
-      if (settings) settings->profile = next->profile;
-      if (!startup && next == settings && !settings_start_pending) return;
+      if (settings) {
+        settings->profile = next->profile;
+      }
+      if (!startup && next == settings && !settings_start_pending) {
+        return;
+      }
       if (settings && *settings != *next) {
         if ((!settings->virtual_ip.empty() && next->virtual_ip.empty()) ||
             (!settings->network_name.empty() && next->network_name.empty()) ||
-            (!settings->network_secret.empty() && next->network_secret.empty())) return;
-        if (!stop_locked()) return;
+            (!settings->network_secret.empty() && next->network_secret.empty())) {
+          return;
+        }
+        if (!stop_locked()) {
+          return;
+        }
         lan_enrollment.clear_approvals();
         restore_pending = false;
       }
       settings = std::move(next);
       bundled_runtime_available = !settings->enabled.has_value() && runtime.bundled_available();
       settings_start_pending = enabled_locked() && !startup;
-      if (!enabled_locked()) return;
+      if (!enabled_locked()) {
+        return;
+      }
     }
     if (!ensure_devices_adopted()) {
       std::string message;
@@ -563,7 +579,9 @@ namespace remote_connect {
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
       return;
     }
-    if (restart_with_current_pairings(true)) settings_start_pending = false;
+    if (restart_with_current_pairings(true)) {
+      settings_start_pending = false;
+    }
   }
 
   void start_if_enabled() { apply_settings(true); }

@@ -21,7 +21,9 @@ namespace remote_connect {
     auto path() { return easytier::state_directory() / "remote-connect.json"; }
 
     bool valid(const settings_t &s) {
-      if (s.virtual_ip.empty()) return true;
+      if (s.virtual_ip.empty()) {
+        return true;
+      }
       boost::system::error_code ec;
       auto ip = boost::asio::ip::make_address_v4(s.virtual_ip, ec);
       return !ec && ip.to_bytes()[3] == 1;
@@ -30,20 +32,32 @@ namespace remote_connect {
     std::optional<settings_t> read_settings() {
       std::error_code ec;
       const auto size = std::filesystem::file_size(path(), ec);
-      if (ec || size > max_size) return {};
+      if (ec || size > max_size) {
+        return {};
+      }
       std::ifstream in(path(), std::ios::binary);
       std::string bytes(size, '\0');
-      if (!in.read(bytes.data(), size) || in.peek() != std::ifstream::traits_type::eof()) return {};
+      if (!in.read(bytes.data(), size) || in.peek() != std::ifstream::traits_type::eof()) {
+        return {};
+      }
       const auto doc = json::parse(bytes, nullptr, false);
-      if (!doc.is_object() || doc.at("version") != 1) return {};
+      if (!doc.is_object() || doc.at("version") != 1) {
+        return {};
+      }
       settings_t s;
-      if (!doc.at("enabled").is_null()) s.enabled = doc.at("enabled").get<bool>();
+      if (!doc.at("enabled").is_null()) {
+        s.enabled = doc.at("enabled").get<bool>();
+      }
       for (auto [key, member] : fields) doc.at(key).get_to(s.*member);
       const auto effective = with_startup_overrides(s);
-      if (!valid(effective)) return {};
+      if (!valid(effective)) {
+        return {};
+      }
       if ((s.virtual_ip.empty() || s.network_name.empty() || s.network_secret.empty()) &&
           std::filesystem::exists(easytier::state_directory() / "remote-host-key.json")) {
-        if (effective.virtual_ip.empty() || effective.network_name.empty() || effective.network_secret.empty()) return {};
+        if (effective.virtual_ip.empty() || effective.network_name.empty() || effective.network_secret.empty()) {
+          return {};
+        }
       }
       return s;
     }
@@ -55,7 +69,9 @@ namespace remote_connect {
       s.enabled = config::to_bool(it->second);
     }
     for (auto [key, member] : fields) {
-      if (auto it = overrides.find(std::string("remote_connect_") + key); it != overrides.end() && !it->second.empty()) s.*member = it->second;
+      if (auto it = overrides.find(std::string("remote_connect_") + key); it != overrides.end() && !it->second.empty()) {
+        s.*member = it->second;
+      }
     }
     return s;
   }
@@ -71,9 +87,13 @@ namespace remote_connect {
 
   std::optional<settings_t> load_settings(bool startup) {
     try {
-      if (!startup) return read_settings();
+      if (!startup) {
+        return read_settings();
+      }
       auto disk = config::get_config_snapshot();
-      if (!disk) return {};
+      if (!disk) {
+        return {};
+      }
       settings_t legacy;
       std::map<std::string, std::string> remove;
       auto import = [&](const std::string &name, auto assign) {
@@ -83,7 +103,11 @@ namespace remote_connect {
           remove.emplace(key, "");
         }
       };
-      import("enabled", [&](const auto &v) { if (!v.empty()) legacy.enabled = config::to_bool(v); });
+      import("enabled", [&](const auto &v) {
+        if (!v.empty()) {
+          legacy.enabled = config::to_bool(v);
+        }
+      });
       for (auto [key, member] : fields) import(key, [&](const auto &v) { legacy.*member = v; });
 
       std::optional<settings_t> result;
@@ -91,8 +115,12 @@ namespace remote_connect {
         result = read_settings();
       } else {
         // Missing settings on a previously paired host must not rotate credentials.
-        if (with_startup_overrides(legacy).network_secret.empty() && std::filesystem::exists(easytier::state_directory() / "remote-host-key.json")) return {};
-        if (!save_settings(legacy)) return {};
+        if (with_startup_overrides(legacy).network_secret.empty() && std::filesystem::exists(easytier::state_directory() / "remote-host-key.json")) {
+          return {};
+        }
+        if (!save_settings(legacy)) {
+          return {};
+        }
         result = std::move(legacy);
       }
       if (result && !remove.empty() && !config::update_config_for_migration(remove)) {
