@@ -228,7 +228,7 @@ namespace nvhttp {
   }
 
   std::shared_ptr<rtsp_stream::launch_session_t>
-  make_launch_session(bool host_audio, const args_t &args, display_device::physical_screen_mode_e physical_screen_mode) {
+  make_launch_session(bool host_audio, const args_t &args, display_device::physical_screen_mode_e physical_screen_mode, const proc::ctx_t *starting_app) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
     launch_session->id = ++session_id_counter;
@@ -257,7 +257,8 @@ namespace nvhttp {
     launch_session->gcmap = util::from_view(get_arg(args, "gcmap", "0"));
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     if (launch_session->enable_hdr) {
-      if (const auto app_rtx_hdr = proc::proc.get_app_rtx_hdr_config(launch_session->appid); app_rtx_hdr && app_rtx_hdr->enabled) {
+      const auto app_rtx_hdr = starting_app ? starting_app->rtx_hdr : proc::proc.get_app_rtx_hdr_config(launch_session->appid);
+      if (app_rtx_hdr && app_rtx_hdr->enabled) {
         launch_session->hdr_backend = image_enhancement::manager().acquire_selected(image_enhancement::backend_capability_e::hdr);
         if (launch_session->hdr_backend && launch_session->hdr_backend->id == image_enhancement::NVIDIA_RTX_VIDEO_BACKEND) {
           launch_session->synthetic_hdr = *app_rtx_hdr;
@@ -274,7 +275,7 @@ namespace nvhttp {
       launch_session->dlssnr_params.motion_quality = f.nr_motion_quality;
       launch_session->dlssnr_scale_percent = f.nr_scale_percent;
     }
-    const auto app_nr = proc::proc.get_app_dlssnr_config(launch_session->appid);
+    const auto app_nr = starting_app ? starting_app->dlssnr : proc::proc.get_app_dlssnr_config(launch_session->appid);
     if (app_nr) launch_session->dlssnr_params = *app_nr;
     // App Off opts out. Both Auto and On require the global switch, including on resume.
     launch_session->dlssnr_params.enabled = !app_nr || app_nr->enabled;
@@ -734,7 +735,7 @@ namespace nvhttp {
 
     if (args.contains("localAudioPlayMode")) host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
-    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode);
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, &*app);
     if (!launch_session) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 500);
@@ -1018,7 +1019,7 @@ namespace nvhttp {
     if (args.find("appid"s) == std::end(args)) {
       args.emplace("appid", std::to_string(current_appid));
     }
-    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode);
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, nullptr);
     if (!launch_session) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 500);
