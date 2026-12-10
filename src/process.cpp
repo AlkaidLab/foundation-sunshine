@@ -191,36 +191,10 @@ namespace proc {
     // Now that we have a complete path, we can just use parent_path()
     return cmd_path.parent_path();
   }
-  namespace {
-    // the list is replaced by a save on a request thread while others read it: the readers that take a snapshot and the replacement meet here
-    std::shared_mutex &
-    apps_guard() {
-      static std::shared_mutex guard;
-      return guard;
-    }
-  }  // namespace
-
-  int
-  proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
-    std::lock_guard lifecycle(_lifecycle_mutex);
-    std::shared_lock list_lock { apps_guard() };
-    const auto id = std::to_string(app_id);
-    const auto app = std::find_if(_apps.begin(), _apps.end(), [&](const auto &candidate) { return candidate.id == id; });
-    if (app == _apps.end()) return 404;
-    const auto selected = *app;
-    list_lock.unlock();
-    return execute_locked(selected, std::move(launch_session));
-  }
-
   int
   proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     std::lock_guard lifecycle(_lifecycle_mutex);
     if (running()) return 409;
-    return execute_locked(app, std::move(launch_session));
-  }
-
-  int
-  proc_t::execute_locked(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     terminate();
     _app_id = util::from_view(app.id);
     _app = app;
@@ -513,6 +487,15 @@ namespace proc {
   proc_t::get_apps() {
     return _apps;
   }
+  namespace {
+    // the list is replaced by a save on a request thread while others read it: the readers that take a snapshot and the replacement meet here
+    std::shared_mutex &
+    apps_guard() {
+      static std::shared_mutex guard;
+      return guard;
+    }
+  }  // namespace
+
   std::vector<ctx_t>
   apps_snapshot() {
     std::shared_lock lock { apps_guard() };
