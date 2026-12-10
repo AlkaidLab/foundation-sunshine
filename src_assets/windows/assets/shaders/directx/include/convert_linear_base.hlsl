@@ -1,13 +1,6 @@
 #include "include/common.hlsl"
 #include "include/hdr_encoding_params.hlsl"
 
-// FXC cannot prove that the pow() bases below are non-negative, although every
-// value reaching them is already clamped by saturate(), max(), or an explicit
-// early-out. Clamping at each call site instead would change the numerics of
-// the HDR->SDR path, so suppress X3571 here; without this it fires four times
-// per shader that includes this header and floods the startup log.
-#pragma warning(disable : 3571)
-
 // BT.2100 LMS matrix composed with the linear primary conversions.
 static const float3x3 Rec709ToLms = {
     0.295809355, 0.623101305, 0.081089341,
@@ -27,9 +20,11 @@ static const float3x3 LmsToSmpteC = {
 
 float3 PqToSdrLinear(float3 signal)
 {
-    float3 p = pow(signal, 32.0 / 2523.0);
-    return 100.0 * pow(max(p - 3424.0 / 4096.0, 0.0) /
-                       (2413.0 / 128.0 - (2392.0 / 128.0) * p), 16384.0 / 2610.0);
+    // PQ signals are in [0, 1]. Keep the non-negative bases explicit for FXC.
+    float3 p = pow(max(signal, 0.0), 32.0 / 2523.0);
+    float3 numerator = max(p - 3424.0 / 4096.0, 0.0);
+    float3 denominator = 2413.0 / 128.0 - (2392.0 / 128.0) * p;
+    return 100.0 * pow(max(numerator / denominator, 0.0), 16384.0 / 2610.0);
 }
 
 // Section 5.2.4: reduce chroma at constant ICtCp intensity and hue until the
@@ -38,7 +33,7 @@ float3 PqToSdrLinear(float3 signal)
 float3 LimitSdrGamut(float3 rgb709, float3 target, float3x3 lms_to_target)
 {
     // Single exit: fxc cannot prove the result is initialized when the early
-    // returns below are reached through [branch]. Reshaping into one chain keeps
+    // returns are reached through [branch]. Reshaping into one chain keeps
     // the warning armed for a future path that forgets to assign.
     float3 result;
     [branch] if (all(target >= 0.0) && all(target <= 1.0)) {
@@ -79,7 +74,7 @@ float3 MethodBScRgbToSdr(float3 rgb)
 
     // Invert the 1000-nit HLG reference OOTF (gamma 1.2), then render
     // the same scene light at 291 nits with gamma 1.0 (section 5.2.1).
-    float bridge_y = 291.0 * pow(y * (80.0 / 1000.0), 1.0 / 1.2);
+    float bridge_y = 291.0 * pow(max(y * (80.0 / 1000.0), 0.0), 1.0 / 1.2);
     // 78% BT.1886 signal is 55.0842 nits. Choose the width of the log
     // shoulder so it joins with unit slope and maps 291 to nominal SDR white.
     const float knee = 55.0842;
@@ -103,7 +98,7 @@ float3 MethodBScRgbToSdr(float3 rgb)
         sdr = Rec709toRec2020(sdr);
     }
     // Inverse BT.1886, reference black 0, reference white 100 cd/m².
-    return pow(sdr, 1.0 / 2.4);
+    return pow(max(sdr, 0.0), 1.0 / 2.4);
 }
 
 float3 CONVERT_FUNCTION(float3 input)
