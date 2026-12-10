@@ -160,7 +160,7 @@ const DEFAULT_TABS = [
         name: 'NVIDIA NVENC Encoder',
         options: {
           nvenc_preset: NVENC_DEFAULTS.nvenc_preset,
-          nvenc_frame_budget_guard: 'disabled',
+          nvenc_frame_budget_guard: NVENC_DEFAULTS.nvenc_frame_budget_guard,
           nvenc_twopass: 'quarter_res',
           nvenc_spatial_aq: NVENC_DEFAULTS.nvenc_spatial_aq,
           nvenc_vbv_increase: 0,
