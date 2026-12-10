@@ -48,7 +48,7 @@ const BEHAVIOR_DEFAULT_KEYS = new Set([
 ])
 
 const NO_POPUP_DEFAULT_LABEL_KEYS = new Set([
-  'ffmpeg_auto', 'nvenc_preset_4', 'qsv_preset_medium', 'sw_preset_superfast', 'wan_encryption_mode_1',
+  'ffmpeg_auto', 'qsv_preset_medium', 'sw_preset_superfast', 'wan_encryption_mode_1',
 ])
 
 const STATIC_DEFAULT_KEYS = new Set([
@@ -83,7 +83,7 @@ const HOST_DEFAULTS = Object.freeze({
   ping_timeout: 10000, close_verify_safe: false, file_apps: 'apps.json', credentials_file: 'sunshine_state.json',
   file_state: 'sunshine_state.json', log_path: 'sunshine.log', pkey: null, cert: null, adapter_name: null, capture: null,
   encoder: null, hevc_mode: 0, av1_mode: 0, capture_target: 'display', window_title: null, wgc_disable_secure_desktop: false,
-  capture_compute_shader: 'auto', nvenc_preset: 4, nvenc_frame_budget_guard: true, nvenc_twopass: 'quarter_res',
+  capture_compute_shader: 'auto', nvenc_preset: 1, nvenc_frame_budget_guard: false, nvenc_twopass: 'quarter_res',
   nvenc_spatial_aq: true, nvenc_rate_control: 'cbr', nvenc_target_quality: 0, nvenc_vbv_increase: 0,
   nvenc_realtime_hags: true, nvenc_split_encode: 'driver_decides', nvenc_manage_driver_settings: true,
   nvenc_latency_over_power: true, nvenc_opengl_vulkan_on_dxgi: true, nvenc_cuda_array_input: false, nvenc_h264_cavlc: false,
@@ -133,7 +133,8 @@ for (const path of vueFiles) {
 
 // These source assertions make the table fail when a host default is moved without a matching UI audit.
 test('host-default table is anchored to the current C++ defaults', () => {
-  assert.match(NVENC_HEADER, /int quality_preset = 4;/)
+  assert.match(NVENC_HEADER, /int quality_preset = 1;/)
+  assert.match(NVENC_HEADER, /bool frame_budget_guard = false;/)
   assert.match(NVENC_HEADER, /bool adaptive_quantization = true;/)
   assert.match(CONFIG_CPP, /true,\s*\/\/ dynamic_resolution_follow_display/)
   assert.match(CONFIG_CPP, /"fullscreen",\s*\/\/ pin_prompt/)
@@ -195,9 +196,9 @@ test('sentinel defaults use the same wording in the control and popup', () => {
   assert.match(CFG_EXPERT_VUE, /t\(offText\.value === 'auto' \? '_common\.auto' : '_common\.disabled'\)/)
 })
 
-test('preset default control uses the host NVENC P4 default', () => {
-  assert.match(NVIDIA_VUE, /<CfgSteps[^>]*k="nvenc_preset"[^>]*def="4"/)
-  assert.match(NVENC_HEADER, /int quality_preset = 4;/)
+test('preset default control uses the host NVENC P1 default', () => {
+  assert.match(NVIDIA_VUE, /<CfgSteps[^>]*k="nvenc_preset"[^>]*def="1"/)
+  assert.match(NVENC_HEADER, /int quality_preset = 1;/)
 })
 
 test('audited locale text keeps CJK punctuation tight and Latin spacing singular', () => {

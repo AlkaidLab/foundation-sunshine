@@ -64,12 +64,12 @@ const driverOff = computed(() => config.value.nvenc_manage_driver_settings === '
 
   <MSection>
     <MGroup>
-      <CfgSteps :config="config" k="nvenc_preset" :options="presetSegments" def="4" :axis-start="$t('config.preset_faster')" :axis-end="$t('config.preset_better')" icon="speed" />
+      <CfgSteps :config="config" k="nvenc_preset" :options="presetSegments" def="1" :axis-start="$t('config.preset_faster')" :axis-end="$t('config.preset_better')" icon="speed" />
     </MGroup>
   </MSection>
   <MSection :title="$t('tabs.advanced')">
     <MGroup>
-      <CfgExpert control="switch" :config="config" k="nvenc_frame_budget_guard" def="enabled" />
+      <CfgExpert control="switch" :config="config" k="nvenc_frame_budget_guard" def="disabled" />
       <CfgExpert control="seg" :config="config" k="nvenc_twopass" :options="twopass" />
       <CfgExpert control="switch" :config="config" k="nvenc_spatial_aq" def="enabled" />
       <CfgExpert control="seg" :config="config" k="nvenc_rate_control" :options="rateControl" />
