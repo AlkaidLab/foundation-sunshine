@@ -47,6 +47,7 @@ namespace abr {
     double decode_fps;        ///< Client-side decoded FPS
     int dropped_frames;       ///< Number of dropped frames since last report
     int current_bitrate_kbps; ///< Client's view of current bitrate
+    int host_rtt_ms = 0;     ///< Host ENet RTT snapshot; 0 = unavailable, never from client JSON.
   };
 
   /// Server decision sent back to client
