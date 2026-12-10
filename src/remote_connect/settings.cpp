@@ -83,6 +83,31 @@ namespace remote_connect {
     return s;
   }
 
+  static bool store_document(const json &doc) {
+    const auto bytes = doc.dump(2) + "\n";
+    return bytes.size() <= max_size && read_settings(doc) && protected_file::store(path(), bytes);
+  }
+
+  bool persist_generated_defaults(const settings_t &accepted, const settings_t &generated) {
+    try {
+      auto doc = read_document();
+      if (!doc || !supported_document(*doc)) {
+        return false;
+      }
+      auto &provider = doc->at("providers").at("easytier");
+      bool changed = false;
+      for (auto [key, member] : fields) {
+        if (accepted.*member != generated.*member && provider.at(key) == accepted.*member) {
+          provider[key] = generated.*member;
+          changed = true;
+        }
+      }
+      return changed ? store_document(*doc) : read_settings(*doc).has_value();
+    } catch (const std::exception &) {
+      return false;
+    }
+  }
+
   bool save_settings(const settings_t &s) {
     try {
       json doc = json::object();
@@ -99,8 +124,7 @@ namespace remote_connect {
       for (auto [key, member] : fields) {
         provider[key] = s.*member;
       }
-      auto bytes = doc.dump(2) + "\n";
-      return bytes.size() <= max_size && read_settings(doc) && protected_file::store(path(), bytes);
+      return store_document(doc);
     } catch (const std::exception &) { return false; }
   }
 

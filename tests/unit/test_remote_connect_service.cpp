@@ -760,12 +760,16 @@ TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredential
 TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   configure_remote_connect();
   config::legacy.erase("remote_connect_network_name");
-  runtime_start_failures = 1;
+  runtime_available = false;
   ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
   auto edited = load_settings(false);
   ASSERT_TRUE(edited);
+  ASSERT_TRUE(edited->network_name.empty());
+  const auto active_peer = edited->peer;
   edited->easytier_enabled = false;
+  edited->peer = "udp://edited.example:11010";
   ASSERT_TRUE(save_settings(*edited));
+  runtime_available = true;
   std::jthread worker { retry_failed_settings };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (!runtime_start_calls.load() && std::chrono::steady_clock::now() < deadline) {
@@ -773,6 +777,12 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   }
   EXPECT_EQ(runtime_start_calls.load(), 1);
   EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{active_peer});
+  const auto disk = load_settings(false);
+  ASSERT_TRUE(disk);
+  EXPECT_FALSE(disk->easytier_enabled);
+  EXPECT_EQ(disk->peer, edited->peer);
+  EXPECT_FALSE(disk->network_name.empty());
   EXPECT_EQ(reload_settings(), settings_result_e::applied);
   EXPECT_FALSE(remote_connect::enabled());
 }

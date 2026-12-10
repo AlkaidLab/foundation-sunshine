@@ -14,4 +14,5 @@ namespace remote_connect {
   std::optional<settings_t> load_settings(bool startup);
   settings_t with_startup_overrides(settings_t settings);
   bool save_settings(const settings_t &settings);
+  bool persist_generated_defaults(const settings_t &accepted, const settings_t &generated);
 }

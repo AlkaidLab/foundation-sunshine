@@ -130,7 +130,7 @@ namespace remote_connect {
         if (!changed) {
           return true;
         }
-        if (save_settings(generated)) {
+        if (persist_generated_defaults(disk_settings, generated)) {
           disk_settings = std::move(generated);
           return true;
         }
