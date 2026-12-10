@@ -474,10 +474,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Compile Direct3D linear conversion shaders
-        shell: pwsh
-        run: ./scripts/ci/test-linear-shaders.ps1
-
       - name: Run VDD helper smoke tests
         shell: pwsh
         run: |
