@@ -23,6 +23,33 @@ location by modifying the configuration file.
 Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
 editing the `conf` file in a text editor. Use the examples as reference.
 
+### Remote connection
+
+Edit `remote-connect.json` in Sunshine's application data directory, beside
+`remote-host-key.json`. Sunshine creates the file with restricted access. On upgrade,
+it imports the old `remote_connect_*` settings from `sunshine.conf` before removing them.
+If both files exist, the independent file takes precedence. If the host key exists but
+the network settings are lost, restore `remote-connect.json` from a private backup.
+
+Each entry in `providers` has its own
+`enabled` switch; they are independent, not a selection list. Only EasyTier is implemented today.
+In version 1, `providers.easytier.enabled` is always a boolean and defaults to `false`.
+Set it to `true` to enable EasyTier. Inside that entry, `virtual_ip`, `network_name`, and
+`network_secret` identify the host's overlay network. An empty `peer` uses the built-in
+discovery endpoints; `profile` is retained for compatibility only. Existing EasyTier command-line
+overrides apply only to that entry for the current process. They do not change the saved values.
+
+To disable EasyTier, set only `providers.easytier.enabled` to `false` and keep the network credentials.
+If `remote-host-key.json` exists and any of `virtual_ip`, `network_name`, or `network_secret`
+is empty after command-line overrides, Sunshine rejects the entire edit, including `enabled`.
+Even without a host key, clearing a previously nonempty network identity field during hot reload
+rejects the entire edit. If migration finds an existing host key but incomplete network settings,
+Sunshine keeps the old entries in `sunshine.conf`; restore the missing values and restart to retry.
+Sunshine checks for changes every three seconds. Changing an active setting restarts only
+EasyTier and may disconnect remote clients. A missing or incomplete file during editing
+does not replace the running settings. Back up the file privately; do not include it in
+support logs. The host identity and device authorizations remain in their own files.
+
 ### Windows capture session
 
 The GUI independently selects the active interactive user, preferring the console and falling back

@@ -43,6 +43,9 @@
 #ifdef _WIN32
   #include "platform/windows/misc.h"
   #include <shellapi.h>
+#else
+  #include <fcntl.h>
+  #include <unistd.h>
 #endif
 
 #ifndef __APPLE__
@@ -623,11 +626,6 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
-    {},  // remote_connect_enabled: automatic with the bundled strict runtime
-    {},  // remote_connect_virtual_ip
-    {},  // remote_connect_network_name
-    {},  // remote_connect_network_secret
-    {},  // remote_connect_peer
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
@@ -1321,8 +1319,10 @@ namespace config {
 
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
+    // Legacy disk values are migrated by the remote connection service.
+    std::erase_if(vars, [](const auto &entry) { return entry.first.starts_with("remote_connect_"); });
     for (auto &[name, val] : vars) {
-      const bool sensitive = name == "file_mappings" || name == "widget_token" || name == "remote_connect_network_secret";
+      const bool sensitive = name == "file_mappings" || name == "widget_token";
       const auto log_value = sensitive && !val.empty() ? "<redacted>"s : val;
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << log_value;
       modified_config_settings[name] = log_value;
@@ -1612,12 +1612,6 @@ namespace config {
       BOOST_LOG(warning) << "Ignoring invalid usb_forwarding_port: expected 0 or 1024-65535";
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
-    bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
-    vars.erase("remote_connect_profile");  // Accepted for compatibility with older preview configs.
-    string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
-    string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
-    string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);
-    string_f(vars, "remote_connect_peer", nvhttp.remote_connect_peer);
 
     // Must be run after "file_state"
     config::sunshine.credentials_file = config::nvhttp.file_state;
@@ -2111,8 +2105,71 @@ namespace config {
     }
   }
 
-  bool
-  update_config(const std::map<std::string, std::string> &updates) {
+  // Migration is automatic at startup. Stage the rewrite beside the original
+  // and only replace it after the entire write and close succeed.
+  static bool
+  replace_for_migration(const std::string &filename, const std::string &contents) {
+    const auto path = fs::canonical(file_handler::path_from_utf8(filename));
+    auto staged = path;
+    staged += boost::filesystem::unique_path(".%%%%-%%%%-%%%%.tmp").string();
+#ifdef _WIN32
+    // Create the temporary file with the source ACL before writing private settings.
+    DWORD size = 0;
+    GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &size);
+    std::vector<BYTE> descriptor(size);
+    if (!size || !GetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, descriptor.data(), size, &size) ||
+        !SetSecurityDescriptorControl(descriptor.data(), SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+      return false;
+    }
+    SECURITY_ATTRIBUTES security {sizeof(SECURITY_ATTRIBUTES), descriptor.data(), FALSE};
+    auto out = CreateFileW(staged.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+    auto cleanup = util::fail_guard([&] { DeleteFileW(staged.c_str()); });
+    DWORD written = 0;
+    const bool ok = contents.size() <= MAXDWORD &&
+                    WriteFile(out, contents.data(), static_cast<DWORD>(contents.size()), &written, nullptr) &&
+                    written == contents.size();
+    if (!CloseHandle(out) || !ok) {
+      return false;
+    }
+    // Preserve the original file's ACL when publishing the staged contents.
+    auto backup = staged;
+    backup += ".bak";
+    if (ReplaceFileW(path.c_str(), staged.c_str(), backup.c_str(), 0, nullptr, nullptr)) {
+      if (!DeleteFileW(backup.c_str())) {
+        BOOST_LOG(warning) << "Could not remove private pre-migration config backup: " << backup;
+      }
+      return true;
+    }
+    // Windows can move the original to the backup before replacement fails.
+    // Restore without overwriting a config that another writer has created.
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+      if (GetLastError() != ERROR_FILE_NOT_FOUND || !MoveFileW(backup.c_str(), path.c_str())) {
+        cleanup.disable();
+        BOOST_LOG(error) << "Could not confirm config recovery; retaining migration files beside " << path;
+      }
+    }
+    return false;
+#else
+    const int fd = ::open(staged.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+      return false;
+    }
+    auto cleanup = util::fail_guard([&] { ::unlink(staged.c_str()); });
+    const auto written = ::write(fd, contents.data(), contents.size());
+    if (::close(fd) != 0 || written < 0 || static_cast<size_t>(written) != contents.size()) {
+      return false;
+    }
+    std::error_code error;
+    fs::rename(staged, path, error);
+    return !error;
+#endif
+  }
+
+  static bool
+  update_config_impl(const std::map<std::string, std::string> &updates, bool migration) {
     std::lock_guard lock { config_file_mutex };
     try {
       // update_config treats an empty/null value as an explicit deletion, unlike
@@ -2129,6 +2186,9 @@ namespace config {
       // 更新配置项，同时检查是否有变化
       bool hasChanged = false;
       for (const auto &[key, value] : updates) {
+        if (key.starts_with("remote_connect_") && (!migration || (!value.empty() && value != "null"))) {
+          return false;  // Only migration may remove legacy network settings.
+        }
         auto it = configMap.find(key);
         if (value.empty() || value == "null") {
           // 空值则删除该配置项
@@ -2165,7 +2225,8 @@ namespace config {
 
       const auto serialized = configStream.str();
       if (!preserves_protected_settings(configMap, serialized)) return false;
-      if (file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
+      if (migration ? !replace_for_migration(sunshine.config_file, serialized) :
+                      file_handler::write_file(sunshine.config_file.c_str(), serialized) != 0) {
         BOOST_LOG(warning) << "Failed to write config file: " << sunshine.config_file;
         return false;
       }
@@ -2183,6 +2244,16 @@ namespace config {
       BOOST_LOG(warning) << "Failed to update config: " << e.what();
       return false;
     }
+  }
+
+  bool
+  update_config(const std::map<std::string, std::string> &updates) {
+    return update_config_impl(updates, false);
+  }
+
+  bool
+  update_config_for_migration(const std::map<std::string, std::string> &updates) {
+    return update_config_impl(updates, true);
   }
 
   void
@@ -2207,6 +2278,8 @@ namespace config {
       return std::nullopt;
     }
   }
+
+  const std::unordered_map<std::string, std::string> &startup_overrides() { return command_line_config_overrides; }
 
   std::optional<std::map<std::string, std::string>>
   get_effective_config_snapshot() {
@@ -2286,7 +2359,7 @@ namespace config {
       // 收集传入的配置（跳过只读字段和受保护字段）
       for (const auto &[key, value] : fullConfig) {
         // 跳过只读字段
-        if (readonlyFields.count(key)) {
+        if (readonlyFields.count(key) || key.starts_with("remote_connect_")) {
           continue;
         }
         // 跳过受保护字段（稍后用本地值覆盖）

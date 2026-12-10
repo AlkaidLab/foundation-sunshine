@@ -48,6 +48,7 @@ namespace remote_connect {
 
   void
   start_if_enabled();
+  void reload_settings();
 
   bool
   enabled();

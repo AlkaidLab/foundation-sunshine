@@ -1344,10 +1344,8 @@ namespace nvhttp {
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
     https_server.resource["^/pair$"]["GET"] = pairing::pair_https;
     https_server.resource["^/applist$"]["GET"] = apps::list;
-    if (remote_connect::enabled()) {
-      https_server.resource["^/api/v1/easytier-enrollment/challenge$"]["POST"] = easytier_enrollment::challenge;
-      https_server.resource["^/api/v1/easytier-enrollment/complete$"]["POST"] = easytier_enrollment::complete;
-    }
+    https_server.resource["^/api/v1/easytier-enrollment/challenge$"]["POST"] = easytier_enrollment::challenge;
+    https_server.resource["^/api/v1/easytier-enrollment/complete$"]["POST"] = easytier_enrollment::complete;
     https_server.resource["^/api/v1/usb-forwarding$"]["GET"] =
       [&](resp_https_t resp, req_https_t req) {
         const web::CaseInsensitiveMultimap headers {
@@ -1510,8 +1508,10 @@ namespace nvhttp {
     std::thread ssl { accept_and_run_https, &https_server };
     std::thread tcp { accept_and_run_http, &http_server };
 
-    // Wait for any event
-    shutdown_event->view();
+    // Poll on the existing supervisor thread; shutdown wakes the timed wait.
+    while (!shutdown_event->view(std::chrono::seconds(3)) && shutdown_event->running()) {
+      remote_connect::reload_settings();
+    }
 
     /* Stop the public HTTP listeners first.  Once their worker threads have
      * joined, no capability request or route callback can race broker/host

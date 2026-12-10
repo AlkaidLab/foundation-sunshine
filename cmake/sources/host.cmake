@@ -229,6 +229,7 @@ set(SUNSHINE_HOST_SOURCES
     src/remote_connect/host_key.cpp src/remote_connect/host_key.h
     src/remote_connect/lan_access.cpp src/remote_connect/lan_access.h
     src/remote_connect/lan_enrollment.cpp src/remote_connect/lan_enrollment.h
+    src/remote_connect/settings.cpp src/remote_connect/settings.h
     src/remote_connect/protected_file.cpp src/remote_connect/protected_file.h
     src/remote_connect/service.cpp src/remote_connect/service.h
     src/remote_connect/types.h
