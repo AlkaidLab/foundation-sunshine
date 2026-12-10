@@ -419,7 +419,7 @@
     "cover_status_poster": "Comme le portrait"
   },
   "config": {
-    "vdd_privacy_screen": "Afficher une image sur les écrans physiques",
+    "vdd_privacy_screen": "Masque d’écran pour la diffusion",
     "vdd_privacy_screen_desc": "Lorsqu’une diffusion utiliserait sinon le seul écran virtuel et que le client suit le réglage de l’hôte ou ne précise pas de mode, l’option activée diffuse plutôt l’écran physique : l’image choisie recouvre localement les écrans physiques mais n’apparaît pas dans la diffusion, et les saisies clavier et souris locales ordinaires sont filtrées. Si le moniteur refuse le mode demandé, le bureau conserve son mode actuel. Si les orientations correspondent, le flux est encodé à la résolution demandée par le client. Nécessite Windows 10 version 2004 ou ultérieure. Désactivée, seul l’écran virtuel est diffusé et les écrans s’éteignent. Appuyez sur Ctrl+Alt+Del sur l’hôte pour reprendre la main.",
     "vdd_privacy_image": "Image du mode confidentiel",
     "vdd_privacy_sunrise": "Lever de soleil en mer",

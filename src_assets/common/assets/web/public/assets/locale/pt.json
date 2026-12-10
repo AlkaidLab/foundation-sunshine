@@ -419,7 +419,7 @@
     "cover_status_poster": "Igual à vertical"
   },
   "config": {
-    "vdd_privacy_screen": "Mostrar uma imagem nos ecrãs físicos",
+    "vdd_privacy_screen": "Máscara do ecrã durante a transmissão",
     "vdd_privacy_screen_desc": "Quando uma transmissão usaria apenas o ecrã virtual e o cliente segue a definição do anfitrião ou não indica o modo, Ligado transmite antes o ecrã físico: a imagem escolhida cobre localmente os ecrãs físicos mas não aparece na transmissão, e a entrada local normal de teclado e rato é filtrada. Se o monitor rejeitar o modo pedido, o ambiente de trabalho mantém o modo atual. Se as orientações coincidirem, a transmissão é codificada na resolução pedida pelo cliente. Requer o Windows 10 versão 2004 ou posterior. Desligado transmite apenas o ecrã virtual e desliga os ecrãs. Prima Ctrl+Alt+Del no anfitrião para retomar o controlo.",
     "vdd_privacy_image": "Imagem do ecrã de privacidade",
     "vdd_privacy_sunrise": "Nascer do sol no mar",

@@ -419,7 +419,7 @@
     "cover_status_poster": "Som stående"
   },
   "config": {
-    "vdd_privacy_screen": "Visa en bild på fysiska skärmar",
+    "vdd_privacy_screen": "Skärmmask vid strömning",
     "vdd_privacy_screen_desc": "När en ström annars bara skulle använda den virtuella skärmen och klienten följer värdens inställning eller inte anger läge, strömmar På i stället den fysiska skärmen: den valda bilden täcker de fysiska skärmarna lokalt men syns inte i strömmen, och vanlig lokal tangentbords- och musinmatning filtreras. Om skärmen avvisar det begärda läget behåller skrivbordet sitt nuvarande läge. Om orienteringen är densamma kodas strömmen med den upplösning som klienten begärde. Kräver Windows 10 version 2004 eller senare. Av strömmar bara den virtuella skärmen och släcker skärmarna. Tryck Ctrl+Alt+Del på värden för att ta över.",
     "vdd_privacy_image": "Bild för integritetsläget",
     "vdd_privacy_sunrise": "Soluppgång över havet",

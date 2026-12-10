@@ -419,7 +419,7 @@
     "cover_status_poster": "Come la verticale"
   },
   "config": {
-    "vdd_privacy_screen": "Mostra un’immagine sugli schermi fisici",
+    "vdd_privacy_screen": "Maschera dello schermo per lo streaming",
     "vdd_privacy_screen_desc": "Quando uno streaming userebbe solo il display virtuale e il client segue l’impostazione dell’host o non specifica la modalità, Attivo trasmette invece il display fisico: l’immagine scelta copre localmente gli schermi fisici ma non compare nello streaming, e l’input locale ordinario di tastiera e mouse viene filtrato. Se il monitor rifiuta la modalità richiesta, il desktop mantiene la modalità corrente. Se gli orientamenti coincidono, lo stream viene codificato alla risoluzione richiesta dal client. Richiede Windows 10 versione 2004 o successiva. Disattivo trasmette solo il display virtuale e spegne gli schermi. Premi Ctrl+Alt+Canc sull’host per riprendere il controllo.",
     "vdd_privacy_image": "Immagine dello schermo privacy",
     "vdd_privacy_sunrise": "Alba sul mare",
