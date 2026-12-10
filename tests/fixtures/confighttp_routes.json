@@ -450,6 +450,10 @@
     "method": "POST"
   },
   {
+    "pattern": "^/api/remote-connect/apply$",
+    "method": "POST"
+  },
+  {
     "pattern": "^/api/network/listeners$",
     "method": "GET"
   },

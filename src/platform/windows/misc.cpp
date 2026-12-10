@@ -1265,10 +1265,18 @@ namespace platf {
     return cmd_string;
   }
 
-  // Check the exact token passed to CreateProcessAsUserW or inherited by
-  // CreateProcessW. A limited administrator token has the group deny-only.
+  // Validate the primary token used by the verified runtime. A failure to
+  // identify the account must not fall back to launching as LocalSystem.
   static bool
-  token_has_administrator_access(HANDLE token) {
+  token_is_non_system_administrator(HANDLE token) {
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) ||
+        IsWellKnownSid(reinterpret_cast<const TOKEN_USER *>(buffer)->User.Sid, WinLocalSystemSid)) {
+      return false;
+    }
+
+    // A limited administrator token has the group deny-only.
     HANDLE impersonation_token = nullptr;
     if (!DuplicateToken(token, SecurityIdentification, &impersonation_token)) return false;
     const auto close = util::fail_guard([&]() { CloseHandle(impersonation_token); });
@@ -1401,7 +1409,7 @@ namespace platf {
         CloseHandle(user_token);
       });
 
-      if (exact && !token_has_administrator_access(user_token)) {
+      if (exact && !token_is_non_system_administrator(user_token)) {
         ec = std::make_error_code(std::errc::permission_denied);
         return {};
       }
@@ -1445,7 +1453,7 @@ namespace platf {
         CloseHandle(process_token);
       });
 
-      if (exact && !token_has_administrator_access(process_token)) {
+      if (exact && !token_is_non_system_administrator(process_token)) {
         ec = std::make_error_code(std::errc::permission_denied);
         return {};
       }

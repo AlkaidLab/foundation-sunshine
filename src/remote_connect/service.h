@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <stop_token>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -46,9 +47,10 @@ namespace remote_connect {
   bool
   stop();
 
-  void
-  start_if_enabled();
-  void reload_settings();
+  enum class settings_result_e { applied, retry_pending, invalid, unavailable };
+  settings_result_e start_if_enabled();
+  settings_result_e reload_settings();
+  void retry_failed_settings(std::stop_token stop);
 
   bool
   enabled();

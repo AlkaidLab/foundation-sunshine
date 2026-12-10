@@ -45,8 +45,10 @@ is empty after command-line overrides, Sunshine rejects the entire edit, includi
 Even without a host key, clearing a previously nonempty network identity field during hot reload
 rejects the entire edit. If migration finds an existing host key but incomplete network settings,
 Sunshine keeps the old entries in `sunshine.conf`; restore the missing values and restart to retry.
-Sunshine checks for changes every three seconds. Changing an active setting restarts only
-EasyTier and may disconnect remote clients. A missing or incomplete file during editing
+After editing, restart Sunshine or explicitly apply the saved settings with an authenticated
+WebUI POST to `/api/remote-connect/apply` (JSON body `{}`). A failed EasyTier
+start is retried with increasing delays. Changing an active setting restarts only EasyTier
+and may disconnect remote clients. A missing or incomplete file during editing
 does not replace the running settings. Back up the file privately; do not include it in
 support logs. The host identity and device authorizations remain in their own files.
 

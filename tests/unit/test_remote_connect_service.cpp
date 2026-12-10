@@ -1,6 +1,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -764,6 +765,46 @@ TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredential
   EXPECT_EQ(with_startup_overrides(*disk).network_secret, "temporary-override");
 }
 
+TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
+  configure_remote_connect();
+  config::legacy.erase("remote_connect_network_name");
+  runtime_start_failures = 1;
+  ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  auto edited = load_settings(false);
+  ASSERT_TRUE(edited);
+  edited->easytier_enabled = false;
+  ASSERT_TRUE(save_settings(*edited));
+  std::jthread worker { retry_failed_settings };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!runtime_start_calls.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+}
+
+TEST(RemoteConnectService, FailedStartupRequestsRetryAndDisablingCancelsIt) {
+  configure_remote_connect();
+  runtime_start_failures = 1;
+  EXPECT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  EXPECT_EQ(runtime_start_calls.load(), 0);
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+
+  ASSERT_TRUE(remote_connect::stop());
+  runtime_start_failures = 1;
+  EXPECT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  saved->easytier_enabled = false;
+  ASSERT_TRUE(save_settings(*saved));
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+}
+
 TEST(RemoteConnectService, FailedHotReloadRetriesUnchangedSettings) {
   configure_remote_connect();
   start_if_enabled();
@@ -772,10 +813,10 @@ TEST(RemoteConnectService, FailedHotReloadRetriesUnchangedSettings) {
   saved->peer = "tcp://new.example:11010";
   ASSERT_TRUE(save_settings(*saved));
   runtime_start_failures = 1;
-  reload_settings();
+  EXPECT_EQ(reload_settings(), settings_result_e::retry_pending);
   EXPECT_EQ(runtime_start_calls.load(), 1);
-  reload_settings();
-  reload_settings();
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
   EXPECT_EQ(runtime_start_calls.load(), 2);
   EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{saved->peer});
 }

@@ -30,7 +30,7 @@ namespace platf {
               boost::process::v1::group *group);
 
 #ifdef _WIN32
-  // Start a verified absolute application as an elevated administrator, with
+  // Start a verified absolute application as an elevated non-SYSTEM administrator, with
   // literal arguments and the caller's environment. The child is created
   // inside the supplied Windows job or is not created at all.
   boost::process::v1::child

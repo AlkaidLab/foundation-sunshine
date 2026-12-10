@@ -1238,10 +1238,13 @@ namespace nvhttp {
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
-    remote_connect::start_if_enabled();
     auto remote_cleanup = util::fail_guard([]() {
       remote_connect::stop();
     });
+    if (remote_connect::start_if_enabled() == remote_connect::settings_result_e::invalid) {
+      BOOST_LOG(warning) << "Unable to load remote-connect.json; remote access stays off";
+    }
+    std::jthread remote_retry { remote_connect::retry_failed_settings };
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio
@@ -1508,10 +1511,9 @@ namespace nvhttp {
     std::thread ssl { accept_and_run_https, &https_server };
     std::thread tcp { accept_and_run_http, &http_server };
 
-    // Poll on the existing supervisor thread; shutdown wakes the timed wait.
-    while (!shutdown_event->view(std::chrono::seconds(3)) && shutdown_event->running()) {
-      remote_connect::reload_settings();
-    }
+    shutdown_event->view();
+    remote_retry.request_stop();
+    remote_retry.join();
 
     /* Stop the public HTTP listeners first.  Once their worker threads have
      * joined, no capability request or route callback can race broker/host
