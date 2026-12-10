@@ -43,8 +43,13 @@ namespace remote_connect {
       return json::parse(bytes);
     }
 
+    bool supported_document(const json &doc) {
+      return doc.is_object() && doc.at("version") == 1 && !doc.contains("enabled") &&
+             doc.at("providers").at("easytier").is_object();
+    }
+
     std::optional<settings_t> read_settings(const json &doc) {
-      if (!doc.is_object() || doc.at("version") != 1 || doc.contains("enabled")) {
+      if (!supported_document(doc)) {
         return {};
       }
       settings_t s;
@@ -83,7 +88,7 @@ namespace remote_connect {
       json doc = json::object();
       if (std::filesystem::exists(path())) {
         auto existing = read_document();
-        if (!existing || !read_settings(*existing)) {
+        if (!existing || !supported_document(*existing)) {
           return false;
         }
         doc = std::move(*existing);
@@ -95,7 +100,7 @@ namespace remote_connect {
         provider[key] = s.*member;
       }
       auto bytes = doc.dump(2) + "\n";
-      return valid(with_startup_overrides(s)) && bytes.size() <= max_size && protected_file::store(path(), bytes);
+      return bytes.size() <= max_size && read_settings(doc) && protected_file::store(path(), bytes);
     } catch (const std::exception &) { return false; }
   }
 
@@ -132,10 +137,6 @@ namespace remote_connect {
           result = read_settings(*doc);
         }
       } else {
-        // Missing settings on a previously paired host must not rotate credentials.
-        if (with_startup_overrides(legacy).network_secret.empty() && std::filesystem::exists(easytier::state_directory() / "remote-host-key.json")) {
-          return {};
-        }
         if (!save_settings(legacy)) {
           return {};
         }

@@ -816,3 +816,38 @@ TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitchesAndMigratio
   EXPECT_TRUE(remote_connect::enabled());
   EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)).at("providers").at("future"), doc.at("providers").at("future"));
 }
+
+TEST(RemoteConnectService, IncompleteMigrationPreservesLegacyUntilReloadable) {
+  configure_remote_connect();
+  std::ofstream(host_key_path()) << "existing";
+  config::legacy.erase("remote_connect_network_name");
+  const auto original = config::legacy;
+  EXPECT_FALSE(load_settings(true));
+  EXPECT_FALSE(std::filesystem::exists(appdata_directory / "remote-connect.json"));
+  EXPECT_EQ(config::legacy, original);
+
+  config::legacy["remote_connect_network_name"] = "restored";
+  ASSERT_TRUE(load_settings(true));
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->network_name, "restored");
+  EXPECT_TRUE(config::legacy.empty());
+}
+
+TEST(RemoteConnectService, CompletedSettingsCanRepairAnIncompleteProvider) {
+  configure_remote_connect();
+  auto valid = load_settings(true);
+  ASSERT_TRUE(valid);
+  std::ofstream(host_key_path()) << "existing";
+  const auto path = appdata_directory / "remote-connect.json";
+  auto doc = nlohmann::json::parse(std::ifstream(path));
+  doc["providers"]["easytier"]["network_name"] = "";
+  doc["providers"]["future"] = {{"enabled", true}};
+  std::ofstream(path) << doc;
+  EXPECT_FALSE(load_settings(false));
+  ASSERT_TRUE(save_settings(*valid));
+  auto repaired = load_settings(false);
+  ASSERT_TRUE(repaired);
+  EXPECT_EQ(repaired->network_name, valid->network_name);
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)).at("providers").at("future"), doc.at("providers").at("future"));
+}
