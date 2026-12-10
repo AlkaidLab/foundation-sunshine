@@ -224,6 +224,53 @@ TEST(VideoCcfb, ClientReportsCrossMtuAndReorderedFeedbackRepairsCoverage) {
   EXPECT_FALSE(host->feedback(first, now + 15s));
 }
 
+TEST(BroadcastSend, ObservesIndividualSocketCallsAndUnreportedFallbackOnlyOnce) {
+  for (bool complete : {true, false}) {
+    batch_fixture_t f;
+    std::vector<std::pair<std::size_t, std::size_t>> records;
+    auto result = streaming::submit_video_batch(f.batch, [] { return true; }, [&](auto &request) {
+      request.notify_submitted(0, 2);
+      // The successful prefix must be observed before another socket call.
+      EXPECT_EQ(records.size(), 1u);
+      if (complete) {
+        request.notify_submitted(2, 2);
+        EXPECT_EQ(records.size(), 2u);
+        return true;
+      }
+      request.submitted_prefix = 2;
+      return false;
+    }, [](auto &) { return true; }, [&](auto offset, auto count) {
+      records.emplace_back(offset, count);
+    });
+    EXPECT_EQ(result.sent, 4u);
+    using range_t = std::pair<std::size_t, std::size_t>;
+    if (complete) {
+      EXPECT_EQ(records, (std::vector<range_t> {{ f.batch.block_offset, 2 }, { f.batch.block_offset + 2, 2 }}));
+    }
+    else {
+      EXPECT_EQ(records, (std::vector<range_t> {{ f.batch.block_offset, 2 }, { f.batch.block_offset + 2, 1 }, { f.batch.block_offset + 3, 1 }}));
+    }
+    EXPECT_EQ(f.batch.on_submitted, nullptr);
+  }
+}
+
+TEST(BroadcastSend, StopsOnBackpressureAfterObservedPrefix) {
+  batch_fixture_t f;
+  std::size_t observed = 0;
+  auto result = streaming::submit_video_batch(f.batch, [] { return true; }, [](auto &request) {
+    request.notify_submitted(0, 2);
+    request.submitted_prefix = 2;
+    request.would_block = true;
+    return false;
+  }, [](auto &) {
+    ADD_FAILURE() << "Would-block must not retry the tail";
+    return true;
+  }, [&](auto, auto count) { observed += count; });
+  EXPECT_EQ(observed, 2u);
+  EXPECT_EQ(result.sent, 2u);
+  EXPECT_EQ(result.dropped_for_backpressure, 2u);
+}
+
 TEST(VideoCcfb, ObservesSettledSendCohortsWithoutTreatingUnknownAsLoss) {
   using host_t = streaming::video_ccfb_t;
   auto host = std::make_unique<host_t>();
