@@ -19,6 +19,7 @@
 #include <openssl/hmac.h>
 
 #include "src/config.h"
+#include "src/remote_connect/settings.h"
 #include "src/logging_severity.h"
 #include "src/remote_connect/credential_transaction.h"
 #include "src/remote_connect/device_record_store.h"
@@ -66,6 +67,9 @@ namespace net {
 
 // Test controls for the persistence seam; defined below next to config::nvhttp.
 namespace config {
+  std::map<std::string, std::string> legacy;
+  std::unordered_map<std::string, std::string> overrides;
+  const std::unordered_map<std::string, std::string> &startup_overrides() { return overrides; }
   extern std::atomic<bool> update_allowed;
   extern std::mutex last_update_mutex;
   extern std::map<std::string, std::string> last_update;
@@ -199,13 +203,15 @@ namespace {
     previous_directory = appdata_directory;
     std::filesystem::create_directories(appdata_directory);
 
+    config::legacy.clear();
+    config::overrides.clear();
     config::nvhttp = {};
     config::nvhttp.sunshine_name = "test-host";
-    config::nvhttp.remote_connect_enabled = true;
-    config::nvhttp.remote_connect_virtual_ip = "100.64.10.1";
-    config::nvhttp.remote_connect_network_name = "remote-network";
-    config::nvhttp.remote_connect_network_secret = "remote-secret";
-    config::nvhttp.remote_connect_peer = "udp://peer.example:11010";
+    config::legacy["remote_connect_enabled"] = "true";
+    config::legacy["remote_connect_virtual_ip"] = "100.64.10.1";
+    config::legacy["remote_connect_network_name"] = "remote-network";
+    config::legacy["remote_connect_network_secret"] = "remote-secret";
+    config::legacy["remote_connect_peer"] = "udp://peer.example:11010";
   }
 }  // namespace
 
@@ -218,11 +224,14 @@ namespace config {
   std::mutex last_update_mutex;
   std::map<std::string, std::string> last_update;
 
+  std::optional<std::map<std::string, std::string>> get_config_snapshot() { return legacy; }
+
   bool
   update_config(const std::map<std::string, std::string> &updates) {
     {
       std::lock_guard lock(last_update_mutex);
       last_update = updates;
+      if (update_allowed) for (const auto &[key, val] : updates) if (val.empty()) legacy.erase(key);
     }
     return update_allowed.load();
   }
@@ -307,7 +316,7 @@ class RemoteConnectLanEnrollment: public testing::TestWithParam<bool> {};
 
 TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheDevice) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_peer.clear();
+  config::legacy.erase("remote_connect_peer");
   remote_connect::start_if_enabled();
   ASSERT_GT(runtime_start_calls.load(), 0);
   lan_client_identity_t identity {"phone", {}};
@@ -422,13 +431,13 @@ TEST(RemoteConnectService, ExplicitDiscoveryPeerReplacesPresets) {
   configure_remote_connect();
   start_if_enabled();
   ASSERT_EQ(runtime_start_calls.load(), 1);
-  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { config::nvhttp.remote_connect_peer });
-  EXPECT_TRUE(config::last_update.empty());
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { "udp://peer.example:11010" });
+  EXPECT_TRUE(config::legacy.empty());
 }
 
 TEST(RemoteConnectService, BundledRuntimeEnablesRemoteAccessByDefault) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_enabled.reset();
+  config::legacy.erase("remote_connect_enabled");
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
   EXPECT_EQ(runtime_start_calls.load(), 0);
@@ -441,7 +450,7 @@ TEST(RemoteConnectService, BundledRuntimeEnablesRemoteAccessByDefault) {
 
 TEST(RemoteConnectService, ExplicitDisableSkipsBundledRuntime) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
+  config::legacy["remote_connect_enabled"] = "false";
   bundled_runtime_available = true;
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
@@ -450,38 +459,35 @@ TEST(RemoteConnectService, ExplicitDisableSkipsBundledRuntime) {
 
 TEST(RemoteConnectService, MissingRuntimeDoesNotCreateHostKeyOrConfiguration) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_network_name.clear();
+  config::legacy.erase("remote_connect_network_name");
   runtime_available = false;
   start_if_enabled();
   EXPECT_EQ(runtime_start_calls.load(), 0);
   EXPECT_FALSE(std::filesystem::exists(host_key_path()));
-  EXPECT_TRUE(config::nvhttp.remote_connect_network_name.empty());
-  EXPECT_TRUE(config::last_update.empty());
+  ASSERT_TRUE(load_settings(false));
+  EXPECT_TRUE(load_settings(false)->network_name.empty());
+  EXPECT_TRUE(config::legacy.empty());
 }
 
 TEST(RemoteConnectService, FreshConfigurationPersistsOnlySettingsUsedByTheCore) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_virtual_ip.clear();
-  config::nvhttp.remote_connect_network_name.clear();
-  config::nvhttp.remote_connect_network_secret.clear();
-  config::nvhttp.remote_connect_peer.clear();
+  config::legacy.erase("remote_connect_virtual_ip");
+  config::legacy.erase("remote_connect_network_name");
+  config::legacy.erase("remote_connect_network_secret");
+  config::legacy.erase("remote_connect_peer");
   start_if_enabled();
   ASSERT_EQ(runtime_start_calls.load(), 1);
 
-  EXPECT_TRUE(config::nvhttp.remote_connect_network_name.starts_with("remote-"));
-  EXPECT_EQ(config::nvhttp.remote_connect_network_name.size(), 27u);
-  EXPECT_EQ(config::nvhttp.remote_connect_network_secret.size(), 64u);
-  const std::map<std::string, std::string> expected {
-    {"remote_connect_virtual_ip", config::nvhttp.remote_connect_virtual_ip},
-    {"remote_connect_network_name", config::nvhttp.remote_connect_network_name},
-    {"remote_connect_network_secret", config::nvhttp.remote_connect_network_secret},
-  };
-  EXPECT_EQ(config::last_update, expected);
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  EXPECT_TRUE(saved->network_name.starts_with("remote-"));
+  EXPECT_EQ(saved->network_secret.size(), 64u);
+  EXPECT_TRUE(config::legacy.empty());
 }
 
 TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
+  config::legacy["remote_connect_enabled"] = "false";
   runtime_available = false;
   EXPECT_TRUE(revoke_lan_pairing("phone"));
   EXPECT_TRUE(revoke_all_lan_pairings());
@@ -491,7 +497,7 @@ TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime
 
 TEST(RemoteConnectService, DisabledWithStoredGrantStillRevokesIt) {
   configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
+  config::legacy["remote_connect_enabled"] = "false";
   runtime_available = false;
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   ASSERT_TRUE(revoke_lan_pairing("phone"));
@@ -698,4 +704,62 @@ TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) 
   EXPECT_EQ(recovered.phase, credential_transaction::phase_t::stable);
   EXPECT_EQ(recovered.tombstones.at("phone"), phone);
   EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, HotReloadKeepsWorkingConfigurationUntilAnEditIsComplete) {
+  configure_remote_connect();
+  config::legacy["remote_connect_profile"] = "preview";
+  start_if_enabled();
+  auto original = load_settings(false);
+  ASSERT_TRUE(original);
+  EXPECT_EQ(original->profile, "preview");
+  EXPECT_EQ(original->network_secret, "remote-secret");
+  EXPECT_TRUE(config::legacy.empty());
+  const auto key = started_host_key();
+  ASSERT_TRUE(key);
+  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  reload_settings();
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+
+  original->enabled = false;
+  ASSERT_TRUE(save_settings(*original));
+  reload_settings();
+  EXPECT_FALSE(remote_connect::enabled());
+  original->enabled = true;
+  original->peer = "tcp://new.example:11010";
+  ASSERT_TRUE(save_settings(*original));
+  reload_settings();
+  reload_settings();
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 2);
+  EXPECT_EQ(started_host_key(), key);
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{original->peer});
+}
+
+TEST(RemoteConnectService, InterruptedMigrationUsesIndependentConfigurationBeforeRemovingLegacy) {
+  configure_remote_connect();
+  config::update_allowed = false;
+  start_if_enabled();
+  ASSERT_FALSE(config::legacy.empty());
+  ASSERT_TRUE(remote_connect::stop());
+  config::legacy["remote_connect_network_secret"] = "stale";
+  config::update_allowed = true;
+  start_if_enabled();
+  ASSERT_TRUE(load_settings(false));
+  EXPECT_EQ(load_settings(false)->network_secret, "remote-secret");
+  EXPECT_TRUE(config::legacy.empty());
+}
+
+TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredentials) {
+  configure_remote_connect();
+  config::legacy.erase("remote_connect_virtual_ip");
+  config::overrides["remote_connect_network_secret"] = "temporary-override";
+  start_if_enabled();
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+  const auto disk = load_settings(false);
+  ASSERT_TRUE(disk);
+  EXPECT_FALSE(disk->virtual_ip.empty());
+  EXPECT_EQ(disk->network_secret, "remote-secret");
+  EXPECT_EQ(with_startup_overrides(*disk).network_secret, "temporary-override");
 }

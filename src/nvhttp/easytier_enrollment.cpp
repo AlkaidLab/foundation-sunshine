@@ -77,6 +77,7 @@ namespace nvhttp::easytier_enrollment {
 
   void
   challenge(resp_https_t response, req_https_t request) {
+    if (!remote_connect::enabled()) return write_json(response, StatusCode::not_found, {{ "error", "not_found" }});
     const auto identity = lan_identity(request);
     if (!identity) {
       write_json(response, StatusCode::forbidden, { { "error", "paired_lan_required" } });
@@ -107,6 +108,7 @@ namespace nvhttp::easytier_enrollment {
 
   void
   complete(resp_https_t response, req_https_t request) {
+    if (!remote_connect::enabled()) return write_json(response, StatusCode::not_found, {{ "error", "not_found" }});
     const auto identity = lan_identity(request);
     if (!identity) {
       write_json(response, StatusCode::forbidden, { { "error", "paired_lan_required" } });

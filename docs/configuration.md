@@ -23,6 +23,24 @@ location by modifying the configuration file.
 Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
 editing the `conf` file in a text editor. Use the examples as reference.
 
+### Remote connection (EasyTier)
+
+Edit `remote-connect.json` in Sunshine's application data directory, beside
+`remote-host-key.json`. Sunshine creates the file with restricted access. On upgrade,
+it imports the old `remote_connect_*` settings from `sunshine.conf` before removing them.
+If both files exist, the independent file takes precedence.
+
+Keep the generated JSON structure and edit its values: `enabled` is `true`, `false`,
+or `null` (use the bundled runtime when available). `virtual_ip`, `network_name`, and
+`network_secret` identify the host's overlay network. An empty `peer` uses the built-in
+discovery endpoints; `profile` is retained for compatibility only. Existing command-line
+overrides still take precedence for the current process and are never copied into this file.
+
+Sunshine checks for changes every three seconds. Changing an active setting restarts only
+EasyTier and may disconnect remote clients. A missing or incomplete file during editing
+does not replace the running settings. Back up the file privately; do not include it in
+support logs. The host identity and device authorizations remain in their own files.
+
 ### Windows capture session
 
 The GUI independently selects the active interactive user, preferring the console and falling back
