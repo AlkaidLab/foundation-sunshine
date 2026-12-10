@@ -570,7 +570,7 @@
     "codec_advanced_hide": "Ocultar opciones avanzadas",
     "codec_advanced_show": "Mostrar opciones avanzadas (configurar HEVC / AV1 por separado)",
     "codec_enable_hdr": "Anuncio de compatibilidad con HDR",
-    "codec_enable_hdr_desc": "Controla si Sunshine anuncia a Moonlight que admite la transmisión en HDR. El efecto del cambio depende del codificador y del cliente. El ajuste predeterminado funciona en la mayoría de los casos. Cámbialo si necesitas compatibilidad con versiones antiguas de Moonlight.",
+    "codec_enable_hdr_desc": "Controla si Sunshine anuncia a Moonlight que admite la transmisión en HDR. El efecto del cambio depende del codificador y del cliente. Cámbialo si necesitas compatibilidad con versiones antiguas de Moonlight.",
     "codec_enable_hdr_disabled_hint": "HDR solo se puede ajustar en «Preferir códecs modernos». «Automático» decide según la capacidad del codificador.",
     "codec_strategy": "Estrategia de códecs de vídeo",
     "codec_strategy_auto": "Automática (recomendada)",

@@ -570,7 +570,7 @@
     "codec_advanced_hide": "Erweiterte Optionen ausblenden",
     "codec_advanced_show": "Erweiterte Optionen anzeigen (HEVC / AV1 separat konfigurieren)",
     "codec_enable_hdr": "HDR-Unterstützung melden",
-    "codec_enable_hdr_desc": "Legt fest, ob Sunshine die HDR-Streaming-Fähigkeit an Moonlight meldet. Ob sich eine Änderung auf den Stream auswirkt, hängt vom Encoder und vom Client ab. Die Standardeinstellung passt für die meisten Systeme. Passen Sie sie bei Bedarf für ältere Moonlight-Versionen an.",
+    "codec_enable_hdr_desc": "Legt fest, ob Sunshine die HDR-Streaming-Fähigkeit an Moonlight meldet. Ob sich eine Änderung auf den Stream auswirkt, hängt vom Encoder und vom Client ab. Passen Sie sie bei Bedarf für ältere Moonlight-Versionen an.",
     "codec_enable_hdr_disabled_hint": "HDR kann nur unter „Moderne Codecs bevorzugen“ angepasst werden. „Automatisch“ entscheidet anhand der Encoderfunktionen.",
     "codec_strategy": "Video-Codec-Strategie",
     "codec_strategy_auto": "Automatisch (empfohlen)",

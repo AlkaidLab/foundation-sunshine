@@ -570,7 +570,7 @@
     "codec_advanced_hide": "隱藏進階選項",
     "codec_advanced_show": "顯示進階選項（分別配置 HEVC / AV1）",
     "codec_enable_hdr": "HDR 通告",
-    "codec_enable_hdr_desc": "控制 Sunshine 是否向 Moonlight 通告 HDR 串流能力。調整後，實際串流效果可能因編碼器與用戶端而異。通常保留預設設定，與較舊的 Moonlight 版本搭配使用時可視需要調整。",
+    "codec_enable_hdr_desc": "控制 Sunshine 是否向 Moonlight 通告 HDR 串流能力。調整後，實際串流效果可能因編碼器與用戶端而異。與較舊的 Moonlight 版本搭配使用時可視需要調整。",
     "codec_enable_hdr_disabled_hint": "HDR 選項僅在「優先現代編碼器」策略下可調。預設「自動」會根據編碼器能力自行決定。",
     "codec_strategy": "視訊編解碼器策略",
     "codec_strategy_auto": "自動（建議）",

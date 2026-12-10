@@ -570,7 +570,7 @@
     "codec_advanced_hide": "고급 옵션 숨기기",
     "codec_advanced_show": "고급 옵션 표시(HEVC / AV1 별도로 구성)",
     "codec_enable_hdr": "HDR 지원 알림",
-    "codec_enable_hdr_desc": "Sunshine에서 Moonlight에 HDR 스트리밍 지원 여부를 알릴지 설정합니다. 변경 효과는 인코더와 클라이언트에 따라 다릅니다. 일반적으로 기본값을 유지하고, 이전 버전의 Moonlight와 호환이 필요할 때 조정하세요.",
+    "codec_enable_hdr_desc": "Sunshine에서 Moonlight에 HDR 스트리밍 지원 여부를 알릴지 설정합니다. 변경 효과는 인코더와 클라이언트에 따라 다릅니다. 이전 버전의 Moonlight와 호환이 필요할 때 조정하세요.",
     "codec_enable_hdr_disabled_hint": "HDR은 '최신 코덱 선호'에서만 조정할 수 있습니다. '자동'은 인코더 기능에 따라 이를 결정합니다.",
     "codec_strategy": "비디오 코덱 전략",
     "codec_strategy_auto": "자동(권장)",
