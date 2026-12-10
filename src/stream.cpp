@@ -2299,8 +2299,8 @@ namespace stream {
                          << " retained=" << cohort.retained << " sent=" << cohort.sent
                          << " covered=" << cohort.covered << " received=" << cohort.received
                          << " CE=" << cohort.ce << " timed=" << cohort.timed
-                         << " submitted_kbps=" << cohort.submitted_bytes * 8.0 / interval_ms
-                         << " confirmed_kbps=" << cohort.confirmed_bytes * 8.0 / interval_ms;
+                         << " submitted_kbps=" << (cohort.retained ? cohort.submitted_bytes * 8.0 / interval_ms : -1.0)
+                         << " confirmed_kbps=" << (cohort.retained ? cohort.confirmed_bytes * 8.0 / interval_ms : -1.0);
       };
       log_cohort("earlier", observation.earlier);
       log_cohort("recent", observation.recent);
