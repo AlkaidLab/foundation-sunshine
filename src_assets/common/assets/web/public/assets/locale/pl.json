@@ -419,7 +419,7 @@
     "cover_status_poster": "Jak pionowa"
   },
   "config": {
-    "vdd_privacy_screen": "Pokaż grafikę na fizycznych ekranach",
+    "vdd_privacy_screen": "Maska ekranu podczas strumieniowania",
     "vdd_privacy_screen_desc": "Gdy strumień korzystałby wyłącznie z ekranu wirtualnego, a klient stosuje ustawienie hosta lub nie podaje trybu, włączenie powoduje strumieniowanie ekranu fizycznego: wybrana grafika lokalnie zakrywa ekrany fizyczne, ale nie trafia do strumienia, a zwykłe lokalne wejście z klawiatury i myszy jest filtrowane. Jeśli monitor odrzuci żądany tryb, pulpit zachowa bieżący tryb. Przy zgodnej orientacji obraz jest kodowany w rozdzielczości żądanej przez klienta. Wymaga systemu Windows 10 w wersji 2004 lub nowszej. Po wyłączeniu strumieniowany jest tylko ekran wirtualny, a ekrany gasną. Naciśnij Ctrl+Alt+Del na hoście, aby przejąć sterowanie.",
     "vdd_privacy_image": "Grafika ekranu prywatności",
     "vdd_privacy_sunrise": "Wschód słońca nad morzem",

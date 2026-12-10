@@ -419,7 +419,7 @@
     "cover_status_poster": "Jako na výšku"
   },
   "config": {
-    "vdd_privacy_screen": "Zobrazit obrázek na fyzických obrazovkách",
+    "vdd_privacy_screen": "Maska obrazovky při streamování",
     "vdd_privacy_screen_desc": "Pokud by stream jinak používal pouze virtuální displej a klient se řídí nastavením hostitele nebo režim neurčí, zapnutí místo toho streamuje fyzický displej: vybraný obrázek lokálně zakryje fyzické obrazovky, ale ve streamu se neobjeví, a běžný místní vstup z klávesnice a myši je filtrován. Pokud monitor požadovaný režim odmítne, plocha zůstane v aktuálním režimu. Při shodné orientaci se stream kóduje v rozlišení požadovaném klientem. Vyžaduje Windows 10 verze 2004 nebo novější. Vypnutí streamuje pouze virtuální displej a obrazovky zhasne. Stisknutím Ctrl+Alt+Del na hostiteli převezmete ovládání.",
     "vdd_privacy_image": "Obrázek pro soukromý režim",
     "vdd_privacy_sunrise": "Východ slunce nad mořem",

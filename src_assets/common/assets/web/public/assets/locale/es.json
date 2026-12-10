@@ -419,7 +419,7 @@
     "cover_status_poster": "Igual que la vertical"
   },
   "config": {
-    "vdd_privacy_screen": "Mostrar una imagen en las pantallas físicas",
+    "vdd_privacy_screen": "Máscara de pantalla para streaming",
     "vdd_privacy_screen_desc": "Cuando una transmisión usaría solo la pantalla virtual y el cliente sigue la configuración del host o no indica el modo, Activado transmite en su lugar la pantalla física: la imagen elegida cubre localmente las pantallas físicas pero no aparece en la transmisión, y se filtra la entrada normal de teclado y ratón local. Si el monitor rechaza el modo solicitado, el escritorio conserva su modo actual. Si las orientaciones coinciden, la transmisión se codifica con la resolución solicitada por el cliente. Requiere Windows 10 versión 2004 o posterior. Desactivado transmite solo la pantalla virtual y apaga las pantallas. Pulsa Ctrl+Alt+Supr en el host para tomar el control.",
     "vdd_privacy_image": "Imagen de la pantalla de privacidad",
     "vdd_privacy_sunrise": "Amanecer en el mar",
