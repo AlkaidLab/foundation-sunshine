@@ -680,7 +680,7 @@ namespace nvhttp {
 
   // Both HTTP paths hold stream_start_mutex. Keep the reply shape of the incoming request.
   static void
-  start_app_locked(bool &host_audio, const req_https_t &request, args_t args, pt::ptree &tree,
+  start_app_locked(bool &host_audio, const req_https_t &request, const args_t &args, pt::ptree &tree,
                    bool &need_to_restore_display_state, bool idle_resume) {
     const auto launch_begin = std::chrono::steady_clock::now();
     const char *result_node = idle_resume ? "resume" : "gamesession";
@@ -689,7 +689,7 @@ namespace nvhttp {
       args.find("rikey"s) == std::end(args) ||
       args.find("rikeyid"s) == std::end(args) ||
       (!idle_resume && args.find("localAudioPlayMode"s) == std::end(args)) ||
-      (!idle_resume && args.find("appid"s) == std::end(args))) {
+      args.find("appid"s) == std::end(args)) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "Missing a required launch parameter");
@@ -698,29 +698,6 @@ namespace nvhttp {
     }
 
     const auto apps = proc::apps_snapshot();
-    if (idle_resume) {
-      if (!is_client_enabled(get_client_cert_uuid_from_request(request))) {
-        tree.put(result_path, 0);
-        tree.put("root.<xmlattr>.status_code", 403);
-        tree.put("root.<xmlattr>.status_message", "Client disabled or unpaired");
-        return;
-      }
-      const auto target = idle_resume::resolve(find_arg(args, "appid"), apps);
-      if (args.count("appid") > 1 || target.status == 400) {
-        tree.put("root.resume", 0);
-        tree.put("root.<xmlattr>.status_code", 400);
-        tree.put("root.<xmlattr>.status_message", "Invalid appid");
-        return;
-      }
-      if (!target.id) {
-        tree.put("root.resume", 0);
-        stream_start::set_sunshine_error(tree, 503, "No desktop available to start", "NO_APP_TO_RESUME",
-          "The host is idle and has no unambiguous configured desktop.", "relaunch_app_from_client", "session", "resume", true);
-        return;
-      }
-      args.erase("appid");
-      args.emplace("appid", std::to_string(*target.id));
-    }
     const auto appid = util::from_view(get_arg(args, "appid"));
     const auto physical_screen_mode = read_physical_screen_mode(args, tree, result_path);
     if (!physical_screen_mode) return;
@@ -989,13 +966,34 @@ namespace nvhttp {
 
     const auto current_appid = proc::proc.running();
     if (current_appid == 0) {
+      const auto requested = find_arg(args, "appid");
+      if (!requested) {
+        tree.put("root.resume", 0);
+        stream_start::set_sunshine_error(tree, 503, "There is no running app to resume. Start the app again from the client.",
+          "NO_APP_TO_RESUME", "The previous session is no longer active or was already stopped.", "relaunch_app_from_client", "session", "resume", true);
+        return;
+      }
+      const auto id = idle_resume::parse_app_id(*requested);
+      if (args.count("appid") != 1 || !id) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 400);
+        tree.put("root.<xmlattr>.status_message", "Invalid appid");
+        return;
+      }
+      if (!is_client_enabled(get_client_cert_uuid_from_request(request))) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 403);
+        tree.put("root.<xmlattr>.status_message", "Client disabled or unpaired");
+        return;
+      }
       if (rtsp_stream::session_starting_or_active()) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put("root.<xmlattr>.status_message", "Another streaming session is starting or active");
         return;
       }
-      start_app_locked(host_audio, request, std::move(args), tree, need_to_restore_display_state, true);
+      args.find("appid")->second = std::to_string(*id);
+      start_app_locked(host_audio, request, args, tree, need_to_restore_display_state, true);
       return;
     }
 
