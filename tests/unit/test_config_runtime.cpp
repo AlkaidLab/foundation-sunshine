@@ -79,7 +79,7 @@ namespace {
 
 TEST(ConfigRuntime, ArtworkPathSurvivesFullAndPartialSavesAndClientUpdates) {
   temporary_clients_config_t file;
-  const std::string path = R"(C:\Pictures\poster #1.jpg)";
+  const std::string path = R"(C:\我的图片\串流 背景 #1.jpg)";
   ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path } }));
   EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
   ASSERT_TRUE(config::update_config({ { "sunshine_name", "edited" } }));
