@@ -134,21 +134,18 @@ float3 WriteScaledPixel(uint2 rect_pos)
     return src_rgb;
 }
 
-[numthreads(CS_TILE, CS_TILE, 1)]
-void main_cs(uint3 DTid : SV_DispatchThreadID)
-{
 #ifdef HDR_ANALYSIS_SNAPSHOT
+void WriteScaledAnalysisCell(uint2 cell)
+{
     // One thread owns a whole analysis cell, including its Y/UV writes. A cell
     // can straddle a 16-pixel output tile at non-integer scaling ratios.
-    uint2 cell = DTid.xy;
     if (any(cell >= hdr_analysis_snapshot_size)) return;
-    uint2 begin, end, representative;
-    GetHdrAnalysisCellGeometry(cell, uint2(out_rect_size), begin, end, representative);
+    uint2 begin, end;
+    GetHdrAnalysisCellGeometry(cell, uint2(out_rect_size), begin, end);
     float min_nits = 10000.0;
     float max_nits = 0.0;
     float sum_nits = 0.0;
     float sum_pq = 0.0;
-    float representative_nits = 0.0;
     for (uint y = begin.y; y < end.y; ++y) {
         for (uint x = begin.x; x < end.x; ++x) {
             uint2 pixel = uint2(x, y);
@@ -156,12 +153,25 @@ void main_cs(uint3 DTid : SV_DispatchThreadID)
             min_nits = min(min_nits, nits);
             max_nits = max(max_nits, nits);
             sum_nits += nits;
-            sum_pq += NitsToPQ(nits.xxx).x;
-            if (all(pixel == representative)) representative_nits = nits;
+            float pq = NitsToPQ(nits.xxx).x;
+            sum_pq += pq;
+            AddHdrHistogramSample(pq);
         }
     }
     StoreHdrAnalysisCellStats(cell, min_nits, max_nits, sum_nits, sum_pq,
-        (end.x - begin.x) * (end.y - begin.y), representative_nits);
+        (end.x - begin.x) * (end.y - begin.y));
+}
+#endif
+
+[numthreads(CS_TILE, CS_TILE, 1)]
+void main_cs(uint3 DTid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
+{
+#ifdef HDR_ANALYSIS_SNAPSHOT
+    hdr_histogram_bins[lane] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    WriteScaledAnalysisCell(DTid.xy);
+    GroupMemoryBarrierWithGroupSync();
+    MergeHdrHistogramBin(lane);
 #else
     if (all(DTid.xy < uint2(out_rect_size))) WriteScaledPixel(DTid.xy);
 #endif

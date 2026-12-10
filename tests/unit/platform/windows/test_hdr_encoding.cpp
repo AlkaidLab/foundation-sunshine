@@ -363,7 +363,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       float minimum, maximum, sum, sum_pq;
       uint32_t count;
     };
-    constexpr UINT groups = 6;  // ceil(33/16) * ceil(17/16), much larger than the scaled image.
+    // Exercise both a grid larger than the VPE image and 2x2 source cells.
+    const UINT grid_width = raw_source ? 2 : 33;
+    const UINT grid_height = raw_source ? 1 : 17;
+    const UINT groups_x = (grid_width + 15) / 16, groups_y = (grid_height + 15) / 16;
+    const UINT groups = groups_x * groups_y;
     D3D11_BUFFER_DESC buffer_desc {};
     buffer_desc.ByteWidth = groups * sizeof(GroupResult);
     buffer_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
@@ -395,7 +399,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       uint32_t analysis_width, analysis_height, source_width, source_height, mode;
       float maximum_nits;
       uint32_t offset_x, offset_y;
-    } params { 33, 17, 4, 2, raw_source ? 0u : static_cast<uint32_t>((hlg ? 4 : 2) + full_range), hlg ? peak : 10000.0f,
+    } params { grid_width, grid_height, 4, 2, raw_source ? 0u : static_cast<uint32_t>((hlg ? 4 : 2) + full_range), hlg ? peak : 10000.0f,
       raw_source ? 0u : 2u, raw_source ? 0u : 2u };
     buffer_desc = {};
     buffer_desc.ByteWidth = sizeof(params);
@@ -408,14 +412,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     initial.pSysMem = hdr.data();
     ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer_desc, &initial, &hdr_params));
     context->CSSetShader(shader.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *srvs[] { y_srv.Get(), nullptr, uv_srv.Get() };
+    ID3D11ShaderResourceView *srvs[] { y_srv.Get(), uv_srv.Get() };
     ID3D11UnorderedAccessView *uavs[] { group_uav.Get(), hist_uav.Get() };
-    context->CSSetShaderResources(0, 3, srvs);
+    context->CSSetShaderResources(0, 2, srvs);
     context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
     context->CSSetConstantBuffers(0, 1, analysis_params.GetAddressOf());
     ID3D11Buffer *bound_hdr_params = hlg ? hdr_params.Get() : nullptr;
     context->CSSetConstantBuffers(3, 1, &bound_hdr_params);
-    context->Dispatch(3, 2, 1);
+    context->Dispatch(groups_x, groups_y, 1);
     ID3D11UnorderedAccessView *null_uavs[2] {};
     context->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
     context->CopyResource(readback.Get(), group_results.Get());
@@ -441,6 +445,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     EXPECT_NEAR(sum_pq, expected_pq_sum, 0.001);
     ASSERT_HRESULT_SUCCEEDED(context->Map(histogram_readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
     const auto bins = static_cast<const uint32_t *>(mapped.pData);
+    EXPECT_EQ(bins[0], 1u);  // Only the black patch belongs in the first bin.
     uint32_t histogram_count = 0;
     for (UINT i = 0; i < 256; ++i) histogram_count += bins[i];
     context->Unmap(histogram_readback.Get(), 0);
@@ -456,6 +461,109 @@ void main(uint3 id : SV_DispatchThreadID) {
       check_vpe_p010_analysis(true, full, 400, 1.032865f);
       check_vpe_p010_analysis(true, full, 1000, 1.2f);
       check_vpe_p010_analysis(true, full, 4000, 1.48119f);
+    }
+  }
+
+  TEST(HdrEncoding, FusedPqHistogramIsInvariantToCheckerboardPhase) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
+
+    constexpr UINT width = 32, height = 16, cells_x = width / 2, cells_y = height / 2;
+    D3D11_TEXTURE2D_DESC desc {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> input;
+    ComPtr<ID3D11ShaderResourceView> input_srv;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &input));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(input.Get(), nullptr, &input_srv));
+    context->CSSetShaderResources(0, 1, input_srv.GetAddressOf());
+
+    D3D11_SAMPLER_DESC sampler_desc {};
+    sampler_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sampler_desc.AddressU = sampler_desc.AddressV = sampler_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler_desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    ComPtr<ID3D11SamplerState> sampler;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateSamplerState(&sampler_desc, &sampler));
+    context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+
+    const uint32_t layout[] { 0, 0, width, height, width, height, 0, 0 };
+    const struct {
+      uint32_t grid_w, grid_h, source_w, source_h, mode;
+      float max_nits;
+      uint32_t padding[2];
+    } analysis { cells_x, cells_y, width, height, 1, 10000.0f, {} };
+    D3D11_BUFFER_DESC buffer {};
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    buffer.ByteWidth = sizeof(layout);
+    D3D11_SUBRESOURCE_DATA initial { layout, 0, 0 };
+    ComPtr<ID3D11Buffer> layout_cb, analysis_cb;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, &initial, &layout_cb));
+    buffer.ByteWidth = sizeof(analysis);
+    initial.pSysMem = &analysis;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, &initial, &analysis_cb));
+    ID3D11Buffer *params[] { layout_cb.Get(), analysis_cb.Get() };
+    context->CSSetConstantBuffers(1, 2, params);
+
+    std::array<uint32_t, 256> expected {};
+    expected[0] = width * height / 2;
+    expected[static_cast<size_t>(encode_nits(800, false, 10000, 1) * 256)] = width * height / 2;
+    buffer.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    buffer.ByteWidth = sizeof(expected);
+    ComPtr<ID3D11Buffer> histogram, readback;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &histogram));
+    D3D11_UNORDERED_ACCESS_VIEW_DESC view {};
+    view.Format = DXGI_FORMAT_R32_UINT;
+    view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    view.Buffer.NumElements = 256;
+    ComPtr<ID3D11UnorderedAccessView> hist_uav;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateUnorderedAccessView(histogram.Get(), &view, &hist_uav));
+    buffer.Usage = D3D11_USAGE_STAGING;
+    buffer.BindFlags = 0;
+    buffer.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &readback));
+
+    for (const bool scaled : { false, true }) {
+      SCOPED_TRACE(scaled);
+      // At 1:1 with point sampling the scaled variant sees the same checkerboard.
+      const auto file = scaled ? "convert_yuv420_p010_cs_perceptual_quantizer_scaled.hlsl" :
+                                 "convert_yuv420_p010_cs_perceptual_quantizer.hlsl";
+      const auto path = std::filesystem::path(SUNSHINE_SHADERS_DIR) / file;
+      const D3D_SHADER_MACRO defines[] { { "HDR_ANALYSIS_SNAPSHOT", "1" }, {} };
+      ComPtr<ID3DBlob> code, errors;
+      ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile(path.c_str(), defines, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+        "main_cs", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors))
+        << (errors ? static_cast<const char *>(errors->GetBufferPointer()) : "");
+      ComPtr<ID3D11ComputeShader> shader;
+      ASSERT_HRESULT_SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+      context->CSSetShader(shader.Get(), nullptr, 0);
+      for (UINT phase : { 0u, 1u }) {
+        SCOPED_TRACE(phase);
+        std::array<std::array<float, 4>, width * height> pixels;
+        for (UINT i = 0; i < pixels.size(); ++i) {
+          pixels[i].fill(((i % width + i / width + phase) & 1u) ? 10.f : 0.f);
+        }
+        context->UpdateSubresource(input.Get(), 0, nullptr, pixels.data(), width * sizeof(pixels[0]), 0);
+        const UINT zero[4] {};
+        context->ClearUnorderedAccessViewUint(hist_uav.Get(), zero);
+        // Only the histogram output is under test; writes to unused UAV slots are discarded.
+        context->CSSetUnorderedAccessViews(3, 1, hist_uav.GetAddressOf(), nullptr);
+        context->Dispatch(scaled ? (cells_x + 15) / 16 : (width + 15) / 16, 1, 1);
+        ID3D11UnorderedAccessView *unbound = nullptr;
+        context->CSSetUnorderedAccessViews(3, 1, &unbound, nullptr);
+        context->CopyResource(readback.Get(), histogram.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped {};
+        ASSERT_HRESULT_SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        const auto bins = static_cast<const uint32_t *>(mapped.pData);
+        for (size_t bin = 0; bin < expected.size(); ++bin) {
+          EXPECT_EQ(bins[bin], expected[bin]) << "PQ bin " << bin;
+        }
+        context->Unmap(readback.Get(), 0);
+      }
     }
   }
 
