@@ -27,8 +27,20 @@ test('every setting the page draws is at the place of its home in the tree (the 
 test('the old pages are gone: no template of the page still uses the lists and the pickers the tree replaced', () => {
   const all = ['Display.vue', 'display/DisplayOutput.vue', 'display/DisplayModes.vue', 'display/DisplayHdr.vue', 'display/DisplayEncoding.vue', 'display/DisplayVirtual.vue', 'display/DisplayAdvanced.vue'].map((f) => read(`configs/tabs/${f}`)).join('\n')
   for (const old of ['CodecStrategy', 'DisplayPreparationPicker', 'ModeListRows', 'VirtualDisplayPanel', 'CaptureVideo', 'ContainerEncoders', 'EncoderTiles']) assert.ok(!all.includes(old), `${old} is gone`)
-  for (const used of ['MDisplayCards', 'MModeCard', 'MPrepSeg', 'MModePicker', 'MHdrStatus', 'MChoiceCards', 'MVddDevice', 'MExpander']) assert.ok(all.includes(used), `${used} is on the pages`)
+  for (const used of ['MDisplayCards', 'MModeCard', 'MPrepSeg', 'MModePicker', 'MChoiceCards', 'MVddDevice', 'MExpander']) assert.ok(all.includes(used), `${used} is on the pages`)
   assert.ok(!/杂鱼|ZakoDisplay/.test(all))
+})
+
+test('HDR status remains visible while the two HDR switches and their help are in the advanced expander', () => {
+  const page = read('configs/tabs/display/DisplayHdr.vue')
+  const [visible, advanced] = page.split('<MExpander ')
+  assert.ok(visible.includes('runtime.view.value.state'))
+  for (const [key, help] of [['codec_enable_hdr', 'codec_enable_hdr_desc'], ['hdr_prep', 'hdr_prep_desc']]) {
+    const marker = 'data-cfg="' + key + '"'
+    assert.ok(!visible.includes(marker))
+    const row = advanced.split('</MSwitchItem>').find((part) => part.includes(marker))
+    assert.ok(row?.includes('<MSwitchItem') && row.includes('icon="help"') && row.includes(help), key)
+  }
 })
 
 test('the video format is the two codec modes seen as one choice: every pair of modes is one format, and a format writes a pair that reads back as itself', () => {

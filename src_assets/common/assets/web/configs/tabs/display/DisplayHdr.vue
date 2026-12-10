@@ -1,8 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MExpander, MFooter, MGroup, MHdrStatus, MItem, MSection, MSwitchItem, displayTreeTexts } from 'foundation-ui/vue'
-import CfgChoice from '../../../components/cfg/CfgChoice.vue'
+import { MExpander, MFooter, MGroup, MIconButton, MItem, MSection, MSwitchItem, displayTreeTexts } from 'foundation-ui/vue'
 import DisplayDeviceOptions from '../audiovideo/DisplayDeviceOptions.vue'
 import VulkanHdrBridgeCard from '../audiovideo/VulkanHdrBridgeCard.vue'
 import { useHdrRuntime } from '../../../composables/useHdrRuntime.js'
@@ -10,15 +9,23 @@ import { useCodecFormat } from '../../../composables/useCodecFormat.js'
 import { createNativeRtxHdrBridge } from '../../../utils/nativeRtxHdrBridge.js'
 import { $tp } from '../../../platform-i18n'
 
-// HDR: one status card with the switch that allows HDR; the system HDR that is turned on while streaming; the calibration of the virtual and the physical display (the control
-// panel's own tools); and, in the 高级 expander, RTX HDR, the Vulkan HDR bridge and the luminance analysis.
+// Keep HDR status and calibration visible. The HDR controls and processing options are in the advanced expander.
 const props = defineProps({ platform: { type: String, default: 'windows' }, config: { type: Object, required: true }, focus: { type: String, default: '' }, localRuntimeAllowed: Boolean })
 const { locale } = useI18n()
 const x = computed(() => displayTreeTexts(locale.value))
 const runtime = useHdrRuntime({ enabled: () => props.platform === 'windows' && props.localRuntimeAllowed, config: props.config })
 const { hdr, hdrAvailable } = useCodecFormat(props.config)
 const hdrPrep = computed({ get: () => (props.config.hdr_prep || 'automatic') === 'automatic', set: (value) => { props.config.hdr_prep = value ? 'automatic' : 'no_operation' } })
-const open = ref(['hdr_enhanced', 'vdd_vulkan_hdr_bridge', 'hdr_luminance_analysis'].includes(props.focus))
+const statusText = computed(() => {
+  const { reason } = runtime.view.value
+  if (reason === 'codec') return x.value.hdr.reasonCodec
+  if (reason === 'encoder') return x.value.hdr.reasonEncoder
+  return ''
+})
+const open = ref(false)
+watch(() => props.focus, (focus) => {
+  if (['codec_enable_hdr', 'hdr_prep', 'hdr_enhanced', 'vdd_vulkan_hdr_bridge', 'hdr_luminance_analysis'].includes(focus)) open.value = true
+}, { immediate: true })
 
 // calibration and RTX HDR are tools of the control panel: its frame answers the commands and the message the capture page used
 const invoke = typeof window !== 'undefined' ? window.__TAURI__?.core?.invoke : null
@@ -44,12 +51,8 @@ onBeforeUnmount(() => { if (bridge) window.removeEventListener('message', bridge
 
 <template>
   <MSection :title="x.sections.hdr.status">
-    <MHdrStatus v-model="hdr" data-cfg="codec_enable_hdr" :label="$t('config.codec_enable_hdr')" :disabled="!hdrAvailable" :state="runtime.view.value.state" :reason="runtime.view.value.reason" :locale="locale" />
-  </MSection>
-
-  <MSection :title="x.sections.hdr.system">
     <MGroup>
-      <MSwitchItem v-model="hdrPrep" data-cfg="hdr_prep" icon="hdr_on" :title="$tp('config.hdr_prep')" :text="x.hdr.systemText" />
+      <MItem icon="hdr_on" :title="x.hdr[runtime.view.value.state]" :text="statusText" />
     </MGroup>
   </MSection>
 
@@ -63,6 +66,12 @@ onBeforeUnmount(() => { if (bridge) window.removeEventListener('message', bridge
 
   <MExpander v-model:open="open" :title="x.sections.hdr.advanced">
     <MGroup>
+      <MSwitchItem v-model="hdr" data-cfg="codec_enable_hdr" icon="hdr_on" :title="$t('config.codec_enable_hdr')" :disabled="!hdrAvailable">
+        <template #extra><MIconButton class="m-info__btn" icon="help" :label="$t('config.codec_enable_hdr_desc')" /></template>
+      </MSwitchItem>
+      <MSwitchItem v-model="hdrPrep" data-cfg="hdr_prep" icon="monitor" :title="$tp('config.hdr_prep')">
+        <template #extra><MIconButton class="m-info__btn" icon="help" :label="$t('config.hdr_prep_desc')" /></template>
+      </MSwitchItem>
       <MItem action data-cfg="hdr_enhanced" icon="wand_stars" :title="$t('config.hdr_enhanced_open_manager')" :text="manager ? '' : x.hdr.calibrateHost" :disabled="!manager && !inFrame" @click="openRtx" />
       <VulkanHdrBridgeCard :config="config" />
     </MGroup>
