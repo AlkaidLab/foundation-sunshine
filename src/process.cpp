@@ -192,19 +192,12 @@ namespace proc {
     return cmd_path.parent_path();
   }
   int
-  proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     std::lock_guard lifecycle(_lifecycle_mutex);
-    // Ensure starting from a clean slate
+    if (running()) return 409;
     terminate();
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    if (iter == _apps.end()) {
-      BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
-      return 404;
-    }
-    _app_id = app_id;
-    _app = *iter;
+    _app_id = util::from_view(app.id);
+    _app = app;
     client_interface::record_session_start(_app.id);
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;
@@ -628,6 +621,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.rtx_hdr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;
@@ -640,6 +634,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.dlssnr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;

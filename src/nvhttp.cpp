@@ -72,6 +72,7 @@
 #include "nvhttp/display_scale.h"
 #include "nvhttp/dynamic_params.h"
 #include "nvhttp/easytier_enrollment.h"
+#include "nvhttp/idle_resume.h"
 #include "nvhttp/network_probe.h"
 #include "nvhttp/pairing.h"
 #include "nvhttp/sessions.h"
@@ -227,7 +228,7 @@ namespace nvhttp {
   }
 
   std::shared_ptr<rtsp_stream::launch_session_t>
-  make_launch_session(bool host_audio, const args_t &args, display_device::physical_screen_mode_e physical_screen_mode) {
+  make_launch_session(bool host_audio, const args_t &args, display_device::physical_screen_mode_e physical_screen_mode, const proc::ctx_t *starting_app) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
     launch_session->id = ++session_id_counter;
@@ -256,7 +257,8 @@ namespace nvhttp {
     launch_session->gcmap = util::from_view(get_arg(args, "gcmap", "0"));
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
     if (launch_session->enable_hdr) {
-      if (const auto app_rtx_hdr = proc::proc.get_app_rtx_hdr_config(launch_session->appid); app_rtx_hdr && app_rtx_hdr->enabled) {
+      const auto app_rtx_hdr = starting_app ? starting_app->rtx_hdr : proc::proc.get_app_rtx_hdr_config(launch_session->appid);
+      if (app_rtx_hdr && app_rtx_hdr->enabled) {
         launch_session->hdr_backend = image_enhancement::manager().acquire_selected(image_enhancement::backend_capability_e::hdr);
         if (launch_session->hdr_backend && launch_session->hdr_backend->id == image_enhancement::NVIDIA_RTX_VIDEO_BACKEND) {
           launch_session->synthetic_hdr = *app_rtx_hdr;
@@ -273,7 +275,7 @@ namespace nvhttp {
       launch_session->dlssnr_params.motion_quality = f.nr_motion_quality;
       launch_session->dlssnr_scale_percent = f.nr_scale_percent;
     }
-    const auto app_nr = proc::proc.get_app_dlssnr_config(launch_session->appid);
+    const auto app_nr = starting_app ? starting_app->dlssnr : proc::proc.get_app_dlssnr_config(launch_session->appid);
     if (app_nr) launch_session->dlssnr_params = *app_nr;
     // App Off opts out. Both Auto and On require the global switch, including on resume.
     launch_session->dlssnr_params.enabled = !app_nr || app_nr->enabled;
@@ -677,6 +679,209 @@ namespace nvhttp {
     response->write(data.str());
   }
 
+  // Both HTTP paths hold stream_start_mutex. Keep the reply shape of the incoming request.
+  static void
+  start_app_locked(bool &host_audio, const req_https_t &request, const args_t &args, pt::ptree &tree,
+                   bool &need_to_restore_display_state, bool idle_resume) {
+    const auto launch_begin = std::chrono::steady_clock::now();
+    const char *result_node = idle_resume ? "resume" : "gamesession";
+    const char *result_path = idle_resume ? "root.resume" : "root.gamesession";
+    if (
+      args.find("rikey"s) == std::end(args) ||
+      args.find("rikeyid"s) == std::end(args) ||
+      (!idle_resume && args.find("localAudioPlayMode"s) == std::end(args)) ||
+      args.find("appid"s) == std::end(args)) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "Missing a required launch parameter");
+
+      return;
+    }
+
+    const auto apps = proc::apps_snapshot();
+    const auto appid = util::from_view(get_arg(args, "appid"));
+    const auto physical_screen_mode = read_physical_screen_mode(args, tree, result_path);
+    if (!physical_screen_mode) return;
+
+    auto current_appid = proc::proc.running();
+    if (current_appid > 0) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
+
+      return;
+    }
+
+    // Early validation of AppID to prevent starting VDD or other expensive operations
+    // if the requested app does not exist.
+    const auto id = std::to_string(appid);
+    const auto app = std::find_if(apps.begin(), apps.end(), [&](const auto &candidate) { return candidate.id == id; });
+    if (app == apps.end() || app->name.empty()) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 404);
+      tree.put("root.<xmlattr>.status_message", "App not found");
+      BOOST_LOG(error) << "Launch couldn't find app with ID ["sv << appid << ']';
+      return;
+    }
+
+    // The launch is accepted: the Panel hears about it now, before the display and encoder setup (seconds), so its window is ready when the display is.
+    // Whatever ends this request without the app taking the announcement over withdraws it.
+    const bool splash_announced = appid > 0 && launch_splash::announce(*app);
+    auto withdraw_splash = util::fail_guard([&]() {
+      if (splash_announced) {
+        launch_splash::cancel_announced();
+      }
+    });
+
+    if (args.contains("localAudioPlayMode")) host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+    const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, &*app);
+    if (!launch_session) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 500);
+      tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
+      return;
+    }
+    const rtsp_stream::launch_preparation_guard_t launch_preparation;
+    if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, result_node)) return;
+    launch_session->rtsp_peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
+    const auto fingerprint_match = client_fingerprint::match_client(args);
+    launch_session->highly_suspected_unknown_client = fingerprint_match.suspicious;
+
+    // Store the stable client certificate UUID in the launch environment.
+    std::string client_cert_uuid = get_client_cert_uuid_from_request(request);
+    if (!client_cert_uuid.empty()) {
+      launch_session->client_cert_uuid = client_cert_uuid;
+      launch_session->env["SUNSHINE_CLIENT_CERT_UUID"] = client_cert_uuid;
+      resolve_session_client_name(*launch_session);
+      observe_client_family(client_cert_uuid, make_family_observation(args, request->header));
+    }
+    launch_session->touch_family = request_is_touch_family(args, request->header);
+#ifdef _WIN32
+    if (!bind_direct_usb_video(request, *launch_session, tree)) {
+      tree.put(result_path, 0);
+      return;
+    }
+#endif
+#ifdef _WIN32
+    const auto touch_keyboard_intent = prepare_touch_keyboard(*launch_session);
+#endif
+    hdr::resolve_session_target(*launch_session);
+    if (launch_session->highly_suspected_unknown_client) {
+      BOOST_LOG(warning) << "Launch request highly resembles a known unauthorized client fork"
+                         << " [client_uuid=" << client_cert_uuid
+                         << ", client_name=" << logging::quoted_name(launch_session->client_name)
+                         << ", rule_id=" << fingerprint_match.rule_id
+                         << ", rule_revision=" << fingerprint_match.revision
+                         << ", rule_source=" << fingerprint_match.source << ']';
+    }
+
+    if (no_active_sessions) {
+      // We want to prepare display only if there are no active sessions at
+      // the moment. This should to be done before probing encoders as it could
+      // change display device's state.
+      // The display should be restored by the fail guard in case something happens.
+      need_to_restore_display_state = true;
+
+      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true)) {
+        tree.put(result_path, 0);
+
+        return;
+      }
+    }
+    const auto launch_prepared = std::chrono::steady_clock::now();
+    if (splash_announced) {
+      launch_splash::display_ready();
+    }
+
+    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
+    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
+
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
+      tree.put(result_path, 0);
+
+      return;
+    }
+
+#ifdef _WIN32
+    launch_session->touch_keyboard_lease = touch_kb::acquire(touch_keyboard_intent);
+    if (display_device::resolve_display_intent(config::video, *launch_session).target ==
+        display_device::display_intent_t::target_e::vdd) {
+      launch_session->nvidia_vsync_lease = nvprefs_instance.acquire_vsync();
+    }
+#endif
+
+    if (appid > 0) {
+      auto err = proc::proc.execute_if_idle(*app, launch_session);
+      if (err) {
+        tree.put("root.<xmlattr>.status_code", err);
+        tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
+        tree.put(result_path, 0);
+
+        return;
+      }
+    }
+
+    {
+      const auto launch_started = std::chrono::steady_clock::now();
+      const auto millis = [](std::chrono::steady_clock::duration d) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+      };
+      BOOST_LOG(info) << "Launch timing: display and encoder setup "sv << millis(launch_prepared - launch_begin)
+                      << " ms, application start "sv << millis(launch_started - launch_prepared)
+                      << " ms, total before the answer "sv << millis(launch_started - launch_begin) << " ms"sv;
+    }
+    if (!register_launch_ticket(tree, launch_session, result_node)) {
+      // The application was started solely for this launch request. Roll it
+      // back if the bounded ticket registry cannot publish the handshake.
+      if (appid > 0 && proc::proc.running() == appid) {
+        proc::proc.terminate();
+      }
+      return;
+    }
+
+    tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
+                                   net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
+                                   std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
+    tree.put(result_path, 1);
+
+    reachability::observe_client(
+      net::addr_to_normalized_string(request->remote_endpoint().address()),
+      reachability::now_epoch_seconds());
+
+    try {
+      std::map<std::string, std::string> extra_data {
+        { "resolution", std::to_string(launch_session->width) + "x" + std::to_string(launch_session->height) },
+        { "fps", std::to_string(launch_session->fps) },
+        { "host_audio", launch_session->host_audio ? "true" : "false" }
+      };
+      if (launch_session->highly_suspected_unknown_client) {
+        extra_data.emplace(
+          "client_integrity_warning",
+          client_fingerprint::suspicious_client_code);
+      }
+      webhook::send_event_async(webhook::event_t {
+        .type = webhook::event_type_t::NV_APP_LAUNCH,
+        .timestamp = webhook::get_current_timestamp(),
+        .client_name = launch_session->client_name,
+        .client_ip = net::addr_to_normalized_string(request->remote_endpoint().address()),
+        .server_ip = net::addr_to_normalized_string(request->local_endpoint().address()),
+        .app_name = app->name,
+        .app_id = appid,
+        .session_id = std::to_string(launch_session->id),
+        .extra_data = std::move(extra_data) });
+    }
+    catch (...) {
+      BOOST_LOG(error) << "Webhook launch event construction failed"sv;
+    }
+
+    // Stream was started successfully, we will restore the state when the app or session terminates
+    need_to_restore_display_state = false;
+  }
+
   void
   launch(bool &host_audio, resp_https_t response, req_https_t request) {
     std::lock_guard start_lock { stream_start_mutex };
@@ -684,7 +889,6 @@ namespace nvhttp {
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
 
-    const auto launch_begin = std::chrono::steady_clock::now();
     pt::ptree tree;
     bool need_to_restore_display_state { false };
     auto g = util::fail_guard([&]() {
@@ -710,203 +914,7 @@ namespace nvhttp {
       return;
     }
 
-    auto args = request->parse_query_string();
-    if (
-      args.find("rikey"s) == std::end(args) ||
-      args.find("rikeyid"s) == std::end(args) ||
-      args.find("localAudioPlayMode"s) == std::end(args) ||
-      args.find("appid"s) == std::end(args)) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "Missing a required launch parameter");
-
-      return;
-    }
-
-    auto appid = util::from_view(get_arg(args, "appid"));
-    const auto physical_screen_mode = read_physical_screen_mode(args, tree, "root.gamesession");
-    if (!physical_screen_mode) return;
-
-    auto current_appid = proc::proc.running();
-    if (current_appid > 0) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
-
-      return;
-    }
-
-    // Early validation of AppID to prevent starting VDD or other expensive operations
-    // if the requested app does not exist.
-    if (proc::proc.get_app_name(appid).empty()) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 404);
-      tree.put("root.<xmlattr>.status_message", "App not found");
-      BOOST_LOG(error) << "Launch couldn't find app with ID ["sv << appid << ']';
-      return;
-    }
-
-    // The launch is accepted: the Panel hears about it now, before the display and encoder setup (seconds), so its window is ready when the display is.
-    // Whatever ends this request without the app taking the announcement over withdraws it.
-    bool splash_announced = false;
-    if (appid > 0) {
-      const auto &apps = proc::proc.get_apps();
-      const auto app = std::find_if(apps.begin(), apps.end(), [&](const auto &candidate) { return candidate.id == std::to_string(appid); });
-      splash_announced = app != apps.end() && launch_splash::announce(*app);
-    }
-    auto withdraw_splash = util::fail_guard([&]() {
-      if (splash_announced) {
-        launch_splash::cancel_announced();
-      }
-    });
-
-    host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
-    const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
-    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode);
-    if (!launch_session) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 500);
-      tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
-      return;
-    }
-    const rtsp_stream::launch_preparation_guard_t launch_preparation;
-    if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "gamesession")) return;
-    launch_session->rtsp_peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    const auto fingerprint_match = client_fingerprint::match_client(args);
-    launch_session->highly_suspected_unknown_client = fingerprint_match.suspicious;
-
-    // Store the stable client certificate UUID in the launch environment.
-    std::string client_cert_uuid = get_client_cert_uuid_from_request(request);
-    if (!client_cert_uuid.empty()) {
-      launch_session->client_cert_uuid = client_cert_uuid;
-      launch_session->env["SUNSHINE_CLIENT_CERT_UUID"] = client_cert_uuid;
-      resolve_session_client_name(*launch_session);
-      observe_client_family(client_cert_uuid, make_family_observation(args, request->header));
-    }
-    launch_session->touch_family = request_is_touch_family(args, request->header);
-#ifdef _WIN32
-    if (!bind_direct_usb_video(request, *launch_session, tree)) {
-      tree.put("root.gamesession", 0);
-      return;
-    }
-#endif
-#ifdef _WIN32
-    const auto touch_keyboard_intent = prepare_touch_keyboard(*launch_session);
-#endif
-    hdr::resolve_session_target(*launch_session);
-    if (launch_session->highly_suspected_unknown_client) {
-      BOOST_LOG(warning) << "Launch request highly resembles a known unauthorized client fork"
-                         << " [client_uuid=" << client_cert_uuid
-                         << ", client_name=" << logging::quoted_name(launch_session->client_name)
-                         << ", rule_id=" << fingerprint_match.rule_id
-                         << ", rule_revision=" << fingerprint_match.revision
-                         << ", rule_source=" << fingerprint_match.source << ']';
-    }
-
-    if (no_active_sessions) {
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should to be done before probing encoders as it could
-      // change display device's state.
-      // The display should be restored by the fail guard in case something happens.
-      need_to_restore_display_state = true;
-
-      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true)) {
-        tree.put("root.gamesession", 0);
-
-        return;
-      }
-    }
-    const auto launch_prepared = std::chrono::steady_clock::now();
-    if (splash_announced) {
-      launch_splash::display_ready();
-    }
-
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
-
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
-
-      return;
-    }
-
-#ifdef _WIN32
-    launch_session->touch_keyboard_lease = touch_kb::acquire(touch_keyboard_intent);
-    if (display_device::resolve_display_intent(config::video, *launch_session).target ==
-        display_device::display_intent_t::target_e::vdd) {
-      launch_session->nvidia_vsync_lease = nvprefs_instance.acquire_vsync();
-    }
-#endif
-
-    if (appid > 0) {
-      auto err = proc::proc.execute(appid, launch_session);
-      if (err) {
-        tree.put("root.<xmlattr>.status_code", err);
-        tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
-        tree.put("root.gamesession", 0);
-
-        return;
-      }
-    }
-
-    {
-      const auto launch_started = std::chrono::steady_clock::now();
-      const auto millis = [](std::chrono::steady_clock::duration d) {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
-      };
-      BOOST_LOG(info) << "Launch timing: display and encoder setup "sv << millis(launch_prepared - launch_begin)
-                      << " ms, application start "sv << millis(launch_started - launch_prepared)
-                      << " ms, total before the answer "sv << millis(launch_started - launch_begin) << " ms"sv;
-    }
-    if (!register_launch_ticket(tree, launch_session, "gamesession")) {
-      // The application was started solely for this launch request. Roll it
-      // back if the bounded ticket registry cannot publish the handshake.
-      if (appid > 0 && proc::proc.running() == appid) {
-        proc::proc.terminate();
-      }
-      return;
-    }
-
-    tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
-                                   net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
-                                   std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
-    tree.put("root.gamesession", 1);
-
-    reachability::observe_client(
-      net::addr_to_normalized_string(request->remote_endpoint().address()),
-      reachability::now_epoch_seconds());
-
-    try {
-      std::map<std::string, std::string> extra_data {
-        { "resolution", std::to_string(launch_session->width) + "x" + std::to_string(launch_session->height) },
-        { "fps", std::to_string(launch_session->fps) },
-        { "host_audio", launch_session->host_audio ? "true" : "false" }
-      };
-      if (launch_session->highly_suspected_unknown_client) {
-        extra_data.emplace(
-          "client_integrity_warning",
-          client_fingerprint::suspicious_client_code);
-      }
-      webhook::send_event_async(webhook::event_t {
-        .type = webhook::event_type_t::NV_APP_LAUNCH,
-        .timestamp = webhook::get_current_timestamp(),
-        .client_name = launch_session->client_name,
-        .client_ip = net::addr_to_normalized_string(request->remote_endpoint().address()),
-        .server_ip = net::addr_to_normalized_string(request->local_endpoint().address()),
-        .app_name = proc::proc.get_app_name(appid),
-        .app_id = appid,
-        .session_id = std::to_string(launch_session->id),
-        .extra_data = std::move(extra_data) });
-    }
-    catch (...) {
-      BOOST_LOG(error) << "Webhook launch event construction failed"sv;
-    }
-
-    // Stream was started successfully, we will restore the state when the app or session terminates
-    need_to_restore_display_state = false;
+    start_app_locked(host_audio, request, request->parse_query_string(), tree, need_to_restore_display_state, false);
   }
 
   void
@@ -946,23 +954,6 @@ namespace nvhttp {
       return;
     }
 
-    auto current_appid = proc::proc.running();
-    if (current_appid == 0) {
-      tree.put("root.resume", 0);
-      stream_start::set_sunshine_error(
-        tree,
-        503,
-        "There is no running app to resume. Start the app again from the client.",
-        "NO_APP_TO_RESUME",
-        "The previous session is no longer active or was already stopped.",
-        "relaunch_app_from_client",
-        "session",
-        "resume",
-        true);
-
-      return;
-    }
-
     auto args = request->parse_query_string();
     if (
       args.find("rikey"s) == std::end(args) ||
@@ -971,6 +962,39 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "Missing a required resume parameter");
 
+      return;
+    }
+
+    const auto current_appid = proc::proc.running();
+    if (current_appid == 0) {
+      const auto requested = find_arg(args, "appid");
+      if (!requested) {
+        tree.put("root.resume", 0);
+        stream_start::set_sunshine_error(tree, 503, "There is no running app to resume. Start the app again from the client.",
+          "NO_APP_TO_RESUME", "The previous session is no longer active or was already stopped.", "relaunch_app_from_client", "session", "resume", true);
+        return;
+      }
+      const auto id = idle_resume::parse_app_id(*requested);
+      if (args.count("appid") != 1 || !id) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 400);
+        tree.put("root.<xmlattr>.status_message", "Invalid appid");
+        return;
+      }
+      if (!is_client_enabled(get_client_cert_uuid_from_request(request))) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 403);
+        tree.put("root.<xmlattr>.status_message", "Client disabled or unpaired");
+        return;
+      }
+      if (rtsp_stream::session_starting_or_active()) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 409);
+        tree.put("root.<xmlattr>.status_message", "Another streaming session is starting or active");
+        return;
+      }
+      args.find("appid")->second = std::to_string(*id);
+      start_app_locked(host_audio, request, args, tree, need_to_restore_display_state, true);
       return;
     }
 
@@ -995,7 +1019,7 @@ namespace nvhttp {
     if (args.find("appid"s) == std::end(args)) {
       args.emplace("appid", std::to_string(current_appid));
     }
-    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode);
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, nullptr);
     if (!launch_session) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 500);
