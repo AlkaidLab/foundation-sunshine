@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "Streaming screen mask",
-    "vdd_privacy_screen_desc": "When a stream would use only the virtual display, the host streams the primary physical display instead. The mask appears locally but not in the stream. Applies when the client follows the host setting or leaves the screen mode unspecified; client-selected modes take precedence. Requires Windows 10 version 2004 or later. Ordinary local keyboard and mouse input is filtered. Press Ctrl+Alt+Del on the host to take control.",
+    "vdd_privacy_screen_desc": "When a stream would use only the virtual display, the host streams a physical display instead: the primary one, or an active secondary one while the virtual display is primary. The mask appears locally but not in the stream. Requires an available physical display, otherwise the stream cannot start. Applies when the client follows the host setting or leaves the screen mode unspecified; client-selected modes take precedence. Requires Windows 10 version 2004 or later. Ordinary local keyboard and mouse input is filtered. Press Ctrl+Alt+Del on the host to take control.",
     "vdd_privacy_image": "Privacy screen artwork",
     "vdd_privacy_sunrise": "Sunrise at Sea",
     "vdd_privacy_night_shift": "Midnight Radio",
