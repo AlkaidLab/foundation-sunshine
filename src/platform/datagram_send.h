@@ -49,6 +49,14 @@ namespace platf {
     const boost::asio::ip::address &source_address;
     bool would_block = false;  ///< Output for a send rejected by local socket backpressure.
     std::size_t submitted_prefix = 0;  ///< Leading blocks accepted before a partial batch failure.
+    // Optional synchronous observer for ranges accepted by individual socket calls.
+    void *submission_context = nullptr;
+    void (*on_submitted)(void *, std::size_t, std::size_t) = nullptr;
+
+    void
+    notify_submitted(std::size_t offset, std::size_t count) const {
+      if (count && on_submitted) on_submitted(submission_context, block_offset + offset, count);
+    }
 
     /**
      * @brief Returns a payload buffer descriptor for the given payload offset.

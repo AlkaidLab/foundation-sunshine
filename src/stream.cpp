@@ -2278,7 +2278,8 @@ namespace stream {
 
     server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
       if (!session->video.ccfb) return;
-      const auto stats = session->video.ccfb->feedback(payload, std::chrono::steady_clock::now());
+      const auto now = std::chrono::steady_clock::now();
+      const auto stats = session->video.ccfb->feedback(payload, now);
       if (!stats) return;
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
                        << " covered=" << stats->covered << " received=" << stats->received
@@ -2291,6 +2292,23 @@ namespace stream {
       };
       log_span("peak_regular_frame", stats->peak_regular);
       log_span("peak_IDR", stats->peak_idr);
+      if (config::sunshine.min_log_level > debug.default_severity()) return;
+      const auto observation = session->video.ccfb->observe(now);
+      const auto log_cohort = [&](const char *kind, const auto &cohort) {
+        const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
+        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " cohort=" << kind
+                         << " retained=" << cohort.retained << " sent=" << cohort.sent
+                         << " covered=" << cohort.covered << " received=" << cohort.received
+                         << " CE=" << cohort.ce << " timed=" << cohort.timed
+                         << " submitted_kbps=" << (cohort.retained ? cohort.submitted_bytes * 8.0 / interval_ms : -1.0)
+                         << " confirmed_kbps=" << (cohort.retained ? cohort.confirmed_bytes * 8.0 / interval_ms : -1.0);
+      };
+      log_cohort("earlier", observation.earlier);
+      log_cohort("recent", observation.recent);
+      BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id
+                       << " newest_covered_submit_age_ms=" << observation.newest_covered_submit_age_ms.value_or(-1.0)
+                       << " relative_delay_change_available=" << observation.relative_delay_change_ms.has_value()
+                       << " relative_delay_change_ms=" << observation.relative_delay_change_ms.value_or(0.0);
     });
 
     server->map(0x5510, [](session_t *session, const std::string_view &payload) {
@@ -4163,7 +4181,7 @@ namespace stream {
                 auto *ccfb = session->video.ccfb.get();
                 if (ccfb) ccfb->prepare(lowseq + next_shard_to_send, current_batch_size, packet->frame_index(), packet->is_idr(), lowseq + packets);
                 const auto submitted = [&](std::size_t first, std::size_t count) {
-                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now());
+                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now(), shards.prefixsize + shards.blocksize);
                 };
                 const auto result = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send, submitted);
                 sent_packets = result.sent;

@@ -581,7 +581,9 @@ namespace platf {
           break;
         }
 
-        seg_index += bytes_sent / msg_size;
+        const auto accepted = bytes_sent / msg_size;
+        send_info.notify_submitted(seg_index, accepted);
+        seg_index += accepted;
       }
 
       // If we sent something, return the status and don't fall back to the non-GSO path.
@@ -643,6 +645,7 @@ namespace platf {
         }
 
         if (msgs_sent == 0) break;
+        send_info.notify_submitted(blocks_sent, msgs_sent);
         blocks_sent += msgs_sent;
       }
 
