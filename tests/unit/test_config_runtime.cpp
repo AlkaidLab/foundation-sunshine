@@ -159,7 +159,12 @@ TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
     { "remote_connect_network_name", "local-network" },
     { "remote_connect_network_secret", "fixture-only" },
   };
-  ASSERT_TRUE(config::update_config(local_settings));
+  {
+    std::ofstream legacy(config::sunshine.config_file, std::ios::app);
+    for (const auto &[key, value] : local_settings) {
+      legacy << key << " = " << value << "\n";
+    }
+  }
   ASSERT_TRUE(config::update_full_config({
     { "sunshine_name", "updated" },
     { "remote_connect_network_name", "different-name" },
@@ -180,7 +185,9 @@ TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSettin
   EXPECT_EQ(saved.at("sunshine_name"), "updated");
   EXPECT_EQ(saved.at("remote_connect_peer"), "null");
 
-  ASSERT_TRUE(config::update_config({ { "remote_connect_peer", "null" } }));
+  ASSERT_TRUE(config::update_config_for_migration({ { "remote_connect_peer", "" } }));
+  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "stale" } }));
+  ASSERT_TRUE(config::update_full_config({ { "remote_connect_peer", "stale" } }));
   EXPECT_FALSE(config::parse_config(config_file.read()).contains("remote_connect_peer"));
 }
 

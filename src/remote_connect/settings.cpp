@@ -44,15 +44,12 @@ namespace remote_connect {
     }
 
     std::optional<settings_t> read_settings(const json &doc) {
-      if (!doc.is_object() || (doc.at("version") != 1 && doc.at("version") != 2)) {
+      if (!doc.is_object() || doc.at("version") != 2) {
         return {};
       }
       settings_t s;
-      const bool legacy = doc.at("version") == 1;
-      if (!legacy) {
-        s.global_enabled = doc.at("enabled").get<bool>();
-      }
-      const auto &provider = legacy ? doc : doc.at("providers").at("easytier");
+      s.global_enabled = doc.at("enabled").get<bool>();
+      const auto &provider = doc.at("providers").at("easytier");
       if (!provider.at("enabled").is_null()) {
         s.easytier_enabled = provider.at("enabled").get<bool>();
       }
@@ -92,9 +89,7 @@ namespace remote_connect {
         if (!existing || !read_settings(*existing)) {
           return false;
         }
-        if (existing->at("version") == 2) {
-          doc = std::move(*existing);
-        }
+        doc = std::move(*existing);
       }
       doc["version"] = 2;
       doc["enabled"] = s.global_enabled;
@@ -139,9 +134,6 @@ namespace remote_connect {
         const auto doc = read_document();
         if (doc) {
           result = read_settings(*doc);
-          if (result && doc->at("version") == 1 && !save_settings(*result)) {
-            return {};
-          }
         }
       } else {
         // Missing settings on a previously paired host must not rotate credentials.

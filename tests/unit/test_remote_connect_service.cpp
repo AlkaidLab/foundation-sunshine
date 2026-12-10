@@ -806,14 +806,13 @@ TEST(RemoteConnectService, ValidateOverriddenAddressButMigrateOnlyTheDiskValue) 
 TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitchesAndMigration) {
   configure_remote_connect();
   const auto path = appdata_directory / "remote-connect.json";
-  nlohmann::json legacy = {{"version", 1}, {"enabled", false}, {"virtual_ip", "100.64.10.1"},
-                           {"network_name", "existing"}, {"network_secret", "private"}, {"peer", ""}, {"profile", ""}};
-  std::ofstream(path) << legacy;
+  config::legacy["remote_connect_enabled"] = "false";
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
   auto doc = nlohmann::json::parse(std::ifstream(path));
   ASSERT_EQ(doc.at("version"), 2);
-  EXPECT_EQ(doc.at("providers").at("easytier").at("network_secret"), "private");
+  EXPECT_EQ(doc.at("providers").at("easytier").at("network_secret"), "remote-secret");
+  EXPECT_TRUE(config::legacy.empty());
   doc["providers"]["future"] = {{"enabled", true}, {"option", 7}};
   std::ofstream(path) << doc;
   auto settings = load_settings(false);

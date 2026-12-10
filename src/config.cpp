@@ -2186,6 +2186,9 @@ namespace config {
       // 更新配置项，同时检查是否有变化
       bool hasChanged = false;
       for (const auto &[key, value] : updates) {
+        if (key.starts_with("remote_connect_") && (!migration || (!value.empty() && value != "null"))) {
+          return false;  // Only migration may remove legacy network settings.
+        }
         auto it = configMap.find(key);
         if (value.empty() || value == "null") {
           // 空值则删除该配置项
@@ -2356,7 +2359,7 @@ namespace config {
       // 收集传入的配置（跳过只读字段和受保护字段）
       for (const auto &[key, value] : fullConfig) {
         // 跳过只读字段
-        if (readonlyFields.count(key)) {
+        if (readonlyFields.count(key) || key.starts_with("remote_connect_")) {
           continue;
         }
         // 跳过受保护字段（稍后用本地值覆盖）

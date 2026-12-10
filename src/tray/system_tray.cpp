@@ -547,6 +547,12 @@ namespace system_tray {
     // 基本格式验证：尝试解析配置
     try {
       auto vars = config::parse_config(content);
+      for (const auto &entry : vars) {
+        if (entry.first.starts_with("remote_connect_")) {
+          BOOST_LOG(warning) << "[tray_check_config] Remove legacy remote_connect_* settings before importing this file";
+          return false;
+        }
+      }
       // 如果解析成功，说明格式基本正确
       BOOST_LOG(debug) << "[tray_check_config] Config validation passed, " << vars.size() << " entries found";
       return true;

@@ -34,8 +34,7 @@ the network settings are lost, restore `remote-connect.json` from a private back
 The top-level `enabled` switch controls all providers. Each entry in `providers` has its own
 `enabled` switch; they are independent, not a selection list. Only EasyTier is implemented today.
 Set `providers.easytier.enabled` to `false` to disable just EasyTier, `true` to enable it, or
-`null` to use the bundled runtime when available. Version 1 settings migrate into the EasyTier
-entry and retain their previous behavior. Inside that entry, `virtual_ip`, `network_name`, and
+`null` to use the bundled runtime when available. Inside that entry, `virtual_ip`, `network_name`, and
 `network_secret` identify the host's overlay network. An empty `peer` uses the built-in
 discovery endpoints; `profile` is retained for compatibility only. Existing EasyTier command-line
 overrides apply only to that entry for the current process. They cannot bypass the global switch
