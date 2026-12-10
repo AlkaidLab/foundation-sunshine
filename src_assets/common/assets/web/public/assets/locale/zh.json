@@ -420,7 +420,7 @@
   },
   "config": {
     "vdd_privacy_screen": "串流屏幕遮罩",
-    "vdd_privacy_screen_desc": "虚拟屏独占串流时，主机显示图片，客户端仍可看到桌面。客户端跟随主机设置或未指定屏幕模式时生效，客户端指定模式优先。需要 Windows 10 2004 或更新版本。普通本地键鼠输入会被过滤，按 Ctrl+Alt+Del 可在主机上接手。",
+    "vdd_privacy_screen_desc": "原本使用虚拟屏独占串流时，改为采集主实体屏。遮罩图片仅在主机显示，不会出现在串流中。客户端跟随主机设置或未指定屏幕模式时生效，客户端指定模式优先。需要 Windows 10 2004 或更新版本。普通本地键鼠输入会被过滤，按 Ctrl+Alt+Del 可在主机上接手。",
     "vdd_privacy_image": "遮罩图片",
     "vdd_privacy_sunrise": "海上日出",
     "vdd_privacy_night_shift": "深夜电台",
