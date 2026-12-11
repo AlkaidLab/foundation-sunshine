@@ -1,10 +1,11 @@
 Foundation Sunshine · Windows Portable Startup Guide
 
-For a first installation or an in-place upgrade, download the release asset ending
-in WindowsInstaller.exe. Upgrading an existing installation in its original folder
-preserves settings, applications and paired devices. The portable build is for
-special uses such as testing. You manage its files, permissions and system
-components. The project does not provide troubleshooting support for this build.
+If you have no special need, DO NOT use this portable ZIP! Download the release asset
+ending in WindowsInstaller.exe from the releases page instead. The installer supports
+a first installation and in-place upgrades, preserving settings, applications and
+paired devices. The portable build is only for special uses such as testing. You
+manage its files, permissions and system components, and the project does not
+provide troubleshooting support for this build.
 Official downloads: https://github.com/AlkaidLab/foundation-sunshine/releases
 
 Starting Sunshine
