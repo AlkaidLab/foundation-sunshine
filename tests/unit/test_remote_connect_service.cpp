@@ -70,7 +70,6 @@ namespace net {
 namespace config {
   std::unordered_map<std::string, std::string> overrides;
   const std::unordered_map<std::string, std::string> &startup_overrides() { return overrides; }
-  std::optional<std::map<std::string, std::string>> get_config_snapshot() { return std::map<std::string, std::string> {}; }
 }  // namespace config
 
 namespace {
@@ -413,20 +412,6 @@ TEST(RemoteConnectService, FreshInstallWritesExplicitDisabledSwitch) {
   EXPECT_EQ(doc.at("version"), 1);
   EXPECT_EQ(doc.at("providers").at("easytier").at("enabled"), false);
 }
-
-#ifdef _WIN32
-TEST(RemoteConnectService, PendingScriptMigrationDoesNotCreateDefaultSettings) {
-  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
-  const auto settings = appdata_directory / "remote-connect.json";
-  const auto legacy = appdata_directory.parent_path() / settings.filename();
-  std::filesystem::rename(settings, legacy);
-  EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
-  EXPECT_FALSE(std::filesystem::exists(settings));
-  EXPECT_TRUE(std::filesystem::is_regular_file(legacy));
-  std::filesystem::rename(legacy, settings);
-  EXPECT_EQ(start_if_enabled(), settings_result_e::applied);
-}
-#endif
 
 TEST(RemoteConnectService, MissingRuntimeDoesNotCreateHostKeyOrConfiguration) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());

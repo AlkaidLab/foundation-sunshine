@@ -28,13 +28,12 @@ editing the `conf` file in a text editor. Use the examples as reference.
 Edit `remote_connect/remote-connect.json` under Sunshine's application data directory.
 The Windows installer moves the existing network settings, host key, device record
 and two EasyTier runtime files into this folder before starting the new service.
-For a portable upgrade, exit Sunshine, extract the new ZIP, then run `start_portable.bat`.
-It migrates EasyTier settings before launching the host. If a previous direct launch
-created an untouched default `remote-connect.json`, the launcher saves it as
-`remote-connect.json.before-migration` before applying the old settings. Other
-same-name conflicts preserve both copies and stop the migration.
-Run the launcher once after extracting the upgrade, even if you already have a
-portable sign-in entry. The launcher updates an existing managed entry for that folder.
+For a portable upgrade, exit Sunshine, back up the config folder, and extract the ZIP
+over the existing installation. Run `install_portable.bat`, confirm installation,
+and wait for it to finish successfully before starting Sunshine.
+If an earlier launch created an untouched default `remote-connect.json`, the script
+backs it up as `remote-connect.json.before-migration` before applying the old settings.
+Other same-name conflicts preserve both copies and stop the migration.
 The same upgrade script converts the six old `remote_connect_*` settings from
 `config/sunshine.conf` and removes those entries after publishing the restricted
 JSON file. For a custom main configuration file, pass its path to the script

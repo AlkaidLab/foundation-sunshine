@@ -165,7 +165,9 @@ REM Create startup script (always create)
 REM ================================================
 
 call :LogInfo "%INFO_STARTING%"
-REM The package supplies start_sunshine.vbs so existing shortcuts also use the launcher.
+REM Create Sunshine startup script
+echo Set WshShell = CreateObject^(^"WScript.Shell^"^) > "!SUNSHINE_ROOT!start_sunshine.vbs"
+echo WshShell.Run ^"!SUNSHINE_ROOT!sunshine.exe^", 0, False >> "!SUNSHINE_ROOT!start_sunshine.vbs"
 call :LogSuccess "%SUCCESS_STARTUP_SCRIPT%"
 echo.
 
