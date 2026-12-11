@@ -868,6 +868,8 @@ namespace {
     report = latest();
     check("stick/button update keeps gyro and finger 1 bytes", word(16) != 0 && report[38] == 0xe0 && (report[33] & 0x80) != 0, "gyro x " + std::to_string(word(16)));
     check("left stick full right and up", report[1] == 255 && report[2] == 0, "x=" + std::to_string(report[1]) + " y=" + std::to_string(report[2]));
+    // Without any battery event, the virtual wired pad must not look depleted.
+    check("battery defaults to full before first event", report[53] == 0x2a, "byte53=" + hex(report, 53, 1));
     // Battery: percentage 80, charging -> low nibble 8, high nibble 1.
     client.submit_battery({ { 0, 0 }, LI_BATTERY_STATE_CHARGING, 80 });
     report = latest();
