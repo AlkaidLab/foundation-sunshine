@@ -85,7 +85,7 @@ namespace remote_connect {
 
   static bool store_document(const json &doc) {
     const auto bytes = doc.dump(2) + "\n";
-    return bytes.size() <= max_size && read_settings(doc) && protected_file::store(path(), bytes);
+    return bytes.size() <= max_size && protected_file::store(path(), bytes);
   }
 
   bool persist_generated_defaults(const settings_t &accepted, const settings_t &generated) {
@@ -102,7 +102,8 @@ namespace remote_connect {
           changed = true;
         }
       }
-      return changed ? store_document(*doc) : read_settings(*doc).has_value();
+      // Unapplied edits may be invalid. Validate the running candidate, not those edits.
+      return valid(with_startup_overrides(generated)) && (!changed || store_document(*doc));
     } catch (const std::exception &) {
       return false;
     }
@@ -124,7 +125,7 @@ namespace remote_connect {
       for (auto [key, member] : fields) {
         provider[key] = s.*member;
       }
-      return store_document(doc);
+      return read_settings(doc) && store_document(doc);
     } catch (const std::exception &) { return false; }
   }
 

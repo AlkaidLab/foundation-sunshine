@@ -769,6 +769,9 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   edited->easytier_enabled = false;
   edited->peer = "udp://edited.example:11010";
   ASSERT_TRUE(save_settings(*edited));
+  auto invalid_disk = nlohmann::json::parse(std::ifstream(appdata_directory / "remote-connect.json"));
+  invalid_disk["providers"]["easytier"]["virtual_ip"] = "not-an-ip";
+  std::ofstream(appdata_directory / "remote-connect.json") << invalid_disk;
   runtime_available = true;
   std::jthread worker { retry_failed_settings };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -778,11 +781,17 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   EXPECT_EQ(runtime_start_calls.load(), 1);
   EXPECT_TRUE(remote_connect::enabled());
   EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{active_peer});
-  const auto disk = load_settings(false);
-  ASSERT_TRUE(disk);
-  EXPECT_FALSE(disk->easytier_enabled);
-  EXPECT_EQ(disk->peer, edited->peer);
-  EXPECT_FALSE(disk->network_name.empty());
+  EXPECT_EQ(reload_settings(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::enabled());
+  const auto path = appdata_directory / "remote-connect.json";
+  auto disk = nlohmann::json::parse(std::ifstream(path));
+  auto &provider = disk.at("providers").at("easytier");
+  EXPECT_EQ(provider.at("enabled"), false);
+  EXPECT_EQ(provider.at("peer"), edited->peer);
+  EXPECT_EQ(provider.at("virtual_ip"), "not-an-ip");
+  EXPECT_FALSE(provider.at("network_name").get<std::string>().empty());
+  provider["virtual_ip"] = edited->virtual_ip;
+  std::ofstream(path) << disk;
   EXPECT_EQ(reload_settings(), settings_result_e::applied);
   EXPECT_FALSE(remote_connect::enabled());
 }
