@@ -35,6 +35,8 @@ namespace remote_connect {
     std::optional<host_key::public_key_t> running_host_key;
     std::optional<settings_t> settings;
     settings_t disk_settings;
+    // Guarded by pairing_mutex. Only uncommitted, generated identity fields are set.
+    std::optional<settings_t> pending_defaults;
     // The retry worker only consumes explicitly accepted settings, never a later file edit.
     std::optional<settings_t> retry_settings;
     std::condition_variable_any retry_changed;
@@ -112,29 +114,33 @@ namespace remote_connect {
     ensure_config_locked() {
       const auto previous = current_enrollment();
 
-      auto generated = disk_settings;
-      bool changed = false;
+      settings_t generated;
       try {
         if (settings->virtual_ip.empty()) {
           generated.virtual_ip = settings->virtual_ip = random_virtual_ip();
-          changed = true;
         }
         if (settings->network_name.empty()) {
           generated.network_name = settings->network_name = "remote-" + random_hex(10);
-          changed = true;
         }
         if (settings->network_secret.empty()) {
           generated.network_secret = settings->network_secret = random_hex(32);
-          changed = true;
         }
-        if (!changed) {
+        if (generated.virtual_ip.empty() && generated.network_name.empty() && generated.network_secret.empty()) {
           return true;
         }
-        if (persist_generated_defaults(disk_settings, generated)) {
-          disk_settings = std::move(generated);
-          return true;
+        if (!generated.virtual_ip.empty()) {
+          disk_settings.virtual_ip = generated.virtual_ip;
         }
-        last_error = "Unable to persist remote connection configuration";
+        if (!generated.network_name.empty()) {
+          disk_settings.network_name = generated.network_name;
+        }
+        if (!generated.network_secret.empty()) {
+          disk_settings.network_secret = generated.network_secret;
+        }
+        if (!persist_generated_defaults(generated)) {
+          pending_defaults = std::move(generated);
+        }
+        return true;
       }
       catch (const std::exception &e) {
         last_error = e.what();
@@ -532,6 +538,7 @@ namespace remote_connect {
     }
     devices_adopted = false;
     settings.reset();
+    pending_defaults.reset();
     return true;
   }
 
@@ -591,10 +598,11 @@ namespace remote_connect {
     } else if (!accepting_settings) {
       return settings_result_e::unavailable;
     }
-    const auto candidate = load_settings(startup);
+    const auto candidate = load_settings(startup, pending_defaults ? &*pending_defaults : nullptr);
     if (!candidate) {
       return settings_result_e::invalid;
     }
+    pending_defaults.reset();
     auto result = apply_settings(*candidate, startup);
     if (result != settings_result_e::invalid) {
       if (result == settings_result_e::applied) {

@@ -11,8 +11,9 @@ namespace remote_connect {
   };
 
   // Only startup may import sunshine.conf or initialize a fresh installation.
-  std::optional<settings_t> load_settings(bool startup);
+  std::optional<settings_t> load_settings(bool startup, const settings_t *pending_defaults = nullptr);
   settings_t with_startup_overrides(settings_t settings);
   bool save_settings(const settings_t &settings);
-  bool persist_generated_defaults(const settings_t &accepted, const settings_t &generated);
+  // Only the generated identity fields are populated. False leaves them pending.
+  bool persist_generated_defaults(const settings_t &generated);
 }

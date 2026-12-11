@@ -96,6 +96,7 @@ namespace {
   std::mutex start_keys_mutex;
   std::vector<std::vector<std::string>> start_keys_history;
   std::optional<host_key::public_key_t> last_started_host_key;
+  std::string last_started_network_name;
   std::vector<std::string> last_started_discovery_peers;
 
   // The folder easytier::state_directory() answers with. One fresh folder
@@ -187,6 +188,7 @@ namespace {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.clear();
       last_started_host_key.reset();
+      last_started_network_name.clear();
       last_started_discovery_peers.clear();
     }
     config::update_allowed.store(true);
@@ -297,6 +299,7 @@ namespace remote_connect::easytier {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.push_back(authorized_client_keys);
       last_started_host_key = host_key.public_key;
+      last_started_network_name = enrollment.network_name;
       last_started_discovery_peers = enrollment.discovery_peers;
     }
     runtime_start_calls.fetch_add(1);
@@ -760,6 +763,7 @@ TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredential
 TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   configure_remote_connect();
   config::legacy.erase("remote_connect_network_name");
+  config::legacy.erase("remote_connect_network_secret");
   runtime_available = false;
   ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
   auto edited = load_settings(false);
@@ -768,6 +772,7 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   const auto active_peer = edited->peer;
   edited->easytier_enabled = false;
   edited->peer = "udp://edited.example:11010";
+  edited->network_secret = "unapplied-test-secret";
   ASSERT_TRUE(save_settings(*edited));
   auto invalid_disk = nlohmann::json::parse(std::ifstream(appdata_directory / "remote-connect.json"));
   invalid_disk["providers"]["easytier"]["virtual_ip"] = "not-an-ip";
@@ -788,8 +793,10 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   auto &provider = disk.at("providers").at("easytier");
   EXPECT_EQ(provider.at("enabled"), false);
   EXPECT_EQ(provider.at("peer"), edited->peer);
+  EXPECT_EQ(provider.at("network_secret"), edited->network_secret);
   EXPECT_EQ(provider.at("virtual_ip"), "not-an-ip");
-  EXPECT_FALSE(provider.at("network_name").get<std::string>().empty());
+  EXPECT_FALSE(last_started_network_name.empty());
+  EXPECT_EQ(provider.at("network_name"), last_started_network_name);
   provider["virtual_ip"] = edited->virtual_ip;
   std::ofstream(path) << disk;
   EXPECT_EQ(reload_settings(), settings_result_e::applied);
@@ -802,7 +809,9 @@ TEST(RemoteConnectService, RetryKeepsAcceptedSettingsWhenFileIsMalformed) {
   runtime_available = false;
   ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
 
-  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  const auto path = appdata_directory / "remote-connect.json";
+  auto original = nlohmann::json::parse(std::ifstream(path));
+  std::ofstream(path) << "{";
   runtime_available = true;
   std::jthread worker { retry_failed_settings };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -814,6 +823,23 @@ TEST(RemoteConnectService, RetryKeepsAcceptedSettingsWhenFileIsMalformed) {
   EXPECT_TRUE(remote_connect::enabled());
   EXPECT_EQ(reload_settings(), settings_result_e::invalid);
   EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(std::ifstream(path).get(), '{');
+
+  auto &provider = original.at("providers").at("easytier");
+  provider["enabled"] = false;
+  provider["peer"] = "udp://edited.example:11010";
+  std::ofstream(path) << original;
+  ASSERT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+  const auto repaired = load_settings(false);
+  ASSERT_TRUE(repaired);
+  EXPECT_FALSE(last_started_network_name.empty());
+  EXPECT_EQ(repaired->network_name, last_started_network_name);
+  EXPECT_EQ(repaired->peer, "udp://edited.example:11010");
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  ASSERT_TRUE(remote_connect::stop());
+  EXPECT_EQ(start_if_enabled(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
 }
 
 TEST(RemoteConnectService, ExplicitDisableAfterFailedStartupSkipsAnotherStart) {

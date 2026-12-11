@@ -6,6 +6,7 @@
 
 #include <boost/asio/ip/address_v4.hpp>
 #include <fstream>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 namespace remote_connect {
@@ -88,47 +89,59 @@ namespace remote_connect {
     return bytes.size() <= max_size && protected_file::store(path(), bytes);
   }
 
-  bool persist_generated_defaults(const settings_t &accepted, const settings_t &generated) {
+  static std::vector<const char *> fill_generated_defaults(json &doc, const settings_t &generated) {
+    auto &provider = doc.at("providers").at("easytier");
+    std::vector<const char *> written;
+    for (auto [key, member] : fields) {
+      if (!(generated.*member).empty() && provider.at(key) == "") {
+        provider[key] = generated.*member;
+        written.push_back(key);
+      }
+    }
+    return written;
+  }
+
+  static bool store_generated_fields(const json &doc, const std::vector<const char *> &written) {
+    if (written.empty() || store_document(doc)) {
+      return true;
+    }
+
+    // On POSIX rename may succeed before directory sync reports an error.
+    const auto after = read_document();
+    if (!after || !supported_document(*after)) {
+      return false;
+    }
+    const auto &saved = after->at("providers").at("easytier");
+    const auto &expected = doc.at("providers").at("easytier");
+    for (const auto key : written) {
+      if (saved.at(key) != expected.at(key)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool persist_generated_defaults(const settings_t &generated) {
     try {
       auto doc = read_document();
       if (!doc || !supported_document(*doc)) {
-        // The accepted runtime snapshot remains usable while a malformed or
-        // partially written file is waiting for an explicit WebUI apply.
-        return true;
-      }
-      auto &provider = doc->at("providers").at("easytier");
-      bool changed = false;
-      for (auto [key, member] : fields) {
-        if (accepted.*member != generated.*member && provider.at(key) == accepted.*member) {
-          provider[key] = generated.*member;
-          changed = true;
-        }
-      }
-      // Unapplied edits may be invalid. Validate the running candidate, not those edits.
-      if (!valid(with_startup_overrides(generated))) {
         return false;
       }
-      if (!changed || store_document(*doc)) {
-        return true;
+      const auto written = fill_generated_defaults(*doc, generated);
+      if (!store_generated_fields(*doc, written)) {
+        return false;
       }
-
-      // A protected replace can report failure after the destination changed.
-      // Re-read before deciding whether the runtime and disk diverged.
-      const auto after = read_document();
-      if (!after || !supported_document(*after)) {
-        return true;
-      }
-      const auto &saved = after->at("providers").at("easytier");
+      const auto &provider = doc->at("providers").at("easytier");
       for (auto [key, member] : fields) {
-        if (accepted.*member != generated.*member && saved.at(key) != generated.*member) {
+        if (!(generated.*member).empty() && provider.at(key) != generated.*member) {
+          // Keep the running value available if the user restores the empty field.
           return false;
         }
       }
       return true;
     } catch (const std::exception &) {
-      // The accepted runtime snapshot remains usable while the file awaits an
-      // explicit WebUI apply that reports the malformed document.
-      return true;
+      // An unreadable edit stays on disk. The service retains the generated values.
+      return false;
     }
   }
 
@@ -152,11 +165,19 @@ namespace remote_connect {
     } catch (const std::exception &) { return false; }
   }
 
-  std::optional<settings_t> load_settings(bool startup) {
+  std::optional<settings_t> load_settings(bool startup, const settings_t *pending_defaults) {
     try {
       if (!startup) {
-        const auto doc = read_document();
-        return doc ? read_settings(*doc) : std::nullopt;
+        auto doc = read_document();
+        if (!doc || !supported_document(*doc)) {
+          return {};
+        }
+        if (!pending_defaults) {
+          return read_settings(*doc);
+        }
+        const auto written = fill_generated_defaults(*doc, *pending_defaults);
+        const auto candidate = read_settings(*doc);
+        return candidate && store_generated_fields(*doc, written) ? candidate : std::nullopt;
       }
       auto disk = config::get_config_snapshot();
       if (!disk) {
