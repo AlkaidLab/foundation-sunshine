@@ -11,6 +11,8 @@
 
 namespace remote_connect::easytier {
 
+  enum class process_state_e { stopped, running, exited, unknown };
+
   inline constexpr char installation_required_error[] =
     "Strict remote access needs the verified EasyTier runtime for this Sunshine build.";
 
@@ -36,8 +38,13 @@ namespace remote_connect::easytier {
     bool
     available() const;
 
+    process_state_e
+    process_state(std::string &error);
+
     bool
-    running(std::string &error);
+    running(std::string &error) {
+      return process_state(error) == process_state_e::running;
+    }
 
     // Starts the core in secure mode, showing `host_key` to devices, with
     // `authorized_client_keys` in force: the EasyTier public keys of the
@@ -62,6 +69,11 @@ namespace remote_connect::easytier {
     // Retains ownership and returns false unless process exit is confirmed.
     bool
     stop();
+
+    // Stop a standalone runtime. A runtime owned by the Windows service
+    // stays available for the replacement Sunshine process to adopt.
+    void
+    release();
 
   private:
     struct state_t;

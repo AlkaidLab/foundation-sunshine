@@ -87,6 +87,7 @@ target_compile_definitions(sunshinesvc PRIVATE SUNSHINESVC_VERSION="${SUNSHINE_P
 set_target_properties(sunshinesvc PROPERTIES CXX_STANDARD 23)
 target_link_libraries(sunshinesvc
         PRIVATE Threads::Threads
+        ole32
         userenv
         wtsapi32
         ${PLATFORM_LIBRARIES}

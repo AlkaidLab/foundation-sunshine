@@ -1239,12 +1239,13 @@ namespace nvhttp {
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
     auto remote_cleanup = util::fail_guard([]() {
-      remote_connect::stop();
+      remote_connect::release_for_host_shutdown();
     });
     if (remote_connect::start_if_enabled() == remote_connect::settings_result_e::invalid) {
       BOOST_LOG(warning) << "Unable to load remote-connect.json; remote access stays off";
     }
     std::jthread remote_retry { remote_connect::retry_failed_settings };
+    std::jthread remote_worker { remote_connect::supervise_runtime };
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio

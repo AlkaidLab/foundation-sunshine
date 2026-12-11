@@ -1,9 +1,10 @@
 #pragma once
 
-#include <string>
-#include <stop_token>
+#include <chrono>
 #include <mutex>
 #include <optional>
+#include <stop_token>
+#include <string>
 #include <vector>
 
 #include "credential_transaction.h"
@@ -47,10 +48,20 @@ namespace remote_connect {
   bool
   stop();
 
+  void
+  release_for_host_shutdown();
+
   enum class settings_result_e { applied, retry_pending, invalid, unavailable };
   settings_result_e start_if_enabled();
   settings_result_e reload_settings();
   void retry_failed_settings(std::stop_token stop);
+
+  // Read the monotonic clock again after a failed attempt to start its backoff.
+  void
+  check_runtime(std::chrono::steady_clock::time_point (*clock)());
+
+  void
+  supervise_runtime(std::stop_token stop);
 
   bool
   enabled();

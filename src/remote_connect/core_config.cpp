@@ -156,8 +156,9 @@ namespace remote_connect::core_config {
     for (const auto &peer : config.discovery_peers) {
       out += "[[peer]]\nuri = " + quoted(peer) + "\n\n";
     }
-    out += "[flags]\n"
-           "p2p_only = true\n"
+    out += "[flags]\n";
+    if (!config.device_name.empty()) out += "dev_name = " + quoted(config.device_name) + '\n';
+    out += "p2p_only = true\n"
            "enable_encryption = true\n"
            "disable_relay_data = true\n"
            "latency_first = false\n"
