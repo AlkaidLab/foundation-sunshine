@@ -1,7 +1,7 @@
 // Decode the actual VPE output for scene statistics, after scaling and quantization.
 // inputMode: 2=PQ limited, 3=PQ full, 4=HLG limited, 5=HLG full.
-// Texture2D<float4> inputTexture is the R16_UNORM luma plane; chroma is at t2.
-Texture2D<float2> encodedChroma : register(t2);
+// Texture2D<float4> inputTexture is the R16_UNORM luma plane; chroma is at t1.
+Texture2D<float2> encodedChroma : register(t1);
 #include "include/hdr_encoding_params.hlsl"
 
 float3 AnalysisPQToNits(float3 signal)

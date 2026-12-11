@@ -48,7 +48,7 @@ groupshared float3 s_rgb[CS_TILE][CS_TILE + 1];
 
 [numthreads(CS_TILE, CS_TILE, 1)]
 void main_cs(uint3 DTid : SV_DispatchThreadID,
-             uint3 GTid : SV_GroupThreadID)
+             uint3 GTid : SV_GroupThreadID, uint lane : SV_GroupIndex)
 {
     // Position inside the output rect (one pixel per thread, Y-plane resolution).
     int2 rect_pos = int2(DTid.xy);
@@ -76,6 +76,9 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
         s_rgb[GTid.y][0] = halo_rgb;
     }
 
+#ifdef HDR_ANALYSIS_SNAPSHOT
+    hdr_histogram_bins[lane] = 0;
+#endif
     GroupMemoryBarrierWithGroupSync();
 
 #ifdef HDR_ANALYSIS_SNAPSHOT
@@ -103,7 +106,9 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
                 min_maxrgb_nits = min(min_maxrgb_nits, maxrgb_nits);
                 max_maxrgb_nits = max(max_maxrgb_nits, maxrgb_nits);
                 sum_maxrgb_nits += maxrgb_nits;
-                sum_maxrgb_pq += NitsToPQ(maxrgb_nits.xxx).x;
+                float pq = NitsToPQ(maxrgb_nits.xxx).x;
+                sum_maxrgb_pq += pq;
+                AddHdrHistogramSample(pq);
                 ++pixel_count;
             }
         }
@@ -114,10 +119,11 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
             max_maxrgb_nits,
             sum_maxrgb_nits,
             sum_maxrgb_pq,
-            pixel_count,
-            HdrAnalysisMaxRgbNits(src_rgb)
+            pixel_count
         );
     }
+    GroupMemoryBarrierWithGroupSync();
+    MergeHdrHistogramBin(lane);
 #endif
 
     // ---- Y plane (per pixel) ----
