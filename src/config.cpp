@@ -82,7 +82,6 @@ namespace config {
     constexpr std::array protected_round_trip_fields {
       "file_mappings",
       "file_mapping_port",
-      // Preserve existing values for the upgrade script if migration is still pending.
       "remote_connect_enabled",
       "remote_connect_profile",
       "remote_connect_virtual_ip",
