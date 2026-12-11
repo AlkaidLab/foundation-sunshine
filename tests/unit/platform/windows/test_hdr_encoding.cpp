@@ -464,7 +464,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
 
-  TEST(HdrEncoding, FusedPqHistogramIsInvariantToCheckerboardPhase) {
+  TEST(HdrEncoding, FusedPqSnapshotAndHistogramMatchAcrossVariants) {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
@@ -510,11 +510,26 @@ void main(uint3 id : SV_DispatchThreadID) {
     ID3D11Buffer *params[] { layout_cb.Get(), analysis_cb.Get() };
     context->CSSetConstantBuffers(1, 2, params);
 
-    std::array<uint32_t, 256> expected {};
-    expected[0] = width * height / 2;
-    expected[static_cast<size_t>(encode_nits(800, false, 10000, 1) * 256)] = width * height / 2;
+    const auto cell_nits = [](UINT x, UINT y) -> std::array<float, 2> {
+      // Give one neighbor and the bottom-right partial-group cell distinct statistics.
+      if (x == 1 && y == 0) return { 80.f, 400.f };
+      if (x == cells_x - 1 && y == cells_y - 1) return { 200.f, 1600.f };
+      return { 0.f, 800.f };
+    };
+    std::array<uint32_t, 256> expected_bins {};
+    std::array<std::array<double, 4>, cells_x * cells_y> expected_cells {};
+    for (UINT y = 0; y < cells_y; ++y) {
+      for (UINT x = 0; x < cells_x; ++x) {
+        const auto [dark, bright] = cell_nits(x, y);
+        const double dark_pq = encode_nits(dark, false, 10000, 1);
+        const double bright_pq = encode_nits(bright, false, 10000, 1);
+        expected_bins[static_cast<size_t>(dark_pq * 256)] += 2;
+        expected_bins[static_cast<size_t>(bright_pq * 256)] += 2;
+        expected_cells[y * cells_x + x] = { dark, bright, (dark + bright) / 2.0, (dark_pq + bright_pq) / 2.0 };
+      }
+    }
     buffer.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    buffer.ByteWidth = sizeof(expected);
+    buffer.ByteWidth = sizeof(expected_bins);
     ComPtr<ID3D11Buffer> histogram, readback;
     ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &histogram));
     D3D11_UNORDERED_ACCESS_VIEW_DESC view {};
@@ -527,6 +542,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     buffer.BindFlags = 0;
     buffer.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &readback));
+
+    desc.Width = cells_x;
+    desc.Height = cells_y;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> snapshot, snapshot_readback;
+    ComPtr<ID3D11UnorderedAccessView> snapshot_uav;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &snapshot));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateUnorderedAccessView(snapshot.Get(), nullptr, &snapshot_uav));
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &snapshot_readback));
+    std::array<std::array<uint16_t, 4>, cells_x * cells_y> native_cells {};
 
     constexpr struct {
       const char *name;
@@ -559,26 +588,59 @@ void main(uint3 id : SV_DispatchThreadID) {
         SCOPED_TRACE(phase);
         std::array<std::array<float, 4>, width * height> pixels;
         for (UINT i = 0; i < pixels.size(); ++i) {
-          pixels[i].fill(((i % width + i / width + phase) & 1u) ? 10.f : 0.f);
+          const UINT x = i % width;
+          const UINT y = i / width;
+          pixels[i].fill(cell_nits(x / 2, y / 2)[(x + y + phase) & 1u] / 80.f);
         }
         context->UpdateSubresource(input.Get(), 0, nullptr, pixels.data(), width * sizeof(pixels[0]), 0);
         const UINT zero[4] {};
+        const float unwritten[4] { -1.f, -1.f, -1.f, -1.f };
         context->ClearUnorderedAccessViewUint(hist_uav.Get(), zero);
-        // Only the histogram output is under test; writes to unused UAV slots are discarded.
-        context->CSSetUnorderedAccessViews(3, 1, hist_uav.GetAddressOf(), nullptr);
+        context->ClearUnorderedAccessViewFloat(snapshot_uav.Get(), unwritten);
+        ID3D11UnorderedAccessView *outputs[] { snapshot_uav.Get(), hist_uav.Get() };
+        context->CSSetUnorderedAccessViews(2, 2, outputs, nullptr);
         const UINT dispatch_width = variant.scaled ? cells_x : width;
         const UINT dispatch_height = variant.scaled ? cells_y : height;
         context->Dispatch((dispatch_width + 15) / 16, (dispatch_height + 15) / 16, 1);
-        ID3D11UnorderedAccessView *unbound = nullptr;
-        context->CSSetUnorderedAccessViews(3, 1, &unbound, nullptr);
+        ID3D11UnorderedAccessView *unbound[2] {};
+        context->CSSetUnorderedAccessViews(2, 2, unbound, nullptr);
         context->CopyResource(readback.Get(), histogram.Get());
         D3D11_MAPPED_SUBRESOURCE mapped {};
         ASSERT_HRESULT_SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
         const auto bins = static_cast<const uint32_t *>(mapped.pData);
-        for (size_t bin = 0; bin < expected.size(); ++bin) {
-          EXPECT_EQ(bins[bin], expected[bin]) << "PQ bin " << bin;
+        for (size_t bin = 0; bin < expected_bins.size(); ++bin) {
+          EXPECT_EQ(bins[bin], expected_bins[bin]) << "PQ bin " << bin;
         }
         context->Unmap(readback.Get(), 0);
+
+        context->CopyResource(snapshot_readback.Get(), snapshot.Get());
+        ASSERT_HRESULT_SUCCEEDED(context->Map(snapshot_readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        for (UINT y = 0; y < cells_y; ++y) {
+          const auto row = reinterpret_cast<const uint16_t *>(static_cast<const char *>(mapped.pData) + y * mapped.RowPitch);
+          for (UINT x = 0; x < cells_x; ++x) {
+            SCOPED_TRACE(testing::Message() << "snapshot cell (" << x << ", " << y << ")");
+            const auto cell = y * cells_x + x;
+            for (UINT channel = 0; channel < 4; ++channel) {
+              SCOPED_TRACE(channel);
+              const uint16_t bits = row[x * 4 + channel];
+              const int exponent = (bits >> 10) & 31;
+              EXPECT_EQ(bits & 0x8000, 0) << "negative value or unwritten channel";
+              EXPECT_LT(exponent, 31) << "nonfinite value";
+              const unsigned mantissa = bits & 1023;
+              const double value = std::ldexp(exponent ? 1024 + mantissa : mantissa, std::max(exponent, 1) - 25);
+              const double expected = expected_cells[cell][channel];
+              // Allow one FP16 step for storage quantization plus a small
+              // margin for shader arithmetic in the analytic comparison.
+              EXPECT_NEAR(value, expected, std::ldexp(1.0, std::max(exponent, 1) - 25) + 1e-5);
+              if (!variant.scaled && !variant.cells_2x2 && phase == 0) {
+                native_cells[cell][channel] = bits;
+              } else {
+                EXPECT_EQ(bits, native_cells[cell][channel]);
+              }
+            }
+          }
+        }
+        context->Unmap(snapshot_readback.Get(), 0);
       }
     }
   }
