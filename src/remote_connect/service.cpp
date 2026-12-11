@@ -6,6 +6,8 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -33,7 +35,12 @@ namespace remote_connect {
     std::optional<host_key::public_key_t> running_host_key;
     std::optional<settings_t> settings;
     settings_t disk_settings;
-    bool settings_start_pending = false;  // Guarded by pairing_mutex. Retry on the next settings poll.
+    // Guarded by pairing_mutex. Only uncommitted, generated identity fields are set.
+    std::optional<settings_t> pending_defaults;
+    // The retry worker only consumes explicitly accepted settings, never a later file edit.
+    std::optional<settings_t> retry_settings;
+    std::condition_variable_any retry_changed;
+    bool accepting_settings = false;
     bool restore_pending = false;
 
     // The active record is adopted before the core starts. The pairing
@@ -107,29 +114,33 @@ namespace remote_connect {
     ensure_config_locked() {
       const auto previous = current_enrollment();
 
-      auto generated = disk_settings;
-      bool changed = false;
+      settings_t generated;
       try {
         if (settings->virtual_ip.empty()) {
           generated.virtual_ip = settings->virtual_ip = random_virtual_ip();
-          changed = true;
         }
         if (settings->network_name.empty()) {
           generated.network_name = settings->network_name = "remote-" + random_hex(10);
-          changed = true;
         }
         if (settings->network_secret.empty()) {
           generated.network_secret = settings->network_secret = random_hex(32);
-          changed = true;
         }
-        if (!changed) {
+        if (generated.virtual_ip.empty() && generated.network_name.empty() && generated.network_secret.empty()) {
           return true;
         }
-        if (save_settings(generated)) {
-          disk_settings = std::move(generated);
-          return true;
+        if (!generated.virtual_ip.empty()) {
+          disk_settings.virtual_ip = generated.virtual_ip;
         }
-        last_error = "Unable to persist remote connection configuration";
+        if (!generated.network_name.empty()) {
+          disk_settings.network_name = generated.network_name;
+        }
+        if (!generated.network_secret.empty()) {
+          disk_settings.network_secret = generated.network_secret;
+        }
+        if (!persist_generated_defaults(generated)) {
+          pending_defaults = std::move(generated);
+        }
+        return true;
       }
       catch (const std::exception &e) {
         last_error = e.what();
@@ -517,54 +528,51 @@ namespace remote_connect {
   stop() {
     std::lock_guard pairing_lock(pairing_mutex);
     std::lock_guard lock(service_mutex);
+    accepting_settings = false;
+    retry_settings.reset();
+    retry_changed.notify_all();
     restore_pending = false;
     lan_enrollment.clear_approvals();
     if (!stop_locked()) {
       return false;
     }
     devices_adopted = false;
-    settings_start_pending = false;
     settings.reset();
+    pending_defaults.reset();
     return true;
   }
 
-  static void
-  apply_settings(bool startup) {
-    std::lock_guard pairing_lock(pairing_mutex);
-    auto next = load_settings(startup);
-    if (!next) {
-      if (startup) {
-        BOOST_LOG(warning) << "Unable to load remote-connect.json; remote access stays off";
-      }
-      return;
-    }
+  // Called under pairing_mutex by startup, explicit apply, or a pending retry.
+  static settings_result_e
+  apply_settings(const settings_t &on_disk, bool force) {
+    auto next = with_startup_overrides(on_disk);
     {
       std::lock_guard lock(service_mutex);
-      disk_settings = *next;
-      *next = with_startup_overrides(std::move(*next));
       // Profile is kept only for compatibility. Editing it does not restart the core.
       if (settings) {
-        settings->profile = next->profile;
+        settings->profile = next.profile;
       }
-      if (!startup && next == settings && !settings_start_pending) {
-        return;
+      if (!force && next == settings && !retry_settings) {
+        disk_settings = on_disk;
+        return settings_result_e::applied;
       }
-      if (settings && *settings != *next) {
-        if ((!settings->virtual_ip.empty() && next->virtual_ip.empty()) ||
-            (!settings->network_name.empty() && next->network_name.empty()) ||
-            (!settings->network_secret.empty() && next->network_secret.empty())) {
-          return;
+      if (settings && *settings != next) {
+        if ((!settings->virtual_ip.empty() && next.virtual_ip.empty()) ||
+            (!settings->network_name.empty() && next.network_name.empty()) ||
+            (!settings->network_secret.empty() && next.network_secret.empty())) {
+          return settings_result_e::invalid;
         }
         if (!stop_locked()) {
-          return;
+          retry_settings = on_disk;
+          return settings_result_e::retry_pending;
         }
         lan_enrollment.clear_approvals();
         restore_pending = false;
       }
+      disk_settings = on_disk;
       settings = std::move(next);
-      settings_start_pending = enabled_locked() && !startup;
       if (!enabled_locked()) {
-        return;
+        return settings_result_e::applied;
       }
     }
     if (!ensure_devices_adopted()) {
@@ -574,15 +582,61 @@ namespace remote_connect {
         message = last_error;
       }
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
-      return;
+    } else if (restart_with_current_pairings(true)) {
+      return settings_result_e::applied;
     }
-    if (restart_with_current_pairings(true)) {
-      settings_start_pending = false;
-    }
+    // Initialization may have generated and persisted credentials before launch failed.
+    retry_settings = disk_settings;
+    return settings_result_e::retry_pending;
   }
 
-  void start_if_enabled() { apply_settings(true); }
-  void reload_settings() { apply_settings(false); }
+  static settings_result_e
+  load_and_apply(bool startup) {
+    std::lock_guard lock(pairing_mutex);
+    if (startup) {
+      accepting_settings = true;
+    } else if (!accepting_settings) {
+      return settings_result_e::unavailable;
+    }
+    const auto candidate = load_settings(startup, pending_defaults ? &*pending_defaults : nullptr);
+    if (!candidate) {
+      return settings_result_e::invalid;
+    }
+    pending_defaults.reset();
+    auto result = apply_settings(*candidate, startup);
+    if (result != settings_result_e::invalid) {
+      if (result == settings_result_e::applied) {
+        retry_settings.reset();
+      }
+      retry_changed.notify_all();
+    }
+    return result;
+  }
+
+  settings_result_e start_if_enabled() { return load_and_apply(true); }
+  settings_result_e reload_settings() { return load_and_apply(false); }
+
+  void retry_failed_settings(std::stop_token stop) {
+    using namespace std::chrono_literals;
+    std::unique_lock lock(pairing_mutex);
+    auto delay = 1s;
+    while (!stop.stop_requested() && retry_changed.wait(lock, stop, [] { return retry_settings.has_value(); })) {
+      const auto candidate = *retry_settings;
+      if (retry_changed.wait_for(lock, stop, delay, [&] { return retry_settings != candidate; })) {
+        delay = 1s;
+        continue;
+      }
+      if (stop.stop_requested()) {
+        break;
+      }
+      if (apply_settings(candidate, true) == settings_result_e::retry_pending) {
+        delay = std::min(delay * 2, 30s);
+      } else {
+        retry_settings.reset();
+        delay = 1s;
+      }
+    }
+  }
 
   bool
   enabled() {

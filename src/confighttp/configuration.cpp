@@ -22,6 +22,7 @@
 #include "src/network.h"
 #include "src/platform/common.h"
 #include "src/settings_reset.h"
+#include "src/remote_connect/service.h"
 #include "src/sparxie/apps_file_lock.h"
 #include "src/stream.h"
 #include "src/telemetry/telemetry.h"
@@ -40,6 +41,28 @@ namespace confighttp::configuration {
   using namespace confighttp;
 
   namespace {
+    void
+    applyRemoteConnect(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request) || !check_content_type(response, request, "application/json")) {
+        return;
+      }
+      using enum remote_connect::settings_result_e;
+      switch (remote_connect::reload_settings()) {
+        case applied:
+          send_response(response, json { { "status", true } });
+          break;
+        case invalid:
+          write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_settings" } });
+          break;
+        case retry_pending:
+          write_json(response, web::StatusCode::service_unavailable, { { "status", false }, { "code", "retry_pending" } });
+          break;
+        case unavailable:
+          write_json(response, web::StatusCode::service_unavailable, { { "status", false }, { "code", "service_unavailable" } });
+          break;
+      }
+    }
+
     void
     getListeners(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
@@ -518,6 +541,7 @@ namespace confighttp::configuration {
     server.resource["^/api/gamepad/config$"]["GET"] = getGamepadConfig;
     server.resource["^/api/gamepad/config$"]["POST"] = saveGamepadConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;
+    server.resource["^/api/remote-connect/apply$"]["POST"] = applyRemoteConnect;
     server.resource["^/api/network/listeners$"]["GET"] = getListeners;
   }
 

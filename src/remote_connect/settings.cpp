@@ -6,6 +6,7 @@
 
 #include <boost/asio/ip/address_v4.hpp>
 #include <fstream>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 namespace remote_connect {
@@ -83,6 +84,67 @@ namespace remote_connect {
     return s;
   }
 
+  static bool store_document(const json &doc) {
+    const auto bytes = doc.dump(2) + "\n";
+    return bytes.size() <= max_size && protected_file::store(path(), bytes);
+  }
+
+  static std::vector<const char *> fill_generated_defaults(json &doc, const settings_t &generated) {
+    auto &provider = doc.at("providers").at("easytier");
+    std::vector<const char *> written;
+    for (auto [key, member] : fields) {
+      if (!(generated.*member).empty() && provider.at(key) == "") {
+        provider[key] = generated.*member;
+        written.push_back(key);
+      }
+    }
+    return written;
+  }
+
+  static bool store_generated_fields(const json &doc, const std::vector<const char *> &written) {
+    if (written.empty() || store_document(doc)) {
+      return true;
+    }
+
+    // On POSIX rename may succeed before directory sync reports an error.
+    const auto after = read_document();
+    if (!after || !supported_document(*after)) {
+      return false;
+    }
+    const auto &saved = after->at("providers").at("easytier");
+    const auto &expected = doc.at("providers").at("easytier");
+    for (const auto key : written) {
+      if (saved.at(key) != expected.at(key)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool persist_generated_defaults(const settings_t &generated) {
+    try {
+      auto doc = read_document();
+      if (!doc || !supported_document(*doc)) {
+        return false;
+      }
+      const auto written = fill_generated_defaults(*doc, generated);
+      if (!store_generated_fields(*doc, written)) {
+        return false;
+      }
+      const auto &provider = doc->at("providers").at("easytier");
+      for (auto [key, member] : fields) {
+        if (!(generated.*member).empty() && provider.at(key) != generated.*member) {
+          // Keep the running value available if the user restores the empty field.
+          return false;
+        }
+      }
+      return true;
+    } catch (const std::exception &) {
+      // An unreadable edit stays on disk. The service retains the generated values.
+      return false;
+    }
+  }
+
   bool save_settings(const settings_t &s) {
     try {
       json doc = json::object();
@@ -99,16 +161,23 @@ namespace remote_connect {
       for (auto [key, member] : fields) {
         provider[key] = s.*member;
       }
-      auto bytes = doc.dump(2) + "\n";
-      return bytes.size() <= max_size && read_settings(doc) && protected_file::store(path(), bytes);
+      return read_settings(doc) && store_document(doc);
     } catch (const std::exception &) { return false; }
   }
 
-  std::optional<settings_t> load_settings(bool startup) {
+  std::optional<settings_t> load_settings(bool startup, const settings_t *pending_defaults) {
     try {
       if (!startup) {
-        const auto doc = read_document();
-        return doc ? read_settings(*doc) : std::nullopt;
+        auto doc = read_document();
+        if (!doc || !supported_document(*doc)) {
+          return {};
+        }
+        if (!pending_defaults) {
+          return read_settings(*doc);
+        }
+        const auto written = fill_generated_defaults(*doc, *pending_defaults);
+        const auto candidate = read_settings(*doc);
+        return candidate && store_generated_fields(*doc, written) ? candidate : std::nullopt;
       }
       auto disk = config::get_config_snapshot();
       if (!disk) {
