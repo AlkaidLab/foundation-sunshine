@@ -51,12 +51,14 @@ namespace remote_connect {
   void
   release_for_host_shutdown();
 
-  bool
-  start_if_enabled();
+  enum class settings_result_e { applied, retry_pending, invalid, unavailable };
+  settings_result_e start_if_enabled();
+  settings_result_e reload_settings();
+  void retry_failed_settings(std::stop_token stop);
 
-  // Polls the child and uses a monotonic timestamp for retry deadlines.
+  // Read the monotonic clock again after a failed attempt to start its backoff.
   void
-  check_runtime(std::chrono::steady_clock::time_point now);
+  check_runtime(std::chrono::steady_clock::time_point (*clock)());
 
   void
   supervise_runtime(std::stop_token stop);

@@ -1233,12 +1233,9 @@ click(int id) {
       }
       if (id == kBtnPrimary) {
         S.v.panel_failed = !launch_panel();
-        S.v.opening = !S.v.panel_failed;
+        S.v.opening = !S.v.panel_failed && SetTimer(S.window, kCloseTimer, kCloseAfterLaunchMs, nullptr) != 0;
         S.opening_since = GetTickCount64();
         go(pg::done);
-        // The Panel is a process of its own: once it was started the installer has nothing left to do and closes after "Opening…" was seen. A Panel that did not start keeps the
-        // window, with the retry on the same button.
-        if (!S.v.panel_failed) SetTimer(S.window, kCloseTimer, kCloseAfterLaunchMs, nullptr);
       }
       else {
         restart_windows();  // the weak button; Windows asks open apps to close, and the user can cancel there

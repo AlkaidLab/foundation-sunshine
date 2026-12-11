@@ -1591,6 +1591,7 @@ add_executable(remote_connect_unit_tests
         ${CMAKE_SOURCE_DIR}/src/remote_connect/host_key.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/lan_access.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/lan_enrollment.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/settings.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/protected_file.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/service.cpp)
 target_link_libraries(remote_connect_unit_tests PRIVATE

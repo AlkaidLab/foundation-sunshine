@@ -55,14 +55,14 @@ namespace remote_connect::easytier {
 #ifdef _WIN32
     fs::path
     config_path() {
-      return platf::appdata() / "remote-connect.toml";
+      return state_directory() / "remote-connect.toml";
     }
 
     // The core's credential file: the authorized device keys, written from
     // what the caller passes, each time the core starts.
     fs::path
     credential_path() {
-      return platf::appdata() / "remote-credentials.json";
+      return state_directory() / "remote-credentials.json";
     }
 
     constexpr std::array runtime_components {
@@ -151,6 +151,7 @@ namespace remote_connect::easytier {
     // process stops, including later loads of the driver and DLLs.
     struct runtime_files_t {
       HANDLE directory = INVALID_HANDLE_VALUE;
+      HANDLE config_parent = INVALID_HANDLE_VALUE;
       HANDLE config_directory = INVALID_HANDLE_VALUE;
       HANDLE config = nullptr;
       HANDLE credentials = nullptr;
@@ -167,6 +168,7 @@ namespace remote_connect::easytier {
         if (config) CloseHandle(config);
         if (credentials) CloseHandle(credentials);
         if (config_directory != INVALID_HANDLE_VALUE) CloseHandle(config_directory);
+        if (config_parent != INVALID_HANDLE_VALUE) CloseHandle(config_parent);
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
         for (const auto handle : ancestors) CloseHandle(handle);
   #endif
@@ -288,7 +290,8 @@ namespace remote_connect::easytier {
 
     std::optional<std::string>
     render_runtime_config(const enrollment_t &enrollment, const host_key::key_pair_t &host_key,
-                          const std::vector<std::string> &authorized_client_keys, const std::string &hostname) {
+                          const std::vector<std::string> &authorized_client_keys, const std::string &hostname,
+                          const std::string &device_name) {
       const auto credential_file = credential_path();
       // The core takes a path with forward slashes.
       auto credential_text = file_handler::path_to_utf8(credential_file);
@@ -310,13 +313,16 @@ namespace remote_connect::easytier {
       config.host_private_key = file_mapping::base64::encode(host_key.private_key.data(), host_key.private_key.size());
       config.host_public_key = file_mapping::base64::encode(host_key.public_key.data(), host_key.public_key.size());
       config.credential_file = std::move(credential_text);
+      config.device_name = device_name;
 
       return core_config::render_config(config, authorized_client_keys);
     }
 
     bool
     write_config(std::string_view configuration, std::string_view credentials, runtime_files_t &locked) {
-      locked.config_directory = lock_directory(config_path().parent_path());
+      locked.config_parent = lock_directory(state_directory().parent_path());
+      if (locked.config_parent == INVALID_HANDLE_VALUE) return false;
+      locked.config_directory = lock_directory(state_directory());
       if (locked.config_directory == INVALID_HANDLE_VALUE) return false;
       locked.credentials = protected_file::store_locked(credential_path(), credentials);
       if (!locked.credentials) return false;
@@ -373,15 +379,14 @@ namespace remote_connect::easytier {
         HANDLE duplicate = nullptr;
         return DuplicateHandle(GetCurrentProcess(), file, process, &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS) != FALSE;
       };
-      // Keep the named inner job open until its core exits so the next host can find it.
-      HANDLE keep_job = nullptr;
-      if (!DuplicateHandle(GetCurrentProcess(), job, process, &keep_job, JOB_OBJECT_QUERY, FALSE, 0) ||
-          !pin(files.directory) || !pin(files.config_directory) || !pin(files.config) ||
+      if (!pin(files.directory) || !pin(files.config_parent) || !pin(files.config_directory) || !pin(files.config) ||
           !pin(files.credentials) || !std::all_of(files.files.begin(), files.files.end(), pin)) return false;
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
       if (!std::all_of(files.ancestors.begin(), files.ancestors.end(), pin)) return false;
   #endif
-      return true;
+      // Keep the named inner job open until its core exits so the next host can find it.
+      HANDLE keep_job = nullptr;
+      return DuplicateHandle(GetCurrentProcess(), job, process, &keep_job, JOB_OBJECT_QUERY, FALSE, 0) != FALSE;
     }
 
     handle_t
@@ -429,11 +434,11 @@ namespace remote_connect::easytier {
 
   std::filesystem::path
   state_directory() {
-    return platf::appdata();
+    return platf::appdata() / "remote_connect";
   }
 
-  bool
-  virtual_subnet_conflicts(const std::string &virtual_ip) {
+  static bool
+  virtual_subnet_conflicts_except(const std::string &virtual_ip, std::wstring_view own_adapter) {
 #ifdef _WIN32
     boost::system::error_code parse_error;
     const auto address = boost::asio::ip::make_address_v4(virtual_ip, parse_error);
@@ -466,6 +471,7 @@ namespace remote_connect::easytier {
     }
     if (result != NO_ERROR) return true;
 
+    bool found_own_address = own_adapter.empty();
     for (auto adapter = adapters; adapter; adapter = adapter->Next) {
       if (adapter->OperStatus != IfOperStatusUp) continue;
       for (auto unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
@@ -476,16 +482,29 @@ namespace remote_connect::easytier {
         const auto sockaddr = reinterpret_cast<const sockaddr_in *>(unicast->Address.lpSockaddr);
         const auto local = ntohl(sockaddr->sin_addr.s_addr);
         const auto prefix = static_cast<unsigned int>(unicast->OnLinkPrefixLength);
+        if (!own_adapter.empty() && adapter->FriendlyName && own_adapter == adapter->FriendlyName &&
+            local == address.to_uint() && prefix == 24) {
+          found_own_address = true;
+          continue;
+        }
         const auto mask = prefix == 0 ? 0u : 0xffffffffu << (32 - prefix);
         const auto local_start = local & mask;
         const auto local_end = local_start | ~mask;
         if (target_start <= local_end && local_start <= target_end) return true;
       }
     }
+    // An inherited core may not have finished configuring its adapter.
+    return !found_own_address;
 #else
     (void) virtual_ip;
-#endif
+    (void) own_adapter;
     return false;
+#endif
+  }
+
+  bool
+  virtual_subnet_conflicts(const std::string &virtual_ip) {
+    return virtual_subnet_conflicts_except(virtual_ip, {});
   }
 
   struct runtime_t::state_t {
@@ -494,8 +513,9 @@ namespace remote_connect::easytier {
     std::unique_ptr<runtime_files_t> verified_files;
     handle_t job {nullptr, CloseHandle};
     handle_t process {nullptr, CloseHandle};
-    std::chrono::steady_clock::time_point started_at;
+    std::chrono::steady_clock::time_point observed_since;
     bool exit_logged = false;
+    bool rollback_pending = false;
 #endif
   };
 
@@ -512,19 +532,10 @@ namespace remote_connect::easytier {
     return !find_core().empty();
   }
 
-  bool
-  runtime_t::bundled_available() const {
-#ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
-    return available();
-#else
-    return false;
-#endif
-  }
-
   process_state_e
   runtime_t::process_state(std::string &error) {
 #ifdef _WIN32
-    if (!state_->process) return process_state_e::stopped;
+    if (!state_->process || state_->rollback_pending) return process_state_e::stopped;
     const auto process = state_->process.get();
     const auto result = WaitForSingleObject(process, 0);
     if (result == WAIT_TIMEOUT) return process_state_e::running;
@@ -544,9 +555,17 @@ namespace remote_connect::easytier {
     error += ')';
     if (!state_->exit_logged) {
       state_->exit_logged = true;
-      const auto elapsed = std::chrono::steady_clock::now() - state_->started_at;
-      BOOST_LOG(warning) << error << "; detected " <<
-        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms after launch";
+      FILETIME created, exited, kernel, user;
+      const auto ticks = [](const FILETIME &time) {
+        return (static_cast<std::uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+      };
+      if (GetProcessTimes(process, &created, &exited, &kernel, &user) && ticks(exited) >= ticks(created)) {
+        BOOST_LOG(warning) << error << "; process ran for " << (ticks(exited) - ticks(created)) / 10000 << " ms";
+      } else {
+        const auto elapsed = std::chrono::steady_clock::now() - state_->observed_since;
+        BOOST_LOG(warning) << error << "; detected " <<
+          std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms after monitoring began";
+      }
     }
     return process_state_e::exited;
 #else
@@ -574,7 +593,9 @@ namespace remote_connect::easytier {
     if (running(error)) return true;
     error.clear();
     const auto executable = find_core();
-    const auto configuration = render_runtime_config(enrollment, host_key, authorized_client_keys, hostname);
+    const auto device_name = state_->service_job.empty() ? std::string {} :
+                             "Sunshine-ET-" + core_config::key_hex(host_key.public_key).substr(0, 16);
+    const auto configuration = render_runtime_config(enrollment, host_key, authorized_client_keys, hostname, device_name);
     const auto credentials = core_config::render_credentials(authorized_client_keys, static_cast<std::int64_t>(std::time(nullptr)));
     handle_t parent(nullptr, CloseHandle);
     std::wstring job_name;
@@ -590,10 +611,11 @@ namespace remote_connect::easytier {
         auto running = find_runtime_process(state_->job.get(), executable);
         auto verified = running ? verify_core(executable) : nullptr;
         if (verified && runtime_configuration_matches(*configuration, authorized_client_keys) &&
+            !virtual_subnet_conflicts_except(enrollment.virtual_ip, std::wstring(device_name.begin(), device_name.end())) &&
             WaitForSingleObject(running.get(), 0) == WAIT_TIMEOUT) {
           state_->process = std::move(running);
           state_->verified_files = std::move(verified);
-          state_->started_at = std::chrono::steady_clock::now();
+          state_->observed_since = std::chrono::steady_clock::now();
           state_->exit_logged = false;
           BOOST_LOG(info) << "Continuing with the service's EasyTier core (PID " << GetProcessId(state_->process.get()) << ')';
           return true;
@@ -664,34 +686,36 @@ namespace remote_connect::easytier {
                                 " --rpc-portal-whitelist 192.0.2.0/24"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
-  #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
-    // The verified bundled runtime is a background network component. Let it
-    // start with the service before an interactive user signs in.
+    // The service job is only available to the verified bundled runtime.
     const auto token_source = parent ? platf::elevated_command_token_e::system_session :
-                                       platf::elevated_command_token_e::current_process;
-  #else
-    constexpr auto token_source = platf::elevated_command_token_e::user_session;
-  #endif
-    auto child = platf::run_elevated_command_in_job(executable, command, working_dir, environment, error_code, job.get(), token_source, parent.get());
-    if (error_code || !child.valid()) {
+                                       platf::elevated_command_token_e::user_session;
+    const auto child = platf::create_suspended_elevated_process_in_job(
+      executable, command, working_dir, environment, error_code, job.get(), token_source, parent.get());
+    handle_t thread(child.thread, CloseHandle);
+    if (!child.process) {
       error = error_code ? error_code.message() : "Unable to start EasyTier core";
       return false;
     }
 
-    HANDLE process = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), child.native_handle(), GetCurrentProcess(), &process, 0, FALSE,
-                         DUPLICATE_SAME_ACCESS) || (parent && !pin_for_process(*verified_files, job.get(), child.native_handle()))) {
-      if (process) CloseHandle(process);
-      TerminateJobObject(job.get(), 1);
-      error = "Unable to retain the verified EasyTier process resources";
-      return false;
-    }
-    child.detach();
-    state_->process.reset(process);
-    state_->started_at = std::chrono::steady_clock::now();
-    state_->exit_logged = false;
+    // Retain the handles and file locks until stop() confirms rollback.
+    state_->process.reset(child.process);
     state_->job = std::move(job);
     state_->verified_files = std::move(verified_files);
+    if (error_code) {
+      error = error_code.message();
+    } else if (parent && !pin_for_process(*state_->verified_files, state_->job.get(), child.process)) {
+      error = "Unable to retain the verified EasyTier process resources";
+    } else if (!thread || ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+      error = "Unable to resume the EasyTier process";
+    }
+    if (!error.empty()) {
+      state_->rollback_pending = true;
+      if (!stop()) error += "; unable to confirm EasyTier process exit";
+      return false;
+    }
+    state_->observed_since = std::chrono::steady_clock::now();
+    state_->exit_logged = false;
+    BOOST_LOG(info) << "EasyTier core launched (PID " << GetProcessId(child.process) << ')';
     return true;
 #endif
   }
@@ -719,6 +743,7 @@ namespace remote_connect::easytier {
     state_->process.reset();
     state_->job.reset();
     state_->verified_files.reset();
+    state_->rollback_pending = false;
 #endif
     return true;
   }
@@ -726,7 +751,7 @@ namespace remote_connect::easytier {
   void
   runtime_t::release() {
 #ifdef _WIN32
-    if (state_->service_job.empty()) {
+    if (state_->service_job.empty() || state_->rollback_pending) {
       stop();
       return;
     }

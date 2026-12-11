@@ -1,0 +1,58 @@
+Foundation Sunshine · Windows Portable Startup Guide
+
+If you have no special need, DO NOT use this portable ZIP! Download the release asset
+ending in WindowsInstaller.exe from the releases page instead. The installer supports
+a first installation and in-place upgrades, preserving settings, applications and
+paired devices. The portable build is only for special uses such as testing. You
+manage its files, permissions and system components, and the project does not
+provide troubleshooting support for this build.
+Official downloads: https://github.com/AlkaidLab/foundation-sunshine/releases
+
+Starting Sunshine
+
+For an upgrade, exit Sunshine and back up config. Extract the ZIP over the old copy,
+run install_portable.bat and confirm installation, then start Sunshine after it succeeds.
+If you use a custom sunshine.conf, run the following command in PowerShell from
+the portable directory before install_portable.bat, replacing the example path:
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\migrate-remote-connect.ps1 -RecoverPortableDefaults -SunshineConfigPath "C:\path\to\sunshine.conf"
+
+1. Extract the entire ZIP into a folder you can write to and intend to keep.
+   Run sunshine.exe there. By default, settings, applications, pairing data and
+   logs are stored in the config folder next to sunshine.exe.
+2. To install drivers, add firewall rules or configure startup at sign-in, run
+   install_portable.bat and select the options you need. The script requires
+   administrator privileges. Starting sunshine.exe directly skips these steps.
+   If Windows requests network access, check the program path and allow access
+   only on trusted networks where you intend to stream.
+3. If the Sunshine service is not installed, you can enable autostart in the
+   panel. At Windows sign-in, the panel opens, checks whether the streaming host
+   is running and tries to start it if needed.
+   You can also enable host autostart separately in the initialization script.
+   Turning off autostart in the panel leaves the script's startup entry active.
+
+Moving, upgrading or removing Sunshine
+
+Exit Sunshine and back up the entire config folder first. Deleting the portable
+folder also deletes the settings and pairing data stored there. After moving it,
+configure startup again from the new location and check the firewall rule's path.
+Before removing the folder, run uninstall_portable.bat and select the components
+to remove. Keep any drivers that other applications use.
+If you already deleted an older portable copy and Windows reports a missing
+startup script at sign-in, press Win+R and enter shell:startup. Inspect the
+Sunshine_portable shortcut and delete it if its target is in the deleted folder.
+
+Copyright, licenses and warranty
+
+Copyright (C) 2026 AlkaidLab and Foundation Sunshine contributors
+Foundation Sunshine is based on Sunshine. Its upstream authors and contributors
+retain their respective copyrights. This project's code is licensed under the
+GNU GPL v3. See LICENSE for the terms of copying, modifying and distributing it.
+Third-party components retain their own licenses. See NOTICE and the licenses
+folder for attributions and terms. Using the project name, logo or branding to
+identify your own distribution requires separate permission from AlkaidLab, as
+described in NOTICE.
+
+To the extent permitted by applicable law, the software is provided as is,
+without express or implied warranties, including merchantability or fitness for
+a particular purpose. See sections 15–17 of LICENSE for the warranty disclaimer
+and limitation of liability.

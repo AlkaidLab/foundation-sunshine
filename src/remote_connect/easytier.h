@@ -19,10 +19,7 @@ namespace remote_connect::easytier {
   inline constexpr char runtime_mismatch_error[] =
     "EasyTier failed the strict runtime integrity check. Remote access stays off.";
 
-  // The folder Sunshine keeps its state in, where the files of the remote
-  // connection modules live. The rest of these modules ask here instead of
-  // including the platform header themselves: that header brings in
-  // Boost.Asio and Boost.Process, which they otherwise do not need.
+  // The remote_connect subdirectory of Sunshine's application data directory.
   std::filesystem::path
   state_directory();
 
@@ -40,9 +37,6 @@ namespace remote_connect::easytier {
 
     bool
     available() const;
-
-    bool
-    bundled_available() const;
 
     process_state_e
     process_state(std::string &error);

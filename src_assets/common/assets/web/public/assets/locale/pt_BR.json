@@ -419,7 +419,7 @@
     "cover_status_poster": "Igual à retrato"
   },
   "config": {
-    "vdd_privacy_screen": "Mostrar uma imagem nas telas físicas",
+    "vdd_privacy_screen": "Máscara de tela durante a transmissão",
     "vdd_privacy_screen_desc": "Quando uma transmissão usaria apenas a tela virtual e o cliente segue a configuração do host ou não informa o modo, Ligado transmite a tela física no lugar: a imagem escolhida cobre localmente as telas físicas, mas não aparece na transmissão, e a entrada local comum de teclado e mouse é filtrada. Se o monitor rejeitar o modo solicitado, a área de trabalho mantém o modo atual. Se as orientações coincidirem, a transmissão é codificada na resolução solicitada pelo cliente. Requer Windows 10 versão 2004 ou posterior. Desligado transmite apenas a tela virtual e desliga as telas. Pressione Ctrl+Alt+Del no host para retomar o controle.",
     "vdd_privacy_image": "Imagem da tela de privacidade",
     "vdd_privacy_sunrise": "Nascer do sol no mar",
@@ -569,7 +569,8 @@
     "close_verify_safe_desc": "Ative esta opção para usar o método antigo de verificação de certificados se um cliente antigo não conseguir se conectar com o método padrão. Recomenda-se atualizar o cliente.",
     "codec_advanced_hide": "Ocultar opções avançadas",
     "codec_advanced_show": "Mostrar opções avançadas (configurar HEVC / AV1 separadamente)",
-    "codec_enable_hdr": "Permitir HDR",
+    "codec_enable_hdr": "Anúncio de suporte a HDR",
+    "codec_enable_hdr_desc": "Controla se o Sunshine informa ao Moonlight que oferece streaming em HDR. O efeito da alteração depende do codificador e do cliente. Ajuste esta opção se precisar de compatibilidade com versões antigas do Moonlight.",
     "codec_enable_hdr_disabled_hint": "O HDR só pode ser ajustado em 'Preferir codecs modernos'. A opção 'Automática' decide por você com base nos recursos do codificador.",
     "codec_strategy": "Estratégia de codec de vídeo",
     "codec_strategy_auto": "Automática (recomendado)",
@@ -771,8 +772,9 @@
     "hdr_luminance_analysis_auto": "Automático (recomendado)",
     "hdr_luminance_analysis_desc": "Adapta os metadados HDR a cada cena para que telas compatíveis preservem mais detalhes em realces e sombras. Compatível com HDR Vivid e HDR10+. Adiciona um pequeno uso de GPU (cerca de 0,5–1,5 ms por quadro em altas resoluções); quando desativado, o Sunshine usa metadados HDR básicos.",
     "hdr_prep_automatic_windows": "Ligar/desligar o modo HDR conforme solicitado pelo cliente",
+    "hdr_prep_desc": "Ajusta o HDR do Windows na tela do host conforme o modo de streaming e tenta restaurar o estado anterior ao terminar. Dependendo da tela e do modo de streaming, o estado do HDR pode continuar igual após a alteração. Ajuste esta opção se precisar de compatibilidade com versões antigas do Moonlight.",
     "hdr_prep_no_operation_windows": "Desativado",
-    "hdr_prep_windows": "Ligar o HDR do sistema durante a transmissão",
+    "hdr_prep_windows": "Alternar automaticamente o HDR do Windows",
     "hdr_runtime_status_active": "Os metadados HDR adaptáveis estão ativos",
     "hdr_runtime_status_fallback": "A análise de cena não está disponível; usando metadados HDR básicos",
     "hdr_runtime_status_loading": "Verificando a transmissão atual…",
@@ -941,9 +943,9 @@
     "nvenc_cuda_array_input_desc": "Somente Windows. Envia quadros 4:4:4 de 10 bits ao NVENC por uma matriz CUDA block-linear em vez de um ponteiro de dispositivo pitch-linear. Requer um driver com NVENC 13.1 ou mais recente; drivers antigos ignoram esta opção e continuam usando o ponteiro de dispositivo. Experimental: alguns drivers produzem imagens fantasma e outros travam enquanto o Sunshine testa os codificadores na inicialização, impedindo o acesso à interface Web. Se isso acontecer, não será possível desativar a opção por aqui: pare o serviço Sunshine, defina nvenc_cuda_array_input = disabled em sunshine.conf e inicie o serviço novamente. Deixe desativado, a menos que esteja fazendo testes.",
     "nvenc_frame_budget_clamped": "A proteção de orçamento de quadro reduziu o preset desta sessão de P{configured} para P{effective} ({width}x{height} {fps} fps: orçamento {budget} ms, estimado {estimated} ms para P{configured}). Reduza o preset manualmente ou desative a proteção para forçá-lo.",
     "nvenc_frame_budget_guard": "Proteção de orçamento de quadro",
-    "nvenc_frame_budget_guard_desc": "Reduz automaticamente o preset de desempenho quando o tempo estimado de codificação não cabe em uma fração fixa do intervalo entre quadros (por exemplo, 4K 120 fps reduz o P4 padrão para P1 em uma GPU com um único NVENC). Assim a codificação não fica para trás do stream independentemente do preset configurado. As estimativas foram calibradas em GPUs recentes de alto desempenho com margem conservadora; mantenha ativado a menos que tenha medido que sua GPU acompanha.",
+    "nvenc_frame_budget_guard_desc": "Ao iniciar a transmissão, estima o tempo de codificação pela resolução e taxa de quadros e pode reduzir o preset.",
     "nvenc_frame_budget_guard_disabled": "Desativado",
-    "nvenc_frame_budget_guard_enabled": "Ativado (recomendado)",
+    "nvenc_frame_budget_guard_enabled": "Ativado",
     "nvenc_h264_cavlc": "Prefira o CAVLC ao CABAC em H.264",
     "nvenc_h264_cavlc_desc": "Forma mais simples de codificação de entropia. O CAVLC precisa de cerca de 10% a mais de taxa de bits para obter a mesma qualidade. Só é relevante para dispositivos de decodificação muito antigos.",
     "nvenc_latency_over_power": "Prefere uma latência de codificação menor do que a economia de energia",
@@ -964,7 +966,7 @@
     "nvenc_opengl_vulkan_on_dxgi_desc": "O Sunshine não pode capturar programas OpenGL e Vulkan em tela cheia com taxa de quadros total, a menos que eles sejam apresentados na parte superior do DXGI. Essa é uma configuração de todo o sistema que é revertida ao sair do programa Sunshine.",
     "nvenc_preset": "Predefinição de desempenho",
     "nvenc_preset_1": "(o mais rápido)",
-    "nvenc_preset_4": "(padrão)",
+    "nvenc_preset_4": "",
     "nvenc_preset_7": "(mais lento)",
     "nvenc_preset_desc": "Números mais altos melhoram a compactação (qualidade em uma determinada taxa de bits) ao custo de uma maior latência de codificação. Recomenda-se alterar somente quando limitado pela rede ou pelo decodificador; caso contrário, é possível obter um efeito semelhante aumentando a taxa de bits.",
     "nvenc_rate_control": "Modo de controle de taxa",
@@ -1936,7 +1938,7 @@
     "save_changes": "Salvar alterações",
     "save_failed": "Falha ao salvar as configurações do cliente. Por favor, tente novamente.",
     "save_or_cancel_first": "Por favor, salve ou cancele a edição primeiro",
-    "send": "Enviar",
+    "send": "Parear",
     "system_color_profile": "Padrão do sistema (recomendado)",
     "unknown_client": "Cliente desconhecido",
     "unsaved_changes": "Alterações não salvas",
@@ -2194,6 +2196,7 @@
     "success": "Sucesso!",
     "username": "Nome de usuário",
     "welcome_success": "Conta criada. Abrindo o Foundation Sunshine…",
-    "password_length": "A senha deve ter entre 12 e 128 bytes (codificação UTF-8)"
+    "password_length": "A senha precisa ter pelo menos 12 caracteres.",
+    "password_length_max": "A senha é muito comprida."
   }
 }

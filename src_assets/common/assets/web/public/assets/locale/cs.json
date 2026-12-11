@@ -419,7 +419,7 @@
     "cover_status_poster": "Jako na výšku"
   },
   "config": {
-    "vdd_privacy_screen": "Zobrazit obrázek na fyzických obrazovkách",
+    "vdd_privacy_screen": "Maska obrazovky při streamování",
     "vdd_privacy_screen_desc": "Pokud by stream jinak používal pouze virtuální displej a klient se řídí nastavením hostitele nebo režim neurčí, zapnutí místo toho streamuje fyzický displej: vybraný obrázek lokálně zakryje fyzické obrazovky, ale ve streamu se neobjeví, a běžný místní vstup z klávesnice a myši je filtrován. Pokud monitor požadovaný režim odmítne, plocha zůstane v aktuálním režimu. Při shodné orientaci se stream kóduje v rozlišení požadovaném klientem. Vyžaduje Windows 10 verze 2004 nebo novější. Vypnutí streamuje pouze virtuální displej a obrazovky zhasne. Stisknutím Ctrl+Alt+Del na hostiteli převezmete ovládání.",
     "vdd_privacy_image": "Obrázek pro soukromý režim",
     "vdd_privacy_sunrise": "Východ slunce nad mořem",
@@ -569,7 +569,8 @@
     "close_verify_safe_desc": "Zapněte tuto možnost, pokud se starší klient nemůže připojit pomocí výchozí metody ověřování certifikátů. Použije se starší metoda. Doporučujeme klienta aktualizovat.",
     "codec_advanced_hide": "Skrýt pokročilé možnosti",
     "codec_advanced_show": "Zobrazit pokročilé možnosti (nastavit HEVC / AV1 samostatně)",
-    "codec_enable_hdr": "Povolit HDR",
+    "codec_enable_hdr": "Oznamování podpory HDR",
+    "codec_enable_hdr_desc": "Určuje, zda Sunshine oznámí aplikaci Moonlight podporu streamování v HDR. Účinek změny závisí na kodéru a klientovi. V případě potřeby jej upravte kvůli kompatibilitě se staršími verzemi aplikace Moonlight.",
     "codec_enable_hdr_disabled_hint": "HDR lze upravit pouze u volby „Upřednostnit moderní kodeky“. Volba „Automaticky“ rozhodne podle schopností kodéru.",
     "codec_strategy": "Strategie video kodeků",
     "codec_strategy_auto": "Automaticky (doporučeno)",
@@ -771,8 +772,9 @@
     "hdr_luminance_analysis_auto": "Automaticky (doporučeno)",
     "hdr_luminance_analysis_desc": "Přizpůsobuje HDR metadata každé scéně, aby kompatibilní displeje zachovaly více detailů ve světlech a stínech. Podporuje HDR Vivid a HDR10+. Přidává malé zatížení GPU (přibližně 0,5–1,5 ms/snímek ve vysokém rozlišení); po vypnutí Sunshine používá základní HDR metadata.",
     "hdr_prep_automatic_windows": "Zapnout/vypnout režim HDR podle požadavku klienta",
+    "hdr_prep_desc": "Přepíná Windows HDR na displeji hostitele podle režimu streamu a po skončení se pokusí obnovit předchozí stav. V závislosti na displeji a režimu streamu se stav HDR po změně nastavení může zachovat. V případě potřeby nastavení upravte kvůli kompatibilitě se staršími verzemi aplikace Moonlight.",
     "hdr_prep_no_operation_windows": "Zakázáno",
-    "hdr_prep_windows": "Zapnout systémové HDR během streamu",
+    "hdr_prep_windows": "Automaticky přepínat Windows HDR",
     "hdr_runtime_status_active": "Adaptivní HDR metadata jsou aktivní",
     "hdr_runtime_status_fallback": "Analýza scény není dostupná; používají se základní HDR metadata",
     "hdr_runtime_status_loading": "Kontrola aktuálního streamu…",
@@ -941,9 +943,9 @@
     "nvenc_cuda_array_input_desc": "Pouze Windows. Předává 10bitové snímky 4:4:4 do NVENC prostřednictvím blokově lineárního pole CUDA namísto lineárního ukazatele zařízení. Vyžaduje ovladač s NVENC 13.1 nebo novějším; starší ovladače volbu ignorují. Experimentální: některé ovladače vytvářejí duchy v obraze a jiné se zaseknou, když Sunshine při spuštění testuje kodéry, takže Web UI nebude dostupné. V takovém případě zde již volbu nevypnete — zastavte službu Sunshine, nastavte nvenc_cuda_array_input = disabled v sunshine.conf a službu znovu spusťte. Ponechte vypnuté, pokud funkci přímo netestujete.",
     "nvenc_frame_budget_clamped": "Strážce časového rozpočtu snímku snížil preset této relace z P{configured} na P{effective} ({width}x{height} {fps} fps: rozpočet {budget} ms, pro P{configured} odhad {estimated} ms). Chcete-li preset vynutit, snižte jej ručně nebo strážce vypněte.",
     "nvenc_frame_budget_guard": "Strážce časového rozpočtu snímku",
-    "nvenc_frame_budget_guard_desc": "Automaticky snižuje výkonnostní preset, pokud odhadovaná doba kódování nepatří do pevného zlomku intervalu snímku (např. 4K 120 fps na GPU s jedním NVENC sníží výchozí P4 na P1). Kódování tak nezůstává pozadu za proudem bez ohledu na zvolený preset. Odhady jsou kalibrovány na nových výkonných GPU s konzervativní rezervou; nechte zapnuto, dokud nezměříte, že to vaše GPU zvládá.",
+    "nvenc_frame_budget_guard_desc": "Při spuštění odhadne dobu kódování podle rozlišení a snímkové frekvence a může snížit předvolbu.",
     "nvenc_frame_budget_guard_disabled": "Zakázáno",
-    "nvenc_frame_budget_guard_enabled": "Povoleno (doporučeno)",
+    "nvenc_frame_budget_guard_enabled": "Povoleno",
     "nvenc_h264_cavlc": "Preferovat CAVLC před CABAC v H.264",
     "nvenc_h264_cavlc_desc": "Jednoduchá forma entropizace. CAVLC potřebuje asi o 10 % více bitratu ve stejné kvalitě. Je relevantní pouze pro opravdu staré dekódování zařízení.",
     "nvenc_latency_over_power": "Preferovat nižší latenci kódování před úsporami energie",
@@ -964,7 +966,7 @@
     "nvenc_opengl_vulkan_on_dxgi_desc": "Sunshine nemůže zachytávat celoobrazovkové programy OpenGL a Vulkan v plné snímkové frekvenci, pokud nejsou prezentovány přes DXGI. Toto systémové nastavení se při ukončení Sunshine vrátí zpět.",
     "nvenc_preset": "Předvolba výkonu",
     "nvenc_preset_1": "(nejrychlejší)",
-    "nvenc_preset_4": "(výchozí)",
+    "nvenc_preset_4": "",
     "nvenc_preset_7": "(nejmenší)",
     "nvenc_preset_desc": "Vyšší čísla zlepšují kompresi (kvalita při dané bitové rychlosti) za cenu zvýšeného zpoždění kódování. Změnu doporučujeme pouze v případě, že je omezena sítí nebo dekodérem, jinak lze dosáhnout podobného efektu zvýšením bitrate.",
     "nvenc_rate_control": "Režim řízení toku",
@@ -1936,7 +1938,7 @@
     "save_changes": "Uložit změny",
     "save_failed": "Nepodařilo se uložit nastavení klienta. Prosím zkuste to znovu.",
     "save_or_cancel_first": "Nejprve prosím uložte nebo zrušte úpravu",
-    "send": "Poslat",
+    "send": "Spárovat",
     "system_color_profile": "Systémový výchozí (doporučeno)",
     "unknown_client": "Neznámý klient",
     "unsaved_changes": "Neuložené změny",
@@ -2194,6 +2196,7 @@
     "success": "Úspěch!",
     "username": "Uživatelské jméno",
     "welcome_success": "Účet vytvořen. Otevíráme Foundation Sunshine…",
-    "password_length": "Heslo musí mít 12 až 128 bajtů (kódování UTF-8)"
+    "password_length": "Heslo musí mít alespoň 12 znaků.",
+    "password_length_max": "Heslo je příliš dlouhé."
   }
 }

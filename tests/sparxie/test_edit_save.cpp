@@ -149,10 +149,17 @@ TEST(EditSave, TheCreateThatFailsToSaveLeavesNoProfile) {
   std::ofstream(game / "StarRail.exe") << "x";
   const std::string config_before = sample.config().dump();
   fs::create_directories(sample.root / "apps.json.tmp");
-  const auto made = sparxie::create_app(sample.env, { { "path", (game / "StarRail.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "星铁" } });
+  const sparxie::json request = { { "path", (game / "StarRail.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "星铁" } };
+  const auto made = sparxie::create_app(sample.env, request);
   ASSERT_FALSE(made.status.ok);
   EXPECT_EQ(made.status.error_code, "apps_write_failed");
   EXPECT_EQ(sample.config().dump(), config_before);
+  std::ofstream(sample.env.apps_file) << "{broken";
+  const auto unreadable = sparxie::create_app(sample.env, request);
+  EXPECT_EQ(unreadable.status.error_code, "apps_read_failed");
+  EXPECT_EQ(sample.config().dump(), config_before);
+  std::ifstream in(sample.env.apps_file);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "{broken");
 }
 
 TEST(EditSave, ProfilesNoApplicationUsesGoAtHostStart) {

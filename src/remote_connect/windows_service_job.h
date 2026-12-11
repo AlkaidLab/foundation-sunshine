@@ -22,9 +22,10 @@ namespace remote_connect::windows_service_job {
     }
     SECURITY_ATTRIBUTES security {sizeof(security), descriptor, FALSE};
     handle_t job(CreateJobObjectW(&security, name.c_str()), CloseHandle);
-    const bool already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
+    const auto error = GetLastError();
     LocalFree(descriptor);
-    if (already_exists) job.reset();
+    if (error == ERROR_ALREADY_EXISTS) job.reset();
+    if (!job) SetLastError(error);
     return job;
   }
 }  // namespace remote_connect::windows_service_job

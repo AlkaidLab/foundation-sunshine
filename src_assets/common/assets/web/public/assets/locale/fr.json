@@ -419,7 +419,7 @@
     "cover_status_poster": "Comme le portrait"
   },
   "config": {
-    "vdd_privacy_screen": "Afficher une image sur les écrans physiques",
+    "vdd_privacy_screen": "Masque d’écran pour la diffusion",
     "vdd_privacy_screen_desc": "Lorsqu’une diffusion utiliserait sinon le seul écran virtuel et que le client suit le réglage de l’hôte ou ne précise pas de mode, l’option activée diffuse plutôt l’écran physique : l’image choisie recouvre localement les écrans physiques mais n’apparaît pas dans la diffusion, et les saisies clavier et souris locales ordinaires sont filtrées. Si le moniteur refuse le mode demandé, le bureau conserve son mode actuel. Si les orientations correspondent, le flux est encodé à la résolution demandée par le client. Nécessite Windows 10 version 2004 ou ultérieure. Désactivée, seul l’écran virtuel est diffusé et les écrans s’éteignent. Appuyez sur Ctrl+Alt+Del sur l’hôte pour reprendre la main.",
     "vdd_privacy_image": "Image du mode confidentiel",
     "vdd_privacy_sunrise": "Lever de soleil en mer",
@@ -569,7 +569,8 @@
     "close_verify_safe_desc": "Activez cette option pour utiliser l'ancienne méthode de vérification des certificats si un ancien client ne peut pas se connecter avec la méthode par défaut. Il est recommandé de mettre à jour le client.",
     "codec_advanced_hide": "Masquer les options avancées",
     "codec_advanced_show": "Afficher les options avancées (configurer HEVC / AV1 séparément)",
-    "codec_enable_hdr": "Autoriser le HDR",
+    "codec_enable_hdr": "Annonce de la prise en charge du HDR",
+    "codec_enable_hdr_desc": "Détermine si Sunshine annonce à Moonlight la prise en charge du streaming HDR. L’effet d’un changement dépend de l’encodeur et du client. Ajustez-le si nécessaire pour les anciennes versions de Moonlight.",
     "codec_enable_hdr_disabled_hint": "HDR est réglable uniquement avec « Préférer les codecs modernes ». « Automatique » décide selon les capacités de l'encodeur.",
     "codec_strategy": "Stratégie de codecs vidéo",
     "codec_strategy_auto": "Automatique (recommandé)",
@@ -771,8 +772,9 @@
     "hdr_luminance_analysis_auto": "Automatique (recommandé)",
     "hdr_luminance_analysis_desc": "Adapte les métadonnées HDR à chaque scène afin que les écrans compatibles conservent davantage de détails dans les hautes lumières et les ombres. Prend en charge HDR Vivid et HDR10+. Ajoute une faible charge GPU (environ 0,5–1,5 ms par image en haute résolution) ; lorsque cette option est désactivée, Sunshine utilise des métadonnées HDR de base.",
     "hdr_prep_automatic_windows": "Activer/désactiver le mode HDR selon la demande du client",
+    "hdr_prep_desc": "Adapte le HDR de Windows sur l’écran de l’hôte au mode de streaming, puis tente de rétablir l’état précédent. Selon l’écran et le mode de streaming, l’état du HDR peut rester identique après une modification. Ajustez ce réglage si nécessaire pour les anciennes versions de Moonlight.",
     "hdr_prep_no_operation_windows": "Désactivé",
-    "hdr_prep_windows": "Activer le HDR système pendant le stream",
+    "hdr_prep_windows": "Basculement automatique du HDR de Windows",
     "hdr_runtime_status_active": "Les métadonnées HDR adaptatives sont actives",
     "hdr_runtime_status_fallback": "L’analyse de scène est indisponible ; les métadonnées HDR de base sont utilisées",
     "hdr_runtime_status_loading": "Vérification du flux actuel…",
@@ -941,9 +943,9 @@
     "nvenc_cuda_array_input_desc": "Windows uniquement. Envoie les images 4:4:4 10 bits à NVENC via un tableau CUDA linéaire par blocs plutôt que le pointeur de périphérique linéaire par pas. Nécessite un pilote avec NVENC 13.1 ou ultérieur ; les anciens pilotes ignorent l'option. Expérimental : certains pilotes produisent des images fantômes et d'autres se bloquent pendant que Sunshine teste les encodeurs au démarrage, rendant Web UI inaccessible. Dans ce cas, vous ne pourrez plus désactiver l'option ici : arrêtez le service Sunshine, définissez nvenc_cuda_array_input = disabled dans sunshine.conf, puis redémarrez le service. Laissez cette option désactivée sauf pour la tester.",
     "nvenc_frame_budget_clamped": "Le gardien du budget par image a réduit le préréglage de cette session de P{configured} à P{effective} ({width}x{height} {fps}ips : budget {budget} ms, estimé à {estimated} ms pour P{configured}). Réduisez le préréglage manuellement ou désactivez le gardien pour l'imposer.",
     "nvenc_frame_budget_guard": "Gardien du budget par image",
-    "nvenc_frame_budget_guard_desc": "Réduit automatiquement le préréglage de performance lorsque le temps d'encodage estimé ne tient pas dans une fraction fixe de l'intervalle entre images (par exemple, en 4K 120 fps, le P4 par défaut passe à P1 sur un GPU avec un seul NVENC). L'encodage ne prend ainsi pas de retard sur le flux, quel que soit le préréglage. Les estimations sont calibrées sur des GPU haut de gamme récents avec une marge conservative ; laissez activé sauf si vous avez mesuré que votre GPU suit.",
+    "nvenc_frame_budget_guard_desc": "Au démarrage du flux, estime le temps d’encodage selon la résolution et la fréquence d’images et peut réduire le préréglage.",
     "nvenc_frame_budget_guard_disabled": "Désactivé",
-    "nvenc_frame_budget_guard_enabled": "Activé (recommandé)",
+    "nvenc_frame_budget_guard_enabled": "Activé",
     "nvenc_h264_cavlc": "Préférer CAVLC sur CABAC en H.264",
     "nvenc_h264_cavlc_desc": "Forme plus simple de codage entropique. CAVLC a besoin d'environ 10% de débit en plus pour la même qualité. Uniquement pour les périphériques de décodage vraiment anciens.",
     "nvenc_latency_over_power": "Préférer une latence d'encodage plus faible aux économies d'énergie",
@@ -964,7 +966,7 @@
     "nvenc_opengl_vulkan_on_dxgi_desc": "Sunshine ne peut pas capturer les programmes plein écran OpenGL et Vulkan à un rythme plein d'images à moins qu'ils ne soient présents sur DXGI. Il s'agit d'un réglage de l'ensemble du système qui est rétabli à la sortie du programme de soleil.",
     "nvenc_preset": "Préréglage des performances",
     "nvenc_preset_1": "(le plus rapide)",
-    "nvenc_preset_4": "(par défaut)",
+    "nvenc_preset_4": "",
     "nvenc_preset_7": "(plus lent)",
     "nvenc_preset_desc": "Des nombres plus élevés améliorent la compression (qualité à un débit donné) au prix d'une latence d'encodage accrue. Il est recommandé de modifier uniquement lorsque limité par le réseau ou le décodage, sinon l'effet similaire peut être atteint en augmentant le débit.",
     "nvenc_rate_control": "Mode de contrôle de débit",
@@ -1936,7 +1938,7 @@
     "save_changes": "Enregistrer les modifications",
     "save_failed": "Échec de l'enregistrement des paramètres du client. Veuillez réessayer.",
     "save_or_cancel_first": "Veuillez d'abord enregistrer ou annuler l'édition",
-    "send": "Envoyer",
+    "send": "Appairer",
     "system_color_profile": "Profil système (recommandé)",
     "unknown_client": "Client inconnu",
     "unsaved_changes": "Modifications non enregistrées",
@@ -2194,6 +2196,7 @@
     "success": "Succès !",
     "username": "Nom d'utilisateur",
     "welcome_success": "Compte créé. Ouverture de Foundation Sunshine…",
-    "password_length": "Le mot de passe doit contenir entre 12 et 128 octets (encodage UTF-8)"
+    "password_length": "Le mot de passe doit contenir au moins 12 caractères.",
+    "password_length_max": "Le mot de passe est trop long."
   }
 }

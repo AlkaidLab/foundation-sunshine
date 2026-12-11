@@ -9,7 +9,8 @@ export async function postCredentials({ username, password }) {
   const body = { username: String(username || '').trim(), password: password || '' }
   // 与主机的 setup 接口同一规则：密码按 UTF-8 字节数计 12–128，过短或过长都在提交前被拦下
   const passwordBytes = new TextEncoder().encode(body.password).length
-  if (passwordBytes < 12 || passwordBytes > 128) return { ok: false, error: 'welcome.password_length' }
+  if (passwordBytes < 12) return { ok: false, error: 'welcome.password_length' }
+  if (passwordBytes > 128) return { ok: false, error: 'welcome.password_length_max' }
   try {
     await apiPostJson('/api/auth/setup', body)
     return { ok: true }

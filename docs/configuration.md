@@ -23,6 +23,35 @@ location by modifying the configuration file.
 Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
 editing the `conf` file in a text editor. Use the examples as reference.
 
+### Remote connection
+
+Edit `remote_connect/remote-connect.json` in Sunshine's application data directory,
+beside `remote-host-key.json`. Sunshine creates the file with restricted access.
+If the host key exists but the network settings are lost, restore
+`remote-connect.json` from a private backup.
+
+Each entry in `providers` has its own
+`enabled` switch; they are independent, not a selection list. Only EasyTier is implemented today.
+In version 1, `providers.easytier.enabled` is always a boolean and defaults to `false`.
+Set it to `true` to enable EasyTier. Inside that entry, `virtual_ip`, `network_name`, and
+`network_secret` identify the host's overlay network. An empty `peer` uses the built-in
+discovery endpoints; `profile` is retained for compatibility only. Existing EasyTier command-line
+overrides apply only to that entry for the current process. They do not change the saved values.
+
+To disable EasyTier, set only `providers.easytier.enabled` to `false` and keep the network credentials.
+If `remote-host-key.json` exists and any of `virtual_ip`, `network_name`, or `network_secret`
+is empty after command-line overrides, Sunshine rejects the entire edit, including `enabled`.
+Even without a host key, clearing a previously nonempty network identity field during hot reload
+rejects the entire edit.
+After editing, restart Sunshine or explicitly apply the saved settings with an authenticated
+WebUI POST to `/api/remote-connect/apply` (JSON body `{}`). A failed EasyTier
+start is retried with increasing delays. Changing an active setting restarts only EasyTier
+and may disconnect remote clients. A missing or incomplete file during editing
+does not replace the running settings. If EasyTier starts while the file is incomplete,
+restore the file and apply it before restarting Sunshine so any generated network settings
+can be saved. Back up the file privately; do not include it in
+support logs. The host identity and device authorizations remain in their own files.
+
 ### Windows capture session
 
 The GUI independently selects the active interactive user, preferring the console and falling back
@@ -2249,19 +2278,19 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            4
+            1
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            nvenc_preset = 4
+            nvenc_preset = 1
             @endcode</td>
     </tr>
     <tr>
         <td rowspan="7">Choices</td>
         <td>1</td>
-        <td>P1 (fastest)</td>
+        <td>P1 (fastest, default)</td>
     </tr>
     <tr>
         <td>2</td>
@@ -2273,7 +2302,7 @@ provide the desktop of a separate RDP session.
     </tr>
     <tr>
         <td>4</td>
-        <td>P4 (default)</td>
+        <td>P4</td>
     </tr>
     <tr>
         <td>5</td>
@@ -2335,10 +2364,7 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Automatically lowers the performance preset when its estimated encode time would not fit within a fixed
-            fraction of the frame interval (for example, 4K 120fps clamps the default P4 down to P1 on a single-NVENC
-            GPU). This keeps encoding from falling behind the stream regardless of the configured preset.
-            Estimates are calibrated on recent high-end GPUs with a conservative margin.
+            At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
             @note{This option only applies when using NVENC [encoder](#encoderhttpslocalhost47990configencoder).}
             @note{The effective preset of the latest session is reported in the @code{active_nvenc_frame_budget}@endcode
             field of the config API, and clamping is logged at warning level.}
@@ -2347,7 +2373,7 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            enabled
+            disabled
             @endcode</td>
     </tr>
     <tr>

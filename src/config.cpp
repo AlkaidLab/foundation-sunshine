@@ -83,7 +83,7 @@ namespace config {
       "file_mappings",
       "file_mapping_port",
       "remote_connect_enabled",
-      "remote_connect_profile",  // Preserve this legacy preview key on local config round trips.
+      "remote_connect_profile",
       "remote_connect_virtual_ip",
       "remote_connect_network_name",
       "remote_connect_network_secret",
@@ -623,11 +623,6 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
-    {},  // remote_connect_enabled: automatic with the bundled strict runtime
-    {},  // remote_connect_virtual_ip
-    {},  // remote_connect_network_name
-    {},  // remote_connect_network_secret
-    {},  // remote_connect_peer
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
@@ -1321,8 +1316,10 @@ namespace config {
 
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
+    // The installer handles old remote connection settings.
+    std::erase_if(vars, [](const auto &entry) { return entry.first.starts_with("remote_connect_"); });
     for (auto &[name, val] : vars) {
-      const bool sensitive = name == "file_mappings" || name == "widget_token" || name == "remote_connect_network_secret";
+      const bool sensitive = name == "file_mappings" || name == "widget_token";
       const auto log_value = sensitive && !val.empty() ? "<redacted>"s : val;
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << log_value;
       modified_config_settings[name] = log_value;
@@ -1612,12 +1609,6 @@ namespace config {
       BOOST_LOG(warning) << "Ignoring invalid usb_forwarding_port: expected 0 or 1024-65535";
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
-    bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
-    vars.erase("remote_connect_profile");  // Accepted for compatibility with older preview configs.
-    string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
-    string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
-    string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);
-    string_f(vars, "remote_connect_peer", nvhttp.remote_connect_peer);
 
     // Must be run after "file_state"
     config::sunshine.credentials_file = config::nvhttp.file_state;
@@ -2129,6 +2120,9 @@ namespace config {
       // 更新配置项，同时检查是否有变化
       bool hasChanged = false;
       for (const auto &[key, value] : updates) {
+        if (key.starts_with("remote_connect_")) {
+          return false;
+        }
         auto it = configMap.find(key);
         if (value.empty() || value == "null") {
           // 空值则删除该配置项
@@ -2208,6 +2202,8 @@ namespace config {
     }
   }
 
+  const std::unordered_map<std::string, std::string> &startup_overrides() { return command_line_config_overrides; }
+
   std::optional<std::map<std::string, std::string>>
   get_effective_config_snapshot() {
     auto snapshot = get_config_snapshot();
@@ -2286,7 +2282,7 @@ namespace config {
       // 收集传入的配置（跳过只读字段和受保护字段）
       for (const auto &[key, value] : fullConfig) {
         // 跳过只读字段
-        if (readonlyFields.count(key)) {
+        if (readonlyFields.count(key) || key.starts_with("remote_connect_")) {
           continue;
         }
         // 跳过受保护字段（稍后用本地值覆盖）

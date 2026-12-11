@@ -1,6 +1,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +20,8 @@
 #include <openssl/hmac.h>
 
 #include "src/config.h"
+#include "src/remote_connect/settings.h"
+#include <nlohmann/json.hpp>
 #include "src/logging_severity.h"
 #include "src/remote_connect/credential_transaction.h"
 #include "src/remote_connect/device_record_store.h"
@@ -65,11 +68,9 @@ namespace net {
   std::uint16_t map_port(int) { return 47989; }
 }
 
-// Test controls for the persistence seam; defined below next to config::nvhttp.
 namespace config {
-  extern std::atomic<bool> update_allowed;
-  extern std::mutex last_update_mutex;
-  extern std::map<std::string, std::string> last_update;
+  std::unordered_map<std::string, std::string> overrides;
+  const std::unordered_map<std::string, std::string> &startup_overrides() { return overrides; }
 }  // namespace config
 
 namespace {
@@ -82,18 +83,26 @@ namespace {
   using credential_transaction::transaction_id_t;
 
   bool runtime_available;
-  bool bundled_runtime_available;
   bool runtime_query_fails = false;
   bool runtime_stop_allowed = true;
   bool runtime_exits_after_start = false;
   std::atomic<int> runtime_start_failures = 0;
   std::atomic<int> runtime_start_calls = 0;
   int runtime_start_attempts = 0;
+  std::chrono::steady_clock::time_point runtime_check_time;
+  std::chrono::seconds failed_start_duration {};
+
+  void
+  check_runtime_at(std::chrono::steady_clock::time_point time) {
+    runtime_check_time = time;
+    check_runtime([] { return runtime_check_time; });
+  }
 
   // Every key set the fake core was started with, in order.
   std::mutex start_keys_mutex;
   std::vector<std::vector<std::string>> start_keys_history;
   std::optional<host_key::public_key_t> last_started_host_key;
+  std::string last_started_network_name;
   std::vector<std::string> last_started_discovery_peers;
 
   // The folder easytier::state_directory() answers with. One fresh folder
@@ -176,60 +185,39 @@ namespace {
     nvhttp::recently_paired_clients.clear();
     nvhttp::save_pairing_allowed = true;
     runtime_available = true;
-    bundled_runtime_available = false;
     runtime_query_fails = false;
     runtime_stop_allowed = true;
     runtime_exits_after_start = false;
     runtime_start_failures.store(0);
     runtime_start_calls.store(0);
     runtime_start_attempts = 0;
+    failed_start_duration = 0s;
     {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.clear();
       last_started_host_key.reset();
+      last_started_network_name.clear();
       last_started_discovery_peers.clear();
     }
-    config::update_allowed.store(true);
-    {
-      std::lock_guard lock(config::last_update_mutex);
-      config::last_update.clear();
-    }
-
     std::error_code ignored;
     std::filesystem::remove_all(previous_directory, ignored);
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     static std::atomic<unsigned long long> sequence = 0;
     appdata_directory = std::filesystem::temp_directory_path() / ("sunshine-remote-connect-" + std::to_string(stamp) + "-" + std::to_string(++sequence));
     previous_directory = appdata_directory;
+    appdata_directory /= "remote_connect";
     std::filesystem::create_directories(appdata_directory);
 
+    config::overrides.clear();
     config::nvhttp = {};
     config::nvhttp.sunshine_name = "test-host";
-    config::nvhttp.remote_connect_enabled = true;
-    config::nvhttp.remote_connect_virtual_ip = "100.64.10.1";
-    config::nvhttp.remote_connect_network_name = "remote-network";
-    config::nvhttp.remote_connect_network_secret = "remote-secret";
-    config::nvhttp.remote_connect_peer = "udp://peer.example:11010";
+    ASSERT_TRUE(save_settings({true, "100.64.10.1", "remote-network", "remote-secret", "udp://peer.example:11010", ""}));
   }
 }  // namespace
 
 namespace config {
   nvhttp_t nvhttp;
 
-  // Test controls for the persistence seam: a failing write, and a record of
-  // the most recent requested change.
-  std::atomic<bool> update_allowed = true;
-  std::mutex last_update_mutex;
-  std::map<std::string, std::string> last_update;
-
-  bool
-  update_config(const std::map<std::string, std::string> &updates) {
-    {
-      std::lock_guard lock(last_update_mutex);
-      last_update = updates;
-    }
-    return update_allowed.load();
-  }
 }  // namespace config
 
 namespace remote_connect::easytier {
@@ -261,11 +249,6 @@ namespace remote_connect::easytier {
     return runtime_available;
   }
 
-  bool
-  runtime_t::bundled_available() const {
-    return runtime_available && bundled_runtime_available;
-  }
-
   process_state_e
   runtime_t::process_state(std::string &error) {
     if (runtime_query_fails && state_->running) {
@@ -291,6 +274,7 @@ namespace remote_connect::easytier {
     if (!runtime_available || runtime_start_failures.load() > 0) {
       // A scheduled failure is consumed once, so a later restart can succeed.
       if (runtime_start_failures.load() > 0) runtime_start_failures.fetch_sub(1);
+      if (failed_start_duration != 0s) runtime_check_time += failed_start_duration;
       error = installation_required_error;
       return false;
     }
@@ -298,6 +282,7 @@ namespace remote_connect::easytier {
       std::lock_guard lock(start_keys_mutex);
       start_keys_history.push_back(authorized_client_keys);
       last_started_host_key = host_key.public_key;
+      last_started_network_name = enrollment.network_name;
       last_started_discovery_peers = enrollment.discovery_peers;
     }
     runtime_start_calls.fetch_add(1);
@@ -323,14 +308,14 @@ namespace remote_connect::easytier {
 }  // namespace remote_connect::easytier
 
 TEST(RemoteConnectService, StartupLetsTheRuntimeAdoptBeforeStoppingAnExistingCore) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
 
   runtime_stop_allowed = false;
-  const bool started = start_if_enabled();
+  const auto started = start_if_enabled();
   runtime_stop_allowed = true;
 
-  EXPECT_TRUE(started);
+  EXPECT_EQ(started, settings_result_e::applied);
   ASSERT_EQ(start_keys().size(), 1U);
   EXPECT_EQ(start_keys().front().size(), 1U);
 }
@@ -338,8 +323,10 @@ TEST(RemoteConnectService, StartupLetsTheRuntimeAdoptBeforeStoppingAnExistingCor
 class RemoteConnectLanEnrollment: public testing::TestWithParam<bool> {};
 
 TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheDevice) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_peer.clear();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.peer.clear();
+  ASSERT_TRUE(save_settings(fixture));
   remote_connect::start_if_enabled();
   ASSERT_GT(runtime_start_calls.load(), 0);
   lan_client_identity_t identity {"phone", {}};
@@ -451,69 +438,58 @@ INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment, testing::Boo
 });
 
 TEST(RemoteConnectService, ExplicitDiscoveryPeerReplacesPresets) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   start_if_enabled();
   ASSERT_EQ(runtime_start_calls.load(), 1);
-  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { config::nvhttp.remote_connect_peer });
-  EXPECT_TRUE(config::last_update.empty());
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { "udp://peer.example:11010" });
 }
 
-TEST(RemoteConnectService, BundledRuntimeEnablesRemoteAccessByDefault) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_enabled.reset();
+TEST(RemoteConnectService, FreshInstallWritesExplicitDisabledSwitch) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(std::filesystem::remove(appdata_directory / "remote-connect.json"));
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
   EXPECT_EQ(runtime_start_calls.load(), 0);
-
-  bundled_runtime_available = true;
-  start_if_enabled();
-  EXPECT_TRUE(remote_connect::enabled());
-  EXPECT_EQ(runtime_start_calls.load(), 1);
-}
-
-TEST(RemoteConnectService, ExplicitDisableSkipsBundledRuntime) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
-  bundled_runtime_available = true;
-  start_if_enabled();
-  EXPECT_FALSE(remote_connect::enabled());
-  EXPECT_EQ(runtime_start_calls.load(), 0);
+  const auto doc = nlohmann::json::parse(std::ifstream(appdata_directory / "remote-connect.json"));
+  EXPECT_EQ(doc.at("version"), 1);
+  EXPECT_EQ(doc.at("providers").at("easytier").at("enabled"), false);
 }
 
 TEST(RemoteConnectService, MissingRuntimeDoesNotCreateHostKeyOrConfiguration) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_network_name.clear();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.network_name.clear();
+  ASSERT_TRUE(save_settings(fixture));
   runtime_available = false;
   start_if_enabled();
   EXPECT_EQ(runtime_start_calls.load(), 0);
   EXPECT_FALSE(std::filesystem::exists(host_key_path()));
-  EXPECT_TRUE(config::nvhttp.remote_connect_network_name.empty());
-  EXPECT_TRUE(config::last_update.empty());
+  ASSERT_TRUE(load_settings(false));
+  EXPECT_TRUE(load_settings(false)->network_name.empty());
 }
 
 TEST(RemoteConnectService, FreshConfigurationPersistsOnlySettingsUsedByTheCore) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_virtual_ip.clear();
-  config::nvhttp.remote_connect_network_name.clear();
-  config::nvhttp.remote_connect_network_secret.clear();
-  config::nvhttp.remote_connect_peer.clear();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.virtual_ip.clear();
+  fixture.network_name.clear();
+  fixture.network_secret.clear();
+  fixture.peer.clear();
+  ASSERT_TRUE(save_settings(fixture));
   start_if_enabled();
   ASSERT_EQ(runtime_start_calls.load(), 1);
 
-  EXPECT_TRUE(config::nvhttp.remote_connect_network_name.starts_with("remote-"));
-  EXPECT_EQ(config::nvhttp.remote_connect_network_name.size(), 27u);
-  EXPECT_EQ(config::nvhttp.remote_connect_network_secret.size(), 64u);
-  const std::map<std::string, std::string> expected {
-    {"remote_connect_virtual_ip", config::nvhttp.remote_connect_virtual_ip},
-    {"remote_connect_network_name", config::nvhttp.remote_connect_network_name},
-    {"remote_connect_network_secret", config::nvhttp.remote_connect_network_secret},
-  };
-  EXPECT_EQ(config::last_update, expected);
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  EXPECT_TRUE(saved->network_name.starts_with("remote-"));
+  EXPECT_EQ(saved->network_secret.size(), 64u);
 }
 
 TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.easytier_enabled = false;
+  ASSERT_TRUE(save_settings(fixture));
   runtime_available = false;
   EXPECT_TRUE(revoke_lan_pairing("phone"));
   EXPECT_TRUE(revoke_all_lan_pairings());
@@ -522,8 +498,10 @@ TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime
 }
 
 TEST(RemoteConnectService, DisabledWithStoredGrantStillRevokesIt) {
-  configure_remote_connect();
-  config::nvhttp.remote_connect_enabled = false;
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.easytier_enabled = false;
+  ASSERT_TRUE(save_settings(fixture));
   runtime_available = false;
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   ASSERT_TRUE(revoke_lan_pairing("phone"));
@@ -534,7 +512,7 @@ TEST(RemoteConnectService, DisabledWithStoredGrantStillRevokesIt) {
 }
 
 TEST(RemoteConnectService, InvalidRemoteRecordAllowsLanToggleButCannotConfirmWithdrawal) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   std::ofstream(device_record_path()) << "invalid record";
   start_if_enabled();
   EXPECT_EQ(start_keys().size(), 0u);
@@ -554,7 +532,7 @@ TEST(RemoteConnectService, InvalidRemoteRecordAllowsLanToggleButCannotConfirmWit
 }
 
 TEST(RemoteConnectService, PauseSurvivesRestartAndResumeRestoresOnlyCurrentPairing) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   const auto tablet = device("tablet", 0x22, 0x65);
   const std::vector<std::string> both_keys {std::string(64, '1'), std::string(64, '2')};
@@ -591,7 +569,7 @@ TEST(RemoteConnectService, PauseSurvivesRestartAndResumeRestoresOnlyCurrentPairi
 }
 
 TEST(RemoteConnectService, StartupExcludesGrantsWithoutTheExactEnabledPairing) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   nvhttp::paired_certificates.at("phone").fill(0x38);
   nvhttp::paired_certificates.erase("tablet");
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
@@ -603,7 +581,7 @@ TEST(RemoteConnectService, StartupExcludesGrantsWithoutTheExactEnabledPairing) {
 }
 
 TEST(RemoteConnectService, PauseFailsWhenProcessCannotBeConfirmedStopped) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_EQ(start_keys().size(), 1u);
@@ -615,7 +593,7 @@ TEST(RemoteConnectService, PauseFailsWhenProcessCannotBeConfirmedStopped) {
 }
 
 TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_EQ(start_keys().size(), 1u);
@@ -627,7 +605,7 @@ TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
 }
 
 TEST(RemoteConnectService, PairingUpdateRetriesFailedRestoreWithoutRewritingPermission) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const std::vector<std::string> tablet_key {std::string(64, '2')};
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
     device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65),
@@ -646,7 +624,7 @@ TEST(RemoteConnectService, PairingUpdateRetriesFailedRestoreWithoutRewritingPerm
 }
 
 TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
   runtime_exits_after_start = true;
@@ -668,44 +646,45 @@ TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) 
 }
 
 TEST(RemoteConnectService, SupervisorRestoresCoreWithoutDuplicatingItOnStartupRequest) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   runtime_exits_after_start = true;
   start_if_enabled();
   const auto now = std::chrono::steady_clock::now();
 
-  check_runtime(now);
-  check_runtime(now + 1s);
+  check_runtime_at(now);
+  check_runtime_at(now + 1s);
   EXPECT_EQ(runtime_start_attempts, 1);
-  check_runtime(now + 2s);
+  check_runtime_at(now + 2s);
   ASSERT_EQ(runtime_start_attempts, 2);
   ASSERT_EQ(start_keys().size(), 2u);
   EXPECT_EQ(start_keys().front(), start_keys().back());
 
   start_if_enabled();
-  check_runtime(now + 3s);
-  check_runtime(now + 65s);
+  check_runtime_at(now + 3s);
+  check_runtime_at(now + 65s);
   EXPECT_EQ(runtime_start_attempts, 2);
 }
 
 TEST(RemoteConnectService, SupervisorBacksOffAndReloadsPairingsBeforeRecovery) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   const auto tablet = device("tablet", 0x22, 0x65);
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone, tablet})));
   runtime_exits_after_start = true;
   start_if_enabled();
   const auto now = std::chrono::steady_clock::now();
-  check_runtime(now);
+  check_runtime_at(now);
 
   runtime_start_failures = 1;
-  check_runtime(now + 2s);
+  failed_start_duration = 3s;
+  check_runtime_at(now + 2s);
   ASSERT_EQ(runtime_start_attempts, 2);
   ASSERT_TRUE(revoke_lan_pairing("phone"));
   EXPECT_EQ(runtime_start_attempts, 2);
-  check_runtime(now + 5s);
+  check_runtime_at(now + 8s);
   EXPECT_EQ(runtime_start_attempts, 2);
-  check_runtime(now + 6s);
+  check_runtime_at(now + 9s);
   ASSERT_EQ(runtime_start_attempts, 3);
   ASSERT_EQ(start_keys().size(), 2u);
   EXPECT_EQ(start_keys().back(), std::vector<std::string> {std::string(64, '2')});
@@ -716,17 +695,17 @@ TEST(RemoteConnectService, SupervisorDoesNotRestartAfterStopOrAnUnknownProcessSt
   start_if_enabled();
   const auto now = std::chrono::steady_clock::now();
   runtime_query_fails = true;
-  check_runtime(now);
-  check_runtime(now + 10s);
+  check_runtime_at(now);
+  check_runtime_at(now + 10s);
   EXPECT_EQ(runtime_start_attempts, 1);
   runtime_query_fails = false;
 
   ASSERT_TRUE(remote_connect::stop());
   runtime_exits_after_start = true;
   start_if_enabled();
-  check_runtime(now + 11s);
+  check_runtime_at(now + 11s);
   ASSERT_TRUE(remote_connect::stop());
-  check_runtime(now + 20s);
+  check_runtime_at(now + 20s);
   EXPECT_EQ(runtime_start_attempts, 2);
 }
 
@@ -735,20 +714,20 @@ TEST(RemoteConnectService, SupervisorWaitsForPreviousJobToStop) {
   runtime_exits_after_start = true;
   start_if_enabled();
   const auto now = std::chrono::steady_clock::now();
-  check_runtime(now);
+  check_runtime_at(now);
 
   runtime_stop_allowed = false;
-  check_runtime(now + 2s);
+  check_runtime_at(now + 2s);
   EXPECT_EQ(runtime_start_attempts, 1);
   runtime_stop_allowed = true;
-  check_runtime(now + 5s);
+  check_runtime_at(now + 5s);
   EXPECT_EQ(runtime_start_attempts, 1);
-  check_runtime(now + 6s);
+  check_runtime_at(now + 6s);
   EXPECT_EQ(runtime_start_attempts, 2);
 }
 
 TEST(RemoteConnectService, UnknownRunningStatusStillRestoresAConfirmedStop) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_EQ(start_keys().size(), 1u);
@@ -764,7 +743,7 @@ TEST(RemoteConnectService, UnknownRunningStatusStillRestoresAConfirmedStop) {
 }
 
 TEST(RemoteConnectService, RevocationFailsWhenProcessCannotBeConfirmedStopped) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_GT(runtime_start_calls.load(), 0);
@@ -783,7 +762,7 @@ TEST(RemoteConnectService, RevocationFailsWhenProcessCannotBeConfirmedStopped) {
 }
 
 TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
   start_if_enabled();
@@ -795,8 +774,8 @@ TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) 
   auto revoke = transition(action_t::prepare_revoke, previous, transaction_id_t {9});
   revoke.target_id = "phone";
   const auto pending = reduced(previous, revoke);
-  appdata_directory /= "pending-revocation";
-  std::filesystem::create_directory(appdata_directory);
+  appdata_directory = previous_directory / "pending-revocation" / "remote_connect";
+  std::filesystem::create_directories(appdata_directory);
   ASSERT_TRUE(device_record_store::store(device_record_path(), pending));
 
   runtime_stop_allowed = false;
@@ -810,4 +789,232 @@ TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) 
   EXPECT_EQ(recovered.phase, credential_transaction::phase_t::stable);
   EXPECT_EQ(recovered.tombstones.at("phone"), phone);
   EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, ExplicitApplyRejectsIncompleteFileAndKeepsActiveSession) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.profile = "preview";
+  ASSERT_TRUE(save_settings(fixture));
+  start_if_enabled();
+  auto original = load_settings(false);
+  ASSERT_TRUE(original);
+  EXPECT_EQ(original->profile, "preview");
+  EXPECT_EQ(original->network_secret, "remote-secret");
+  original->profile = "other-preview";
+  ASSERT_TRUE(save_settings(*original));
+  ASSERT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  const auto key = started_host_key();
+  ASSERT_TRUE(key);
+  const auto path = appdata_directory / "remote-connect.json";
+  const auto complete = nlohmann::json::parse(std::ifstream(path));
+  std::ofstream(path) << "{";
+  EXPECT_EQ(reload_settings(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+
+  std::ofstream(path) << complete;
+  original->easytier_enabled = false;
+  ASSERT_TRUE(save_settings(*original));
+  reload_settings();
+  EXPECT_FALSE(remote_connect::enabled());
+  original->easytier_enabled = true;
+  original->peer = "tcp://new.example:11010";
+  ASSERT_TRUE(save_settings(*original));
+  reload_settings();
+  reload_settings();
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 2);
+  EXPECT_EQ(started_host_key(), key);
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{original->peer});
+}
+
+TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredentials) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.virtual_ip.clear();
+  ASSERT_TRUE(save_settings(fixture));
+  config::overrides["remote_connect_network_secret"] = "temporary-override";
+  start_if_enabled();
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+  const auto disk = load_settings(false);
+  ASSERT_TRUE(disk);
+  EXPECT_FALSE(disk->virtual_ip.empty());
+  EXPECT_EQ(disk->network_secret, "remote-secret");
+  EXPECT_EQ(with_startup_overrides(*disk).network_secret, "temporary-override");
+}
+
+TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.network_name.clear();
+  fixture.network_secret.clear();
+  ASSERT_TRUE(save_settings(fixture));
+  runtime_available = false;
+  ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  auto edited = load_settings(false);
+  ASSERT_TRUE(edited);
+  ASSERT_TRUE(edited->network_name.empty());
+  const auto active_peer = edited->peer;
+  edited->easytier_enabled = false;
+  edited->peer = "udp://edited.example:11010";
+  edited->network_secret = "unapplied-test-secret";
+  ASSERT_TRUE(save_settings(*edited));
+  auto invalid_disk = nlohmann::json::parse(std::ifstream(appdata_directory / "remote-connect.json"));
+  invalid_disk["providers"]["easytier"]["virtual_ip"] = "not-an-ip";
+  std::ofstream(appdata_directory / "remote-connect.json") << invalid_disk;
+  runtime_available = true;
+  std::jthread worker { retry_failed_settings };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!runtime_start_calls.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{active_peer});
+  EXPECT_EQ(reload_settings(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::enabled());
+  const auto path = appdata_directory / "remote-connect.json";
+  auto disk = nlohmann::json::parse(std::ifstream(path));
+  auto &provider = disk.at("providers").at("easytier");
+  EXPECT_EQ(provider.at("enabled"), false);
+  EXPECT_EQ(provider.at("peer"), edited->peer);
+  EXPECT_EQ(provider.at("network_secret"), edited->network_secret);
+  EXPECT_EQ(provider.at("virtual_ip"), "not-an-ip");
+  EXPECT_FALSE(last_started_network_name.empty());
+  EXPECT_EQ(provider.at("network_name"), last_started_network_name);
+  provider["virtual_ip"] = edited->virtual_ip;
+  std::ofstream(path) << disk;
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+}
+
+TEST(RemoteConnectService, RetryKeepsAcceptedSettingsWhenFileIsMalformed) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  fixture.network_name.clear();
+  ASSERT_TRUE(save_settings(fixture));
+  runtime_available = false;
+  ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+
+  const auto path = appdata_directory / "remote-connect.json";
+  auto original = nlohmann::json::parse(std::ifstream(path));
+  std::ofstream(path) << "{";
+  runtime_available = true;
+  std::jthread worker { retry_failed_settings };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!runtime_start_calls.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(reload_settings(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(std::ifstream(path).get(), '{');
+
+  auto &provider = original.at("providers").at("easytier");
+  provider["enabled"] = false;
+  provider["peer"] = "udp://edited.example:11010";
+  std::ofstream(path) << original;
+  ASSERT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+  const auto repaired = load_settings(false);
+  ASSERT_TRUE(repaired);
+  EXPECT_FALSE(last_started_network_name.empty());
+  EXPECT_EQ(repaired->network_name, last_started_network_name);
+  EXPECT_EQ(repaired->peer, "udp://edited.example:11010");
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  ASSERT_TRUE(remote_connect::stop());
+  EXPECT_EQ(start_if_enabled(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+}
+
+TEST(RemoteConnectService, ExplicitDisableAfterFailedStartupSkipsAnotherStart) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  runtime_start_failures = 1;
+  EXPECT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  saved->easytier_enabled = false;
+  ASSERT_TRUE(save_settings(*saved));
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 0);
+}
+
+TEST(RemoteConnectService, ReapplyingAfterFailedPeerChangeStartsCoreOnlyOnce) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  start_if_enabled();
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  saved->peer = "tcp://new.example:11010";
+  ASSERT_TRUE(save_settings(*saved));
+  runtime_start_failures = 1;
+  EXPECT_EQ(reload_settings(), settings_result_e::retry_pending);
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_EQ(runtime_start_calls.load(), 2);
+  EXPECT_EQ(last_started_discovery_peers, std::vector<std::string>{saved->peer});
+}
+
+TEST(RemoteConnectService, OverriddenAddressDoesNotReplaceDiskValue) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto fixture = *load_settings(false);
+  config::overrides["remote_connect_virtual_ip"] = "100.64.10.1";
+  fixture.virtual_ip = "100.64.10.2";
+  ASSERT_TRUE(save_settings(fixture));
+  start_if_enabled();
+  ASSERT_EQ(runtime_start_calls.load(), 1);
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->virtual_ip, "100.64.10.2");
+  config::overrides.clear();
+  EXPECT_FALSE(load_settings(false));
+}
+
+TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitches) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  const auto path = appdata_directory / "remote-connect.json";
+  auto fixture = *load_settings(false);
+  fixture.easytier_enabled = false;
+  ASSERT_TRUE(save_settings(fixture));
+  start_if_enabled();
+  EXPECT_FALSE(remote_connect::enabled());
+  auto doc = nlohmann::json::parse(std::ifstream(path));
+  EXPECT_EQ(runtime_start_calls.load(), 0);
+  ASSERT_EQ(doc.at("version"), 1);
+  EXPECT_FALSE(doc.contains("enabled"));
+  EXPECT_EQ(doc.at("providers").at("easytier").at("network_secret"), "remote-secret");
+  doc["providers"]["future"] = {{"enabled", true}, {"option", 7}};
+  std::ofstream(path) << doc;
+  auto settings = load_settings(false);
+  ASSERT_TRUE(settings);
+  reload_settings();
+  EXPECT_FALSE(remote_connect::enabled());
+  settings->easytier_enabled = true;
+  ASSERT_TRUE(save_settings(*settings));
+  reload_settings();
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)).at("providers").at("future"), doc.at("providers").at("future"));
+}
+
+TEST(RemoteConnectService, CompletedSettingsCanRepairAnIncompleteProvider) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto valid = load_settings(true);
+  ASSERT_TRUE(valid);
+  std::ofstream(host_key_path()) << "existing";
+  const auto path = appdata_directory / "remote-connect.json";
+  auto doc = nlohmann::json::parse(std::ifstream(path));
+  doc["providers"]["easytier"]["network_name"] = "";
+  doc["providers"]["future"] = {{"enabled", true}};
+  std::ofstream(path) << doc;
+  EXPECT_FALSE(load_settings(false));
+  ASSERT_TRUE(save_settings(*valid));
+  auto repaired = load_settings(false);
+  ASSERT_TRUE(repaired);
+  EXPECT_EQ(repaired->network_name, valid->network_name);
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)).at("providers").at("future"), doc.at("providers").at("future"));
 }

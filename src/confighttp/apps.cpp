@@ -604,25 +604,22 @@ namespace confighttp::apps {
           return;
         }
 
-        if (proc::proc.running() > 0) {
-          outputTree.put("status", false);
-          outputTree.put("error", "Another application is already running");
-          return;
-        }
-
+        const auto apps = proc::apps_snapshot();
+        const auto id = std::to_string(app_id);
+        const auto app = std::find_if(apps.begin(), apps.end(), [&](const auto &entry) { return entry.id == id; });
         auto session = std::make_shared<rtsp_stream::launch_session_t>();
         session->client_name = "Big Screen";
-        const auto error = proc::proc.execute(app_id, std::move(session));
+        const auto error = app == apps.end() ? 404 : proc::proc.execute_if_idle(*app, std::move(session));
         if (error != 0) {
           outputTree.put("status", false);
-          outputTree.put("error", "Failed to launch application");
+          outputTree.put("error", error == 409 ? "Another application is already running" : "Failed to launch application");
           outputTree.put("code", error);
           return;
         }
 
         outputTree.put("status", true);
         outputTree.put("appId", app_id);
-        outputTree.put("appName", proc::proc.get_app_name(app_id));
+        outputTree.put("appName", app->name);
         if (const auto pid = proc::proc.get_running_pid()) {
           outputTree.put("pid", *pid);
         }

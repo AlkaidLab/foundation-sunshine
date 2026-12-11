@@ -18,6 +18,10 @@
 #include <system_error>
 #include <vector>
 
+#ifdef _WIN32
+  #include <windows.h>
+#endif
+
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
@@ -79,7 +83,7 @@ namespace {
 
 TEST(ConfigRuntime, ArtworkPathSurvivesFullAndPartialSavesAndClientUpdates) {
   temporary_clients_config_t file;
-  const std::string path = R"(C:\Pictures\poster #1.jpg)";
+  const std::string path = R"(C:\我的图片\串流 背景 #1.jpg)";
   ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path } }));
   EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
   ASSERT_TRUE(config::update_config({ { "sunshine_name", "edited" } }));
@@ -155,7 +159,12 @@ TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
     { "remote_connect_network_name", "local-network" },
     { "remote_connect_network_secret", "fixture-only" },
   };
-  ASSERT_TRUE(config::update_config(local_settings));
+  {
+    std::ofstream legacy(config::sunshine.config_file, std::ios::app);
+    for (const auto &[key, value] : local_settings) {
+      legacy << key << " = " << value << "\n";
+    }
+  }
   ASSERT_TRUE(config::update_full_config({
     { "sunshine_name", "updated" },
     { "remote_connect_network_name", "different-name" },
@@ -176,8 +185,10 @@ TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSettin
   EXPECT_EQ(saved.at("sunshine_name"), "updated");
   EXPECT_EQ(saved.at("remote_connect_peer"), "null");
 
-  ASSERT_TRUE(config::update_config({ { "remote_connect_peer", "null" } }));
-  EXPECT_FALSE(config::parse_config(config_file.read()).contains("remote_connect_peer"));
+  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "" } }));
+  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "stale" } }));
+  ASSERT_TRUE(config::update_full_config({ { "remote_connect_peer", "stale" } }));
+  EXPECT_EQ(config::parse_config(config_file.read()).at("remote_connect_peer"), "null");
 }
 
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {

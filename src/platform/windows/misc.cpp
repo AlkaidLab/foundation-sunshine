@@ -1266,10 +1266,18 @@ namespace platf {
     return cmd_string;
   }
 
-  // Check the exact token passed to CreateProcessAsUserW or inherited by
-  // CreateProcessW. A limited administrator token has the group deny-only.
+  // Validate the primary token used by the verified runtime. A failure to
+  // identify the account must not fall back to launching as LocalSystem.
   static bool
-  token_has_administrator_access(HANDLE token) {
+  token_is_non_system_administrator(HANDLE token) {
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) ||
+        IsWellKnownSid(reinterpret_cast<const TOKEN_USER *>(buffer)->User.Sid, WinLocalSystemSid)) {
+      return false;
+    }
+
+    // A limited administrator token has the group deny-only.
     HANDLE impersonation_token = nullptr;
     if (!DuplicateToken(token, SecurityIdentification, &impersonation_token)) return false;
     const auto close = util::fail_guard([&]() { CloseHandle(impersonation_token); });
@@ -1279,7 +1287,8 @@ namespace platf {
   static bp::child
   launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
                  const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
-                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job = nullptr);
+                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job = nullptr,
+                 PROCESS_INFORMATION *suspended = nullptr);
 
   /**
    * @brief Run a command on the users profile.
@@ -1306,21 +1315,25 @@ namespace platf {
     return launch_command(elevated, interactive, cmd, working_dir, env, file, ec, job, {}, elevated_command_token_e::user_session);
   }
 
-  bp::child
-  run_elevated_command_in_job(const std::filesystem::path &application, const std::string &cmd,
-                              boost::filesystem::path &working_dir, const bp::environment &env,
-                              std::error_code &ec, HANDLE job, elevated_command_token_e token_source, HANDLE parent_job) {
-    if (!application.is_absolute() || !job || job == INVALID_HANDLE_VALUE) {
+  suspended_job_process_t
+  create_suspended_elevated_process_in_job(const std::filesystem::path &application, const std::string &cmd,
+                                          boost::filesystem::path &working_dir, const bp::environment &env,
+                                          std::error_code &ec, HANDLE job, elevated_command_token_e token_source, HANDLE parent_job) {
+    if (!application.is_absolute() || !job || job == INVALID_HANDLE_VALUE ||
+        (token_source == elevated_command_token_e::system_session && !parent_job)) {
       ec = std::make_error_code(std::errc::invalid_argument);
       return {};
     }
-    return launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application, token_source, parent_job);
+    PROCESS_INFORMATION info {};
+    launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application, token_source, parent_job, &info);
+    return {info.hProcess, info.hThread};
   }
 
   static bp::child
   launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
                  const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
-                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job) {
+                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job,
+                 PROCESS_INFORMATION *suspended) {
     const bool exact = !application.empty();
     const auto *application_name = exact ? application.c_str() : nullptr;
     std::wstring start_dir = working_dir.wstring();
@@ -1357,6 +1370,7 @@ namespace platf {
     bp::environment cloned_env = env;
 
     DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
+    if (suspended) creation_flags |= CREATE_SUSPENDED;
 
     // Create a new console for interactive processes and use no console for non-interactive processes
     creation_flags |= interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
@@ -1448,7 +1462,7 @@ namespace platf {
         CloseHandle(user_token);
       });
 
-      if (exact && !token_has_administrator_access(user_token)) {
+      if (exact && !token_is_non_system_administrator(user_token)) {
         ec = std::make_error_code(std::errc::permission_denied);
         return {};
       }
@@ -1492,7 +1506,7 @@ namespace platf {
         CloseHandle(process_token);
       });
 
-      if (exact && !token_has_administrator_access(process_token)) {
+      if (exact && !token_is_non_system_administrator(process_token)) {
         ec = std::make_error_code(std::errc::permission_denied);
         return {};
       }
@@ -1520,6 +1534,10 @@ namespace platf {
       if (!ret) launch_error = GetLastError();
     }
 
+    if (ret && suspended) {
+      *suspended = process_info;
+      return {};
+    }
     if (!ret && launch_error != ERROR_SUCCESS) SetLastError(launch_error);
     // Use the results of the launch to create a bp::child object
     return create_boost_child_from_results(ret, cmd, ec, process_info);

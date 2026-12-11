@@ -45,10 +45,13 @@ cbuffer cs_layout_cbuffer : register(b1) {
 // The type-0 chroma tent reaches one pixel to the left of each 2x2 block, which
 // for GTid.x == 0 lives in the previous threadgroup.
 groupshared float3 s_rgb[CS_TILE][CS_TILE + 1];
+#ifdef HDR_ANALYSIS_2X2
+groupshared float2 s_hdr_stats[CS_TILE][CS_TILE];
+#endif
 
 [numthreads(CS_TILE, CS_TILE, 1)]
 void main_cs(uint3 DTid : SV_DispatchThreadID,
-             uint3 GTid : SV_GroupThreadID)
+             uint3 GTid : SV_GroupThreadID, uint lane : SV_GroupIndex)
 {
     // Position inside the output rect (one pixel per thread, Y-plane resolution).
     int2 rect_pos = int2(DTid.xy);
@@ -76,9 +79,41 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
         s_rgb[GTid.y][0] = halo_rgb;
     }
 
+#ifdef HDR_ANALYSIS_SNAPSHOT
+    hdr_histogram_bins[lane] = 0;
+#ifdef HDR_ANALYSIS_2X2
+    float pq = 0.0;
+    if (inside_rect) {
+        float nits = HdrAnalysisMaxRgbNits(src_rgb);
+        pq = NitsToPQ(nits.xxx).x;
+        s_hdr_stats[GTid.y][GTid.x] = float2(nits, pq);
+    }
+#endif
+#endif
     GroupMemoryBarrierWithGroupSync();
 
 #ifdef HDR_ANALYSIS_SNAPSHOT
+#ifdef HDR_ANALYSIS_2X2
+    // The host selects this variant only when both active dimensions are twice
+    // the analysis grid. Each cell is complete and stays within one even-sized tile.
+    if (inside_rect) {
+        AddHdrHistogramSample(pq);
+        if (((GTid.x | GTid.y) & 1u) == 0u) {
+            float min_nits = 10000.0;
+            float max_nits = 0.0;
+            float2 sums = 0.0;
+            [unroll] for (uint y = 0; y < 2; ++y) {
+                [unroll] for (uint x = 0; x < 2; ++x) {
+                    float2 stats = s_hdr_stats[GTid.y + y][GTid.x + x];
+                    min_nits = min(min_nits, stats.x);
+                    max_nits = max(max_nits, stats.x);
+                    sums += stats;
+                }
+            }
+            StoreHdrAnalysisCellStats(DTid.xy / 2u, min_nits, max_nits, sums.x, sums.y, 4u);
+        }
+    }
+#else
     // One thread per analysis cell scans every output pixel assigned to that cell.
     // This preserves true extrema and average while keeping the snapshot capped.
     uint2 analysis_position;
@@ -103,7 +138,9 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
                 min_maxrgb_nits = min(min_maxrgb_nits, maxrgb_nits);
                 max_maxrgb_nits = max(max_maxrgb_nits, maxrgb_nits);
                 sum_maxrgb_nits += maxrgb_nits;
-                sum_maxrgb_pq += NitsToPQ(maxrgb_nits.xxx).x;
+                float pq = NitsToPQ(maxrgb_nits.xxx).x;
+                sum_maxrgb_pq += pq;
+                AddHdrHistogramSample(pq);
                 ++pixel_count;
             }
         }
@@ -114,10 +151,12 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
             max_maxrgb_nits,
             sum_maxrgb_nits,
             sum_maxrgb_pq,
-            pixel_count,
-            HdrAnalysisMaxRgbNits(src_rgb)
+            pixel_count
         );
     }
+#endif
+    GroupMemoryBarrierWithGroupSync();
+    MergeHdrHistogramBin(lane);
 #endif
 
     // ---- Y plane (per pixel) ----

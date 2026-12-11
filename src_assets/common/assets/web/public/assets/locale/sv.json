@@ -419,7 +419,7 @@
     "cover_status_poster": "Som stående"
   },
   "config": {
-    "vdd_privacy_screen": "Visa en bild på fysiska skärmar",
+    "vdd_privacy_screen": "Skärmmask vid strömning",
     "vdd_privacy_screen_desc": "När en ström annars bara skulle använda den virtuella skärmen och klienten följer värdens inställning eller inte anger läge, strömmar På i stället den fysiska skärmen: den valda bilden täcker de fysiska skärmarna lokalt men syns inte i strömmen, och vanlig lokal tangentbords- och musinmatning filtreras. Om skärmen avvisar det begärda läget behåller skrivbordet sitt nuvarande läge. Om orienteringen är densamma kodas strömmen med den upplösning som klienten begärde. Kräver Windows 10 version 2004 eller senare. Av strömmar bara den virtuella skärmen och släcker skärmarna. Tryck Ctrl+Alt+Del på värden för att ta över.",
     "vdd_privacy_image": "Bild för integritetsläget",
     "vdd_privacy_sunrise": "Soluppgång över havet",
@@ -569,7 +569,8 @@
     "close_verify_safe_desc": "Aktivera det här alternativet för att använda den äldre metoden för certifikatverifiering om en äldre klient inte kan ansluta med standardmetoden. Vi rekommenderar att du uppdaterar klienten.",
     "codec_advanced_hide": "Dölj avancerade alternativ",
     "codec_advanced_show": "Visa avancerade alternativ (konfigurera HEVC / AV1 separat)",
-    "codec_enable_hdr": "Tillåt HDR",
+    "codec_enable_hdr": "Meddela HDR-stöd",
+    "codec_enable_hdr_desc": "Styr om Sunshine meddelar Moonlight att HDR-strömning stöds. Effekten av ändringen beror på kodaren och klienten. Justera den vid behov för äldre versioner av Moonlight.",
     "codec_enable_hdr_disabled_hint": "HDR kan endast justeras under ”Föredra moderna kodekar”. Automatiskt väljer åt dig utifrån kodarens funktioner.",
     "codec_strategy": "Strategi för videokodek",
     "codec_strategy_auto": "Automatiskt (rekommenderas)",
@@ -771,8 +772,9 @@
     "hdr_luminance_analysis_auto": "Automatiskt (rekommenderas)",
     "hdr_luminance_analysis_desc": "Anpassar HDR-metadata till varje scen så att kompatibla skärmar kan bevara fler detaljer i högdagrar och skuggor. Stöder HDR Vivid och HDR10+. Ger en liten extra GPU-belastning (cirka 0,5–1,5 ms per bildruta vid höga upplösningar); när funktionen är avstängd använder Sunshine grundläggande HDR-metadata.",
     "hdr_prep_automatic_windows": "Slå på/av HDR-läge som begärts av klienten",
+    "hdr_prep_desc": "Anpassar Windows HDR på värddatorns skärm till strömmen och försöker återställa föregående läge efteråt. Beroende på skärmen och strömningsläget kan HDR-läget förbli oförändrat när du ändrar inställningen. Justera den vid behov för äldre versioner av Moonlight.",
     "hdr_prep_no_operation_windows": "Inaktiverad",
-    "hdr_prep_windows": "Slå på systemets HDR under sändningen",
+    "hdr_prep_windows": "Växla Windows HDR automatiskt",
     "hdr_runtime_status_active": "Scenanpassade HDR-metadata är aktiva",
     "hdr_runtime_status_fallback": "Scenanalys är inte tillgänglig; grundläggande HDR-metadata används",
     "hdr_runtime_status_loading": "Kontrollerar den aktuella strömmen…",
@@ -941,9 +943,9 @@
     "nvenc_cuda_array_input_desc": "Endast Windows. Skickar 10-bitars 4:4:4-bildrutor till NVENC via en blocklinjär CUDA-matris i stället för en pitchlinjär enhetspekare. Kräver en drivrutin med NVENC 13.1 eller senare; äldre drivrutiner ignorerar alternativet och fortsätter använda enhetspekaren. Experimentellt: vissa drivrutiner ger spökbilder och andra kraschar när Sunshine testar kodare vid start, vilket hindrar åtkomst till webbgränssnittet. Om det händer kan du inte inaktivera alternativet här: stoppa Sunshine-tjänsten, ange nvenc_cuda_array_input = disabled i sunshine.conf och starta sedan tjänsten igen. Lämna det inaktiverat om du inte testar funktionen.",
     "nvenc_frame_budget_clamped": "Bildrutbudget-vakten sänkte sessionens förinställning från P{configured} till P{effective} ({width}x{height} {fps} fps: budget {budget} ms, uppskattat {estimated} ms för P{configured}). Sänk förinställningen manuellt eller inaktivera vakten för att tvinga fram den.",
     "nvenc_frame_budget_guard": "Bildrutbudget-vakt",
-    "nvenc_frame_budget_guard_desc": "Sänker automatiskt prestandaförinställningen när den uppskattade kodningstiden inte ryms inom en fast andel av bildrutintervallet (t.ex. sänker 4K 120 fps standard P4 till P1 på en GPU med en enda NVENC). Så håller kodningen jämna steg med strömmen oavsett vald förinställning. Uppskattningarna är kalibrerade på nya kraftfulla GPU:er med konservativ marginal; låt den vara aktiverad om du inte mätt att din GPU hänger med.",
+    "nvenc_frame_budget_guard_desc": "Vid strömmens start uppskattas kodningstiden utifrån upplösning och bildfrekvens och förinställningen kan sänkas.",
     "nvenc_frame_budget_guard_disabled": "Inaktiverad",
-    "nvenc_frame_budget_guard_enabled": "Aktiverad (rekommenderas)",
+    "nvenc_frame_budget_guard_enabled": "Aktiverad",
     "nvenc_h264_cavlc": "Föredrar CAVLC över CABAC i H.264",
     "nvenc_h264_cavlc_desc": "Enklare form av entropi-kodning. CAVLC behöver cirka 10% mer bithastighet för samma kvalitet. Endast relevant för riktigt gamla avkodningsenheter.",
     "nvenc_latency_over_power": "Föredrar lägre kodningsfördröjning över energibesparing",
@@ -964,7 +966,7 @@
     "nvenc_opengl_vulkan_on_dxgi_desc": "Sunshine kan inte spela in OpenGL- och Vulkan-program i helskärm med full bildfrekvens om de inte presenteras ovanpå DXGI. Den här systemomfattande inställningen återställs när Sunshine avslutas.",
     "nvenc_preset": "Prestanda förinställning",
     "nvenc_preset_1": "(snabbast)",
-    "nvenc_preset_4": "(standard)",
+    "nvenc_preset_4": "",
     "nvenc_preset_7": "(långsammare)",
     "nvenc_preset_desc": "Högre tal förbättrar kompression (kvalitet vid given bitrate) på bekostnad av ökad kodning latens. Rekommenderas att ändras endast när begränsad av nätverk eller avkodare, annars liknande effekt kan åstadkommas genom att öka bithastigheten.",
     "nvenc_rate_control": "Kontrolläge för bithastighet",
@@ -1936,7 +1938,7 @@
     "save_changes": "Spara ändringar",
     "save_failed": "Kunde inte spara klientinställningar. Vänligen försök igen.",
     "save_or_cancel_first": "Vänligen spara eller avbryt redigeringen först",
-    "send": "Skicka",
+    "send": "Para",
     "system_color_profile": "Systemstandard (rekommenderas)",
     "unknown_client": "Okänd klient",
     "unsaved_changes": "Osparade ändringar",
@@ -2194,6 +2196,7 @@
     "success": "Klart!",
     "username": "Användarnamn",
     "welcome_success": "Kontot har skapats. Öppnar Foundation Sunshine…",
-    "password_length": "Lösenordet måste vara 12 till 128 byte (UTF-8-kodat)"
+    "password_length": "Lösenordet måste vara minst 12 tecken.",
+    "password_length_max": "Lösenordet är för långt."
   }
 }

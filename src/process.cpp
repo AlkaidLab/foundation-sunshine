@@ -192,19 +192,12 @@ namespace proc {
     return cmd_path.parent_path();
   }
   int
-  proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     std::lock_guard lifecycle(_lifecycle_mutex);
-    // Ensure starting from a clean slate
+    if (running()) return 409;
     terminate();
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    if (iter == _apps.end()) {
-      BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
-      return 404;
-    }
-    _app_id = app_id;
-    _app = *iter;
+    _app_id = util::from_view(app.id);
+    _app = app;
     client_interface::record_session_start(_app.id);
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;
@@ -628,6 +621,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.rtx_hdr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;
@@ -640,6 +634,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.dlssnr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;
@@ -1053,22 +1048,25 @@ namespace proc {
   std::optional<proc::proc_t>
   parse(const std::string &file_name) {
     pt::ptree tree;
+    int app_index = -1;
+    int menu_index = -1;
 
     try {
       file_handler::read_json(file_name, tree);
 
       auto &apps_node = tree.get_child("apps"s);
-      auto &env_vars = tree.get_child("env"s);
       auto this_env = boost::this_process::environment();
 
-      for (auto &[name, val] : env_vars) {
-        this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
+      if (auto env_vars = tree.get_child_optional("env"s)) {
+        for (auto &[name, val] : *env_vars) {
+          this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
+        }
       }
 
       std::set<std::string> ids;
       std::vector<proc::ctx_t> apps;
-      int i = 0;
       for (auto &[_, app_node] : apps_node) {
+        ++app_index;
         proc::ctx_t ctx;
 
         auto prep_nodes_opt = app_node.get_child_optional("prep-cmd"s);
@@ -1125,12 +1123,14 @@ namespace proc {
 
           menu_cmds.reserve(menu_nodes.size());
           for (auto &[_, menu_node] : menu_nodes) {
+            ++menu_index;
             auto id = menu_node.get<std::string>("id"s);
             auto name = menu_node.get<std::string>("name"s);
             auto do_cmd = parse_env_val(this_env, menu_node.get<std::string>("cmd"s));
             auto elevated = menu_node.get_optional<bool>("elevated");
             menu_cmds.emplace_back(std::move(id), std::move(name), std::move(do_cmd), std::move(elevated.value_or(false)));
           }
+          menu_index = -1;
         }
 
         std::vector<std::string> detached;
@@ -1231,7 +1231,7 @@ namespace proc {
         }
 
         ctx.default_id = app_node.get<std::string>(std::string { default_apps::default_id_key }, "");
-        auto possible_ids = calculate_app_id(default_apps::id_name(app_node, name), ctx.image_path, i++);
+        auto possible_ids = calculate_app_id(default_apps::id_name(app_node, name), ctx.image_path, app_index);
         if (ids.count(std::get<0>(possible_ids)) == 0) {
           // Avoid using index to generate id if possible
           ctx.id = std::get<0>(possible_ids);
@@ -1262,7 +1262,14 @@ namespace proc {
       };
     }
     catch (std::exception &e) {
-      BOOST_LOG(error) << e.what();
+      std::ostringstream context;
+      if (app_index >= 0) {
+        context << " at apps[" << app_index << ']';
+      }
+      if (menu_index >= 0) {
+        context << ".menu-cmd[" << menu_index << ']';
+      }
+      BOOST_LOG(error) << "Could not load application list [" << file_name << "]" << context.str() << ": " << e.what();
     }
 
     return std::nullopt;

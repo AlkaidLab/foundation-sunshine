@@ -363,7 +363,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       float minimum, maximum, sum, sum_pq;
       uint32_t count;
     };
-    constexpr UINT groups = 6;  // ceil(33/16) * ceil(17/16), much larger than the scaled image.
+    // Exercise both a grid larger than the VPE image and 2x2 source cells.
+    const UINT grid_width = raw_source ? 2 : 33;
+    const UINT grid_height = raw_source ? 1 : 17;
+    const UINT groups_x = (grid_width + 15) / 16, groups_y = (grid_height + 15) / 16;
+    const UINT groups = groups_x * groups_y;
     D3D11_BUFFER_DESC buffer_desc {};
     buffer_desc.ByteWidth = groups * sizeof(GroupResult);
     buffer_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
@@ -395,7 +399,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       uint32_t analysis_width, analysis_height, source_width, source_height, mode;
       float maximum_nits;
       uint32_t offset_x, offset_y;
-    } params { 33, 17, 4, 2, raw_source ? 0u : static_cast<uint32_t>((hlg ? 4 : 2) + full_range), hlg ? peak : 10000.0f,
+    } params { grid_width, grid_height, 4, 2, raw_source ? 0u : static_cast<uint32_t>((hlg ? 4 : 2) + full_range), hlg ? peak : 10000.0f,
       raw_source ? 0u : 2u, raw_source ? 0u : 2u };
     buffer_desc = {};
     buffer_desc.ByteWidth = sizeof(params);
@@ -408,14 +412,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     initial.pSysMem = hdr.data();
     ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer_desc, &initial, &hdr_params));
     context->CSSetShader(shader.Get(), nullptr, 0);
-    ID3D11ShaderResourceView *srvs[] { y_srv.Get(), nullptr, uv_srv.Get() };
+    ID3D11ShaderResourceView *srvs[] { y_srv.Get(), uv_srv.Get() };
     ID3D11UnorderedAccessView *uavs[] { group_uav.Get(), hist_uav.Get() };
-    context->CSSetShaderResources(0, 3, srvs);
+    context->CSSetShaderResources(0, 2, srvs);
     context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
     context->CSSetConstantBuffers(0, 1, analysis_params.GetAddressOf());
     ID3D11Buffer *bound_hdr_params = hlg ? hdr_params.Get() : nullptr;
     context->CSSetConstantBuffers(3, 1, &bound_hdr_params);
-    context->Dispatch(3, 2, 1);
+    context->Dispatch(groups_x, groups_y, 1);
     ID3D11UnorderedAccessView *null_uavs[2] {};
     context->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
     context->CopyResource(readback.Get(), group_results.Get());
@@ -441,6 +445,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     EXPECT_NEAR(sum_pq, expected_pq_sum, 0.001);
     ASSERT_HRESULT_SUCCEEDED(context->Map(histogram_readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
     const auto bins = static_cast<const uint32_t *>(mapped.pData);
+    EXPECT_EQ(bins[0], 1u);  // Only the black patch belongs in the first bin.
     uint32_t histogram_count = 0;
     for (UINT i = 0; i < 256; ++i) histogram_count += bins[i];
     context->Unmap(histogram_readback.Get(), 0);
@@ -456,6 +461,187 @@ void main(uint3 id : SV_DispatchThreadID) {
       check_vpe_p010_analysis(true, full, 400, 1.032865f);
       check_vpe_p010_analysis(true, full, 1000, 1.2f);
       check_vpe_p010_analysis(true, full, 4000, 1.48119f);
+    }
+  }
+
+  TEST(HdrEncoding, FusedPqSnapshotAndHistogramMatchAcrossVariants) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
+
+    // Include partial thread groups on both axes.
+    constexpr UINT width = 34, height = 18, cells_x = width / 2, cells_y = height / 2;
+    D3D11_TEXTURE2D_DESC desc {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> input;
+    ComPtr<ID3D11ShaderResourceView> input_srv;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &input));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(input.Get(), nullptr, &input_srv));
+    context->CSSetShaderResources(0, 1, input_srv.GetAddressOf());
+
+    D3D11_SAMPLER_DESC sampler_desc {};
+    sampler_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sampler_desc.AddressU = sampler_desc.AddressV = sampler_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampler_desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    ComPtr<ID3D11SamplerState> sampler;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateSamplerState(&sampler_desc, &sampler));
+    context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+
+    const uint32_t layout[] { 0, 0, width, height, width, height, 0, 0 };
+    const struct {
+      uint32_t grid_w, grid_h, source_w, source_h, mode;
+      float max_nits;
+      uint32_t padding[2];
+    } analysis { cells_x, cells_y, width, height, 1, 10000.0f, {} };
+    D3D11_BUFFER_DESC buffer {};
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    buffer.ByteWidth = sizeof(layout);
+    D3D11_SUBRESOURCE_DATA initial { layout, 0, 0 };
+    ComPtr<ID3D11Buffer> layout_cb, analysis_cb;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, &initial, &layout_cb));
+    buffer.ByteWidth = sizeof(analysis);
+    initial.pSysMem = &analysis;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, &initial, &analysis_cb));
+    ID3D11Buffer *params[] { layout_cb.Get(), analysis_cb.Get() };
+    context->CSSetConstantBuffers(1, 2, params);
+
+    const auto cell_nits = [](UINT x, UINT y) -> std::array<float, 2> {
+      // Give one neighbor and the bottom-right partial-group cell distinct statistics.
+      if (x == 1 && y == 0) return { 80.f, 400.f };
+      if (x == cells_x - 1 && y == cells_y - 1) return { 200.f, 1600.f };
+      return { 0.f, 800.f };
+    };
+    std::array<uint32_t, 256> expected_bins {};
+    std::array<std::array<double, 4>, cells_x * cells_y> expected_cells {};
+    for (UINT y = 0; y < cells_y; ++y) {
+      for (UINT x = 0; x < cells_x; ++x) {
+        const auto [dark, bright] = cell_nits(x, y);
+        const double dark_pq = encode_nits(dark, false, 10000, 1);
+        const double bright_pq = encode_nits(bright, false, 10000, 1);
+        expected_bins[static_cast<size_t>(dark_pq * 256)] += 2;
+        expected_bins[static_cast<size_t>(bright_pq * 256)] += 2;
+        expected_cells[y * cells_x + x] = { dark, bright, (dark + bright) / 2.0, (dark_pq + bright_pq) / 2.0 };
+      }
+    }
+    buffer.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    buffer.ByteWidth = sizeof(expected_bins);
+    ComPtr<ID3D11Buffer> histogram, readback;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &histogram));
+    D3D11_UNORDERED_ACCESS_VIEW_DESC view {};
+    view.Format = DXGI_FORMAT_R32_UINT;
+    view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    view.Buffer.NumElements = 256;
+    ComPtr<ID3D11UnorderedAccessView> hist_uav;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateUnorderedAccessView(histogram.Get(), &view, &hist_uav));
+    buffer.Usage = D3D11_USAGE_STAGING;
+    buffer.BindFlags = 0;
+    buffer.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &readback));
+
+    desc.Width = cells_x;
+    desc.Height = cells_y;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    ComPtr<ID3D11Texture2D> snapshot, snapshot_readback;
+    ComPtr<ID3D11UnorderedAccessView> snapshot_uav;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &snapshot));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateUnorderedAccessView(snapshot.Get(), nullptr, &snapshot_uav));
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &snapshot_readback));
+    std::array<std::array<uint16_t, 4>, cells_x * cells_y> native_cells {};
+
+    constexpr struct {
+      const char *name;
+      bool scaled;
+      bool cells_2x2;
+    } variants[] {
+      { "native", false, false },
+      { "native 2x2", false, true },
+      { "scaled", true, false },
+    };
+    for (const auto &variant : variants) {
+      SCOPED_TRACE(variant.name);
+      // At 1:1 with point sampling the scaled variant sees the same checkerboard.
+      const auto file = variant.scaled ? "convert_yuv420_p010_cs_perceptual_quantizer_scaled.hlsl" :
+                                         "convert_yuv420_p010_cs_perceptual_quantizer.hlsl";
+      const auto path = std::filesystem::path(SUNSHINE_SHADERS_DIR) / file;
+      const D3D_SHADER_MACRO defines[] {
+        { "HDR_ANALYSIS_SNAPSHOT", "1" },
+        variant.cells_2x2 ? D3D_SHADER_MACRO { "HDR_ANALYSIS_2X2", "1" } : D3D_SHADER_MACRO {},
+        {},
+      };
+      ComPtr<ID3DBlob> code, errors;
+      ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile(path.c_str(), defines, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+        "main_cs", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors))
+        << (errors ? static_cast<const char *>(errors->GetBufferPointer()) : "");
+      ComPtr<ID3D11ComputeShader> shader;
+      ASSERT_HRESULT_SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+      context->CSSetShader(shader.Get(), nullptr, 0);
+      for (UINT phase : { 0u, 1u }) {
+        SCOPED_TRACE(phase);
+        std::array<std::array<float, 4>, width * height> pixels;
+        for (UINT i = 0; i < pixels.size(); ++i) {
+          const UINT x = i % width;
+          const UINT y = i / width;
+          pixels[i].fill(cell_nits(x / 2, y / 2)[(x + y + phase) & 1u] / 80.f);
+        }
+        context->UpdateSubresource(input.Get(), 0, nullptr, pixels.data(), width * sizeof(pixels[0]), 0);
+        const UINT zero[4] {};
+        const float unwritten[4] { -1.f, -1.f, -1.f, -1.f };
+        context->ClearUnorderedAccessViewUint(hist_uav.Get(), zero);
+        context->ClearUnorderedAccessViewFloat(snapshot_uav.Get(), unwritten);
+        ID3D11UnorderedAccessView *outputs[] { snapshot_uav.Get(), hist_uav.Get() };
+        context->CSSetUnorderedAccessViews(2, 2, outputs, nullptr);
+        const UINT dispatch_width = variant.scaled ? cells_x : width;
+        const UINT dispatch_height = variant.scaled ? cells_y : height;
+        context->Dispatch((dispatch_width + 15) / 16, (dispatch_height + 15) / 16, 1);
+        ID3D11UnorderedAccessView *unbound[2] {};
+        context->CSSetUnorderedAccessViews(2, 2, unbound, nullptr);
+        context->CopyResource(readback.Get(), histogram.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped {};
+        ASSERT_HRESULT_SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        const auto bins = static_cast<const uint32_t *>(mapped.pData);
+        for (size_t bin = 0; bin < expected_bins.size(); ++bin) {
+          EXPECT_EQ(bins[bin], expected_bins[bin]) << "PQ bin " << bin;
+        }
+        context->Unmap(readback.Get(), 0);
+
+        context->CopyResource(snapshot_readback.Get(), snapshot.Get());
+        ASSERT_HRESULT_SUCCEEDED(context->Map(snapshot_readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        for (UINT y = 0; y < cells_y; ++y) {
+          const auto row = reinterpret_cast<const uint16_t *>(static_cast<const char *>(mapped.pData) + y * mapped.RowPitch);
+          for (UINT x = 0; x < cells_x; ++x) {
+            SCOPED_TRACE(testing::Message() << "snapshot cell (" << x << ", " << y << ")");
+            const auto cell = y * cells_x + x;
+            for (UINT channel = 0; channel < 4; ++channel) {
+              SCOPED_TRACE(channel);
+              const uint16_t bits = row[x * 4 + channel];
+              const int exponent = (bits >> 10) & 31;
+              EXPECT_EQ(bits & 0x8000, 0) << "negative value or unwritten channel";
+              EXPECT_LT(exponent, 31) << "nonfinite value";
+              const unsigned mantissa = bits & 1023;
+              const double value = std::ldexp(exponent ? 1024 + mantissa : mantissa, std::max(exponent, 1) - 25);
+              const double expected = expected_cells[cell][channel];
+              // Allow one FP16 step for storage quantization plus a small
+              // margin for shader arithmetic in the analytic comparison.
+              EXPECT_NEAR(value, expected, std::ldexp(1.0, std::max(exponent, 1) - 25) + 1e-5);
+              if (!variant.scaled && !variant.cells_2x2 && phase == 0) {
+                native_cells[cell][channel] = bits;
+              } else {
+                EXPECT_EQ(bits, native_cells[cell][channel]);
+              }
+            }
+          }
+        }
+        context->Unmap(snapshot_readback.Get(), 0);
+      }
     }
   }
 

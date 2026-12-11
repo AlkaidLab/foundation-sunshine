@@ -162,6 +162,29 @@ namespace {
   }
 }  // namespace
 
+TEST(GeneratedCoverUpgrade, EnvironmentOverridesAreOptionalInAppsJson) {
+  upgrade_fixture_t fixture;
+  for (const auto *prefix : {"", R"("env":{},)", R"("env":"",)"}) {
+    std::ofstream(fixture.apps_json) << "{" << prefix << R"("apps":[{"name":"Desktop"}]})";
+    fixture.parse();
+    ASSERT_TRUE(fixture.host) << prefix;
+    ASSERT_NE(find(*fixture.host, "Desktop"), nullptr);
+  }
+  std::ofstream(fixture.apps_json) << R"json({"env":{"APP_LABEL":"Custom"},"apps":[{"name":"$(APP_LABEL)"}]})json";
+  fixture.parse();
+  ASSERT_TRUE(fixture.host);
+  EXPECT_NE(find(*fixture.host, "Custom"), nullptr);
+}
+
+TEST(GeneratedCoverUpgrade, MissingRequiredFieldsRejectTheWholeApplicationList) {
+  upgrade_fixture_t fixture;
+  for (const auto *invalid_app : {R"({"cmd":"example"})", R"({"name":"Game","menu-cmd":[{"id":"action","name":"Action"}]})"}) {
+    fixture.write_apps(std::string(R"({"name":"Desktop"},)") + invalid_app);
+    fixture.parse();
+    EXPECT_FALSE(fixture.host) << invalid_app;
+  }
+}
+
 TEST(GeneratedCoverUpgrade, AnAppsJsonFrom1031GivesThePlaceholderAppsAGeneratedCoverAndTouchesNothingElse) {
   upgrade_fixture_t fixture;
   if (!fixture.usable) GTEST_SKIP() << "the assets folder of this build is absolute: the fixture cannot place the placeholder";

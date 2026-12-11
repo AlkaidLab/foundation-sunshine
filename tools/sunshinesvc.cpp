@@ -749,28 +749,32 @@ LifecycleFile() {
   return std::filesystem::path(install) / L"config" / L"telemetry" / L"service_lifecycle.jsonl";
 }
 
-using job_handle_t = std::unique_ptr<void, decltype(&CloseHandle)>;
-
-job_handle_t
-CreateRemoteAccessJob() {
+remote_connect::windows_service_job::handle_t
+CreateRemoteAccessJob(HANDLE log_file) {
   using namespace remote_connect::windows_service_job;
+  const auto failed = [log_file](const char *operation, DWORD error) -> handle_t {
+    SetEnvironmentVariableW(environment_name, nullptr);
+    SetEnvironmentVariableW(process_environment_name, nullptr);
+    WriteServiceLog(log_file, std::string("EasyTier service job unavailable: ") + operation + " failed (" + std::to_string(error) + ')');
+    return {nullptr, CloseHandle};
+  };
   SetEnvironmentVariableW(environment_name, nullptr);
   SetEnvironmentVariableW(process_environment_name, nullptr);
   GUID identifier;
+  const auto guid_result = CoCreateGuid(&identifier);
+  if (FAILED(guid_result)) return failed("CoCreateGuid", static_cast<DWORD>(guid_result));
   wchar_t text[39];
-  if (FAILED(CoCreateGuid(&identifier)) || !StringFromGUID2(identifier, text, 39)) {
-    return {nullptr, CloseHandle};
-  }
+  if (!StringFromGUID2(identifier, text, 39)) return failed("StringFromGUID2", ERROR_INSUFFICIENT_BUFFER);
   const auto name = std::wstring(name_prefix) + text;
   auto job = create_private_job(name);
+  if (!job) return failed("CreateJobObjectW", GetLastError());
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
   limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)) ||
-      !SetEnvironmentVariableW(process_environment_name, std::to_wstring(GetCurrentProcessId()).c_str()) ||
-      !SetEnvironmentVariableW(environment_name, name.c_str())) {
-    SetEnvironmentVariableW(process_environment_name, nullptr);
-    return {nullptr, CloseHandle};
+  if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+    return failed("SetInformationJobObject", GetLastError());
   }
+  if (!SetEnvironmentVariableW(process_environment_name, std::to_wstring(GetCurrentProcessId()).c_str()) ||
+      !SetEnvironmentVariableW(environment_name, name.c_str())) return failed("SetEnvironmentVariableW", GetLastError());
   return job;
 }
 
@@ -900,7 +904,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   service_status.dwCurrentState = SERVICE_RUNNING;
   SetServiceStatus(service_status_handle, &service_status);
   // The remote core stays in session 0 while Sunshine.exe moves between desktops.
-  const auto remote_access_job = CreateRemoteAccessJob();
+  const auto remote_access_job = CreateRemoteAccessJob(log_file_handle);
   NoteLifecycle(sunshinesvc::lifecycle::svc_start_line(sunshinesvc::lifecycle::unix_ms()));
 
   GuiAgentProcess gui_agent;

@@ -32,22 +32,26 @@ namespace platf {
 #ifdef _WIN32
   enum class elevated_command_token_e {
     user_session,
-    current_process,
     system_session,
   };
 
-  // Start a verified absolute application with literal arguments and the caller's
-  // environment. In service mode, use the requested token source. The token
-  // must have administrator access, and the child is created inside the supplied job.
-  boost::process::v1::child
-  run_elevated_command_in_job(const std::filesystem::path &application,
-                              const std::string &cmd,
-                              boost::filesystem::path &working_dir,
-                              const boost::process::v1::environment &env,
-                              std::error_code &ec,
-                              boost::winapi::HANDLE_ job,
-                              elevated_command_token_e token_source,
-                              boost::winapi::HANDLE_ parent_job = nullptr);
+  struct suspended_job_process_t {
+    boost::winapi::HANDLE_ process;
+    boost::winapi::HANDLE_ thread;
+  };
+
+  // Create a verified absolute application suspended, with literal arguments
+  // and the supplied job. The caller owns both handles and resumes the thread.
+  // Only the installed strict runtime may request the service's SYSTEM token.
+  suspended_job_process_t
+  create_suspended_elevated_process_in_job(const std::filesystem::path &application,
+                                          const std::string &cmd,
+                                          boost::filesystem::path &working_dir,
+                                          const boost::process::v1::environment &env,
+                                          std::error_code &ec,
+                                          boost::winapi::HANDLE_ job,
+                                          elevated_command_token_e token_source,
+                                          boost::winapi::HANDLE_ parent_job = nullptr);
 #endif
 }  // namespace platf
 
