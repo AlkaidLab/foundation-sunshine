@@ -345,7 +345,7 @@ namespace platf::ds5 {
       }
       ::ds5::control_extension::output_t sent_extension {};
       std::uint8_t jack_bits { 0 };
-      std::uint8_t battery_status { 0 };
+      std::uint8_t battery_status { 0x2a };  // Full until a real battery event arrives.
       std::chrono::steady_clock::time_point sensor_epoch { std::chrono::steady_clock::now() };
       AlkUsbIpUacFeatureUnit speaker { sizeof(speaker), ALK_USBIP_CORE_ABI_VERSION, 2, 0, 0, 0, -25600, 0, 256 };
       AlkUsbIpUacFeatureUnit microphone { sizeof(microphone), ALK_USBIP_CORE_ABI_VERSION, 5, 0, 0, 3809, 0, 12288, 122 };
@@ -878,6 +878,7 @@ namespace platf::ds5 {
         report[0] = 1;
         report[1] = report[2] = report[3] = report[4] = 128;
         report[8] = 8;
+        report[53] = battery_status;
         std::copy_n(report.begin(), seen_report.size(), seen_report.begin());
         sweep_stale_ports();
       }
