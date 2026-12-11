@@ -191,6 +191,7 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$Defau
         }
     }
     if ($kept.ToString() -ceq $original) { return }
+    $legacyEnabled = $values.enabled -in 'true','yes','enable','enabled','on','1'
     $path = Join-Path $Directory 'remote-connect.json'
     $existing = Get-PlainEntry $path $false
     $backup = $null
@@ -207,11 +208,11 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$Defau
                 return
             }
         }
-        if ($values.enabled -and !$provider.enabled -and !$provider.virtual_ip -and !$provider.network_name -and !$provider.network_secret) {
+        if ($legacyEnabled -and !$provider.enabled -and !$provider.virtual_ip -and !$provider.network_name -and !$provider.network_secret) {
             throw 'Blank remote-connect.json conflicts with the legacy enable setting. Inspect both configuration files before retrying.'
         }
     } else {
-        $provider = [ordered]@{enabled = $values.enabled -in 'true','yes','enable','enabled','on','1'}
+        $provider = [ordered]@{enabled = $legacyEnabled}
         foreach ($key in $stringFields) {
             $provider[$key] = [string]$values[$key]
         }

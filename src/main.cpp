@@ -511,6 +511,8 @@ main(int argc, char *argv[]) {
   std::error_code migration_error;
   if (std::filesystem::exists(platf::appdata().parent_path() / ".remote-connect-migration-pending", migration_error) || migration_error) {
     BOOST_LOG(error) << "EasyTier configuration migration is pending. Rerun Sunshine Setup to complete the upgrade.";
+    // The Windows atexit handler uses this value as the process exit code.
+    g_final_exit_code.store(1, std::memory_order_release);
     return 1;
   }
 #endif

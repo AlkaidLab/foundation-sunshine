@@ -7,4 +7,8 @@ foreach ($argument in $args) {
     if (!$argument.StartsWith('-') -and !$argument.Contains('=')) { $configPath = $argument }
 }
 & (Join-Path $PSScriptRoot 'migrate-remote-connect.ps1') -RecoverPortableDefaults -SunshineConfigPath $configPath
-& (Join-Path $PSScriptRoot 'portable-autostart.ps1') -Action Refresh -InstallRoot (Split-Path -Parent $PSScriptRoot)
+try {
+    & (Join-Path $PSScriptRoot 'portable-autostart.ps1') -Action Refresh -InstallRoot (Split-Path -Parent $PSScriptRoot)
+} catch {
+    Write-Warning "Could not refresh the portable sign-in entry: $($_.Exception.Message)"
+}

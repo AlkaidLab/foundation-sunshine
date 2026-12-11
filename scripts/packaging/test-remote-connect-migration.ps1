@@ -202,6 +202,25 @@ try {
         if (![bool](([IO.File]::ReadAllText($targetJson) | ConvertFrom-Json).providers.easytier.enabled) -or
             [IO.File]::ReadAllText($conf) -ne '') { throw 'Installed defaults recovery did not restore the old switch' }
     }
+    $config = Join-Path $root 'existing-disabled'
+    $target = Join-Path $config 'remote_connect'
+    [void][IO.Directory]::CreateDirectory($target)
+    $targetJson = Join-Path $target 'remote-connect.json'
+    $conf = Join-Path $config 'sunshine.conf'
+    $customDisabled = $defaults.Replace('"peer": ""', '"peer": "udp://peer.example:11010"')
+    [IO.File]::WriteAllText($targetJson, $customDisabled)
+    foreach ($setting in 'false','off') {
+        [IO.File]::WriteAllText($conf, "remote_connect_enabled = $setting")
+        Invoke-Migration
+        if ([IO.File]::ReadAllText($conf) -ne '' -or [IO.File]::ReadAllText($targetJson) -cne $customDisabled) {
+            throw 'The matching disabled settings should migrate without changing the JSON'
+        }
+    }
+    [IO.File]::WriteAllText($conf, 'remote_connect_enabled = on')
+    Assert-MigrationFails
+    if ([IO.File]::ReadAllText($conf) -cne 'remote_connect_enabled = on' -or [IO.File]::ReadAllText($targetJson) -cne $customDisabled) {
+        throw 'The conflicting enabled setting should be kept for recovery'
+    }
     $config = Join-Path $root 'legacy-identity'
     $target = Join-Path $config 'remote_connect'
     [void][IO.Directory]::CreateDirectory($target)
