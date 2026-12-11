@@ -470,7 +470,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
       nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
 
-    constexpr UINT width = 32, height = 16, cells_x = width / 2, cells_y = height / 2;
+    // Include partial thread groups on both axes.
+    constexpr UINT width = 34, height = 18, cells_x = width / 2, cells_y = height / 2;
     D3D11_TEXTURE2D_DESC desc {};
     desc.Width = width;
     desc.Height = height;
@@ -527,13 +528,26 @@ void main(uint3 id : SV_DispatchThreadID) {
     buffer.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ASSERT_HRESULT_SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &readback));
 
-    for (const bool scaled : { false, true }) {
-      SCOPED_TRACE(scaled);
+    constexpr struct {
+      const char *name;
+      bool scaled;
+      bool cells_2x2;
+    } variants[] {
+      { "native", false, false },
+      { "native 2x2", false, true },
+      { "scaled", true, false },
+    };
+    for (const auto &variant : variants) {
+      SCOPED_TRACE(variant.name);
       // At 1:1 with point sampling the scaled variant sees the same checkerboard.
-      const auto file = scaled ? "convert_yuv420_p010_cs_perceptual_quantizer_scaled.hlsl" :
-                                 "convert_yuv420_p010_cs_perceptual_quantizer.hlsl";
+      const auto file = variant.scaled ? "convert_yuv420_p010_cs_perceptual_quantizer_scaled.hlsl" :
+                                         "convert_yuv420_p010_cs_perceptual_quantizer.hlsl";
       const auto path = std::filesystem::path(SUNSHINE_SHADERS_DIR) / file;
-      const D3D_SHADER_MACRO defines[] { { "HDR_ANALYSIS_SNAPSHOT", "1" }, {} };
+      const D3D_SHADER_MACRO defines[] {
+        { "HDR_ANALYSIS_SNAPSHOT", "1" },
+        variant.cells_2x2 ? D3D_SHADER_MACRO { "HDR_ANALYSIS_2X2", "1" } : D3D_SHADER_MACRO {},
+        {},
+      };
       ComPtr<ID3DBlob> code, errors;
       ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile(path.c_str(), defines, D3D_COMPILE_STANDARD_FILE_INCLUDE,
         "main_cs", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &errors))
@@ -552,7 +566,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         context->ClearUnorderedAccessViewUint(hist_uav.Get(), zero);
         // Only the histogram output is under test; writes to unused UAV slots are discarded.
         context->CSSetUnorderedAccessViews(3, 1, hist_uav.GetAddressOf(), nullptr);
-        context->Dispatch(scaled ? (cells_x + 15) / 16 : (width + 15) / 16, 1, 1);
+        const UINT dispatch_width = variant.scaled ? cells_x : width;
+        const UINT dispatch_height = variant.scaled ? cells_y : height;
+        context->Dispatch((dispatch_width + 15) / 16, (dispatch_height + 15) / 16, 1);
         ID3D11UnorderedAccessView *unbound = nullptr;
         context->CSSetUnorderedAccessViews(3, 1, &unbound, nullptr);
         context->CopyResource(readback.Get(), histogram.Get());

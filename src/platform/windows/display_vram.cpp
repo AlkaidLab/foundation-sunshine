@@ -244,6 +244,8 @@ namespace platf::dxgi {
   blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hlsl;
   blob_t convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl;
   blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
+  blob_t convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl;
+  blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl;
   blob_t convert_yuv420_nv12_cs_passthrough_hlsl;
   blob_t convert_yuv420_nv12_cs_linear_hlsl;
   blob_t convert_yuv420_p010_cs_perceptual_quantizer_scaled_hlsl;
@@ -2902,6 +2904,7 @@ namespace platf::dxgi {
       };
 
       bool any_cs_created = false;
+      bool hdr_analysis_2x2 = false;
       if (is_p010) {
         if (is_scaled) {
           auto &blob = use_pq ? convert_yuv420_p010_cs_perceptual_quantizer_scaled_hlsl
@@ -2918,10 +2921,19 @@ namespace platf::dxgi {
                               : convert_yuv420_p010_cs_hybrid_log_gamma_hlsl;
           any_cs_created = make_cs(blob.get(), cs_p010);
           if (hdr_analysis_enabled) {
-            auto &analysis_blob = use_pq ?
-                                    convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl :
-                                    convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
-            make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
+            if (active_w == static_cast<int>(hdr_analysis_width * 2) &&
+                active_h == static_cast<int>(hdr_analysis_height * 2)) {
+              auto &analysis_blob = use_pq ?
+                                      convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl :
+                                      convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl;
+              hdr_analysis_2x2 = make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
+            }
+            if (!hdr_analysis_2x2) {
+              auto &analysis_blob = use_pq ?
+                                      convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl :
+                                      convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
+              make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
+            }
           }
         }
       } else {
@@ -3022,7 +3034,8 @@ namespace platf::dxgi {
         if (SUCCEEDED(snapshot_status)) {
           hdr_analysis_snapshot_enabled = true;
           BOOST_LOG(info) << "HDR analysis cell statistics fused into P010 conversion at "
-                          << hdr_analysis_width << "x" << hdr_analysis_height;
+                          << hdr_analysis_width << "x" << hdr_analysis_height
+                          << (hdr_analysis_2x2 ? " (2x2 cells)" : "");
         } else {
           hdr_analysis_snapshot_tex.reset();
           hdr_analysis_snapshot_srv.reset();
@@ -4962,6 +4975,11 @@ namespace platf::dxgi {
       { "HDR_ANALYSIS_SNAPSHOT", "1" },
       { nullptr, nullptr },
     };
+    static const D3D_SHADER_MACRO hdr_analysis_2x2_defines[] = {
+      { "HDR_ANALYSIS_SNAPSHOT", "1" },
+      { "HDR_ANALYSIS_2X2", "1" },
+      { nullptr, nullptr },
+    };
     std::vector<std::future<void>> optional;
     const auto compile_optional = [&optional](blob_t &target, const char *file, const D3D_SHADER_MACRO *defines, const char *failure) {
       optional.push_back(std::async(std::launch::async, [&target, file, defines, failure] {
@@ -4987,6 +5005,10 @@ namespace platf::dxgi {
       "Failed to compile HDR analysis snapshot compute shader (PQ), full-resolution analysis copy fallback will be used");
     compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_snapshot_defines,
       "Failed to compile HDR analysis snapshot compute shader (HLG), full-resolution analysis copy fallback will be used");
+    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_2x2_defines,
+      "Failed to compile 2x2 HDR analysis snapshot compute shader (PQ), using generic analysis fallback");
+    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_2x2_defines,
+      "Failed to compile 2x2 HDR analysis snapshot compute shader (HLG), using generic analysis fallback");
 
     // SDR RGB->NV12 compute shaders (Phase 2 fast path; non-fatal if they fail)
     compile_optional(convert_yuv420_nv12_cs_passthrough_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_nv12_cs_passthrough.hlsl", nullptr,
