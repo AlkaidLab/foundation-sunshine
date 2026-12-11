@@ -796,6 +796,26 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
   EXPECT_FALSE(remote_connect::enabled());
 }
 
+TEST(RemoteConnectService, RetryKeepsAcceptedSettingsWhenFileIsMalformed) {
+  configure_remote_connect();
+  config::legacy.erase("remote_connect_network_name");
+  runtime_available = false;
+  ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+
+  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  runtime_available = true;
+  std::jthread worker { retry_failed_settings };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!runtime_start_calls.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(reload_settings(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::enabled());
+}
+
 TEST(RemoteConnectService, ExplicitDisableAfterFailedStartupSkipsAnotherStart) {
   configure_remote_connect();
   runtime_start_failures = 1;

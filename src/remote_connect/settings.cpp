@@ -92,7 +92,9 @@ namespace remote_connect {
     try {
       auto doc = read_document();
       if (!doc || !supported_document(*doc)) {
-        return false;
+        // The accepted runtime snapshot remains usable while a malformed or
+        // partially written file is waiting for an explicit WebUI apply.
+        return true;
       }
       auto &provider = doc->at("providers").at("easytier");
       bool changed = false;
@@ -103,9 +105,30 @@ namespace remote_connect {
         }
       }
       // Unapplied edits may be invalid. Validate the running candidate, not those edits.
-      return valid(with_startup_overrides(generated)) && (!changed || store_document(*doc));
+      if (!valid(with_startup_overrides(generated))) {
+        return false;
+      }
+      if (!changed || store_document(*doc)) {
+        return true;
+      }
+
+      // A protected replace can report failure after the destination changed.
+      // Re-read before deciding whether the runtime and disk diverged.
+      const auto after = read_document();
+      if (!after || !supported_document(*after)) {
+        return true;
+      }
+      const auto &saved = after->at("providers").at("easytier");
+      for (auto [key, member] : fields) {
+        if (accepted.*member != generated.*member && saved.at(key) != generated.*member) {
+          return false;
+        }
+      }
+      return true;
     } catch (const std::exception &) {
-      return false;
+      // The accepted runtime snapshot remains usable while the file awaits an
+      // explicit WebUI apply that reports the malformed document.
+      return true;
     }
   }
 
