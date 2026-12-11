@@ -42,6 +42,18 @@ function Assert-MigrationFails {
 }
 
 try {
+    $portableConfig = Join-Path $root 'portable-user'
+    [void][IO.Directory]::CreateDirectory($portableConfig)
+    $customConf = Join-Path $portableConfig 'custom.conf'
+    [IO.File]::WriteAllText($customConf, 'remote_connect_enabled = on')
+    $portableSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & $migration -ConfigDirectory $portableConfig -SunshineConfigPath $customConf -PortableUserSid $portableSid
+    $portableJson = Join-Path $portableConfig 'remote_connect/remote-connect.json'
+    $rules = @((Get-Acl -LiteralPath $portableJson).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $userRule = @($rules | Where-Object { $_.IdentityReference.Value -eq $portableSid })
+    if ($userRule.Count -ne 1 -or $userRule[0].AccessControlType -ne 'Allow' -or
+        $userRule[0].FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or
+        [IO.File]::ReadAllText($customConf) -ne '') { throw 'Portable user access or custom config migration failed' }
     [void][IO.Directory]::CreateDirectory($config)
     Invoke-Migration
     if (-not [IO.Directory]::Exists($target)) { throw 'Fresh setup did not create the state directory' }
@@ -159,7 +171,6 @@ try {
         [void][IO.Directory]::CreateDirectory($target)
         $source = Join-Path $config 'remote-connect.json'
         $targetJson = Join-Path $target 'remote-connect.json'
-        $backup = "$targetJson.before-migration"
         $conf = Join-Path $config 'sunshine.conf'
         $current = if ($case -eq 'customized') { $defaults.Replace('"network_secret": ""', '"network_secret": " "') } else { $defaults }
         [IO.File]::WriteAllText($targetJson, $current)
@@ -177,13 +188,13 @@ try {
         }
         if ($case -in 'customized','new-state','rollback') {
             if ($case -ne 'rollback') { Assert-MigrationFails }
-            if ([IO.File]::ReadAllText($targetJson) -cne $current -or [IO.File]::Exists($backup) -or
+            if (($case -ne 'rollback' -and [IO.File]::ReadAllText($targetJson) -cne $current) -or [IO.File]::Exists("$targetJson.before-migration") -or
                 [IO.File]::ReadAllText($source) -cne $oldJson) { throw "Lost settings in $case" }
             continue
         }
         Invoke-Migration
         Invoke-Migration
-        if ([IO.File]::ReadAllText($backup) -cne $defaults -or [IO.File]::Exists($source)) { throw "Failed to recover $case" }
+        if ([IO.File]::Exists("$targetJson.before-migration") -or [IO.File]::Exists($source)) { throw "Failed to recover $case" }
         if ($case -eq 'conf-only') {
             if (![bool](([IO.File]::ReadAllText($targetJson) | ConvertFrom-Json).providers.easytier.enabled) -or
                 [IO.File]::ReadAllText($conf) -ne '') { throw 'Conf-only recovery did not import settings' }

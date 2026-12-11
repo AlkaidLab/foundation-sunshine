@@ -9,6 +9,9 @@ Foundation Sunshine · Windows 便携版启动说明
 
 覆盖升级时，先退出 Sunshine 并备份 config，再将 ZIP 解压到原目录。
 手动运行 install_portable.bat 并确认安装，脚本成功后再启动 Sunshine。
+如果使用自定义 sunshine.conf，请先在便携版目录中打开 PowerShell，执行下列命令，
+将示例路径替换为实际配置文件路径，再运行 install_portable.bat：
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\migrate-remote-connect.ps1 -RecoverPortableDefaults -SunshineConfigPath "C:\path\to\sunshine.conf"
 
 1. 将 ZIP 完整解压到当前用户可写、准备长期保留的目录，再运行 sunshine.exe。
    程序从此目录运行。默认设置、应用列表、配对信息和日志都在同目录的 config 文件夹。

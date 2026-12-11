@@ -5,6 +5,7 @@ param(
     [string]$SunshineConfigPath,
     [switch]$RepairPermissions,
     [switch]$RecoverPortableDefaults,
+    [string]$PortableUserSid,
     [string]$ReportPath
 )
 
@@ -33,10 +34,11 @@ function Get-PlainEntry([string]$Path, [bool]$Directory) {
 
 # Setup may have recursively reset file ACLs earlier in this upgrade. Restore
 # the same protected access rules as the runtime's two protected_file writers.
-function Protect-StateFile($Entry) {
+function Protect-StateFile($Entry, [string]$UserSid) {
     $rights = if ($Entry.Extension -eq '.toml' -or $Entry.Name -eq 'remote-credentials.json') { 'RC' } else { 'FA' }
     $acl = Get-Acl -LiteralPath $Entry.FullName
-    $acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;${rights};;;OW)",
+    $userAccess = if ($UserSid) { "(A;;${rights};;;${UserSid})" } else { "" }
+    $acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;${rights};;;OW)${userAccess}",
         [Security.AccessControl.AccessControlSections]::Access)
     Set-Acl -LiteralPath $Entry.FullName -AclObject $acl
 }
@@ -91,20 +93,16 @@ function Read-EasyTierSettings($Entry) {
     return $provider
 }
 
-function Write-PrivateText([string]$Path, [string]$Text, [bool]$Replace, [string]$Backup) {
+function Write-PrivateText([string]$Path, [string]$Text, [bool]$Replace, [string]$UserSid) {
     $temp = Join-Path ([IO.Path]::GetDirectoryName($Path)) ([IO.Path]::GetRandomFileName())
     $file = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
     try {
         $file.Dispose()
-        Protect-StateFile (Get-Item -LiteralPath $temp -Force)
+        Protect-StateFile (Get-Item -LiteralPath $temp -Force) $UserSid
         [IO.File]::WriteAllText($temp, $Text, $utf8)
         if ($Replace) {
             # NullString passes a true null backup path in Windows PowerShell 5.1.
-            if ($Backup) {
-                [IO.File]::Replace($temp, $Path, $Backup)
-            } else {
-                [IO.File]::Replace($temp, $Path, [System.Management.Automation.Language.NullString]::Value)
-            }
+            [IO.File]::Replace($temp, $Path, [System.Management.Automation.Language.NullString]::Value)
         } else {
             [IO.File]::Move($temp, $Path)
         }
@@ -113,7 +111,7 @@ function Write-PrivateText([string]$Path, [string]$Text, [bool]$Replace, [string
     }
 }
 
-function Get-DefaultsBackup([string]$Path) {
+function Test-ReplaceableDefaults([string]$Path) {
     if (!$RecoverPortableDefaults -and !$RepairPermissions) { return }
     $entry = Get-PlainEntry $Path $false
     if (!$entry -or $entry.Length -gt 1024) { return }
@@ -140,10 +138,10 @@ function Get-DefaultsBackup([string]$Path) {
     foreach ($name in 'remote-host-key.json','remote-devices.json','remote-connect.toml','remote-credentials.json') {
         if (Get-PlainEntry (Join-Path $directory $name) $false) { return }
     }
-    return "$Path.before-migration"
+    return $true
 }
 
-function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$DefaultsBackup) {
+function Import-LegacySettings([string]$Conf, [string]$Directory, [bool]$ReplaceDefaults) {
     if (-not (Get-PlainEntry $Conf $false)) { return }
     # Decode exact UTF-8 bytes, including any BOM, so unrelated settings and
     # line endings survive cleanup byte-for-byte.
@@ -194,11 +192,8 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$Defau
     $legacyEnabled = $values.enabled -in 'true','yes','enable','enabled','on','1'
     $path = Join-Path $Directory 'remote-connect.json'
     $existing = Get-PlainEntry $path $false
-    $backup = $null
-    if ($existing -and $values.Count) {
-        $backup = $DefaultsBackup
-        if ($backup) { $existing = $null }
-    }
+    $replaceDefaults = $existing -and $values.Count -and $ReplaceDefaults
+    if ($replaceDefaults) { $existing = $null }
     $keyFile = Get-PlainEntry (Join-Path $Directory 'remote-host-key.json') $false
     if ($existing) {
         $provider = Read-EasyTierSettings $existing
@@ -249,8 +244,7 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$Defau
     if (!$existing) {
         $json = @{version = 1; providers = @{easytier = $provider}} | ConvertTo-Json -Depth 4
         if ($utf8.GetByteCount($json) -gt 65536) { throw 'Remote connection configuration is too large.' }
-        if ($backup -and (Get-PlainEntry $backup $false)) { throw 'A portable defaults backup already exists. Move it aside and retry.' }
-        Write-PrivateText $path $json ([bool]$backup) $backup
+        Write-PrivateText $path $json ([bool]$replaceDefaults) $PortableUserSid
     }
     # If cleanup fails, the original stays available and the new JSON wins on retry.
     Write-PrivateText $Conf $kept.ToString() $true
@@ -260,6 +254,7 @@ function Invoke-RemoteConnectMigration {
     [CmdletBinding()]
     param()
 
+    if ($PortableUserSid -and $PortableUserSid -notmatch '^S-1-(?:[0-9]+-)*[0-9]+$') { throw 'Invalid portable user SID.' }
     $root = [IO.Path]::GetFullPath($ConfigDirectory).TrimEnd('\')
     $utf8 = [Text.UTF8Encoding]::new($false, $true)
     $stringFields = 'virtual_ip','network_name','network_secret','peer','profile'
@@ -279,7 +274,7 @@ function Invoke-RemoteConnectMigration {
         $pending = @()
         $problems = @()
         $settingsPath = Join-Path $directory 'remote-connect.json'
-        $portableBackup = Get-DefaultsBackup $settingsPath
+        $replaceableDefaults = Test-ReplaceableDefaults $settingsPath
         foreach ($name in $files) {
             $present = @()
             foreach ($parent in $root, $directory) {
@@ -293,7 +288,7 @@ function Invoke-RemoteConnectMigration {
                     $problems += $_.Exception.Message
                 }
             }
-            if ($present.Count -eq 2 -and !($name -eq 'remote-connect.json' -and $portableBackup)) {
+            if ($present.Count -eq 2 -and !($name -eq 'remote-connect.json' -and $replaceableDefaults)) {
                 $problems += "Both config and config\remote_connect contain $name. Resolve the two copies and retry."
             } elseif ($present -contains $root) {
                 $pending += $name
@@ -308,19 +303,22 @@ function Invoke-RemoteConnectMigration {
         # Same-volume renames preserve the file and its ACL. File.Move refuses to
         # overwrite a destination even if another process created it after preflight.
         $moved = [Collections.Generic.List[string]]::new()
-        $parkedDefaults = $false
+        $replacedDefaults = $false
         try {
-            if ($portableBackup -and $pending -contains 'remote-connect.json') {
-                $null = Read-EasyTierSettings (Get-PlainEntry (Join-Path $root 'remote-connect.json') $false)
-                [IO.File]::Move($settingsPath, $portableBackup)
-                $parkedDefaults = $true
-            }
             foreach ($name in $pending) {
-                [IO.File]::Move((Join-Path $root $name), (Join-Path $directory $name))
+                $source = Join-Path $root $name
+                $destination = Join-Path $directory $name
+                if ($name -eq 'remote-connect.json' -and $replaceableDefaults) {
+                    $null = Read-EasyTierSettings (Get-PlainEntry $source $false)
+                    [IO.File]::Replace($source, $destination, [System.Management.Automation.Language.NullString]::Value)
+                    $replacedDefaults = $true
+                } else {
+                    [IO.File]::Move($source, $destination)
+                }
                 $moved.Add($name)
             }
             if (!$SunshineConfigPath) { $SunshineConfigPath = Join-Path $root 'sunshine.conf' }
-            $defaultsForImport = if (!$parkedDefaults) { $portableBackup }
+            $defaultsForImport = !$replacedDefaults -and $replaceableDefaults
             Import-LegacySettings ([IO.Path]::GetFullPath($SunshineConfigPath)) $directory $defaultsForImport
         } catch {
             $failure = $_
@@ -331,10 +329,6 @@ function Invoke-RemoteConnectMigration {
                 } catch {
                     Write-Warning "Could not move $name back. Close Sunshine and rerun the migration."
                 }
-            }
-            if ($parkedDefaults -and ![IO.File]::Exists($settingsPath)) {
-                try { [IO.File]::Move($portableBackup, $settingsPath) }
-                catch { Write-Warning 'Could not restore the portable defaults. The backup is beside remote-connect.json.' }
             }
             throw $failure
         }
