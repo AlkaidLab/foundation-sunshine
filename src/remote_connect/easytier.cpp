@@ -52,14 +52,14 @@ namespace remote_connect::easytier {
 #ifdef _WIN32
     fs::path
     config_path() {
-      return platf::appdata() / "remote-connect.toml";
+      return state_directory() / "remote-connect.toml";
     }
 
     // The core's credential file: the authorized device keys, written from
     // what the caller passes, each time the core starts.
     fs::path
     credential_path() {
-      return platf::appdata() / "remote-credentials.json";
+      return state_directory() / "remote-credentials.json";
     }
 
     constexpr std::array runtime_components {
@@ -148,6 +148,7 @@ namespace remote_connect::easytier {
     // process stops, including later loads of the driver and DLLs.
     struct runtime_files_t {
       HANDLE directory = INVALID_HANDLE_VALUE;
+      HANDLE config_parent = INVALID_HANDLE_VALUE;
       HANDLE config_directory = INVALID_HANDLE_VALUE;
       HANDLE config = nullptr;
       HANDLE credentials = nullptr;
@@ -164,6 +165,7 @@ namespace remote_connect::easytier {
         if (config) CloseHandle(config);
         if (credentials) CloseHandle(credentials);
         if (config_directory != INVALID_HANDLE_VALUE) CloseHandle(config_directory);
+        if (config_parent != INVALID_HANDLE_VALUE) CloseHandle(config_parent);
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
         for (const auto handle : ancestors) CloseHandle(handle);
   #endif
@@ -330,7 +332,9 @@ namespace remote_connect::easytier {
 
       const auto rendered = core_config::render_config(config, authorized_client_keys);
       if (!rendered) return false;
-      locked.config_directory = lock_directory(config_path().parent_path());
+      locked.config_parent = lock_directory(state_directory().parent_path());
+      if (locked.config_parent == INVALID_HANDLE_VALUE) return false;
+      locked.config_directory = lock_directory(state_directory());
       if (locked.config_directory == INVALID_HANDLE_VALUE) return false;
       locked.credentials = protected_file::store_locked(credential_file, *credentials);
       if (!locked.credentials) return false;
@@ -347,7 +351,7 @@ namespace remote_connect::easytier {
 
   std::filesystem::path
   state_directory() {
-    return platf::appdata();
+    return platf::appdata() / "remote_connect";
   }
 
   bool

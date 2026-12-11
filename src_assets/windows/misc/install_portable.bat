@@ -94,6 +94,8 @@ if "!CONFIRM_RESULT!" neq "1" (
 )
 
 echo %SCRIPT_CONFIRM_PROCEEDING%
+PowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\migrate-remote-connect.ps1" -RecoverPortableDefaults
+if errorlevel 1 exit /b 1
 echo.
 
 echo.

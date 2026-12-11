@@ -25,10 +25,25 @@ editing the `conf` file in a text editor. Use the examples as reference.
 
 ### Remote connection
 
-Edit `remote-connect.json` in Sunshine's application data directory, beside
-`remote-host-key.json`. Sunshine creates the file with restricted access. On upgrade,
-it imports the old `remote_connect_*` settings from `sunshine.conf` before removing them.
-If both files exist, the independent file takes precedence. If the host key exists but
+Edit `remote_connect/remote-connect.json` under Sunshine's application data directory.
+The Windows installer moves the existing network settings, host key, device record
+and two EasyTier runtime files into this folder before starting the new service.
+For a portable upgrade, exit Sunshine, extract the new ZIP, then run `start_portable.bat`.
+It migrates EasyTier settings before launching the host. If a previous direct launch
+created an untouched default `remote-connect.json`, the launcher saves it as
+`remote-connect.json.before-migration` before applying the old settings. Other
+same-name conflicts preserve both copies and stop the migration.
+The same upgrade script converts the six old `remote_connect_*` settings from
+`config/sunshine.conf` and removes those entries after publishing the restricted
+JSON file. For a custom main configuration file, pass its path to the script
+with `-SunshineConfigPath`. The host reads the new layout at startup.
+An explicit enable or disable choice is preserved. When an older bundled
+installation omitted the switch, Sunshine keeps EasyTier enabled if it finds
+the complete legacy network settings, a valid host key and an active device grant.
+If both files exist, the independent file takes precedence. If its network identity
+needs a command-line override, the installer moves the file, keeps the old entries
+in `sunshine.conf` for recovery, and lets Sunshine validate the effective settings
+at startup. If the host key exists but
 the network settings are lost, restore `remote-connect.json` from a private backup.
 
 Each entry in `providers` has its own
@@ -44,7 +59,7 @@ If `remote-host-key.json` exists and any of `virtual_ip`, `network_name`, or `ne
 is empty after command-line overrides, Sunshine rejects the entire edit, including `enabled`.
 Even without a host key, clearing a previously nonempty network identity field during hot reload
 rejects the entire edit. If migration finds an existing host key but incomplete network settings,
-Sunshine keeps the old entries in `sunshine.conf`; restore the missing values and restart to retry.
+the script keeps the old entries in `sunshine.conf`; restore the missing values and rerun the migration.
 After editing, restart Sunshine or explicitly apply the saved settings with an authenticated
 WebUI POST to `/api/remote-connect/apply` (JSON body `{}`). A failed EasyTier
 start is retried with increasing delays. Changing an active setting restarts only EasyTier

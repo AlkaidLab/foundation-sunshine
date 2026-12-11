@@ -11,11 +11,11 @@ Official downloads: https://github.com/AlkaidLab/foundation-sunshine/releases
 Starting Sunshine
 
 1. Extract the entire ZIP into a folder you can write to and intend to keep.
-   Run sunshine.exe there. By default, settings, applications, pairing data and
+   Run start_portable.bat there. By default, settings, applications, pairing data and
    logs are stored in the config folder next to sunshine.exe.
 2. To install drivers, add firewall rules or configure startup at sign-in, run
    install_portable.bat and select the options you need. The script requires
-   administrator privileges. Starting sunshine.exe directly skips these steps.
+   administrator privileges.
    If Windows requests network access, check the program path and allow access
    only on trusted networks where you intend to stream.
 3. If the Sunshine service is not installed, you can enable autostart in the
@@ -25,6 +25,11 @@ Starting Sunshine
    Turning off autostart in the panel leaves the script's startup entry active.
 
 Moving, upgrading or removing Sunshine
+
+When upgrading, exit Sunshine before extracting the new ZIP. Run start_portable.bat
+to migrate EasyTier settings before launching the host. If you previously launched
+sunshine.exe directly and it generated an untouched default file, the launcher backs
+that file up as remote-connect.json.before-migration and restores the old settings.
 
 Exit Sunshine and back up the entire config folder first. Deleting the portable
 folder also deletes the settings and pairing data stored there. After moving it,

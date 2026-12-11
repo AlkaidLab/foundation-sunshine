@@ -3,6 +3,7 @@
 #include "device_record_store.h"
 #include "easytier.h"
 #include "host_key.h"
+#include "protected_file.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -315,6 +316,7 @@ namespace remote_connect {
       const bool previously_adopted = devices_adopted && adopted_record_path == path;
       if (previously_adopted && authorizer->ready()) return true;
 
+      if (!protected_file::ensure_directory(path.parent_path())) return refuse("Unable to access the remote_connect directory");
       const auto loaded = device_record_store::load(path);
 
       // Neither of these may be treated as "no devices". Starting from an
@@ -546,12 +548,10 @@ namespace remote_connect {
   static settings_result_e
   apply_settings(const settings_t &on_disk, bool force) {
     auto next = with_startup_overrides(on_disk);
+    // Profile is disk metadata and has no effect on the running core.
+    next.profile.clear();
     {
       std::lock_guard lock(service_mutex);
-      // Profile is kept only for compatibility. Editing it does not restart the core.
-      if (settings) {
-        settings->profile = next.profile;
-      }
       if (!force && next == settings && !retry_settings) {
         disk_settings = on_disk;
         return settings_result_e::applied;
