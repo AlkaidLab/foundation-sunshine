@@ -7,6 +7,7 @@
 #include <chrono>
 #include <codecvt>
 #include <csignal>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -504,6 +505,15 @@ main(int argc, char *argv[]) {
 
     return fn->second(argv[0], config::sunshine.cmd.argc, config::sunshine.cmd.argv);
   }
+
+#ifdef _WIN32
+  // Setup clears this marker only after the migrated state is ready.
+  std::error_code migration_error;
+  if (std::filesystem::exists(platf::appdata().parent_path() / ".remote-connect-migration-pending", migration_error) || migration_error) {
+    BOOST_LOG(error) << "EasyTier configuration migration is pending. Rerun Sunshine Setup to complete the upgrade.";
+    return 1;
+  }
+#endif
 
   // Crash-loop protection (src/gpu_driver_guard.h): how the last runs ended decides whether this start is in the safe mode. It comes before the test switch below so
   // a crash that is made on purpose counts like a real one. The versions of the graphics drivers go to the crash handlers from a thread of its own (the system inventory).

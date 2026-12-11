@@ -70,6 +70,7 @@ namespace net {
 namespace config {
   std::unordered_map<std::string, std::string> overrides;
   const std::unordered_map<std::string, std::string> &startup_overrides() { return overrides; }
+  std::optional<std::map<std::string, std::string>> get_config_snapshot() { return std::map<std::string, std::string> {}; }
 }  // namespace config
 
 namespace {
@@ -281,7 +282,7 @@ namespace remote_connect::easytier {
 class RemoteConnectLanEnrollment: public testing::TestWithParam<bool> {};
 
 TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheDevice) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.peer.clear();
   ASSERT_TRUE(save_settings(fixture));
@@ -396,14 +397,14 @@ INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment, testing::Boo
 });
 
 TEST(RemoteConnectService, ExplicitDiscoveryPeerReplacesPresets) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   start_if_enabled();
   ASSERT_EQ(runtime_start_calls.load(), 1);
   EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { "udp://peer.example:11010" });
 }
 
 TEST(RemoteConnectService, FreshInstallWritesExplicitDisabledSwitch) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(std::filesystem::remove(appdata_directory / "remote-connect.json"));
   start_if_enabled();
   EXPECT_FALSE(remote_connect::enabled());
@@ -413,8 +414,22 @@ TEST(RemoteConnectService, FreshInstallWritesExplicitDisabledSwitch) {
   EXPECT_EQ(doc.at("providers").at("easytier").at("enabled"), false);
 }
 
+#ifdef _WIN32
+TEST(RemoteConnectService, PendingScriptMigrationDoesNotCreateDefaultSettings) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  const auto settings = appdata_directory / "remote-connect.json";
+  const auto legacy = appdata_directory.parent_path() / settings.filename();
+  std::filesystem::rename(settings, legacy);
+  EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
+  EXPECT_FALSE(std::filesystem::exists(settings));
+  EXPECT_TRUE(std::filesystem::is_regular_file(legacy));
+  std::filesystem::rename(legacy, settings);
+  EXPECT_EQ(start_if_enabled(), settings_result_e::applied);
+}
+#endif
+
 TEST(RemoteConnectService, MissingRuntimeDoesNotCreateHostKeyOrConfiguration) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.network_name.clear();
   ASSERT_TRUE(save_settings(fixture));
@@ -427,7 +442,7 @@ TEST(RemoteConnectService, MissingRuntimeDoesNotCreateHostKeyOrConfiguration) {
 }
 
 TEST(RemoteConnectService, FreshConfigurationPersistsOnlySettingsUsedByTheCore) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.virtual_ip.clear();
   fixture.network_name.clear();
@@ -444,7 +459,7 @@ TEST(RemoteConnectService, FreshConfigurationPersistsOnlySettingsUsedByTheCore) 
 }
 
 TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.easytier_enabled = false;
   ASSERT_TRUE(save_settings(fixture));
@@ -456,7 +471,7 @@ TEST(RemoteConnectService, DisabledWithoutRemoteRecordAllowsUnpairWithoutRuntime
 }
 
 TEST(RemoteConnectService, DisabledWithStoredGrantStillRevokesIt) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.easytier_enabled = false;
   ASSERT_TRUE(save_settings(fixture));
@@ -470,7 +485,7 @@ TEST(RemoteConnectService, DisabledWithStoredGrantStillRevokesIt) {
 }
 
 TEST(RemoteConnectService, InvalidRemoteRecordAllowsLanToggleButCannotConfirmWithdrawal) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   std::ofstream(device_record_path()) << "invalid record";
   start_if_enabled();
   EXPECT_EQ(start_keys().size(), 0u);
@@ -490,7 +505,7 @@ TEST(RemoteConnectService, InvalidRemoteRecordAllowsLanToggleButCannotConfirmWit
 }
 
 TEST(RemoteConnectService, PauseSurvivesRestartAndResumeRestoresOnlyCurrentPairing) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   const auto tablet = device("tablet", 0x22, 0x65);
   const std::vector<std::string> both_keys {std::string(64, '1'), std::string(64, '2')};
@@ -527,7 +542,7 @@ TEST(RemoteConnectService, PauseSurvivesRestartAndResumeRestoresOnlyCurrentPairi
 }
 
 TEST(RemoteConnectService, StartupExcludesGrantsWithoutTheExactEnabledPairing) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   nvhttp::paired_certificates.at("phone").fill(0x38);
   nvhttp::paired_certificates.erase("tablet");
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
@@ -539,7 +554,7 @@ TEST(RemoteConnectService, StartupExcludesGrantsWithoutTheExactEnabledPairing) {
 }
 
 TEST(RemoteConnectService, PauseFailsWhenProcessCannotBeConfirmedStopped) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_EQ(start_keys().size(), 1u);
@@ -551,7 +566,7 @@ TEST(RemoteConnectService, PauseFailsWhenProcessCannotBeConfirmedStopped) {
 }
 
 TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_EQ(start_keys().size(), 1u);
@@ -563,7 +578,7 @@ TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
 }
 
 TEST(RemoteConnectService, PairingUpdateRetriesFailedRestoreWithoutRewritingPermission) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const std::vector<std::string> tablet_key {std::string(64, '2')};
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
     device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65),
@@ -582,7 +597,7 @@ TEST(RemoteConnectService, PairingUpdateRetriesFailedRestoreWithoutRewritingPerm
 }
 
 TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
   runtime_exits_after_start = true;
@@ -604,7 +619,7 @@ TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) 
 }
 
 TEST(RemoteConnectService, UnknownRunningStatusStillRestoresAConfirmedStop) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_EQ(start_keys().size(), 1u);
@@ -620,7 +635,7 @@ TEST(RemoteConnectService, UnknownRunningStatusStillRestoresAConfirmedStop) {
 }
 
 TEST(RemoteConnectService, RevocationFailsWhenProcessCannotBeConfirmedStopped) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
   start_if_enabled();
   ASSERT_GT(runtime_start_calls.load(), 0);
@@ -639,7 +654,7 @@ TEST(RemoteConnectService, RevocationFailsWhenProcessCannotBeConfirmedStopped) {
 }
 
 TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
   start_if_enabled();
@@ -669,7 +684,7 @@ TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) 
 }
 
 TEST(RemoteConnectService, ExplicitApplyRejectsIncompleteFileAndKeepsActiveSession) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.profile = "preview";
   ASSERT_TRUE(save_settings(fixture));
@@ -708,7 +723,7 @@ TEST(RemoteConnectService, ExplicitApplyRejectsIncompleteFileAndKeepsActiveSessi
 }
 
 TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredentials) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.virtual_ip.clear();
   ASSERT_TRUE(save_settings(fixture));
@@ -723,7 +738,7 @@ TEST(RemoteConnectService, GeneratingDefaultsDoesNotPersistCommandLineCredential
 }
 
 TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.network_name.clear();
   fixture.network_secret.clear();
@@ -768,7 +783,7 @@ TEST(RemoteConnectService, RetryUsesAcceptedSettingsUntilExplicitApply) {
 }
 
 TEST(RemoteConnectService, RetryKeepsAcceptedSettingsWhenFileIsMalformed) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.network_name.clear();
   ASSERT_TRUE(save_settings(fixture));
@@ -809,7 +824,7 @@ TEST(RemoteConnectService, RetryKeepsAcceptedSettingsWhenFileIsMalformed) {
 }
 
 TEST(RemoteConnectService, ExplicitDisableAfterFailedStartupSkipsAnotherStart) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   runtime_start_failures = 1;
   EXPECT_EQ(start_if_enabled(), settings_result_e::retry_pending);
   auto saved = load_settings(false);
@@ -822,7 +837,7 @@ TEST(RemoteConnectService, ExplicitDisableAfterFailedStartupSkipsAnotherStart) {
 }
 
 TEST(RemoteConnectService, ReapplyingAfterFailedPeerChangeStartsCoreOnlyOnce) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   start_if_enabled();
   auto saved = load_settings(false);
   ASSERT_TRUE(saved);
@@ -838,7 +853,7 @@ TEST(RemoteConnectService, ReapplyingAfterFailedPeerChangeStartsCoreOnlyOnce) {
 }
 
 TEST(RemoteConnectService, OverriddenAddressDoesNotReplaceDiskValue) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   config::overrides["remote_connect_virtual_ip"] = "100.64.10.1";
   fixture.virtual_ip = "100.64.10.2";
@@ -853,7 +868,7 @@ TEST(RemoteConnectService, OverriddenAddressDoesNotReplaceDiskValue) {
 }
 
 TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitches) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto path = appdata_directory / "remote-connect.json";
   auto fixture = *load_settings(false);
   fixture.easytier_enabled = false;
@@ -879,7 +894,7 @@ TEST(RemoteConnectService, ProviderSettingsSurviveIndependentSwitches) {
 }
 
 TEST(RemoteConnectService, CompletedSettingsCanRepairAnIncompleteProvider) {
-  configure_remote_connect();
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto valid = load_settings(true);
   ASSERT_TRUE(valid);
   std::ofstream(host_key_path()) << "existing";

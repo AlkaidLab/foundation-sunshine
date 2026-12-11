@@ -95,7 +95,10 @@ if "!CONFIRM_RESULT!" neq "1" (
 
 echo %SCRIPT_CONFIRM_PROCEEDING%
 PowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\migrate-remote-connect.ps1" -RecoverPortableDefaults
-if errorlevel 1 exit /b 1
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
 echo.
 
 echo.
@@ -162,9 +165,7 @@ REM Create startup script (always create)
 REM ================================================
 
 call :LogInfo "%INFO_STARTING%"
-REM Create Sunshine startup script
-echo Set WshShell = CreateObject^(^"WScript.Shell^"^) > "!SUNSHINE_ROOT!start_sunshine.vbs"
-echo WshShell.Run ^"!SUNSHINE_ROOT!sunshine.exe^", 0, False >> "!SUNSHINE_ROOT!start_sunshine.vbs"
+REM The package supplies start_sunshine.vbs so existing shortcuts also use the launcher.
 call :LogSuccess "%SUCCESS_STARTUP_SCRIPT%"
 echo.
 

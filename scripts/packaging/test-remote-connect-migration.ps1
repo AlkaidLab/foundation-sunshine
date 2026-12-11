@@ -190,6 +190,31 @@ try {
         } elseif ([IO.File]::ReadAllText($targetJson) -cne $oldJson) { throw 'Changed the old independent JSON' }
     }
     $recoverPortable = $false
+    if ($RepairPermissions) {
+        $config = Join-Path $root 'installed-defaults'
+        $target = Join-Path $config 'remote_connect'
+        [void][IO.Directory]::CreateDirectory($target)
+        $targetJson = Join-Path $target 'remote-connect.json'
+        $conf = Join-Path $config 'sunshine.conf'
+        [IO.File]::WriteAllText($targetJson, $defaults)
+        [IO.File]::WriteAllText($conf, 'remote_connect_enabled = on')
+        Invoke-Migration
+        if (![bool](([IO.File]::ReadAllText($targetJson) | ConvertFrom-Json).providers.easytier.enabled) -or
+            [IO.File]::ReadAllText($conf) -ne '') { throw 'Installed defaults recovery did not restore the old switch' }
+    }
+    $config = Join-Path $root 'legacy-identity'
+    $target = Join-Path $config 'remote_connect'
+    [void][IO.Directory]::CreateDirectory($target)
+    $targetJson = Join-Path $target 'remote-connect.json'
+    $conf = Join-Path $config 'sunshine.conf'
+    $report = Join-Path $config 'migration-report.txt'
+    $legacy = 'remote_connect_network_name = fixture-original-name'
+    [IO.File]::WriteAllText($conf, $legacy)
+    [IO.File]::WriteAllText($targetJson, $oldJson.Replace('"demo"', '""'))
+    & $migration -ConfigDirectory $config -ReportPath $report
+    if ([IO.File]::ReadAllText($conf) -cne $legacy -or
+        [IO.File]::ReadAllText($report) -notlike '*incomplete network identity*' -or
+        [IO.File]::ReadAllText($report) -like '*fixture-original-name*') { throw 'Lost legacy identity or misreported the retained configuration' }
     $config = Join-Path $root 'incomplete'
     [void][IO.Directory]::CreateDirectory($config)
     $conf = Join-Path $config 'sunshine.conf'

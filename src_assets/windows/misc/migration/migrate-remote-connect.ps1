@@ -4,7 +4,8 @@ param(
     [string]$ConfigDirectory = [IO.Path]::Combine([IO.Path]::GetDirectoryName($PSScriptRoot), 'config'),
     [string]$SunshineConfigPath,
     [switch]$RepairPermissions,
-    [switch]$RecoverPortableDefaults
+    [switch]$RecoverPortableDefaults,
+    [string]$ReportPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,8 +113,8 @@ function Write-PrivateText([string]$Path, [string]$Text, [bool]$Replace, [string
     }
 }
 
-function Get-PortableDefaultsBackup([string]$Path) {
-    if (!$RecoverPortableDefaults) { return }
+function Get-DefaultsBackup([string]$Path) {
+    if (!$RecoverPortableDefaults -and !$RepairPermissions) { return }
     $entry = Get-PlainEntry $Path $false
     if (!$entry -or $entry.Length -gt 1024) { return }
     # Match just the untouched file emitted by the host on its first start.
@@ -200,6 +201,15 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$Defau
     $keyFile = Get-PlainEntry (Join-Path $Directory 'remote-host-key.json') $false
     if ($existing) {
         $provider = Read-EasyTierSettings $existing
+        foreach ($key in 'virtual_ip','network_name','network_secret') {
+            if ($values[$key] -and !$provider.$key) {
+                Write-Warning 'Keeping legacy fields because remote-connect.json has an incomplete network identity.'
+                return
+            }
+        }
+        if ($values.enabled -and !$provider.enabled -and !$provider.virtual_ip -and !$provider.network_name -and !$provider.network_secret) {
+            throw 'Blank remote-connect.json conflicts with the legacy enable setting. Inspect both configuration files before retrying.'
+        }
     } else {
         $provider = [ordered]@{enabled = $values.enabled -in 'true','yes','enable','enabled','on','1'}
         foreach ($key in $stringFields) {
@@ -245,73 +255,100 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [string]$Defau
     Write-PrivateText $Conf $kept.ToString() $true
 }
 
-$root = [IO.Path]::GetFullPath($ConfigDirectory)
-$utf8 = [Text.UTF8Encoding]::new($false, $true)
-$stringFields = 'virtual_ip','network_name','network_secret','peer','profile'
-if (-not (Get-PlainEntry $root $true)) { return }
-$directory = Join-Path $root 'remote_connect'
-$existing = Get-PlainEntry $directory $true
-$files = @('remote-connect.json', 'remote-host-key.json', 'remote-devices.json',
-           'remote-connect.toml', 'remote-credentials.json')
-$pending = @()
-$problems = @()
-$settingsPath = Join-Path $directory 'remote-connect.json'
-$portableBackup = Get-PortableDefaultsBackup $settingsPath
-foreach ($name in $files) {
-    $present = @()
-    foreach ($parent in $root, $directory) {
-        try {
-            $entry = Get-PlainEntry (Join-Path $parent $name) $false
-            if ($entry) {
-                if ($RepairPermissions) { Protect-StateFile $entry }
-                $present += $parent
+function Invoke-RemoteConnectMigration {
+    [CmdletBinding()]
+    param()
+
+    $root = [IO.Path]::GetFullPath($ConfigDirectory).TrimEnd('\')
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $stringFields = 'virtual_ip','network_name','network_secret','peer','profile'
+    if (-not (Get-PlainEntry $root $true)) { return }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $lockId = [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToUpperInvariant()))).Replace('/', '_') }
+    finally { $sha.Dispose() }
+    $mutex = [Threading.Mutex]::new($false, "Global\SunshineRemoteConnectMigration-$lockId")
+    $locked = $false
+    try {
+        try { $locked = $mutex.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $locked = $true }
+        if (!$locked) { throw 'An EasyTier configuration migration is already running. Retry once it finishes.' }
+        $directory = Join-Path $root 'remote_connect'
+        $existing = Get-PlainEntry $directory $true
+        $files = @('remote-connect.json', 'remote-host-key.json', 'remote-devices.json',
+                   'remote-connect.toml', 'remote-credentials.json')
+        $pending = @()
+        $problems = @()
+        $settingsPath = Join-Path $directory 'remote-connect.json'
+        $portableBackup = Get-DefaultsBackup $settingsPath
+        foreach ($name in $files) {
+            $present = @()
+            foreach ($parent in $root, $directory) {
+                try {
+                    $entry = Get-PlainEntry (Join-Path $parent $name) $false
+                    if ($entry) {
+                        if ($RepairPermissions) { Protect-StateFile $entry }
+                        $present += $parent
+                    }
+                } catch {
+                    $problems += $_.Exception.Message
+                }
             }
-        } catch {
-            $problems += $_.Exception.Message
+            if ($present.Count -eq 2 -and !($name -eq 'remote-connect.json' -and $portableBackup)) {
+                $problems += "Both config and config\remote_connect contain $name. Resolve the two copies and retry."
+            } elseif ($present -contains $root) {
+                $pending += $name
+            }
         }
+        # Finish repairing every regular file even if an earlier entry conflicts.
+        if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }
+        if (-not $existing) {
+            [void][IO.Directory]::CreateDirectory($directory)
+        }
+
+        # Same-volume renames preserve the file and its ACL. File.Move refuses to
+        # overwrite a destination even if another process created it after preflight.
+        $moved = [Collections.Generic.List[string]]::new()
+        $parkedDefaults = $false
+        try {
+            if ($portableBackup -and $pending -contains 'remote-connect.json') {
+                $null = Read-EasyTierSettings (Get-PlainEntry (Join-Path $root 'remote-connect.json') $false)
+                [IO.File]::Move($settingsPath, $portableBackup)
+                $parkedDefaults = $true
+            }
+            foreach ($name in $pending) {
+                [IO.File]::Move((Join-Path $root $name), (Join-Path $directory $name))
+                $moved.Add($name)
+            }
+            if (!$SunshineConfigPath) { $SunshineConfigPath = Join-Path $root 'sunshine.conf' }
+            $defaultsForImport = if (!$parkedDefaults) { $portableBackup }
+            Import-LegacySettings ([IO.Path]::GetFullPath($SunshineConfigPath)) $directory $defaultsForImport
+        } catch {
+            $failure = $_
+            $moved.Reverse()
+            foreach ($name in $moved) {
+                try {
+                    [IO.File]::Move((Join-Path $directory $name), (Join-Path $root $name))
+                } catch {
+                    Write-Warning "Could not move $name back. Close Sunshine and rerun the migration."
+                }
+            }
+            if ($parkedDefaults -and ![IO.File]::Exists($settingsPath)) {
+                try { [IO.File]::Move($portableBackup, $settingsPath) }
+                catch { Write-Warning 'Could not restore the portable defaults. The backup is beside remote-connect.json.' }
+            }
+            throw $failure
+        }
+    } finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
-    if ($present.Count -eq 2 -and !($name -eq 'remote-connect.json' -and $portableBackup)) {
-        $problems += "Both config and config\remote_connect contain $name. Resolve the two copies and retry."
-    } elseif ($present -contains $root) {
-        $pending += $name
-    }
-}
-# Finish repairing every regular file even if an earlier entry conflicts.
-if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }
-if (-not $existing) {
-    [void][IO.Directory]::CreateDirectory($directory)
 }
 
-# Same-volume renames preserve the file and its ACL. File.Move refuses to
-# overwrite a destination even if another process created it after preflight.
-$moved = [Collections.Generic.List[string]]::new()
-$parkedDefaults = $false
 try {
-    if ($portableBackup -and $pending -contains 'remote-connect.json') {
-        $null = Read-EasyTierSettings (Get-PlainEntry (Join-Path $root 'remote-connect.json') $false)
-        [IO.File]::Move($settingsPath, $portableBackup)
-        $parkedDefaults = $true
+    Invoke-RemoteConnectMigration -WarningVariable migrationWarnings
+    if ($ReportPath -and $migrationWarnings) {
+        [IO.File]::WriteAllLines($ReportPath, [string[]]@($migrationWarnings), [Text.Encoding]::UTF8)
     }
-    foreach ($name in $pending) {
-        [IO.File]::Move((Join-Path $root $name), (Join-Path $directory $name))
-        $moved.Add($name)
-    }
-    if (!$SunshineConfigPath) { $SunshineConfigPath = Join-Path $root 'sunshine.conf' }
-    $defaultsForImport = if (!$parkedDefaults) { $portableBackup }
-    Import-LegacySettings ([IO.Path]::GetFullPath($SunshineConfigPath)) $directory $defaultsForImport
 } catch {
-    $failure = $_
-    $moved.Reverse()
-    foreach ($name in $moved) {
-        try {
-            [IO.File]::Move((Join-Path $directory $name), (Join-Path $root $name))
-        } catch {
-            Write-Warning "Could not move $name back. Close Sunshine and rerun the migration."
-        }
-    }
-    if ($parkedDefaults -and ![IO.File]::Exists($settingsPath)) {
-        try { [IO.File]::Move($portableBackup, $settingsPath) }
-        catch { Write-Warning 'Could not restore the portable defaults. The backup is beside remote-connect.json.' }
-    }
-    throw $failure
+    if ($ReportPath) { [IO.File]::WriteAllText($ReportPath, $_.Exception.Message, [Text.Encoding]::UTF8) }
+    throw
 }

@@ -168,7 +168,20 @@ namespace remote_connect {
     try {
       const auto directory = easytier::state_directory();
       if (!protected_file::ensure_directory(directory)) return {};
+#ifdef _WIN32
+      // Existing login scripts may launch the executable before the migration script runs.
+      for (const auto name : {"remote-connect.json", "remote-host-key.json", "remote-devices.json", "remote-connect.toml", "remote-credentials.json"}) {
+        if (std::filesystem::exists(directory.parent_path() / name)) return {};
+      }
+#endif
       if (startup && !std::filesystem::exists(path())) {
+#ifdef _WIN32
+        const auto snapshot = config::get_config_snapshot();
+        if (!snapshot) return {};
+        for (const auto &entry : *snapshot) {
+          if (entry.first.starts_with("remote_connect_")) return {};
+        }
+#endif
         settings_t defaults;
         if (!save_settings(defaults)) return {};
         return defaults;

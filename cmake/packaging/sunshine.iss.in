@@ -122,7 +122,7 @@ english.ComponentToolsDesc=dxgi-info, audio-info for troubleshooting display and
 english.StatusResetPermissions=Resetting file permissions...
 english.StatusUpdatePath=Updating system PATH...
 english.StatusMigrateConfig=Migrating configuration files...
-english.MsgRemoteMigrationFailed=Could not move the remote connection files into config\remote_connect. Check for conflicting or locked files and rerun setup.
+english.MsgRemoteMigrationFailed=Could not migrate the remote connection settings. Check the installer log for details and rerun setup.
 english.StatusFirewall=Configuring firewall rules...
 english.StatusInstallVDD=Installing virtual display driver...
 english.StatusInstallUsbip=Installing USB/IP (usbip-win2)...
@@ -174,7 +174,7 @@ chinesesimplified.ComponentToolsDesc=dxgi-info、audio-info 等，用于排查�
 chinesesimplified.StatusResetPermissions=正在重置文件权限...
 chinesesimplified.StatusUpdatePath=正在更新系统 PATH...
 chinesesimplified.StatusMigrateConfig=正在迁移配置文件...
-chinesesimplified.MsgRemoteMigrationFailed=无法将组网文件迁入 config\remote_connect。请检查同名文件或文件占用，然后重新运行安装程序。
+chinesesimplified.MsgRemoteMigrationFailed=无法迁移组网配置。请查看安装日志，再重新运行安装程序。
 chinesesimplified.StatusFirewall=正在配置防火墙规则...
 chinesesimplified.StatusInstallVDD=正在安装基地虚拟显示器...
 chinesesimplified.StatusInstallUsbip=正在安装 USB/IP（usbip-win2）...
@@ -454,6 +454,7 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--restore-nvprefs-undo"; Flags: 
 Filename: "{app}\scripts\update-path.bat"; Parameters: "remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemovePath"
 
 [UninstallDelete]
+Type: files; Name: "{app}\.remote-connect-migration-pending"
 ; Clean up portable scripts that shouldn't be in installed version
 Type: files; Name: "{app}\install_portable.bat"
 Type: files; Name: "{app}\uninstall_portable.bat"
@@ -704,14 +705,36 @@ procedure EvtPath(); begin EmitInstallerEvent('path', 'running', 'StatusUpdatePa
 procedure EvtConfig(); begin EmitInstallerEvent('config', 'running', 'StatusMigrateConfig', 0); end;
 procedure MigrateRemoteConnect();
 var
-  ResultCode: Integer;
+  ResultCode, I: Integer;
+  ReportPath, MarkerPath: String;
+  Lines: TArrayOfString;
 begin
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      ExpandConstant('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{app}\scripts\migrate-remote-connect.ps1" -RepairPermissions'),
+  ReportPath := ExpandConstant('{tmp}\remote-connect-migration.txt');
+  MarkerPath := ExpandConstant('{app}\.remote-connect-migration-pending');
+  DeleteFile(ReportPath);
+  // Persist the gate across reboots once the new files have been installed.
+  if not SaveStringToFile(MarkerPath, 'pending', False) then
+  begin
+    RemoteMigrationFailed := True;
+    ResultCode := 1;
+    Log('Could not create the remote connection migration startup marker.');
+  end
+  else if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      ExpandConstant('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{app}\scripts\migrate-remote-connect.ps1" -RepairPermissions -ReportPath "') + ReportPath + '"',
       '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    RemoteMigrationFailed := True;
+  if LoadStringsFromFile(ReportPath, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      Log('remote-connect migration: ' + Lines[I]);
+  if not RemoteMigrationFailed and not DeleteFile(MarkerPath) then
+  begin
+    RemoteMigrationFailed := True;
+    ResultCode := 1;
+    Log('Could not clear the remote connection migration startup marker.');
+  end;
+  if RemoteMigrationFailed then
   begin
     Log('Remote connection migration failed: ' + IntToStr(ResultCode));
-    RemoteMigrationFailed := True;
     EmitInstallerEvent('config', 'failed', 'StatusMigrateConfig', ResultCode);
     if not WizardSilent then
       InstallerMessageBox(CustomMessage('MsgRemoteMigrationFailed'), mbError, MB_OK, IDOK);

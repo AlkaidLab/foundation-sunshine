@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Install', 'Remove', 'CleanupLegacy')]
+    [ValidateSet('Install', 'Refresh', 'Remove', 'CleanupLegacy')]
     [string]$Action,
     [string]$InstallRoot,
     [string]$StartupDirectory = [Environment]::GetFolderPath('Startup')
@@ -67,7 +67,12 @@ End If
 Set shell = CreateObject("WScript.Shell")
 On Error Resume Next
 shell.CurrentDirectory = files.GetParentFolderName(executable)
-shell.Run Chr(34) & executable & Chr(34), 0, False
+Dim launcher
+launcher = files.BuildPath(shell.CurrentDirectory, "start_portable.bat")
+If files.FileExists(launcher) Then
+    shell.Environment("Process")("SUNSHINE_PORTABLE_AUTOSTART") = "1"
+    shell.Run Chr(34) & launcher & Chr(34), 0, False
+End If
 
 ' FileExists also returns False on access errors. Only a completed directory
 ' listing can confirm absence. Walk up if the portable folder itself is gone.
@@ -110,13 +115,20 @@ if ([IO.File]::Exists($startupScript)) {
         foreach ($line in $lines) {
             if ($line -cmatch '^executable = "([^"]+)"$') {
                 if ([string]::Equals([IO.Path]::GetFullPath($Matches[1]), $executable, [StringComparison]::OrdinalIgnoreCase)) {
-                    Remove-Item -LiteralPath $startupScript -Force
+                    if ($Action -eq 'Refresh') {
+                        if ($lines -cnotcontains 'launcher = files.BuildPath(shell.CurrentDirectory, "start_portable.bat")') {
+                            [IO.File]::WriteAllText($startupScript, $script, [Text.Encoding]::Unicode)
+                        }
+                    } else {
+                        Remove-Item -LiteralPath $startupScript -Force
+                    }
                 }
                 break
             }
         }
     }
 }
+if ($Action -eq 'Refresh') { return }
 $target = Get-LegacyTarget
 if ($target -and [string]::Equals($target, [IO.Path]::GetFullPath((Join-Path $InstallRoot 'start_sunshine.vbs')), [StringComparison]::OrdinalIgnoreCase)) {
     Remove-Item -LiteralPath $legacyShortcut -Force
