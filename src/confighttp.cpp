@@ -8,6 +8,7 @@
 #include "confighttp/local_auth_token.h"
 #include "confighttp/routes.h"
 #include "confighttp/types.h"
+#include "entry_handler.h"
 #include "globals.h"
 #include "image_enhancement/api.h"
 #include "file_handler.h"
@@ -122,7 +123,7 @@ namespace confighttp {
           return;
         }
         BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << "]: "sv << err.what();
-        shutdown_event->raise(true);
+        lifetime::required_listener_failed(port_https, err.code());
         return;
       }
       catch (std::exception &err) {
