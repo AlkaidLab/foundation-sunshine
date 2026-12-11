@@ -122,6 +122,7 @@ english.ComponentToolsDesc=dxgi-info, audio-info for troubleshooting display and
 english.StatusResetPermissions=Resetting file permissions...
 english.StatusUpdatePath=Updating system PATH...
 english.StatusMigrateConfig=Migrating configuration files...
+english.MsgRemoteMigrationFailed=Could not migrate the remote connection settings. Check the installer log for details and rerun setup.
 english.StatusFirewall=Configuring firewall rules...
 english.StatusInstallVDD=Installing virtual display driver...
 english.StatusInstallUsbip=Installing USB/IP (usbip-win2)...
@@ -173,6 +174,7 @@ chinesesimplified.ComponentToolsDesc=dxgi-info、audio-info 等，用于排查�
 chinesesimplified.StatusResetPermissions=正在重置文件权限...
 chinesesimplified.StatusUpdatePath=正在更新系统 PATH...
 chinesesimplified.StatusMigrateConfig=正在迁移配置文件...
+chinesesimplified.MsgRemoteMigrationFailed=无法迁移组网配置。请查看安装日志，再重新运行安装程序。
 chinesesimplified.StatusFirewall=正在配置防火墙规则...
 chinesesimplified.StatusInstallVDD=正在安装基地虚拟显示器...
 chinesesimplified.StatusInstallUsbip=正在安装 USB/IP（usbip-win2）...
@@ -300,6 +302,7 @@ Source: "{#MySourceDir}\scripts\sleep.bat"; DestDir: "{app}\scripts"; Flags: ign
 ; Migration scripts
 Source: "{#MySourceDir}\scripts\migrate-config.bat"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\migrate-images.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\scripts\migrate-remote-connect.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\IMAGE_MIGRATION.md"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 
 ; PATH management
@@ -398,7 +401,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /reset /T /C"; StatusMsg: "{cm:StatusResetPermissions}"; Flags: runhidden waituntilterminated logoutput; Check: ShouldRepairInstallPermissions; BeforeInstall: EvtPermissions
 Filename: "{sys}\attrib.exe"; Parameters: "-R ""{app}\*.*"" /S /D"; Flags: runhidden waituntilterminated logoutput; Check: PermissionsRepairStarted
 Filename: "{app}\scripts\update-path.bat"; Parameters: "add"; StatusMsg: "{cm:StatusUpdatePath}"; Flags: runhidden waituntilterminated; BeforeInstall: EvtPath
-Filename: "{app}\scripts\migrate-config.bat"; StatusMsg: "{cm:StatusMigrateConfig}"; Flags: runhidden waituntilterminated; BeforeInstall: EvtConfig
+Filename: "{app}\scripts\migrate-config.bat"; StatusMsg: "{cm:StatusMigrateConfig}"; Flags: runhidden waituntilterminated; BeforeInstall: EvtConfig; AfterInstall: MigrateRemoteConnect
 ; Maintenance installs remove components that were selected before but are
 ; unchecked now. The program, settings and paired clients stay in {app}.
 Filename: "{app}\scripts\delete-firewall-rule.bat"; StatusMsg: "{cm:StatusFirewall}"; Flags: runhidden waituntilterminated; Check: ShouldRemoveComponent('firewall')
@@ -411,7 +414,7 @@ Filename: "{app}\scripts\install-gamepad.bat"; StatusMsg: "{cm:StatusInstallGame
 Filename: "{app}\scripts\install-usbip.bat"; StatusMsg: "{cm:StatusInstallUsbip}"; Flags: runhidden waituntilterminated; Components: usbip; BeforeInstall: EvtUsbip; AfterInstall: EvtUsbipDone
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\usbip-win2-root.ps1"" -Action install"; StatusMsg: "{cm:StatusInstallUsbipRoot}"; Flags: runhidden waituntilterminated; Check: ShouldRunUsbipRootInstall
 Filename: "{app}\scripts\vmouse\install-vmouse.bat"; StatusMsg: "{cm:StatusInstallVmouse}"; Flags: runhidden waituntilterminated; Components: vmouse; BeforeInstall: EvtVmouse; AfterInstall: EvtVmouseDone
-Filename: "{app}\scripts\install-service.bat"; Parameters: "{code:GetServiceInstallParameters}"; StatusMsg: "{cm:StatusInstallService}"; Flags: runhidden waituntilterminated logoutput; AfterInstall: VerifyServiceInstalled; BeforeInstall: EvtServiceStart
+Filename: "{app}\scripts\install-service.bat"; Parameters: "{code:GetServiceInstallParameters}"; StatusMsg: "{cm:StatusInstallService}"; Flags: runhidden waituntilterminated logoutput; Check: RemoteMigrationReady; AfterInstall: VerifyServiceInstalled; BeforeInstall: EvtServiceStart
 Filename: "{app}\scripts\autostart-service.bat"; StatusMsg: "{cm:StatusAutostart}"; Flags: runhidden waituntilterminated logoutput; Components: autostart; Check: ShouldConfigureServiceAutostart; BeforeInstall: EvtAutostart; AfterInstall: VerifyServiceAutostart
 
 ; Finish page actions - user selectable
@@ -429,7 +432,7 @@ Filename: "{cm:DocumentationURL}"; Description: "{cm:FinishOpenDocs}"; Flags: po
 ; ShellExecute, so a layered GUI just gets a normal UAC prompt instead.
 ; WorkingDir has to be spelled out now: Inno derives it from Filename when it
 ; is blank, which would hand the GUI {sys} instead of its own directory.
-Filename: "{cmd}"; Parameters: "/c start """" ""{app}\assets\gui\{#MyAppGUIExeName}"""; WorkingDir: "{app}\assets\gui"; Description: "{cm:FinishLaunchGUI}"; Flags: postinstall nowait runhidden skipifsilent runasoriginaluser; Components: gui
+Filename: "{cmd}"; Parameters: "/c start """" ""{app}\assets\gui\{#MyAppGUIExeName}"""; WorkingDir: "{app}\assets\gui"; Description: "{cm:FinishLaunchGUI}"; Flags: postinstall nowait runhidden skipifsilent runasoriginaluser; Components: gui; Check: RemoteMigrationReady
 
 [UninstallRun]
 ; Remove the per-user GUI startup entry before terminating the agent.
@@ -451,6 +454,7 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--restore-nvprefs-undo"; Flags: 
 Filename: "{app}\scripts\update-path.bat"; Parameters: "remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemovePath"
 
 [UninstallDelete]
+Type: files; Name: "{app}\.remote-connect-migration-pending"
 ; Clean up portable scripts that shouldn't be in installed version
 Type: files; Name: "{app}\install_portable.bat"
 Type: files; Name: "{app}\uninstall_portable.bat"
@@ -494,7 +498,7 @@ var
   // registration. Surfaced through GetCustomSetupExitCode() so unattended
   // callers still see a failure — the GUI updater runs us with /VERYSILENT
   // and treats exit code 0 as "update installed successfully".
-  ServiceVerifyFailed: Boolean;
+  ServiceVerifyFailed, RemoteMigrationFailed: Boolean;
   // Autostart could not be configured (most often security software refusing the change).
   // Not fatal: the service is installed and running, so the install finishes successfully and
   // the done page carries the warning instead of a failure exit code (#1511).
@@ -699,6 +703,47 @@ procedure EvtPermissions(); begin PermissionsRepairInProgress := True; EmitInsta
 function PermissionsRepairStarted(): Boolean; begin Result := PermissionsRepairInProgress; end;
 procedure EvtPath(); begin EmitInstallerEvent('path', 'running', 'StatusUpdatePath', 0); end;
 procedure EvtConfig(); begin EmitInstallerEvent('config', 'running', 'StatusMigrateConfig', 0); end;
+procedure MigrateRemoteConnect();
+var
+  ResultCode, I: Integer;
+  ReportPath, MarkerPath: String;
+  Lines: TArrayOfString;
+begin
+  ReportPath := ExpandConstant('{tmp}\remote-connect-migration.txt');
+  MarkerPath := ExpandConstant('{app}\.remote-connect-migration-pending');
+  DeleteFile(ReportPath);
+  // Persist the gate across reboots once the new files have been installed.
+  if not SaveStringToFile(MarkerPath, 'pending', False) then
+  begin
+    RemoteMigrationFailed := True;
+    ResultCode := 1;
+    Log('Could not create the remote connection migration startup marker.');
+  end
+  else if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      ExpandConstant('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{app}\scripts\migrate-remote-connect.ps1" -RepairPermissions -ReportPath "') + ReportPath + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    RemoteMigrationFailed := True;
+  if LoadStringsFromFile(ReportPath, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      Log('remote-connect migration: ' + Lines[I]);
+  if not RemoteMigrationFailed and not DeleteFile(MarkerPath) then
+  begin
+    RemoteMigrationFailed := True;
+    ResultCode := 1;
+    Log('Could not clear the remote connection migration startup marker.');
+  end;
+  if RemoteMigrationFailed then
+  begin
+    Log('Remote connection migration failed: ' + IntToStr(ResultCode));
+    EmitInstallerEvent('config', 'failed', 'StatusMigrateConfig', ResultCode);
+    if not WizardSilent then
+      InstallerMessageBox(CustomMessage('MsgRemoteMigrationFailed'), mbError, MB_OK, IDOK);
+  end;
+end;
+function RemoteMigrationReady(): Boolean;
+begin
+  Result := not RemoteMigrationFailed;
+end;
 procedure EvtFirewall(); begin DeleteFile(ExpandConstant('{app}\scripts\result-firewall.txt')); EmitInstallerEvent('firewall', 'running', 'StatusFirewall', 0); end;
 procedure EvtGamepad(); begin EmitInstallerEvent('gamepad', 'running', 'StatusInstallGamepad', 0); end;
 procedure EvtUsbip(); begin EmitInstallerEvent('usbip', 'running', 'StatusInstallUsbip', 0); end;
@@ -824,7 +869,7 @@ end;
 
 function ShouldConfigureServiceAutostart(): Boolean;
 begin
-  Result := (not ServiceVerifyFailed);
+  Result := RemoteMigrationReady() and (not ServiceVerifyFailed);
 end;
 
 // A log left by an earlier run must not pass for this run's diagnosis: both copies are cleared
@@ -1724,7 +1769,7 @@ begin
   DecideRestart();
   // A VDD failure is not fatal (the service, the panel and the rest run without it): the run
   // ends successfully and the warning plus the VDD page carry the repair path.
-  if ServiceVerifyFailed or ServiceStartFailed then
+  if RemoteMigrationFailed or ServiceVerifyFailed or ServiceStartFailed then
     Result := 100
   else if RebootReasons <> '' then
     Result := 3010
@@ -2258,7 +2303,7 @@ begin
     DeleteFile(ExpandConstant('{app}\uninstall_portable.bat'));
     EmitInstallerEvent('install', 'done', 'InstallFinished', GetCustomSetupExitCode());
     // a service that was verified is reported as done (a failure was reported where it was found)
-    if not ServiceVerifyFailed then
+    if not RemoteMigrationFailed and not ServiceVerifyFailed then
       JournalComponent('service', 'verify', 0);
     JournalFinish(GetCustomSetupExitCode());
   end;

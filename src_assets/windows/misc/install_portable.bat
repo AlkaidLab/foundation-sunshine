@@ -15,6 +15,9 @@ REM Get script directory path (scripts folder)
 set "SCRIPT_DIR=%~dp0scripts"
 REM Set language file directory path
 set "LANG_DIR=%SCRIPT_DIR%\languages"
+REM Preserve the initiating account when elevation uses another administrator.
+set "PORTABLE_USER_SID=%~1"
+if not defined PORTABLE_USER_SID for /f "tokens=2 delims=," %%S in ('whoami /user /fo csv /nh') do set "PORTABLE_USER_SID=%%~S"
 
 REM ================================================
 REM Multi-language support initialization
@@ -50,7 +53,7 @@ if !errorLevel! neq 0 (
     if /i "!elevate_choice!"=="Y" (
         echo %ADMIN_ELEVATING%...
         REM Use PowerShell to elevate and restart script
-        powershell -NoProfile -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/k','\"%~f0\"' -Verb RunAs -WorkingDirectory '%~dp0'"
+        powershell -NoProfile -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/k','\"%~f0\" %PORTABLE_USER_SID%' -Verb RunAs -WorkingDirectory '%~dp0'"
         pause
         exit /b 0
     ) else (
@@ -94,6 +97,11 @@ if "!CONFIRM_RESULT!" neq "1" (
 )
 
 echo %SCRIPT_CONFIRM_PROCEEDING%
+PowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\migrate-remote-connect.ps1" -RecoverPortableDefaults -PortableUserSid "%PORTABLE_USER_SID%"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
 echo.
 
 echo.

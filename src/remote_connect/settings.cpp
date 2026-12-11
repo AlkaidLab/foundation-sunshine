@@ -2,7 +2,6 @@
 #include "easytier.h"
 #include "protected_file.h"
 #include "src/config.h"
-#include "src/logging_severity.h"
 
 #include <boost/asio/ip/address_v4.hpp>
 #include <fstream>
@@ -167,54 +166,20 @@ namespace remote_connect {
 
   std::optional<settings_t> load_settings(bool startup, const settings_t *pending_defaults) {
     try {
-      if (!startup) {
-        auto doc = read_document();
-        if (!doc || !supported_document(*doc)) {
-          return {};
-        }
-        if (!pending_defaults) {
-          return read_settings(*doc);
-        }
-        const auto written = fill_generated_defaults(*doc, *pending_defaults);
-        const auto candidate = read_settings(*doc);
-        return candidate && store_generated_fields(*doc, written) ? candidate : std::nullopt;
+      const auto directory = easytier::state_directory();
+      if (!protected_file::ensure_directory(directory)) return {};
+      if (startup && !std::filesystem::exists(path())) {
+        settings_t defaults;
+        if (!save_settings(defaults)) return {};
+        return defaults;
       }
-      auto disk = config::get_config_snapshot();
-      if (!disk) {
-        return {};
-      }
-      settings_t legacy;
-      std::map<std::string, std::string> remove;
-      auto import = [&](const std::string &name, auto assign) {
-        auto key = "remote_connect_" + name;
-        if (auto it = disk->find(key); it != disk->end()) {
-          assign(it->second);
-          remove.emplace(key, "");
-        }
-      };
-      import("enabled", [&](const auto &v) {
-        if (!v.empty()) {
-          legacy.easytier_enabled = config::to_bool(v);
-        }
-      });
-      for (auto [key, member] : fields) import(key, [&](const auto &v) { legacy.*member = v; });
+      auto doc = read_document();
+      if (!doc || !supported_document(*doc)) return {};
+      if (!pending_defaults) return read_settings(*doc);
 
-      std::optional<settings_t> result;
-      if (std::filesystem::exists(path())) {
-        const auto doc = read_document();
-        if (doc) {
-          result = read_settings(*doc);
-        }
-      } else {
-        if (!save_settings(legacy)) {
-          return {};
-        }
-        result = std::move(legacy);
-      }
-      if (result && !remove.empty() && !config::update_config_for_migration(remove)) {
-        BOOST_LOG(warning) << "Remote connection settings were migrated, but their old entries could not be removed";
-      }
-      return result;
+      const auto written = fill_generated_defaults(*doc, *pending_defaults);
+      const auto candidate = read_settings(*doc);
+      return candidate && store_generated_fields(*doc, written) ? candidate : std::nullopt;
     } catch (const std::exception &) {
       // JSON errors can quote input containing credentials.
       return {};

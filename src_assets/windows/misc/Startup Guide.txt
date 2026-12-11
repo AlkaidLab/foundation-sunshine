@@ -10,6 +10,12 @@ Official downloads: https://github.com/AlkaidLab/foundation-sunshine/releases
 
 Starting Sunshine
 
+For an upgrade, exit Sunshine and back up config. Extract the ZIP over the old copy,
+run install_portable.bat and confirm installation, then start Sunshine after it succeeds.
+If you use a custom sunshine.conf, run the following command in PowerShell from
+the portable directory before install_portable.bat, replacing the example path:
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\migrate-remote-connect.ps1 -RecoverPortableDefaults -SunshineConfigPath "C:\path\to\sunshine.conf"
+
 1. Extract the entire ZIP into a folder you can write to and intend to keep.
    Run sunshine.exe there. By default, settings, applications, pairing data and
    logs are stored in the config folder next to sunshine.exe.
