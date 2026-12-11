@@ -752,7 +752,7 @@ LifecycleFile() {
 remote_connect::windows_service_job::handle_t
 CreateRemoteAccessJob(HANDLE log_file) {
   using namespace remote_connect::windows_service_job;
-  const auto failed = [log_file](const char *operation, DWORD error) -> handle_t {
+  const auto failed = [log_file](const char *operation, DWORD error) -> remote_connect::windows_service_job::handle_t {
     SetEnvironmentVariableW(environment_name, nullptr);
     SetEnvironmentVariableW(process_environment_name, nullptr);
     WriteServiceLog(log_file, std::string("EasyTier service job unavailable: ") + operation + " failed (" + std::to_string(error) + ')');
