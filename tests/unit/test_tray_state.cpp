@@ -210,7 +210,7 @@ TEST_F(TrayStateTest, NotificationDoesNotDestroyStreamingState) {
 }
 
 TEST_F(TrayStateTest, StreamNoticeWaitsForVideoAndNeverReplacesPendingNotifications) {
-  auto notify = [] { return tray_state::try_set_stream_notification("Privacy", "Virtual touch allowed"); };
+  auto notify = [] { return tray_state::set_notification("Privacy", "Virtual touch allowed", "default", {}, tray_state::notification_policy_e::when_streaming_and_free); };
   EXPECT_EQ(notify(), 0u);
   tray_state::set_streaming("Desktop");
   tray_state::set_pairing_required("Phone");

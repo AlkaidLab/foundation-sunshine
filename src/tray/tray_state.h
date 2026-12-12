@@ -116,12 +116,12 @@ namespace tray_state {
   void
   clear_pairing_required();
 
-  std::uint64_t
-  set_notification(const std::string &title, const std::string &message, const std::string &icon = "default", const std::string &action = {});
+  enum class notification_policy_e { replace, when_streaming_and_free };
 
-  /// Returns zero if video has not started or the tray is busy. The caller may retry.
+  /// Returns zero if the policy defers the notification.
   std::uint64_t
-  try_set_stream_notification(const std::string &title, const std::string &message);
+  set_notification(const std::string &title, const std::string &message, const std::string &icon = "default",
+                   const std::string &action = {}, notification_policy_e policy = notification_policy_e::replace);
 
   void
   clear_notification();

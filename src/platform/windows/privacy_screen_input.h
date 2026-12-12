@@ -6,29 +6,29 @@
 #include <string_view>
 
 namespace platf::privacy_screen::detail {
-  enum class pointer_action_e { covered, warn_virtual_touch, reject };
-
   struct pointer_redirections_t {
     bool touch;
     bool pen;
 
-    pointer_action_e classify(POINTER_DEVICE_TYPE type, std::wstring_view product) const {
-      using enum pointer_action_e;
+    bool covers(POINTER_DEVICE_TYPE type) const {
       switch (type) {
         case POINTER_DEVICE_TYPE_TOUCH:
-          if (touch) return covered;
-          // Windows touch injection uses this name across applications.
-          return product == L"\\??\\VIRTUAL_DIGITIZER" ? warn_virtual_touch : reject;
+          return touch;
         case POINTER_DEVICE_TYPE_INTEGRATED_PEN:
         case POINTER_DEVICE_TYPE_EXTERNAL_PEN:
-          return pen ? covered : reject;
+          return pen;
         case POINTER_DEVICE_TYPE_TOUCH_PAD:
-          return covered;  // Precision touchpad mouse events go through the mouse hook.
+          return true;  // Precision touchpad mouse events go through the mouse hook.
         default:
-          return reject;
+          return false;
       }
     }
   };
+
+  inline bool
+  is_virtual_touch(POINTER_DEVICE_TYPE type, std::wstring_view product) {
+    return type == POINTER_DEVICE_TYPE_TOUCH && product == L"\\??\\VIRTUAL_DIGITIZER";
+  }
 
   class held_inputs_t {
   public:

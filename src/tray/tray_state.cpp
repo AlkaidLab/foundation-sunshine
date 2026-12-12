@@ -200,12 +200,13 @@ namespace tray_state {
     notify_changed();
   }
 
-  static std::uint64_t
-  publish_notification(const std::string &title, const std::string &message, const std::string &icon, const std::string &action, bool stream_notice) {
+  std::uint64_t
+  set_notification(const std::string &title, const std::string &message, const std::string &icon, const std::string &action, notification_policy_e policy) {
     std::uint64_t notification_id;
     {
       std::lock_guard lock { state_mutex };
-      if (stream_notice && (current_state.status != status_e::streaming || current_state.pairing_pending || current_state.notification.active)) {
+      if (policy == notification_policy_e::when_streaming_and_free &&
+          (current_state.status != status_e::streaming || current_state.pairing_pending || current_state.notification.active)) {
         return 0;
       }
       current_state.notification.id = ++next_notification_id;
@@ -219,16 +220,6 @@ namespace tray_state {
     }
     notify_changed();
     return notification_id;
-  }
-
-  std::uint64_t
-  set_notification(const std::string &title, const std::string &message, const std::string &icon, const std::string &action) {
-    return publish_notification(title, message, icon, action, false);
-  }
-
-  std::uint64_t
-  try_set_stream_notification(const std::string &title, const std::string &message) {
-    return publish_notification(title, message, "default", {}, true);
   }
 
   void
