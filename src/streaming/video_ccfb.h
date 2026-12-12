@@ -133,7 +133,7 @@ namespace streaming {
     }
 
     std::optional<stats_t>
-    feedback(std::string_view payload, clock::time_point now) {
+    feedback(std::string_view payload, clock::time_point now, clock::duration log_interval = std::chrono::seconds(5)) {
       auto p = reinterpret_cast<const std::uint8_t *>(payload.data());
       if (!ccfbValid(p, payload.size())) return {};
       std::lock_guard lock(mutex_);
@@ -182,7 +182,9 @@ namespace streaming {
         last_report_seq_ = std::max(last_report_seq_, std::min<std::uint64_t>(begin + count - 1, newest_));
       }
       if (now < next_log_) return {};
-      next_log_ = now + std::chrono::seconds(5);
+      // Only diagnostic publication is throttled; every valid report above
+      // still updates the ledger. This interval is not a control-loop period.
+      next_log_ = now + log_interval;
       auto window = stats_;
       stats_.peak_regular.reset();
       stats_.peak_idr.reset();

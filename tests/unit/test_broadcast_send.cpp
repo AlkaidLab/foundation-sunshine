@@ -172,6 +172,43 @@ TEST(VideoCcfb, FeedbackRacingSubmissionOnlyCountsAcceptedPackets) {
   EXPECT_EQ(stats->all_shards_timed_frames, 1u);
 }
 
+TEST(VideoCcfb, DiagnosticCadencePreservesFeedbackAndRejectsInvalidReports) {
+  for (const auto interval : {5000ms, streaming::video_ccfb_t::observation_interval}) {
+    auto host = std::make_unique<streaming::video_ccfb_t>();
+    const auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
+    host->prepare(10, 2, 1, false, 12);
+    host->submitted(10, 2, now, 1200);
+    host->finish(1);
+    std::array<std::uint8_t, 24> report { 0x8b, 205, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 10, 0, 2, 0x80, 0, 0, 0, 0, 0, 0, 0 };
+    const std::string_view wire { reinterpret_cast<const char *>(report.data()), report.size() };
+    const auto send = [&](auto when, std::string_view payload) {
+      return interval == 5s ? host->feedback(payload, when) : host->feedback(payload, when, interval);
+    };
+    auto stats = send(now, wire);
+    ASSERT_TRUE(stats);
+    EXPECT_EQ(stats->received, 1u);
+
+    // A rate-limited report must still repair the ledger.
+    ccfbPut16(report.data() + 18, 0x8000);
+    EXPECT_FALSE(send(now + 25ms, wire));
+    EXPECT_FALSE(send(now + interval - 1ms, wire));
+
+    // Neither malformed nor unmatched feedback may consume a due sample.
+    EXPECT_FALSE(send(now + interval, wire.substr(0, 1)));
+    ccfbPut16(report.data() + 12, 100);
+    EXPECT_FALSE(send(now + interval, wire));
+    ccfbPut16(report.data() + 12, 10);
+    for (const auto when : {now + interval, now + 2 * interval}) {
+      stats = send(when, wire);
+      ASSERT_TRUE(stats);
+      EXPECT_EQ(stats->sent, 2u);
+      EXPECT_EQ(stats->covered, 2u);
+      EXPECT_EQ(stats->received, 2u);
+      EXPECT_EQ(stats->all_shards_timed_frames, 1u);
+    }
+  }
+}
+
 TEST(BroadcastSend, ResumesAfterKernelAcceptedPrefix) {
   batch_fixture_t f;
   std::vector<std::size_t> offsets;
