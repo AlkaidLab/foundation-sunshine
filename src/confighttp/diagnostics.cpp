@@ -14,6 +14,7 @@
 #include "src/display_device/session.h"
 #include "src/entry_handler.h"
 #include "src/file_handler.h"
+#include "src/log_generation.h"
 #include "src/logging.h"
 #include "src/rtsp.h"
 #include "src/spatial_audio/mat_live_status.h"
@@ -54,6 +55,7 @@ namespace confighttp::diagnostics {
      * @brief Snapshot of log cache state, swapped atomically via shared_ptr.
      */
     struct LogCacheSnapshot {
+      std::uint64_t file_generation = 0;  ///< File opened by the logging backend
       std::string generation;  ///< Changes on host restart or observed log replacement
       std::shared_ptr<const std::string> content;  ///< Cached log content (nullptr in offset-only mode)
       std::uintmax_t file_size = 0;  ///< Actual file size on disk when snapshot was taken
@@ -147,6 +149,7 @@ namespace confighttp::diagnostics {
 
       static std::atomic<std::shared_ptr<const LogCacheSnapshot>> log_cache;
 
+      const auto file_generation = logging::file_generation.load();
       // Check file status
       std::error_code ec;
       auto current_size = std::filesystem::file_size(log_path, ec);
@@ -163,17 +166,20 @@ namespace confighttp::diagnostics {
 
       // Refresh cache if file changed
       auto snapshot = log_cache.load();
-      const bool cache_stale = !snapshot || current_size != snapshot->file_size || current_mtime_ns != snapshot->mtime_ns;
+      const bool same_file = snapshot && snapshot->file_generation == file_generation;
+      const bool cache_stale = !same_file || current_size != snapshot->file_size || current_mtime_ns != snapshot->mtime_ns;
       if (cache_stale) {
         auto new_snap = std::make_shared<LogCacheSnapshot>();
-        new_snap->generation = snapshot && current_size > snapshot->file_size ? snapshot->generation : uuid_util::uuid_t::generate().string();
+        const bool appended = same_file && current_size > snapshot->file_size;
+        new_snap->file_generation = file_generation;
+        new_snap->generation = appended ? snapshot->generation : uuid_util::uuid_t::generate().string();
         new_snap->file_size = current_size;
         new_snap->mtime_ns = current_mtime_ns;
 
         if (current_size <= MAX_LOG_CACHE_SIZE) {
           // --- Cached mode: file fits in memory ---
           std::shared_ptr<const std::string> new_content;
-          if (snapshot && snapshot->content && snapshot->file_size > 0 && current_size > snapshot->file_size) {
+          if (appended && snapshot->content && snapshot->file_size > 0) {
             new_content = try_incremental_log_read(log_path, snapshot->file_size, current_size, snapshot->content);
           }
           if (!new_content) {
@@ -206,6 +212,17 @@ namespace confighttp::diagnostics {
           snapshot = std::move(new_snap);
         }
       }
+
+      // Never label bytes read across a rotation as a delta. The next poll
+      // will fetch the replacement file with the last successful cursor.
+      const auto rotated = [&] {
+        if (snapshot->file_generation == logging::file_generation.load()) {
+          return false;
+        }
+        response->write(web::StatusCode::service_unavailable, "Log rotated during read");
+        return true;
+      };
+      if (rotated()) return;
 
       // Parse client offset
       std::uintmax_t client_offset = 0;
@@ -262,6 +279,7 @@ namespace confighttp::diagnostics {
           if (delta_size <= MAX_RESPONSE_SIZE) {
             auto data = read_file_range(log_path, client_offset, delta_size);
             if (data) {
+              if (rotated()) return;
               headers.emplace("X-Log-Range", "incremental");
               response->write(web::StatusCode::ok, *data, headers);
               return;
@@ -272,6 +290,7 @@ namespace confighttp::diagnostics {
         auto tail_len = std::min(snapshot->file_size, MAX_RESPONSE_SIZE);
         auto tail_start = snapshot->file_size - tail_len;
         auto tail = read_file_range(log_path, tail_start, tail_len);
+        if (rotated()) return;
         if (!tail) {
           response->write(web::StatusCode::internal_server_error, "Failed to read log file");
           return;

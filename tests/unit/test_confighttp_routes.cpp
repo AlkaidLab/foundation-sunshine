@@ -26,6 +26,7 @@
 #include "src/file_handler.h"
 #include "src/file_mapping/file_mapping_store.h"
 #include "src/httpcommon.h"
+#include "src/log_generation.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 
@@ -516,6 +517,23 @@ TEST_F(ConfigHttpRoutes, LiveLogOffsetsOnlyResumeWithinTheSameGeneration) {
   EXPECT_EQ(replaced->content.string(), "new\n");
   ASSERT_EQ(replaced->header.count("X-Log-Generation"), 1);
   EXPECT_NE(replaced->header.find("X-Log-Generation")->second, generation);
+
+  // Simulate the file sink reopening between polls. Even a larger replacement
+  // must invalidate both the in-memory prefix and the offset-only cursor.
+  const auto previous = replaced->header.find("X-Log-Generation")->second;
+  ++logging::file_generation;
+  std::ofstream(path, std::ios::binary) << "other\n";
+  EXPECT_EQ(read_tail("4", previous)->content.string(), "other\n");
+  constexpr auto mib = 1024 * 1024;
+  std::filesystem::resize_file(path, 8 * mib);
+  const auto large = read_tail("0", previous);
+  ASSERT_EQ(large->header.count("X-Log-Generation"), 1);
+  ++logging::file_generation;
+  std::filesystem::resize_file(path, 9 * mib);
+  const auto rotated = read_tail(std::to_string(8 * mib), large->header.find("X-Log-Generation")->second);
+  ASSERT_EQ(rotated->header.count("X-Log-Range"), 1);
+  EXPECT_EQ(rotated->header.find("X-Log-Range")->second, "full");
+  EXPECT_EQ(rotated->content.string().size(), 4 * mib);
 }
 
 TEST_F(ConfigHttpRoutes, FullLogDownloadStreamsFilesBeyondTheResponseBufferLimit) {
