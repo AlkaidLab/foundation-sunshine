@@ -1,5 +1,4 @@
 import { basename, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { normalizePath } from 'vite'
 import { parse } from 'vue/compiler-sfc'
 
@@ -13,8 +12,8 @@ export function foundationChunkGroups(uiDir, assetsDir) {
     for (const path of paths) names.set(root + path, group)
   }
 
-  add('web-bootstrap', ui, ['locale/texts/index.js', 'locale/texts/resolve.js'])
-  add('web-bootstrap', web, ['config/localePacks.js', 'utils/apiFetch.js'])
+  add('web-bootstrap', ui, ['locale/texts/index.js', 'locale/texts/resolve.js', 'locale/packs.js'])
+  add('web-bootstrap', web, ['utils/apiFetch.js'])
   names.set('\0vite/preload-helper.js', 'web-bootstrap')
 
   add('shell-common', ui, ['a11y/modalLayer.js', 'dialog/store.js', 'vue/MPageLoading.vue'])
@@ -49,11 +48,8 @@ export function foundationChunkGroups(uiDir, assetsDir) {
 
 // Keep the pinned component library's exports on the routes that consume them.
 // Its public Vue entry also registers custom elements and tooltips; that entry keeps its side effects.
-export function foundationChunks(uiDir, assetsDir) {
+export function foundationChunks(uiDir) {
   const ui = normalizePath(resolve(uiDir, 'src')) + '/'
-  const registry = ui + 'locale/texts/index.js'
-  const packPrefix = 'virtual:foundation-locale/'
-  const runtime = normalizePath(resolve(assetsDir, 'config/localePacks.js'))
   return {
     name: 'foundation-route-chunks',
     apply: 'build',
@@ -68,29 +64,6 @@ export function foundationChunks(uiDir, assetsDir) {
         if (descriptor.script || !descriptor.scriptSetup || /^\s*import\s*['"]/m.test(descriptor.scriptSetup.content)) return
         return { code: source, moduleSideEffects: false }
       },
-    },
-    resolveId(id) {
-      if (id.startsWith(packPrefix)) return '\0' + id
-    },
-    async load(id) {
-      const pack = id.startsWith('\0' + packPrefix)
-      if (!pack && normalizePath(id) !== registry) return
-      const { TEXT_CODES, TEXT_MODULES } = await import(pathToFileURL(registry).href)
-      if (pack) {
-        const code = id.slice(packPrefix.length + 1)
-        if (!TEXT_CODES.includes(code)) this.error('Unknown foundation-ui locale ' + code)
-        return TEXT_MODULES.map((name) =>
-          `export { default as ${name} } from ${JSON.stringify(ui + 'locale/texts/' + code + '/' + name + '.js')}`
-        ).join('\n')
-      }
-      const loaders = TEXT_CODES.map((code) => `${JSON.stringify(code)}: () => import(${JSON.stringify(packPrefix + code)})`)
-      return `
-        export * from './resolve.js'
-        import { createLocalePacks } from ${JSON.stringify(runtime)}
-        export const TEXT_CODES = ${JSON.stringify(TEXT_CODES)}
-        export const TEXT_MODULES = ${JSON.stringify(TEXT_MODULES)}
-        export const { PARTIALS, loadLocale, partialFor, textTable } = createLocalePacks({${loaders.join(',\n')}})
-      `
     },
   }
 }

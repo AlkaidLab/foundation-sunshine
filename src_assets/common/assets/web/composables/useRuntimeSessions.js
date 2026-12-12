@@ -8,29 +8,39 @@ export function useRuntimeSessions(intervalMs = 5000) {
   const sessions = ref([])
   let timer = 0
   let closed = false
+  let reading = false
+  let queued = false
 
   async function tick() {
-    if (!document.hidden) {
-      try {
-        const response = await apiFetch('/api/runtime/sessions')
-        if (response.status === 403 || response.status === 401) {
-          closed = true
-          sessions.value = []
-          return
-        }
-        if (response.ok) {
-          const data = await response.json().catch(() => null)
-          sessions.value = Array.isArray(data?.sessions) ? data.sessions : []
-        }
-      } catch { /* the host is busy: the next round retries */ }
+    if (closed || document.hidden) return
+    clearTimeout(timer)
+    if (reading) { queued = true; return }
+    reading = true
+    try {
+      const response = await apiFetch('/api/runtime/sessions')
+      if (response.status === 403 || response.status === 401) {
+        closed = true
+        sessions.value = []
+        return
+      }
+      if (response.ok) {
+        const data = await response.json().catch(() => null)
+        if (!closed && Array.isArray(data?.sessions)) sessions.value = data.sessions
+      }
+    } catch { /* the host is busy: the next round retries */ } finally {
+      reading = false
+      if (!closed && !document.hidden) timer = setTimeout(tick, queued ? 0 : intervalMs)
+      queued = false
     }
-    if (!closed) timer = setTimeout(tick, intervalMs)
   }
 
+  const visibility = () => { if (document.hidden) clearTimeout(timer); else void tick() }
+  document.addEventListener('visibilitychange', visibility)
   timer = setTimeout(tick, 0)
   onBeforeUnmount(() => {
     closed = true
+    document.removeEventListener('visibilitychange', visibility)
     clearTimeout(timer)
   })
-  return { sessions }
+  return { sessions, refresh: tick }
 }

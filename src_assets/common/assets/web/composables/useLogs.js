@@ -1,22 +1,10 @@
 import { ref, computed } from 'vue'
-import { readLogResponse } from 'foundation-ui/diagnostics'
+import { createLogTail } from 'foundation-ui/diagnostics'
 import { apiFetch } from '../utils/apiFetch.js'
 
 const LOG_REGEX = /(\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}]):\s/g
-let pendingTail = null
-
-// The shell and overview can ask for the same snapshot while the page opens.
-export function fetchLogTail() {
-  if (!pendingTail) {
-    pendingTail = apiFetch('/api/logs', { headers: { 'X-Log-Offset': '0' } })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return readLogResponse(response)
-      })
-      .finally(() => { pendingTail = null })
-  }
-  return pendingTail
-}
+export const fetchLogTail = createLogTail((offset) =>
+  apiFetch('/api/logs', { headers: { 'X-Log-Offset': String(offset) } }))
 
 /**
  * 日志管理组合式函数
