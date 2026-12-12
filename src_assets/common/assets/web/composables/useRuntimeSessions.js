@@ -8,16 +8,18 @@ export function useRuntimeSessions(intervalMs = 5000) {
   const sessions = ref([])
   let timer = 0
   let closed = false
-  let reading = false
+  let controller = null
   let queued = false
 
   async function tick() {
     if (closed || document.hidden) return
     clearTimeout(timer)
-    if (reading) { queued = true; return }
-    reading = true
+    if (controller) { queued = true; return }
+    const request = new AbortController()
+    controller = request
+    const timeout = setTimeout(() => request.abort(), 10000)
     try {
-      const response = await apiFetch('/api/runtime/sessions')
+      const response = await apiFetch('/api/runtime/sessions', { signal: request.signal })
       if (response.status === 403 || response.status === 401) {
         closed = true
         sessions.value = []
@@ -28,7 +30,8 @@ export function useRuntimeSessions(intervalMs = 5000) {
         if (!closed && Array.isArray(data?.sessions)) sessions.value = data.sessions
       }
     } catch { /* the host is busy: the next round retries */ } finally {
-      reading = false
+      clearTimeout(timeout)
+      controller = null
       if (!closed && !document.hidden) timer = setTimeout(tick, queued ? 0 : intervalMs)
       queued = false
     }
@@ -39,6 +42,7 @@ export function useRuntimeSessions(intervalMs = 5000) {
   timer = setTimeout(tick, 0)
   onBeforeUnmount(() => {
     closed = true
+    controller?.abort()
     document.removeEventListener('visibilitychange', visibility)
     clearTimeout(timer)
   })

@@ -3,8 +3,9 @@ import { createLogTail } from 'foundation-ui/diagnostics'
 import { apiFetch } from '../utils/apiFetch.js'
 
 const LOG_REGEX = /(\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}]):\s/g
-export const fetchLogTail = createLogTail((offset) =>
-  apiFetch('/api/logs', { headers: { 'X-Log-Offset': String(offset) } }))
+export const requestLogTail = (_offset, headers) =>
+  apiFetch('/api/logs', { headers, signal: AbortSignal.timeout(10000) })
+export const fetchLogTail = createLogTail(requestLogTail)
 
 /**
  * 日志管理组合式函数

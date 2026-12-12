@@ -487,6 +487,37 @@ TEST_F(ConfigHttpRoutes, InvalidBase64CoverReturnsBadRequestWithoutCreatingAFile
   }
 }
 
+TEST_F(ConfigHttpRoutes, LiveLogOffsetsOnlyResumeWithinTheSameGeneration) {
+  const auto path = directory / "live.log";
+  const auto old_path = config::sunshine.log_file;
+  auto restore = util::fail_guard([&] { config::sunshine.log_file = old_path; });
+  config::sunshine.log_file = file_handler::path_to_utf8(path);
+  std::ofstream(path, std::ios::binary) << "one\n";
+  auto client = connect();
+  const auto read_tail = [&](const std::string &offset, const std::string &generation) {
+    return client->request("GET", "/api/logs", "", { { "Authorization", authorization() }, { "X-Log-Offset", offset }, { "X-Log-Generation", generation } });
+  };
+  const auto first = read_tail("0", "previous-host");
+  ASSERT_EQ(first->content.string(), "one\n");
+  ASSERT_EQ(first->header.count("X-Log-Generation"), 1);
+  const auto generation = first->header.find("X-Log-Generation")->second;
+  ASSERT_FALSE(generation.empty());
+  EXPECT_EQ(read_tail("4", "previous-host")->content.string(), "one\n");
+  const auto same = read_tail("4", generation);
+  EXPECT_EQ(same->status_code, "304 Not Modified");
+  ASSERT_EQ(same->header.count("X-Log-Generation"), 1);
+  EXPECT_EQ(same->header.find("X-Log-Generation")->second, generation);
+
+  std::ofstream(path, std::ios::binary | std::ios::app) << "two\n";
+  EXPECT_EQ(read_tail("4", generation)->content.string(), "two\n");
+  EXPECT_EQ(read_tail("4", "previous-host")->content.string(), "one\ntwo\n");
+  std::ofstream(path, std::ios::binary) << "new\n";
+  const auto replaced = read_tail("4", generation);
+  EXPECT_EQ(replaced->content.string(), "new\n");
+  ASSERT_EQ(replaced->header.count("X-Log-Generation"), 1);
+  EXPECT_NE(replaced->header.find("X-Log-Generation")->second, generation);
+}
+
 TEST_F(ConfigHttpRoutes, FullLogDownloadStreamsFilesBeyondTheResponseBufferLimit) {
   const auto path = directory / std::filesystem::path(u8"large-日志.log");
   constexpr std::uint64_t length = 65 * 1024 * 1024;

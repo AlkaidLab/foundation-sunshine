@@ -10,7 +10,13 @@ test('runtime polls pause in a covered frame, coalesce and stop after unmount', 
   doc.hidden = true
   const first = Promise.withResolvers()
   let reads = 0
-  t.mock.method(globalThis, 'fetch', async () => {
+  const pending = []
+  t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+    if (reads > 0) {
+      reads++
+      pending.push(signal)
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    }
     reads++
     if (reads === 1) await first.promise
     return Response.json({ sessions: [{ app_name: 'Desktop' }] })
@@ -33,9 +39,15 @@ test('runtime polls pause in a covered frame, coalesce and stop after unmount', 
   assert.equal(runtime.sessions.value[0].app_name, 'Desktop')
   t.mock.timers.tick(1)
   assert.equal(reads, 2, 'refresh after closing an app is not lost behind a pending poll')
+  t.mock.timers.tick(10000)
+  assert.equal(pending[0].aborted, true)
+  await new Promise(setImmediate)
+  t.mock.timers.tick(5000)
+  assert.equal(reads, 3, 'a stalled host cannot block future polls')
   app.unmount()
+  assert.equal(pending[1].aborted, true)
   await new Promise(setImmediate)
   doc.dispatchEvent(new Event('visibilitychange'))
   t.mock.timers.tick(10000)
-  assert.equal(reads, 2)
+  assert.equal(reads, 3)
 })

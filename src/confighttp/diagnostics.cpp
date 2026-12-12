@@ -17,6 +17,7 @@
 #include "src/logging.h"
 #include "src/rtsp.h"
 #include "src/spatial_audio/mat_live_status.h"
+#include "src/uuid.h"
 #ifdef _WIN32
   #include "src/spatial_audio/mat_capture_process.h"
 #endif
@@ -36,6 +37,8 @@
   #include "src/platform/windows/mic_write.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/vulkan_hdr_bridge_session.h"
+  // Windows RPC defines uuid_t as a macro after src/uuid.h has been included.
+  #undef uuid_t
 #endif
 
 using namespace std::literals;
@@ -51,6 +54,7 @@ namespace confighttp::diagnostics {
      * @brief Snapshot of log cache state, swapped atomically via shared_ptr.
      */
     struct LogCacheSnapshot {
+      std::string generation;  ///< Changes on host restart or observed log replacement
       std::shared_ptr<const std::string> content;  ///< Cached log content (nullptr in offset-only mode)
       std::uintmax_t file_size = 0;  ///< Actual file size on disk when snapshot was taken
       std::intmax_t mtime_ns = 0;  ///< File mtime when snapshot was taken
@@ -162,6 +166,7 @@ namespace confighttp::diagnostics {
       const bool cache_stale = !snapshot || current_size != snapshot->file_size || current_mtime_ns != snapshot->mtime_ns;
       if (cache_stale) {
         auto new_snap = std::make_shared<LogCacheSnapshot>();
+        new_snap->generation = snapshot && current_size > snapshot->file_size ? snapshot->generation : uuid_util::uuid_t::generate().string();
         new_snap->file_size = current_size;
         new_snap->mtime_ns = current_mtime_ns;
 
@@ -220,6 +225,12 @@ namespace confighttp::diagnostics {
 
       web::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "text/plain; charset=utf-8");
+      // Check before the 304 path: the new log may already be as large as the old one.
+      const auto generation = request->header.find("X-Log-Generation");
+      if (generation != request->header.end() && generation->second != snapshot->generation) {
+        client_offset = 0;
+      }
+      headers.emplace("X-Log-Generation", snapshot->generation);
       headers.emplace("X-Log-Size", std::to_string(snapshot->file_size));
       headers.emplace("X-Frame-Options", "DENY");
       headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
