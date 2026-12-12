@@ -54,6 +54,7 @@
 #include "file_mapping/file_mapping_http.h"
 #include "file_mapping/service.h"
 #include "file_transfer/file_transfer_http.h"
+#include "entry_handler.h"
 #include "globals.h"
 #include "hdr/session_target.h"
 #include "http_util.h"
@@ -1472,7 +1473,7 @@ namespace nvhttp {
           return;
         }
         BOOST_LOG(fatal) << "Couldn't start nvhttps server on ports ["sv << server->config.port << "]: "sv << err.what();
-        shutdown_event->raise(true);
+        lifetime::required_listener_failed(server->config.port, err.code());
         return;
       }
       catch (const std::exception &err) {
@@ -1497,7 +1498,7 @@ namespace nvhttp {
         }
 
         BOOST_LOG(fatal) << "Couldn't start nvhttp server on ports ["sv << server->config.port << "]: "sv << err.what();
-        shutdown_event->raise(true);
+        lifetime::required_listener_failed(server->config.port, err.code());
         return;
       }
       catch (const std::exception &err) {

@@ -40,6 +40,7 @@ extern "C" {
 #include "config.h"
 #include "cursor_channel.h"
 #include "ds5/control_extension.h"
+#include "entry_handler.h"
 #include "globals.h"
 #include "hdr/dynamic_hdr_selection.h"
 #include "input.h"
@@ -2392,9 +2393,10 @@ namespace rtsp_stream {
     server.map("PLAY"sv, &cmd_play);
 
     boost::system::error_code ec;
-    if (server.bind(net::af_from_enum_string(config::sunshine.address_family), net::map_port(rtsp_stream::RTSP_SETUP_PORT), ec)) {
-      BOOST_LOG(fatal) << "Couldn't bind RTSP server to port ["sv << net::map_port(rtsp_stream::RTSP_SETUP_PORT) << "], " << ec.message();
-      shutdown_event->raise(true);
+    const auto port = net::map_port(rtsp_stream::RTSP_SETUP_PORT);
+    if (server.bind(net::af_from_enum_string(config::sunshine.address_family), port, ec)) {
+      BOOST_LOG(fatal) << "Couldn't bind RTSP server to port ["sv << port << "], " << ec.message();
+      lifetime::required_listener_failed(port, ec);
 
       return;
     }
