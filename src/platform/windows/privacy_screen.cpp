@@ -22,6 +22,7 @@
 #include "display_device/windows_utils.h"
 #include "misc.h"
 #include "service_status.h"
+#include "src/config.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/sparxie/platform.h"
@@ -170,10 +171,11 @@ namespace platf::privacy_screen {
         if (GetTokenInformation(GetCurrentProcessToken(), TokenUIAccess, &ui_access, sizeof(ui_access), &size)) {
           message += " Sunshine UIAccess=" + std::to_string(ui_access) + ".";
         }
-        if (virtual_digitizer && platf::service_state(L"GameViewerService") == SERVICE_RUNNING) {
-          message += " NetEase GameViewerService is running and may conflict with privacy artwork. "
-                     "When you can interrupt GameViewer remote access, pause its host service and retry. "
-                     "You can restart it after streaming.";
+        if (virtual_digitizer) {
+          // Keep the full device list and Windows errors in the host log, out of the client dialog.
+          BOOST_LOG(warning) << message;
+          const bool uu_running = platf::service_state(L"GameViewerService") == SERVICE_RUNNING;
+          return detail::virtual_touch_error(config::sunshine.locale, uu_running);
         }
       }
       return message;

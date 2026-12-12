@@ -22,6 +22,14 @@ namespace platf::privacy_screen::detail {
       }
     }
 
+    TEST(PrivacyInput, OnlySuggestsStoppingGameViewerWhenRunning) {
+      for (auto locale : { "zh", "zh_TW", "en" }) {
+        EXPECT_TRUE(std::string_view(virtual_touch_error(locale, true)).contains("GameViewerService"));
+        EXPECT_FALSE(std::string_view(virtual_touch_error(locale, false)).contains("GameViewerService"));
+      }
+      EXPECT_STREQ(virtual_touch_error("fr", false), virtual_touch_error("en", false));
+    }
+
     TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {
       held_inputs_t held;
       held.snapshot([](unsigned vk) { return vk == VK_LSHIFT || vk == VK_LBUTTON || vk == VK_XBUTTON2; });
