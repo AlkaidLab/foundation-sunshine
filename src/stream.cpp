@@ -2279,7 +2279,9 @@ namespace stream {
     server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
       if (!session->video.ccfb) return;
       const auto now = std::chrono::steady_clock::now();
-      const auto stats = session->video.ccfb->feedback(payload, now);
+      const bool debug_enabled = config::sunshine.min_log_level <= debug.default_severity();
+      const auto log_interval = debug_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
+      const auto stats = session->video.ccfb->feedback(payload, now, log_interval);
       if (!stats) return;
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
                        << " covered=" << stats->covered << " received=" << stats->received
@@ -2292,11 +2294,12 @@ namespace stream {
       };
       log_span("peak_regular_frame", stats->peak_regular);
       log_span("peak_IDR", stats->peak_idr);
-      if (config::sunshine.min_log_level > debug.default_severity()) return;
+      if (!debug_enabled) return;
       const auto observation = session->video.ccfb->observe(now);
+      const auto sample_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
       const auto log_cohort = [&](const char *kind, const auto &cohort) {
         const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
-        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " cohort=" << kind
+        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sample_ms=" << sample_ms << " cohort=" << kind
                          << " retained=" << cohort.retained << " sent=" << cohort.sent
                          << " covered=" << cohort.covered << " received=" << cohort.received
                          << " CE=" << cohort.ce << " timed=" << cohort.timed
@@ -2306,6 +2309,7 @@ namespace stream {
       log_cohort("earlier", observation.earlier);
       log_cohort("recent", observation.recent);
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id
+                       << " sample_ms=" << sample_ms
                        << " newest_covered_submit_age_ms=" << observation.newest_covered_submit_age_ms.value_or(-1.0)
                        << " relative_delay_change_available=" << observation.relative_delay_change_ms.has_value()
                        << " relative_delay_change_ms=" << observation.relative_delay_change_ms.value_or(0.0);
