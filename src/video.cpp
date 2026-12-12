@@ -1887,6 +1887,28 @@ namespace video {
     &software
   };
 
+  std::string_view
+  configured_encoder_backend() {
+    const auto &configured = config::video.encoder;
+    if (configured.empty()) {
+      return {};
+    }
+
+    const auto found = std::find_if(std::begin(encoders), std::end(encoders), [&](const encoder_t *encoder) {
+      return encoder->name == configured ||
+             encoder->h264.name == configured ||
+             encoder->hevc.name == configured ||
+             encoder->av1.name == configured;
+    });
+
+    return found != std::end(encoders) ? (*found)->name : std::string_view {};
+  }
+
+  bool
+  configured_encoder_is_nvenc() {
+    return configured_encoder_backend() == "nvenc"sv;
+  }
+
   // The encoder the sessions use: an immutable snapshot published by probe_encoders, never reset to null (src/encoder_snapshot.h).
   static encoder_snapshot::slot_t<encoder_t> chosen_encoder_slot;
   // The fingerprint of the last probe that succeeded; a launch whose fingerprint matches reuses the snapshot instead of probing again.
@@ -5124,6 +5146,13 @@ namespace video {
     return name;
   }
 
+  /// The encoder setting names this codec of an encoder ("libx265" for the software
+  /// encoder's HEVC): the codec is asked for, whatever the modes say.
+  static bool
+  setting_names_codec(const encoder_t::codec_t &codec) {
+    return !config::video.encoder.empty() && config::video.encoder == codec.name;
+  }
+
   static bool
   validate_encoder_detailed(
     encoder_t &encoder,
@@ -5140,8 +5169,10 @@ namespace video {
     // the other encoders run. A person who asked for this encoder, and a check the person started (every_codec), are not held back.
     // The marker of the previous process is read first, on every path (an encoder set in the settings, a check the person started): the marker written below would
     // otherwise replace it before it was ever read, and the next start would walk into the same crash again.
+    // The marker holds the backend name ("nvenc"); compare it with the backend the setting resolves
+    // to, so "hevc_nvenc" is honoured as the request for this encoder that it is.
     const auto &interrupted_by_previous = interrupted_probe_of_previous_process();
-    if (encoder_probe_guard::should_skip(interrupted_by_previous, std::string { encoder.name }, config::video.encoder, every_codec)) {
+    if (encoder_probe_guard::should_skip(interrupted_by_previous, std::string { encoder.name }, std::string { configured_encoder_backend() }, every_codec)) {
       BOOST_LOG(warning) << "Skipping encoder ["sv << encoder.name << "]: the previous start ended while it was being probed; it is tried again at the next start"sv;
       return fail_with("previous_start_crashed");
     }
@@ -5172,8 +5203,15 @@ namespace video {
       // We'll let the actual validation fail naturally
     }
 
-    auto test_hevc = every_codec ? !(encoder.flags & H264_ONLY) : active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-    auto test_av1 = every_codec ? !(encoder.flags & H264_ONLY) : active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
+    // A setting that names one of this encoder's codecs asks for that codec itself. The
+    // software encoder is H264_ONLY by default because software HEVC is slow, yet
+    // "encoder=libx265" is a person choosing it, so it is probed here as well: at startup
+    // like mode 2 would, and in the doctor's check of every codec.
+    const bool asked_for_hevc = setting_names_codec(encoder.hevc);
+    const bool asked_for_av1 = setting_names_codec(encoder.av1);
+
+    auto test_hevc = asked_for_hevc || (every_codec ? !(encoder.flags & H264_ONLY) : active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY)));
+    auto test_av1 = asked_for_av1 || (every_codec ? !(encoder.flags & H264_ONLY) : active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY)));
 
     encoder.h264.capabilities.set();
     encoder.hevc.capabilities.set();
@@ -5436,9 +5474,10 @@ namespace video {
       return out;
     };
     const bool more_codecs = result.usable && !(probe.flags & H264_ONLY);
+    // A codec the setting names was probed in spite of H264_ONLY (validate_encoder_detailed), so it is reported as tested too.
     result.h264 = codec(probe.h264, true);
-    result.hevc = codec(probe.hevc, more_codecs);
-    result.av1 = codec(probe.av1, more_codecs);
+    result.hevc = codec(probe.hevc, more_codecs || (result.usable && setting_names_codec(probe.hevc)));
+    result.av1 = codec(probe.av1, more_codecs || (result.usable && setting_names_codec(probe.av1)));
     if (!result.usable) result.h264.passed = false;
     result.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
     return result;
@@ -5680,11 +5719,46 @@ namespace video {
     };
 
     if (!config::video.encoder.empty()) {
+      const auto &configured = config::video.encoder;
+
+      // A configured encoder may name either the top-level encoder ("nvenc") or one of
+      // the codecs it provides ("hevc_nvenc", "h264_nvenc", "av1_nvenc"). The control
+      // panel offers the per-codec names reported by the probe, so accept both forms
+      // instead of silently falling through to the fallback selection.
+      //
+      // Detect an explicit codec request up front: validate_encoder() only probes a
+      // codec when its mode is >= 2 and clears the capability bits of codecs it did
+      // not probe, so promoting the mode after validation would be too late.
+      bool requested_hevc = false;
+      bool requested_av1 = false;
+      for (const auto &candidate : encoder_list) {
+        requested_hevc = requested_hevc || candidate->hevc.name == configured;
+        requested_av1 = requested_av1 || candidate->av1.name == configured;
+      }
+
+      const int hevc_mode_before = active_hevc_mode;
+      const int av1_mode_before = active_av1_mode;
+      // Only an explicitly disabled codec (mode 1) needs promoting: mode 0 (auto)
+      // already probes the codec whenever the encoder offers it by default (a codec
+      // name set in the setting is also probed in H264_ONLY encoders, see
+      // validate_encoder_detailed), and modes >= 2 already probe the codec. Overriding
+      // auto here would change what "auto" means for everyone who sets an explicit codec name.
+      if (requested_hevc && active_hevc_mode == 1) {
+        active_hevc_mode = 2;
+      }
+      if (requested_av1 && active_av1_mode == 1) {
+        active_av1_mode = 2;
+      }
+
       // If there is a specific encoder specified, use it if it passes validation
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
-        if (encoder->name == config::video.encoder) {
+        const bool matches_hevc = encoder->hevc.name == configured;
+        const bool matches_av1 = encoder->av1.name == configured;
+        const bool matches_h264 = encoder->h264.name == configured;
+
+        if (encoder->name == configured || matches_hevc || matches_av1 || matches_h264) {
           // Remove the encoder from the list entirely if it fails validation
           if (!validate_encoder(
                 *encoder,
@@ -5706,6 +5780,11 @@ namespace video {
       });
 
       if (selected == nullptr) {
+        // Nothing matched, or validation removed the only candidate: restore the modes
+        // so the fallback selection below starts from what the config actually asked
+        // for.
+        active_hevc_mode = hevc_mode_before;
+        active_av1_mode = av1_mode_before;
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
       }
     }
