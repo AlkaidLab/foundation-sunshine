@@ -176,5 +176,32 @@ namespace {
       DXGI_FORMAT_R16G16B16A16_FLOAT, false, false, 42, 9);
     EXPECT_EQ(unproven_fp16.domain, platf::frame_domain_e::unknown);
   }
+
+  TEST(FrameContract, SdrAcmFp16NeedsSrgbEncodingDespiteG22OutputSignaling) {
+    const auto linear = platf::dxgi::capture_gamma_is_linear(
+      DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, true);
+    const auto frame = platf::dxgi::describe_dxgi_captured_frame(
+      DXGI_FORMAT_R16G16B16A16_FLOAT, linear, false, 42, 10);
+    EXPECT_EQ(frame.domain, platf::frame_domain_e::linear_scrgb);
+    EXPECT_EQ(frame.encoding, platf::pixel_encoding_class_e::float16);
+  }
+
+  TEST(FrameContract, SdrAcmDoesNotDoubleEncodeWgcUnorm8Frames) {
+    const auto linear = platf::dxgi::capture_gamma_is_linear(
+      DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, true);
+    const auto frame = platf::dxgi::describe_dxgi_captured_frame(
+      DXGI_FORMAT_B8G8R8A8_UNORM, linear, false, 42, 11);
+    EXPECT_EQ(frame.domain, platf::frame_domain_e::sdr_rec709);
+    EXPECT_EQ(frame.encoding, platf::pixel_encoding_class_e::unorm8);
+  }
+
+  TEST(FrameContract, PreservesOrdinarySdrAndHdrGammaSemantics) {
+    EXPECT_FALSE(platf::dxgi::capture_gamma_is_linear(
+      DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, false));
+    EXPECT_TRUE(platf::dxgi::capture_gamma_is_linear(
+      DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, false));
+    EXPECT_TRUE(platf::dxgi::capture_gamma_is_linear(
+      DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, false));
+  }
 #endif
 }  // namespace
