@@ -1,6 +1,6 @@
 # Build the installer's setup UI (foundation-setup-ui.exe) from the committed Panel submodule: the pages (vite, installer
 # front end of foundation-ui) and the Tauri 2 window (cargo, MSVC), the build docs/installer-webui.md describes.
-# The Panel resolves foundation-ui as a sibling checkout named ds5-ui-m3e, so the submodule is copied next to it.
+# Build from a disposable Panel copy so the installer can use the host-pinned UI without changing the Panel lockfile.
 # usage: build-setup-ui.ps1 -FoundationUi <ds5-ui-m3e checkout, dependencies installed> -Output <foundation-setup-ui.exe>
 
 param(
@@ -33,8 +33,14 @@ $global:LASTEXITCODE = 0
 Push-Location $work
 try {
     npm ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw "Panel dependency install failed with exit code $LASTEXITCODE" }
+    # Released Panel builds resolve foundation-ui from node_modules via import.meta.resolve.
+    # Link the already installed checkout for this build only, without downloading another version.
+    npm install --offline --ignore-scripts --no-audit --no-fund --no-save --install-links=false "$ui"
+    if ($LASTEXITCODE -ne 0) { throw "Linking the installer UI failed with exit code $LASTEXITCODE" }
     $env:FOUNDATION_UI_DIR = $ui
     npm run build:installer-pages
+    if ($LASTEXITCODE -ne 0) { throw "Installer page build failed with exit code $LASTEXITCODE" }
     # The pages import the whole foundation-ui stylesheet, which includes the clock components and their four fonts;
     # the installer page has no clock. The pruner removes those rules and files before cargo embeds the pages. It refuses
     # to delete anything the remaining CSS, JavaScript or HTML still names.

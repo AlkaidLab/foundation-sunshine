@@ -1,6 +1,7 @@
 import { useNotify } from 'foundation-ui/notify'
 import { ref, computed, onUnmounted } from 'vue'
-import { createLogByteDecoder } from 'foundation-ui/diagnostics'
+import { requestLogTail } from './useLogs.js'
+import { createLogTail } from 'foundation-ui/diagnostics'
 import { hostData } from './hostData.js'
 import { apiFetch, apiJson } from '../utils/apiFetch.js'
 
@@ -39,10 +40,7 @@ const withPressedState = async (pressedRef, action, autoReset = false) => {
 /**
  * Troubleshooting composable
  */
-const fetchLogsFromApi = (offset) =>
-  apiFetch('/api/logs', { headers: { 'X-Log-Offset': String(offset) } })
-
-export function useTroubleshooting({ fetchLogs = fetchLogsFromApi } = {}) {
+export function useTroubleshooting({ fetchLogs = requestLogTail } = {}) {
   const platform = ref('')
   const closeAppPressed = ref(false)
   const closeAppStatus = ref(null)
@@ -56,15 +54,10 @@ export function useTroubleshooting({ fetchLogs = fetchLogsFromApi } = {}) {
   const matchMode = ref('contains')
   const ignoreCase = ref(true)
   const logInterval = ref(null)
-  let logBytes = createLogByteDecoder()
-
-  // response.text() replaces invalid bytes before the viewer can try the old
-  // GBK line. Read the bytes and decode per line instead; a test double that
-  // only offers text() still works.
-  const readLogChunk = async (response, { final = false } = {}) => {
-    if (typeof response.arrayBuffer !== 'function') return response.text()
-    return logBytes.push(new Uint8Array(await response.arrayBuffer()), { final })
-  }
+  const readTail = createLogTail(fetchLogs, {
+    max: MAX_LOG_DISPLAY_SIZE,
+    onSize: (size) => { logOffset.value = size },
+  })
 
   const actualLogs = computed(() => {
     const lines = logs.value.split('\n')
@@ -103,39 +96,7 @@ export function useTroubleshooting({ fetchLogs = fetchLogsFromApi } = {}) {
 
     refreshingLogs = true
     try {
-      const offset = Number(logOffset.value)
-      // Always send X-Log-Offset to use cached tail mode (without it, server returns full file for download)
-      const response = await fetchLogs(Number.isNaN(offset) ? 0 : offset)
-
-      if (response.status === 304) {
-        const sizeHeader = response.headers.get('X-Log-Size')
-        const size = Number.parseInt(sizeHeader || '0', 10)
-        logOffset.value = Number.isNaN(size) || size < 0 ? 0 : size
-        return
-      }
-
-      if (!response.ok) {
-        console.error('Failed to refresh logs: HTTP', response.status)
-        return
-      }
-
-      const rawSize = Number.parseInt(response.headers.get('X-Log-Size') || '0', 10)
-      const newSize = Number.isNaN(rawSize) || rawSize < 0 ? 0 : rawSize
-      const logRange = (response.headers.get('X-Log-Range') || '').trim().toLowerCase()
-      if (logRange !== 'incremental') logBytes = createLogByteDecoder()
-      const text = await readLogChunk(response, { final: logRange !== 'incremental' })
-
-      if (logRange === 'incremental' && text.length > 0) {
-        logs.value += text
-      } else {
-        logs.value = text
-      }
-      // Cap in-memory log string to prevent unbounded frontend memory growth
-      if (logs.value.length > MAX_LOG_DISPLAY_SIZE) {
-        logs.value = logs.value.slice(-MAX_LOG_DISPLAY_SIZE)
-      }
-
-      logOffset.value = newSize
+      logs.value = await readTail()
     } catch (e) {
       console.error('Failed to refresh logs:', e)
     } finally {
