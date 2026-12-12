@@ -106,13 +106,17 @@ namespace UsbipReplace {
 }
 
 function Remove-UsbipAbsentLegacyNodes([string]$HostRoot) {
+  # Presence is answered by the enumerator itself, never by a hardware ID lookup:
+  # a failed property read must not turn into "this controller is gone", or a live
+  # node would reach devnode remove, which has no liveness check of its own.
   $present = @{}
-  foreach ($node in @(Get-UsbipNodes)) { $present[$node.InstanceId] = $true }
+  foreach ($device in @(Get-PnpDevice -PresentOnly -ErrorAction Stop)) { $present[$device.InstanceId] = $true }
   foreach ($node in @(Get-UsbipNodes -IncludeAbsent)) {
     $id = [string]$node.InstanceId
     if ($present.ContainsKey($id)) { continue }
-    # Recheck immediately before removal; never intentionally remove a live controller.
-    if (@(Get-UsbipNodes | Where-Object { $_.InstanceId -eq $id }).Count -ne 0) { continue }
+    # The enumeration above is already stale: a controller can come online between
+    # it and this loop, and Remove-UsbipAbsentNode has no presence guard of its own.
+    if ($null -ne (Get-PnpDevice -PresentOnly -InstanceId $id -ErrorAction SilentlyContinue)) { continue }
     $reboot = Remove-UsbipAbsentNode $id
     if ($reboot) { $script:NeedsRestart = $true }
     $line = "USB/IP removed absent controller $id; reboot required: $reboot"
@@ -167,22 +171,29 @@ function Set-UsbipDetachTask([string]$Root, [switch]$Remove) {
 
 function Remove-UsbipPackage([string]$Root, [switch]$KeepFiles) {
   if ((Get-UsbipOwnership $Root (Split-Path -Parent $PSScriptRoot)).ownership -ne 'managed') { return }
+  # usbip-slim-ms-pnp-property-20261208: record which stage failed and why. The
+  # summary below used to report only "N failed steps", so whoever read it could
+  # not tell which cleanup step to retry on which device.
   $failures = @()
   # Each cleanup stage runs even if an earlier one failed; preserve recovery
   # tools and the receipt until all OS removal steps have succeeded.
-  try { Set-UsbipDetachTask $Root -Remove } catch { $failures += $_ }
+  try { Set-UsbipDetachTask $Root -Remove } catch { $failures += "detach task: $($_.Exception.Message)" }
   try {
-    if ((Test-Path -LiteralPath (Join-Path $Root 'devnode.exe')) -and @(Get-UsbipNodes -IncludeAbsent).Count -gt 0) {
+    # -RequireReadable: an unreadable node scan must fail this stage and keep the
+    # recovery material, not look like "there was no root node to remove".
+    if ((Test-Path -LiteralPath (Join-Path $Root 'devnode.exe')) -and @(Get-UsbipNodes -IncludeAbsent -RequireReadable).Count -gt 0) {
       Invoke-UsbipCommand (Join-Path $Root 'devnode.exe') @('remove', $script:HardwareId, 'root')
     }
-  } catch { $failures += $_ }
+  } catch { $failures += "root node removal: $($_.Exception.Message)" }
   try {
     foreach ($package in @(Get-UsbipOemPackages)) {
       try { Invoke-UsbipCommand "$env:SystemRoot\System32\pnputil.exe" @('/delete-driver', $package.Driver, '/uninstall', '/force') }
-      catch { $failures += $_ }
+      catch { $failures += "driver package $($package.Driver): $($_.Exception.Message)" }
     }
-  } catch { $failures += $_ }
-  if ($failures.Count -ne 0) { throw "USB/IP cleanup incomplete ($($failures.Count) failed steps); recovery files retained" }
+  } catch { $failures += "driver package enumeration: $($_.Exception.Message)" }
+  if ($failures.Count -ne 0) {
+    throw "USB/IP cleanup incomplete ($($failures.Count) failed steps); recovery files retained: $($failures -join '; ')"
+  }
   if (Test-Path -LiteralPath $script:RecordKey) { Remove-Item -LiteralPath $script:RecordKey -Recurse -Force }
   if (-not $KeepFiles) { Remove-UsbipFiles $Root }
 }
@@ -202,7 +213,26 @@ function Remove-UsbipFiles([string]$Root) {
   }
 }
 
-function Get-UsbipNodes([switch]$IncludeAbsent) {
+# usbip-slim-ms-pnp-property-20261208: a ROOT\* device can disappear between the
+# Get-PnpDevice enumeration and this query (USB/IP exists to hot-plug controllers,
+# so the race is routine), and some PnpDevice builds return a property object that
+# carries no Data member. Under Set-StrictMode -Version Latest a bare `.Data` then
+# throws PropertyNotFoundStrict, while a vanished instance throws
+# CmdletizationQuery_NotFound_DeviceID; either one aborted the whole scan and the
+# uninstall surfaced it as "USB/IP cleanup incomplete". Neither case proves the
+# device belongs to someone else, so the helper returns "no value" and lets each
+# caller decide what an unknown answer means.
+function Get-UsbipPropertyData([string]$InstanceId, [string]$KeyName) {
+  $property = $null
+  try { $property = Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName $KeyName -ErrorAction Stop }
+  catch { return $null }
+  if ($null -eq $property) { return $null }
+  $member = $property.PSObject.Properties['Data']
+  if ($null -eq $member) { return $null }
+  return $member.Value
+}
+
+function Get-UsbipNodes([switch]$IncludeAbsent, [switch]$RequireReadable) {
   # usbip-slim-ms-pnp-property-20261117: hardware IDs are device properties,
   # not instance IDs. Upstream creates ROOT\USB instances; later repairs may
   # use a different enumerator while retaining the exact hardware ID.
@@ -211,8 +241,17 @@ function Get-UsbipNodes([switch]$IncludeAbsent) {
   # root node behind. Omit the switch to include absent nodes.
   $devices = if ($IncludeAbsent) { Get-PnpDevice -ErrorAction Stop } else { Get-PnpDevice -PresentOnly -ErrorAction Stop }
   foreach ($device in @($devices | Where-Object { $_.InstanceId -like 'ROOT\*' })) {
-    $ids = @(Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction Stop).Data
-    if ($ids -contains $script:HardwareId) { $device }
+    $ids = Get-UsbipPropertyData $device.InstanceId DEVPKEY_Device_HardwareIds
+    if ($null -eq $ids) {
+      # An unreadable hardware ID is not proof that the device belongs to someone
+      # else, and it is not proof that it is gone either. Callers that remove
+      # things must not read this as "no node here", which would delete the
+      # receipt and the recovery tools while a root node survives; they pass
+      # -RequireReadable so the gap becomes a stage failure instead.
+      if ($RequireReadable) { throw "cannot read the hardware IDs of $($device.InstanceId)" }
+      continue
+    }
+    if (@($ids) -contains $script:HardwareId) { $device }
   }
 }
 
@@ -221,12 +260,15 @@ function Get-UsbipNodes([switch]$IncludeAbsent) {
 function Test-UsbipReady([string]$Root, $Manifest, [switch]$External, [switch]$AllowPendingNodes) {
   try {
     if (-not $External) { $null = Read-UsbipManifest $Root }
-    $nodes = @(Get-UsbipNodes)
+    # -RequireReadable: a scan that skipped an unreadable node cannot prove there is
+    # exactly one controller, and the installer trusted that answer to skip work.
+    # The catch below already maps a failed scan to "not ready".
+    $nodes = @(Get-UsbipNodes -RequireReadable)
     if ($nodes.Count -ne 1 -and (-not $AllowPendingNodes -or $nodes.Count -lt 2)) { return $false }
     # usbip-replace-ms-prob-removed-20261121: 21 means Windows is removing the device.
     $usable = 0
     foreach ($node in $nodes) {
-      $problem = (Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_ProblemCode -ErrorAction Stop).Data
+      $problem = Get-UsbipPropertyData $node.InstanceId DEVPKEY_Device_ProblemCode
       if ($problem -in 0, 14) { $usable++ }
       elseif (-not $AllowPendingNodes -or $problem -ne 21) { return $false }
     }
