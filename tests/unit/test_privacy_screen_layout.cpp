@@ -10,24 +10,32 @@ namespace platf::privacy_screen::detail {
   namespace {
 #ifdef _WIN32
     TEST(PrivacyInput, RejectsAnyUnprotectedLocalDigitizer) {
+      using enum pointer_action_e;
       for (bool touch : { false, true }) {
         for (bool pen : { false, true }) {
           const pointer_redirections_t routes { touch, pen };
-          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_TOUCH), touch);
-          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_INTEGRATED_PEN), pen);
-          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_EXTERNAL_PEN), pen);
-          EXPECT_TRUE(routes.covers(POINTER_DEVICE_TYPE_TOUCH_PAD));
-          EXPECT_FALSE(routes.covers(POINTER_DEVICE_TYPE_MAX));
+          EXPECT_EQ(routes.classify(POINTER_DEVICE_TYPE_TOUCH, L"Touchscreen"), touch ? covered : reject);
+          EXPECT_EQ(routes.classify(POINTER_DEVICE_TYPE_INTEGRATED_PEN, L""), pen ? covered : reject);
+          EXPECT_EQ(routes.classify(POINTER_DEVICE_TYPE_EXTERNAL_PEN, L""), pen ? covered : reject);
+          EXPECT_EQ(routes.classify(POINTER_DEVICE_TYPE_TOUCH_PAD, L""), covered);
+          EXPECT_EQ(routes.classify(POINTER_DEVICE_TYPE_MAX, L""), reject);
         }
       }
     }
 
-    TEST(PrivacyInput, OnlySuggestsStoppingGameViewerWhenRunning) {
-      for (auto locale : { "zh", "zh_TW", "en" }) {
-        EXPECT_TRUE(std::string_view(virtual_touch_error(locale, true)).contains("GameViewerService"));
-        EXPECT_FALSE(std::string_view(virtual_touch_error(locale, false)).contains("GameViewerService"));
-      }
-      EXPECT_STREQ(virtual_touch_error("fr", false), virtual_touch_error("en", false));
+    TEST(PrivacyInput, WarnsOnlyForUnredirectedWindowsVirtualTouch) {
+      using enum pointer_action_e;
+      constexpr auto name = L"\\??\\VIRTUAL_DIGITIZER";
+      const pointer_redirections_t unprotected { false, false };
+      const pointer_redirections_t redirected { true, false };
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_TOUCH, name), warn_virtual_touch);
+      EXPECT_EQ(redirected.classify(POINTER_DEVICE_TYPE_TOUCH, name), covered);
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_EXTERNAL_PEN, name), reject);
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_INTEGRATED_PEN, name), reject);
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_MAX, name), reject);
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_TOUCH, L""), reject);
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_TOUCH, L"VIRTUAL_DIGITIZER"), reject);
+      EXPECT_EQ(unprotected.classify(POINTER_DEVICE_TYPE_TOUCH, L"\\??\\VIRTUAL_DIGITIZER_2"), reject);
     }
 
     TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {

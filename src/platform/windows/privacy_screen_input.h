@@ -6,42 +6,29 @@
 #include <string_view>
 
 namespace platf::privacy_screen::detail {
+  enum class pointer_action_e { covered, warn_virtual_touch, reject };
+
   struct pointer_redirections_t {
     bool touch;
     bool pen;
 
-    bool covers(POINTER_DEVICE_TYPE type) const {
+    pointer_action_e classify(POINTER_DEVICE_TYPE type, std::wstring_view product) const {
+      using enum pointer_action_e;
       switch (type) {
         case POINTER_DEVICE_TYPE_TOUCH:
-          return touch;
+          if (touch) return covered;
+          // Windows touch injection uses this name across applications.
+          return product == L"\\??\\VIRTUAL_DIGITIZER" ? warn_virtual_touch : reject;
         case POINTER_DEVICE_TYPE_INTEGRATED_PEN:
         case POINTER_DEVICE_TYPE_EXTERNAL_PEN:
-          return pen;
+          return pen ? covered : reject;
         case POINTER_DEVICE_TYPE_TOUCH_PAD:
-          return true;  // Precision touchpad mouse events go through the mouse hook.
+          return covered;  // Precision touchpad mouse events go through the mouse hook.
         default:
-          return false;
+          return reject;
       }
     }
   };
-
-  inline const char *
-  virtual_touch_error(std::string_view locale, bool uu_running) {
-    if (locale == "zh") {
-      return uu_running ?
-               "隐私屏无法隔离虚拟触控，可能与正在运行的 UU 远程冲突。可关闭隐私屏后重试，或在确认可以断开 UU 连接后，暂时停止主机上的 GameViewerService 再试。" :
-               "隐私屏无法隔离虚拟触控。请检查主机上的远程软件（如 UU 远程），或关闭隐私屏后重试。";
-    }
-    if (locale == "zh_TW") {
-      return uu_running ?
-               "隱私屏無法隔離虛擬觸控，可能與正在執行的 UU 遠端衝突。可關閉隱私屏後重試，或在確認可以中斷 UU 連線後，暫時停止主機上的 GameViewerService 再試。" :
-               "隱私屏無法隔離虛擬觸控。請檢查主機上的遠端軟體（如 UU 遠端），或關閉隱私屏後重試。";
-    }
-    return uu_running ?
-             "Privacy screen cannot block virtual touch input. NetEase UU Remote may be interfering. Turn off privacy screen or, "
-             "if you can disconnect UU, temporarily stop GameViewerService on the host and retry." :
-             "Privacy screen cannot block virtual touch input. Check remote access apps such as NetEase UU Remote on the host or turn off privacy screen and retry.";
-  }
 
   class held_inputs_t {
   public:

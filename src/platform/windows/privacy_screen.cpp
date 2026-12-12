@@ -21,11 +21,12 @@
 
 #include "display_device/windows_utils.h"
 #include "misc.h"
-#include "service_status.h"
 #include "src/config.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/sparxie/platform.h"
+#include "src/tray/system_tray.h"
+#include "src/tray/tray_state.h"
 #include "src/utility.h"
 
 namespace platf::privacy_screen {
@@ -129,33 +130,42 @@ namespace platf::privacy_screen {
       return image;
     }
 
-    std::string
-    pointer_isolation_error(detail::pointer_redirections_t redirected, DWORD touch_error, DWORD pen_error) {
+    struct pointer_check_t {
+      std::string error;
+      bool virtual_touch = false;
+    };
+
+    pointer_check_t
+    check_pointer_isolation(detail::pointer_redirections_t redirected, DWORD touch_error, DWORD pen_error) {
       if (redirected.touch && redirected.pen) return {};
       UINT32 count {};
       auto enumerate_error = [](DWORD error) {
         return "Could not enumerate Windows pointer devices (GetPointerDevices error " + std::to_string(error) + ").";
       };
-      if (!GetPointerDevices(&count, nullptr)) return enumerate_error(GetLastError());
+      if (!GetPointerDevices(&count, nullptr)) return { enumerate_error(GetLastError()) };
       if (!count) return {};
       std::vector<POINTER_DEVICE_INFO> devices(count);
-      if (!GetPointerDevices(&count, devices.data())) return enumerate_error(GetLastError());
+      if (!GetPointerDevices(&count, devices.data())) return { enumerate_error(GetLastError()) };
 
-      std::string message;
-      bool virtual_digitizer = false;
+      pointer_check_t result;
+      auto &message = result.error;
       for (UINT32 i = 0; i < count; ++i) {
         const auto &device = devices[i];
-        if (redirected.covers(device.pointerDeviceType)) continue;
         const auto &product = device.productString;
-        const std::wstring name(product, wcsnlen(product, std::size(product)));
-        auto label = platf::to_utf8(name);
+        const std::wstring_view name(product, wcsnlen(product, std::size(product)));
+        const auto action = redirected.classify(device.pointerDeviceType, name);
+        if (action == detail::pointer_action_e::covered) continue;
+        if (action == detail::pointer_action_e::warn_virtual_touch) {
+          result.virtual_touch = true;
+          continue;  // Still reject any other unprotected device in this scan.
+        }
+        auto label = platf::to_utf8(std::wstring(name));
         std::replace_if(label.begin(), label.end(), [](unsigned char c) { return c < 0x20; }, ' ');
         if (!message.empty()) message += " ";
         message += "Cannot isolate pointer device '" + (label.empty() ? std::string("unnamed") : label) + "': ";
         switch (device.pointerDeviceType) {
           case POINTER_DEVICE_TYPE_TOUCH:
             message += "touch redirection failed (RegisterPointerInputTarget error " + std::to_string(touch_error) + ").";
-            virtual_digitizer |= _wcsicmp(name.c_str(), L"\\??\\VIRTUAL_DIGITIZER") == 0;
             break;
           case POINTER_DEVICE_TYPE_INTEGRATED_PEN:
           case POINTER_DEVICE_TYPE_EXTERNAL_PEN:
@@ -171,14 +181,30 @@ namespace platf::privacy_screen {
         if (GetTokenInformation(GetCurrentProcessToken(), TokenUIAccess, &ui_access, sizeof(ui_access), &size)) {
           message += " Sunshine UIAccess=" + std::to_string(ui_access) + ".";
         }
-        if (virtual_digitizer) {
-          // Keep the full device list and Windows errors in the host log, out of the client dialog.
-          BOOST_LOG(warning) << message;
-          const bool uu_running = platf::service_state(L"GameViewerService") == SERVICE_RUNNING;
-          return detail::virtual_touch_error(config::sunshine.locale, uu_running);
-        }
       }
-      return message;
+      return result;
+    }
+
+    bool
+    try_notify_virtual_touch() {
+      const auto &locale = config::sunshine.locale;
+      const char *title = "Privacy screen allows virtual touch";
+      const char *message = "Streaming will continue. Other remote access apps may still control the host through virtual touch.";
+      if (locale == "zh") {
+        title = "隐私屏未屏蔽虚拟触控";
+        message = "串流将继续。其他远程软件仍可能通过虚拟触控操作主机。";
+      }
+      else if (locale == "zh_TW") {
+        title = "隱私屏未封鎖虛擬觸控";
+        message = "串流將繼續。其他遠端軟體仍可能透過虛擬觸控操作主機。";
+      }
+      const auto id = tray_state::try_set_stream_notification(title, message);
+      if (!id) return false;
+      task_pool.pushDelayed([id] { tray_state::clear_notification_if(id); }, std::chrono::seconds(10));
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+      system_tray::show_notification(title, message);
+#endif
+      return true;
     }
 
     struct screen_t {
@@ -384,7 +410,8 @@ namespace platf::privacy_screen {
       if ((!touch || !pen) && !RegisterPointerDeviceNotifications(input_sink, FALSE)) {
         return "Could not monitor changes to pointer devices (RegisterPointerDeviceNotifications error " + std::to_string(GetLastError()) + ").";
       }
-      if (auto error = pointer_isolation_error(pointers, touch_error, pen_error); !error.empty()) return error;
+      auto pointer_check = check_pointer_isolation(pointers, touch_error, pen_error);
+      if (!pointer_check.error.empty()) return pointer_check.error;
 
       auto visible = [&] {
         auto bounds = layout->covered.begin();
@@ -422,6 +449,8 @@ namespace platf::privacy_screen {
       // A user-mode window and its input hooks belong only to the ordinary desktop.
       auto next_check = std::chrono::steady_clock::now();
       auto next_topology_check = next_check;
+      bool logged_virtual_touch = false;
+      bool notified_virtual_touch = false;
       for (;;) {
         auto wait = MsgWaitForMultipleObjects(1, &leave, FALSE, 250, QS_ALLINPUT);
         if (wait == WAIT_OBJECT_0) return {};
@@ -434,17 +463,27 @@ namespace platf::privacy_screen {
         next_check = now + std::chrono::milliseconds(250);
         // Windows need not broadcast a resolution change when adding a clone.
         const bool verify_paths = changed || now >= next_topology_check;
-        if (verify_paths) next_topology_check = now + std::chrono::seconds(1);
-        const auto pointer_error = verify_paths ? pointer_isolation_error(pointers, touch_error, pen_error) : std::string {};
+        if (verify_paths) {
+          next_topology_check = now + std::chrono::seconds(1);
+          pointer_check = check_pointer_isolation(pointers, touch_error, pen_error);
+        }
         if (wait == WAIT_FAILED || !filtering.load() || screen.paint_failed || !on_user_desktop() ||
-            !visible() || (verify_paths && (!pointer_error.empty() || query_layout(capture_id, capture_path) != layout))) {
+            !visible() || !pointer_check.error.empty() || (verify_paths && query_layout(capture_id, capture_path) != layout)) {
           BOOST_LOG(warning) << "Ending the stream after loss of privacy screen coverage";
-          if (!pointer_error.empty()) BOOST_LOG(warning) << pointer_error;
+          if (!pointer_check.error.empty()) BOOST_LOG(warning) << pointer_check.error;
           auto notify = std::exchange(on_failure, {});
           notify();
         }
         else {
           cursor.update();
+          if (verify_paths && pointer_check.virtual_touch && !notified_virtual_touch) {
+            if (!std::exchange(logged_virtual_touch, true)) {
+              BOOST_LOG(warning) << "Privacy screen allowing VIRTUAL_DIGITIZER without touch isolation (RegisterPointerInputTarget error "
+                                 << touch_error << "). Other applications can still inject touch input.";
+            }
+            // Retry on the next device check until video starts and the tray is free.
+            notified_virtual_touch = try_notify_virtual_touch();
+          }
         }
       }
     }
