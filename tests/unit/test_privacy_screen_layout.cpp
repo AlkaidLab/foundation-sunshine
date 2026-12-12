@@ -22,12 +22,15 @@ namespace platf::privacy_screen::detail {
       }
     }
 
-    TEST(PrivacyInput, OnlySuggestsStoppingGameViewerWhenRunning) {
-      for (auto locale : { "zh", "zh_TW", "en" }) {
-        EXPECT_TRUE(std::string_view(virtual_touch_error(locale, true)).contains("GameViewerService"));
-        EXPECT_FALSE(std::string_view(virtual_touch_error(locale, false)).contains("GameViewerService"));
-      }
-      EXPECT_STREQ(virtual_touch_error("fr", false), virtual_touch_error("en", false));
+    TEST(PrivacyInput, OnlyExemptsTheExactWindowsVirtualTouchDevice) {
+      constexpr auto name = L"\\??\\VIRTUAL_DIGITIZER";
+      EXPECT_TRUE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_EXTERNAL_PEN, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_INTEGRATED_PEN, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_MAX, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L""));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L"VIRTUAL_DIGITIZER"));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L"\\??\\VIRTUAL_DIGITIZER_2"));
     }
 
     TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {
