@@ -246,6 +246,8 @@ namespace platf::dxgi {
   blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hlsl;
   blob_t convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl;
   blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
+  blob_t convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl;
+  blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl;
   blob_t convert_yuv420_nv12_cs_passthrough_hlsl;
   blob_t convert_yuv420_nv12_cs_linear_hlsl;
   blob_t convert_yuv420_p010_cs_perceptual_quantizer_scaled_hlsl;
@@ -317,33 +319,11 @@ namespace platf::dxgi {
       ID3D11ShaderResourceView *statistics = nullptr;
       ID3D11Buffer *parameters = nullptr;
       ID3D11ShaderResourceView *encodedChroma = nullptr;
-      bool directReduced = false;
 
       explicit operator bool() const {
-        return directReduced || (statistics && parameters);
+        return statistics && parameters;
       }
     };
-
-    // Must match hdr_analysis_direct_cbuffer (b2) in convert_yuv420_nv12p010_cs_base.hlsl.
-    struct HdrAnalysisDirectParams {
-      uint32_t groupsX;
-      float maxNits;
-      float maxPq;
-      uint32_t pad;
-    };
-    static_assert(sizeof(HdrAnalysisDirectParams) == 16);
-
-    static float
-    nits_to_pq_scalar(float nits) {
-      const double clamped = std::clamp<double>(nits / 10000.0, 0.0, 1.0);
-      constexpr double m1 = 2610.0 / 4096.0 / 4.0;
-      constexpr double m2 = 2523.0 / 4096.0 * 128.0;
-      constexpr double c1 = 3424.0 / 4096.0;
-      constexpr double c2 = 2413.0 / 4096.0 * 32.0;
-      constexpr double c3 = 2392.0 / 4096.0 * 32.0;
-      const double lp = std::pow(clamped, m1);
-      return static_cast<float>(std::pow((c1 + c2 * lp) / (1.0 + c3 * lp), m2));
-    }
 
     // Must match the AnalysisParams constant buffer in both HDR analysis shaders.
     struct AnalysisParams {
@@ -719,21 +699,21 @@ namespace platf::dxgi {
           if (cs_for_p010) {
             // HDR P010: shader expects linear scRGB FP16 input.
             if (input_is_linear_fp16) {
-              const bool write_hdr_analysis =
-                hdr_analysis_due && (cs_is_scaled ? hdr_analysis_snapshot_enabled : hdr_analysis_direct_reduce_enabled);
-              cs_t &shader = write_hdr_analysis ?
+              const bool write_hdr_analysis_snapshot =
+                hdr_analysis_due && hdr_analysis_snapshot_enabled;
+              cs_t &shader = write_hdr_analysis_snapshot ?
                                (cs_is_scaled ? cs_p010_scaled_hdr_analysis : cs_p010_hdr_analysis) :
                                (cs_is_scaled ? cs_p010_scaled : cs_p010);
               cs_used = try_dispatch_cs_convert(
                 conversion_input_srv,
                 shader,
-                write_hdr_analysis,
+                write_hdr_analysis_snapshot,
                 gpu_timing);
-              if (gpu_timing && cs_used && write_hdr_analysis) {
+              if (gpu_timing && cs_used && write_hdr_analysis_snapshot) {
                 gpu_timing->hdr_analysis = true;
               }
               hdr_analysis_snapshot_written =
-                cs_used && write_hdr_analysis;
+                cs_used && write_hdr_analysis_snapshot;
             }
           } else {
             // SDR NV12: pick variant based on per-frame input format.
@@ -888,17 +868,6 @@ namespace platf::dxgi {
         }
         else {
           hdr_analysis_cbuf = std::move(analysis_cbuf);
-          if (hdr_analysis_direct_reduce_enabled) {
-            const HdrAnalysisDirectParams direct_params {
-              static_cast<uint32_t>(cs_dispatch_groups_x),
-              hdr_analysis_max_nits,
-              nits_to_pq_scalar(hdr_analysis_max_nits),
-              0,
-            };
-            if (auto direct_cbuf = make_buffer(device.get(), direct_params)) {
-              hdr_analysis_direct_cbuf = std::move(direct_cbuf);
-            }
-          }
         }
       }
 
@@ -2194,13 +2163,10 @@ namespace platf::dxgi {
     query_t hdr_readback_query;
     buf_t hdr_analysis_cbuf;               // Constant buffer for pass 1 (analysis resolution)
     buf_t hdr_analysis_snapshot_cbuf;      // Shared converter/pass 1 params for the snapshot
-    buf_t hdr_analysis_direct_cbuf;        // Direct-reduce converter params (b2)
     buf_t hdr_reduce_cbuf;                 // Constant buffer for pass 2 (numGroups)
-    buf_t hdr_direct_reduce_cbuf;          // Constant buffer for pass 2 when 1:1 converter reduced groups directly
     uint32_t hdr_analysis_width = 0;       // Analysis grid width (downsampled from source)
     uint32_t hdr_analysis_height = 0;      // Analysis grid height (downsampled from source)
     uint32_t hdr_num_groups = 0;           // Number of thread groups dispatched in pass 1
-    uint32_t hdr_group_results_capacity = 0; // Allocated GroupResult capacity (covers full-res direct reduce)
     uint64_t hdr_analysis_frame_index = 0; // Used to downsample analysis frequency
     uint64_t hdr_analysis_sample_sequence = 0; // Counts completed, independent GPU samples
     bool hdr_analysis_pending = false;     // Prevents overwriting a readback the GPU has not completed
@@ -2208,8 +2174,7 @@ namespace platf::dxgi {
     std::optional<bool> hdr_analysis_init_result;  // Analyzer setup result for this device
     bool hdr_analysis_enabled = false;     // Whether analysis runs: resources exist and the stream can carry metadata
     ::video::hdr_metadata::formats_t hdr_metadata_formats;  // Dynamic metadata formats this stream may carry
-    bool hdr_analysis_snapshot_enabled = false; // Scaled P010 converter fills the private analysis texture
-    bool hdr_analysis_direct_reduce_enabled = false; // 1:1 P010 converter reduces GroupResult directly
+    bool hdr_analysis_snapshot_enabled = false; // P010 converter fills the private analysis texture
     float hdr_analysis_max_nits = 10000.0f; // Clamp metadata to the encoded transfer-function range
     std::string hdr_analysis_failure_reason;
 
@@ -2336,9 +2301,6 @@ namespace platf::dxgi {
       uint32_t groups_x = (hdr_analysis_width + 15) / 16;
       uint32_t groups_y = (hdr_analysis_height + 15) / 16;
       hdr_num_groups = groups_x * groups_y;
-      uint32_t full_groups_x = (width + 15) / 16;
-      uint32_t full_groups_y = (height + 15) / 16;
-      hdr_group_results_capacity = std::max(hdr_num_groups, full_groups_x * full_groups_y);
 
       // Keep the capture extent for validating fallback frames. Snapshot and
       // VPE analysis have their own inputs and need no full-size scRGB copy.
@@ -2369,7 +2331,7 @@ namespace platf::dxgi {
 
       // --- Pass 1 output: structured buffer with UAV + SRV ---
       D3D11_BUFFER_DESC buf_desc = {};
-      buf_desc.ByteWidth = hdr_group_results_capacity * sizeof(GroupResult);
+      buf_desc.ByteWidth = hdr_num_groups * sizeof(GroupResult);
       buf_desc.Usage = D3D11_USAGE_DEFAULT;
       buf_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
       buf_desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -2385,7 +2347,7 @@ namespace platf::dxgi {
       D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
       uav_desc.Format = DXGI_FORMAT_UNKNOWN;
       uav_desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-      uav_desc.Buffer.NumElements = hdr_group_results_capacity;
+      uav_desc.Buffer.NumElements = hdr_num_groups;
 
       status = device->CreateUnorderedAccessView(hdr_group_results_buf.get(), &uav_desc, &hdr_group_results_uav);
       if (FAILED(status)) {
@@ -2397,7 +2359,7 @@ namespace platf::dxgi {
       D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
       srv_desc.Format = DXGI_FORMAT_UNKNOWN;
       srv_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-      srv_desc.Buffer.NumElements = hdr_group_results_capacity;
+      srv_desc.Buffer.NumElements = hdr_num_groups;
 
       status = device->CreateShaderResourceView(hdr_group_results_buf.get(), &srv_desc, &hdr_group_results_srv);
       if (FAILED(status)) {
@@ -2475,7 +2437,7 @@ namespace platf::dxgi {
         return -1;
       }
 
-      // --- Staging buffer for asynchronous CPU readback ---
+      // --- Staging ring for asynchronous CPU readback ---
       D3D11_BUFFER_DESC staging_desc = {};
       staging_desc.ByteWidth = sizeof(FinalResult);
       staging_desc.Usage = D3D11_USAGE_STAGING;
@@ -2588,9 +2550,6 @@ namespace platf::dxgi {
       bool snapshot_written,
       ID3D11Texture2D *encoder_texture) {
       if (snapshot_written) {
-        if (!cs_is_scaled && hdr_analysis_direct_reduce_enabled) {
-          return { nullptr, nullptr, nullptr, true };
-        }
         return {
           hdr_analysis_snapshot_srv.get(),
           hdr_analysis_snapshot_cbuf.get(),
@@ -2668,30 +2627,28 @@ namespace platf::dxgi {
       ID3D11RenderTargetView *null_rtv = nullptr;
       device_ctx->OMSetRenderTargets(1, &null_rtv, nullptr);
 
-      ID3D11ShaderResourceView *null_srv = nullptr;
-      ID3D11UnorderedAccessView *null_uavs[2] = { nullptr, nullptr };
-      if (!source.directReduced) {
-        // ===== Pass 1: Per-tile analysis =====
-        device_ctx->CSSetShader(hdr_pass1_cs.get(), nullptr, 0);
-        ID3D11ShaderResourceView *pass1_srvs[] = { source.statistics, source.encodedChroma };
-        device_ctx->CSSetShaderResources(0, 2, pass1_srvs);
-        ID3D11UnorderedAccessView *pass1_uavs[] = { hdr_group_results_uav.get(), hdr_global_histogram_uav.get() };
-        device_ctx->CSSetUnorderedAccessViews(0, 2, pass1_uavs, nullptr);
-        ID3D11Buffer *analysis_params = source.parameters;
-        device_ctx->CSSetConstantBuffers(0, 1, &analysis_params);
-        ID3D11Buffer *hdr_params = hdr_encoding_cbuf.get();
-        device_ctx->CSSetConstantBuffers(3, 1, &hdr_params);
-        uint32_t groups_x = (hdr_analysis_width + 15) / 16;
-        uint32_t groups_y = (hdr_analysis_height + 15) / 16;
-        device_ctx->Dispatch(groups_x, groups_y, 1);
+      // ===== Pass 1: Per-tile analysis =====
+      device_ctx->CSSetShader(hdr_pass1_cs.get(), nullptr, 0);
+      ID3D11ShaderResourceView *pass1_srvs[] = { source.statistics, source.encodedChroma };
+      device_ctx->CSSetShaderResources(0, 2, pass1_srvs);
+      ID3D11UnorderedAccessView *pass1_uavs[] = { hdr_group_results_uav.get(), hdr_global_histogram_uav.get() };
+      device_ctx->CSSetUnorderedAccessViews(0, 2, pass1_uavs, nullptr);
+      ID3D11Buffer *analysis_params = source.parameters;
+      device_ctx->CSSetConstantBuffers(0, 1, &analysis_params);
+      ID3D11Buffer *hdr_params = hdr_encoding_cbuf.get();
+      device_ctx->CSSetConstantBuffers(3, 1, &hdr_params);
+      uint32_t groups_x = (hdr_analysis_width + 15) / 16;
+      uint32_t groups_y = (hdr_analysis_height + 15) / 16;
+      device_ctx->Dispatch(groups_x, groups_y, 1);
 
-        // Unbind pass 1 resources
-        ID3D11ShaderResourceView *null_srvs[2] = { nullptr, nullptr };
-        device_ctx->CSSetShaderResources(0, 2, null_srvs);
-        device_ctx->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
-        ID3D11Buffer *null_hdr_params = nullptr;
-        device_ctx->CSSetConstantBuffers(3, 1, &null_hdr_params);
-      }
+      // Unbind pass 1 resources
+      ID3D11ShaderResourceView *null_srv = nullptr;
+      ID3D11ShaderResourceView *null_srvs[2] = { nullptr, nullptr };
+      ID3D11UnorderedAccessView *null_uavs[2] = { nullptr, nullptr };
+      device_ctx->CSSetShaderResources(0, 2, null_srvs);
+      device_ctx->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
+      ID3D11Buffer *null_hdr_params = nullptr;
+      device_ctx->CSSetConstantBuffers(3, 1, &null_hdr_params);
 
       // ===== Pass 2: Global reduction =====
       device_ctx->CSSetShader(hdr_pass2_cs.get(), nullptr, 0);
@@ -2699,7 +2656,7 @@ namespace platf::dxgi {
       device_ctx->CSSetShaderResources(0, 1, &group_srv);
       ID3D11UnorderedAccessView *pass2_uavs[] = { hdr_final_result_uav.get(), hdr_global_histogram_uav.get() };
       device_ctx->CSSetUnorderedAccessViews(0, 2, pass2_uavs, nullptr);
-      ID3D11Buffer *cbuf = source.directReduced ? hdr_direct_reduce_cbuf.get() : hdr_reduce_cbuf.get();
+      ID3D11Buffer *cbuf = hdr_reduce_cbuf.get();
       device_ctx->CSSetConstantBuffers(0, 1, &cbuf);
 
       device_ctx->Dispatch(1, 1, 1);  // Single group of 256 threads
@@ -2911,10 +2868,7 @@ namespace platf::dxgi {
       hdr_analysis_snapshot_srv.reset();
       hdr_analysis_snapshot_uav.reset();
       hdr_analysis_snapshot_cbuf.reset();
-      hdr_analysis_direct_cbuf.reset();
-      hdr_direct_reduce_cbuf.reset();
       hdr_analysis_snapshot_enabled = false;
-      hdr_analysis_direct_reduce_enabled = false;
       cs_scratch_tex.reset();
       cs_y_uav.reset();
       cs_uv_uav.reset();
@@ -2950,14 +2904,27 @@ namespace platf::dxgi {
         return;
       }
 
-      // Automatic mode uses compute conversion for scaling. At native size, the
-      // pixel-shader path can submit HDR luminance analysis when a sample is due.
+      // Automatic mode uses the compute path where it has a clear payoff:
+      // scaling, or fusing HDR conversion with luminance-analysis sampling.
+      // NVIDIA is left out of the native-size fusion (reproduced on an RTX 4070):
+      // after a compute dispatch the 3D engine keeps reporting this context as
+      // busy until the next full pixel-shader draw, so those frames have to end
+      // with the conversion draw.
       const auto &cfg = config::video.capture_compute_shader;
       if (cfg == "off") {
         cs_fallback_reason = "disabled";
         return;
       }
-      if (cfg == "auto" && !is_scaled) {
+      bool nvidia_adapter = false;
+      dxgi_t dxgi_device;
+      util::safe_ptr<IDXGIAdapter, Release<IDXGIAdapter>> adapter;
+      DXGI_ADAPTER_DESC adapter_desc {};
+      if (SUCCEEDED(device->QueryInterface(IID_IDXGIDevice, (void **) &dxgi_device)) && dxgi_device &&
+          SUCCEEDED(dxgi_device->GetAdapter(&adapter)) && adapter) {
+        nvidia_adapter = SUCCEEDED(adapter->GetDesc(&adapter_desc)) && adapter_desc.VendorId == 0x10de;
+      }
+      const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_adapter;
+      if (cfg == "auto" && !is_scaled && !fuse_native_hdr_analysis) {
         cs_fallback_reason = "not_beneficial";
         return;
       }
@@ -3106,6 +3073,7 @@ namespace platf::dxgi {
       };
 
       bool any_cs_created = false;
+      bool hdr_analysis_2x2 = false;
       if (is_p010) {
         if (is_scaled) {
           auto &blob = use_pq ? convert_yuv420_p010_cs_perceptual_quantizer_scaled_hlsl
@@ -3122,10 +3090,19 @@ namespace platf::dxgi {
                               : convert_yuv420_p010_cs_hybrid_log_gamma_hlsl;
           any_cs_created = make_cs(blob.get(), cs_p010);
           if (hdr_analysis_enabled) {
-            auto &analysis_blob = use_pq ?
-                                    convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl :
-                                    convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
-            make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
+            if (active_w == static_cast<int>(hdr_analysis_width * 2) &&
+                active_h == static_cast<int>(hdr_analysis_height * 2)) {
+              auto &analysis_blob = use_pq ?
+                                      convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl :
+                                      convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl;
+              hdr_analysis_2x2 = make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
+            }
+            if (!hdr_analysis_2x2) {
+              auto &analysis_blob = use_pq ?
+                                      convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl :
+                                      convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
+              make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
+            }
           }
         }
       } else {
@@ -3181,39 +3158,11 @@ namespace platf::dxgi {
       // it already owns the shared scRGB source. The luminance passes consume them
       // after the keyed mutex is released, avoiding a full-resolution CopyResource
       // without losing extrema to a point-sampled analysis grid.
-      // Dispatch only over the active rect (saves work on letterbox/pillarbox borders;
-      // those were initialized to black by the one-time clear above).
-      cs_dispatch_groups_x = (active_w + 15) / 16;
-      cs_dispatch_groups_y = (active_h + 15) / 16;
-
-      if (hdr_analysis_enabled && is_p010 && !is_scaled && cs_p010_hdr_analysis) {
-        const uint32_t direct_groups =
-          static_cast<uint32_t>(cs_dispatch_groups_x) * static_cast<uint32_t>(cs_dispatch_groups_y);
-        if (direct_groups > 0 && direct_groups <= hdr_group_results_capacity) {
-          const HdrAnalysisDirectParams direct_params {
-            static_cast<uint32_t>(cs_dispatch_groups_x),
-            hdr_analysis_max_nits,
-            nits_to_pq_scalar(hdr_analysis_max_nits),
-            0,
-          };
-          struct {
-            uint32_t numGroups;
-            uint32_t pad[3];
-          } reduce_data = { direct_groups, {} };
-          hdr_analysis_direct_cbuf = make_buffer(device.get(), direct_params);
-          hdr_direct_reduce_cbuf = make_buffer(device.get(), reduce_data);
-          if (hdr_analysis_direct_cbuf && hdr_direct_reduce_cbuf) {
-            hdr_analysis_direct_reduce_enabled = true;
-            BOOST_LOG(info) << "HDR analysis direct group reduction fused into 1:1 P010 conversion ("
-                            << cs_dispatch_groups_x << "x" << cs_dispatch_groups_y << " groups)";
-          } else {
-            hdr_analysis_direct_cbuf.reset();
-            hdr_direct_reduce_cbuf.reset();
-          }
-        }
-      } else if (hdr_analysis_enabled && is_p010 && is_scaled && cs_p010_scaled_hdr_analysis &&
-                 active_w >= static_cast<int>(hdr_analysis_width) &&
-                 active_h >= static_cast<int>(hdr_analysis_height)) {
+      const bool has_hdr_analysis_shader =
+        is_p010 && (is_scaled ? bool(cs_p010_scaled_hdr_analysis) : bool(cs_p010_hdr_analysis));
+      if (hdr_analysis_enabled && has_hdr_analysis_shader &&
+          active_w >= static_cast<int>(hdr_analysis_width) &&
+          active_h >= static_cast<int>(hdr_analysis_height)) {
         D3D11_TEXTURE2D_DESC snapshot_desc = {};
         snapshot_desc.Width = hdr_analysis_width;
         snapshot_desc.Height = hdr_analysis_height;
@@ -3253,8 +3202,9 @@ namespace platf::dxgi {
 
         if (SUCCEEDED(snapshot_status)) {
           hdr_analysis_snapshot_enabled = true;
-          BOOST_LOG(info) << "HDR analysis cell statistics fused into scaled P010 conversion at "
-                          << hdr_analysis_width << "x" << hdr_analysis_height;
+          BOOST_LOG(info) << "HDR analysis cell statistics fused into P010 conversion at "
+                          << hdr_analysis_width << "x" << hdr_analysis_height
+                          << (hdr_analysis_2x2 ? " (2x2 cells)" : "");
         } else {
           hdr_analysis_snapshot_tex.reset();
           hdr_analysis_snapshot_srv.reset();
@@ -3264,6 +3214,11 @@ namespace platf::dxgi {
                           << util::log_hex(snapshot_status);
         }
       }
+
+      // Dispatch only over the active rect (saves work on letterbox/pillarbox borders;
+      // those were initialized to black by the one-time clear above).
+      cs_dispatch_groups_x = (active_w + 15) / 16;
+      cs_dispatch_groups_y = (active_h + 15) / 16;
 
       // Logical output extent the encoder consumes. Intel QSV input surfaces are
       // commonly aligned up internally (e.g. 1080 -> 1088 rows), so the underlying
@@ -3332,14 +3287,10 @@ namespace platf::dxgi {
       device_ctx->CSSetShaderResources(0, 1, &input_srv);
       ID3D11SamplerState *cs_samp = sampler_linear.get();
       device_ctx->CSSetSamplers(0, 1, &cs_samp);
-      const bool direct_reduce =
-        write_hdr_analysis_snapshot && !cs_is_scaled && hdr_analysis_direct_reduce_enabled;
       ID3D11UnorderedAccessView *uavs[4] = {
         cs_y_uav.get(),
         cs_uv_uav.get(),
-        write_hdr_analysis_snapshot ?
-          (direct_reduce ? hdr_group_results_uav.get() : hdr_analysis_snapshot_uav.get()) :
-          nullptr,
+        write_hdr_analysis_snapshot ? hdr_analysis_snapshot_uav.get() : nullptr,
         write_hdr_analysis_snapshot ? hdr_global_histogram_uav.get() : nullptr,
       };
       const UINT uav_count = write_hdr_analysis_snapshot ? 4 : 2;
@@ -3347,9 +3298,7 @@ namespace platf::dxgi {
       ID3D11Buffer *cbufs[3] = {
         color_matrix.get(),
         cs_layout_cbuf.get(),
-        write_hdr_analysis_snapshot ?
-          (direct_reduce ? hdr_analysis_direct_cbuf.get() : hdr_analysis_snapshot_cbuf.get()) :
-          nullptr,
+        write_hdr_analysis_snapshot ? hdr_analysis_snapshot_cbuf.get() : nullptr,
       };
       const UINT cbuf_count = write_hdr_analysis_snapshot ? 3 : 2;
       device_ctx->CSSetConstantBuffers(0, cbuf_count, cbufs);
@@ -5191,12 +5140,13 @@ namespace platf::dxgi {
 
     // The optional compute shaders used to be one task that compiled about twenty of them one after the other; that chain, not the required shaders, set the
     // time of platf::init (the start logs of 2026-11 show a median of 1.1 s). Each one is a task of its own now: they are independent files and blobs.
-    static const D3D_SHADER_MACRO hdr_analysis_direct_reduce_defines[] = {
-      { "HDR_ANALYSIS_DIRECT_REDUCE", "1" },
-      { nullptr, nullptr },
-    };
     static const D3D_SHADER_MACRO hdr_analysis_snapshot_defines[] = {
       { "HDR_ANALYSIS_SNAPSHOT", "1" },
+      { nullptr, nullptr },
+    };
+    static const D3D_SHADER_MACRO hdr_analysis_2x2_defines[] = {
+      { "HDR_ANALYSIS_SNAPSHOT", "1" },
+      { "HDR_ANALYSIS_2X2", "1" },
       { nullptr, nullptr },
     };
     std::vector<std::future<void>> optional;
@@ -5220,10 +5170,14 @@ namespace platf::dxgi {
       "Failed to compile P010 PQ compute shader, HDR PQ compute fast path disabled");
     compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", nullptr,
       "Failed to compile P010 HLG compute shader, HDR HLG compute fast path disabled");
-    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_direct_reduce_defines,
-      "Failed to compile HDR analysis direct-reduce compute shader (PQ), full-resolution analysis copy fallback will be used");
-    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_direct_reduce_defines,
-      "Failed to compile HDR analysis direct-reduce compute shader (HLG), full-resolution analysis copy fallback will be used");
+    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_snapshot_defines,
+      "Failed to compile HDR analysis snapshot compute shader (PQ), full-resolution analysis copy fallback will be used");
+    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_snapshot_defines,
+      "Failed to compile HDR analysis snapshot compute shader (HLG), full-resolution analysis copy fallback will be used");
+    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_2x2_defines,
+      "Failed to compile 2x2 HDR analysis snapshot compute shader (PQ), using generic analysis fallback");
+    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_2x2_defines,
+      "Failed to compile 2x2 HDR analysis snapshot compute shader (HLG), using generic analysis fallback");
 
     // SDR RGB->NV12 compute shaders (Phase 2 fast path; non-fatal if they fail)
     compile_optional(convert_yuv420_nv12_cs_passthrough_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_nv12_cs_passthrough.hlsl", nullptr,
