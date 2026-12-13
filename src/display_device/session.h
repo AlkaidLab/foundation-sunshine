@@ -269,18 +269,16 @@ namespace display_device {
       boost::optional<device_info_map_t> pre_vdd_devices;
       bool monitor_created = false; /**< 新建或重建后尚未成功应用过显示配置的 VDD monitor，含恢复重建。 */
 
+      /**
+       * 清除拓扑和快照。新建标记只在 VDD 显示配置成功应用时一并清除，
+       * RDP 跳过、会话清理和物理显示配置都不消费它。
+       * @param vdd_configuration_applied 本次是否成功应用了 VDD 的显示配置。
+       */
       void
-      reset() {
+      clear(bool vdd_configuration_applied) {
+        const bool keep_monitor_created { monitor_created && !vdd_configuration_applied };
         initial_topology.reset();
         pre_vdd_devices.reset();
-        monitor_created = false;
-      }
-
-      /** 清除拓扑和快照，保留新建标记，直到一次显示配置成功应用。 */
-      void
-      reset_keeping_monitor_created() {
-        const bool keep_monitor_created { monitor_created };
-        reset();
         monitor_created = keep_monitor_created;
       }
     };

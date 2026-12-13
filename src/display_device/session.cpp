@@ -200,8 +200,8 @@ namespace display_device {
     current_vdd_prep.reset();
     current_use_vdd.reset();
     // 常驻或无头保护会留下 VDD，它之后的首次 HDR 提交仍需要强制项，
-    // 新建标记留到显示配置成功应用时再清除。
-    pending_vdd_.reset_keeping_monitor_created();
+    // 新建标记留到 VDD 显示配置成功应用时再清除。
+    pending_vdd_.clear(false);
     // 恢复原始的 output_name，避免下一个会话使用已销毁的 VDD 设备 ID
     if (original_output_name) {
       config::video.output_name = *original_output_name;
@@ -556,7 +556,7 @@ namespace display_device {
       if (captured_pre_vdd_devices) {
         pending_vdd_.pre_vdd_devices = std::move(*captured_pre_vdd_devices);
       }
-      // 标记只在显示配置成功应用后清除：首次配置被延迟后，重试会沿用同一个 VDD，
+      // 标记只在 VDD 显示配置成功应用后清除：首次配置被延迟后，重试会沿用同一个 VDD，
       // 不能在再次准备时把尚未消费的强制提交资格冲掉。
       if (monitor_created) {
         pending_vdd_.monitor_created = true;
@@ -593,7 +593,7 @@ namespace display_device {
       // 确认 VDD 是否可捕获，避免在持有会话锁时等待一个不会改变处理结果的条件。
       BOOST_LOG(info) << "[Display] SYSTEM RDP session: VDD is ready; skipping topology and display-setting changes";
       // 这个分支不应用显示设置，HDR 首次提交还没发生，新建标记留给之后的配置。
-      pending_vdd_.reset_keeping_monitor_created();
+      pending_vdd_.clear(false);
       timer->setup_timer(nullptr);
       return {
         configure_result_t::result_e::success,
@@ -683,7 +683,7 @@ namespace display_device {
         }
 #endif
         BOOST_LOG(info) << "[Display Deferred Retry] Display settings applied successfully";
-        pending_vdd_.reset();
+        pending_vdd_.clear(should_prepare_vdd);
         return true;
       });
 
@@ -734,7 +734,7 @@ namespace display_device {
     if (apply_result) {
       auto result = make_apply_configure_result(apply_result);
       timer->setup_timer(nullptr);
-      pending_vdd_.reset();
+      pending_vdd_.clear(should_prepare_vdd);
 #ifdef _WIN32
       if (protect_topology) {
         const auto mode = intent.privacy_artwork ? physical_screen_mode_e::artwork : physical_screen_mode_e::off;
