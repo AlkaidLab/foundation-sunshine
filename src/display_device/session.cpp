@@ -590,7 +590,11 @@ namespace display_device {
       // 可靠的交互式 CCD 拓扑。因此这里不修改拓扑和显示设置，最终由编码器探测
       // 确认 VDD 是否可捕获，避免在持有会话锁时等待一个不会改变处理结果的条件。
       BOOST_LOG(info) << "[Display] SYSTEM RDP session: VDD is ready; skipping topology and display-setting changes";
+      // 这个分支不应用显示设置，HDR 首次提交还没发生。保留新建标记，之后的
+      // 配置沿用同一个 VDD 时仍会强制提交；其余挂起状态照常清除。
+      const bool keep_monitor_created { pending_vdd_.monitor_created };
       pending_vdd_.reset();
+      pending_vdd_.monitor_created = keep_monitor_created;
       timer->setup_timer(nullptr);
       return {
         configure_result_t::result_e::success,
