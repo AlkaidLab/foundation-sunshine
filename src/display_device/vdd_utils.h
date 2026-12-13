@@ -235,8 +235,9 @@ namespace display_device::vdd_utils {
    *          This does not persist the session resolution to vdd_settings.xml.
    * @param config Parsed display configuration containing the requested session mode.
    * @param settings Full standard mode list plus the requested session mode.
-   * @param allow_cached 为 false 时忽略缓存并强制下发完整命令，用于请求模式
-   *                      未发布时在本次准备中恢复驱动的模式表。
+   * @param allow_cached 为 false 时忽略缓存并强制下发完整命令。监视器不存在
+   *                      或即将重建时传 false；请求模式未发布时也用它在本
+   *                      次准备中恢复驱动的模式表。
    * @return Typed outcome describing whether the complete live update was accepted.
    */
   set_vdd_result

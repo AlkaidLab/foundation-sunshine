@@ -885,7 +885,10 @@ namespace display_device {
 
     const auto new_setting = to_string(*config.resolution) + "@" + to_string(*config.refresh_rate);
 
-    const auto setmodes_result = vdd_utils::set_vdd_session_mode(config, vdd_settings);
+    // 监视器不存在或即将重建时没有可检查的已发布模式，缓存过期会漏发命令，
+    // 这条路径始终完整下发；沿用现有 monitor 时才允许命中缓存。
+    bool allow_cached { !vdd_device_id.empty() };
+    const auto setmodes_result = vdd_utils::set_vdd_session_mode(config, vdd_settings, allow_cached);
     switch (setmodes_result) {
       case vdd_utils::set_vdd_result::ok: {
         BOOST_LOG(info) << "VDD会话模式列表更新完成（未写入XML）: " << new_setting;

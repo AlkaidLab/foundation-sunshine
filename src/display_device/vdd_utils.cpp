@@ -410,19 +410,13 @@ namespace display_device {
 
     // SETMODES 命令缓存：内容未变化时跳过 IOCTL，避免每次会话准备都触发
     // 驱动重新发布模式表（部分驱动版本上可感知为一次全屏闪烁）。
-    // VDD 创建/销毁时清空以匹配驱动的实际模式表状态。若驱动在 Sunshine
-    // 运行期间被外部重置，缓存会多跳过一次 SETMODES；请求模式未发布时由
-    // 调用方清空缓存，下一次会话准备重新发送完整命令。
-    // 托盘线程和创建后的确认线程会在不持有会话锁的情况下创建或销毁 VDD，
-    // 与会话准备并发访问这份缓存，因此由专用互斥量保护全部读写。
+    // 创建、销毁 monitor 不清空缓存，新建 monitor 之后的第一次恢复同样不该
+    // 重发。缓存只在请求模式未发布时清空：沿用现有 monitor 时由调用方检查
+    // 请求模式是否已发布并强制重发，监视器不存在或即将重建时不读缓存。
+    // 延迟重试线程会在不持有会话锁时清空缓存，与会话准备并发访问，
+    // 因此由专用互斥量保护全部读写。
     static std::mutex session_setmodes_mutex;
     static std::wstring last_session_setmodes_command;
-
-    static void
-    clear_session_mode_cache() {
-      std::lock_guard cache_lock { session_setmodes_mutex };
-      last_session_setmodes_command.clear();
-    }
 
     set_vdd_result
     set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings, bool allow_cached) {
@@ -481,7 +475,8 @@ namespace display_device {
 
     void
     invalidate_session_mode_cache() {
-      clear_session_mode_cache();
+      std::lock_guard cache_lock { session_setmodes_mutex };
+      last_session_setmodes_command.clear();
     }
 
     std::string
@@ -540,7 +535,6 @@ namespace display_device {
 
     bool
     create_vdd_monitor(const std::string &client_identifier, const hdr_brightness_t &hdr_brightness, const physical_size_t &physical_size) {
-      clear_session_mode_cache();
       const auto status = get_vdd_status();
       if (!status.is_usable()) {
         const auto error_code = status.installed ? "VDD_DRIVER_UNAVAILABLE" : "VDD_DRIVER_NOT_INSTALLED";
@@ -618,7 +612,6 @@ namespace display_device {
 
     bool
     destroy_vdd_monitor() {
-      clear_session_mode_cache();
       // 如果VDD已不存在，直接返回成功
       if (find_device_by_friendlyname(ZAKO_NAME).empty()) {
         BOOST_LOG(debug) << "VDD设备已不存在，跳过销毁";
@@ -650,7 +643,6 @@ namespace display_device {
 
     void
     destroy_vdd_monitor_nolog() {
-      clear_session_mode_cache();
       (void) vdd_ioctl::send_command(L"DESTROYMONITOR");
     }
 
