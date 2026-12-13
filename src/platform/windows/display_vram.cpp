@@ -66,8 +66,10 @@ namespace platf::dxgi {
     // AMF QUALITY_VBR is 4 for H.264, HEVC, and AV1 in the bundled SDK.
     constexpr auto quality_vbr_rate_control = 4;
     constexpr DWORD vdd_borrow_encoder_acquire_timeout_ms = 16;
+    constexpr auto hdr_readback_submit_delay = std::chrono::milliseconds(40);
     constexpr auto vram_timing_telemetry_interval = std::chrono::seconds(5);
     constexpr uint64_t vram_gpu_timing_sample_interval = 30;
+    constexpr uint64_t vram_hdr_gpu_timing_sample_interval = 4;
     constexpr size_t vram_gpu_timing_max_pending = 8;
 
     struct timing_bucket_t {
@@ -244,8 +246,6 @@ namespace platf::dxgi {
   blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hlsl;
   blob_t convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl;
   blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
-  blob_t convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl;
-  blob_t convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl;
   blob_t convert_yuv420_nv12_cs_passthrough_hlsl;
   blob_t convert_yuv420_nv12_cs_linear_hlsl;
   blob_t convert_yuv420_p010_cs_perceptual_quantizer_scaled_hlsl;
@@ -317,11 +317,33 @@ namespace platf::dxgi {
       ID3D11ShaderResourceView *statistics = nullptr;
       ID3D11Buffer *parameters = nullptr;
       ID3D11ShaderResourceView *encodedChroma = nullptr;
+      bool directReduced = false;
 
       explicit operator bool() const {
-        return statistics && parameters;
+        return directReduced || (statistics && parameters);
       }
     };
+
+    // Must match hdr_analysis_direct_cbuffer (b2) in convert_yuv420_nv12p010_cs_base.hlsl.
+    struct HdrAnalysisDirectParams {
+      uint32_t groupsX;
+      float maxNits;
+      float maxPq;
+      uint32_t pad;
+    };
+    static_assert(sizeof(HdrAnalysisDirectParams) == 16);
+
+    static float
+    nits_to_pq_scalar(float nits) {
+      const double clamped = std::clamp<double>(nits / 10000.0, 0.0, 1.0);
+      constexpr double m1 = 2610.0 / 4096.0 / 4.0;
+      constexpr double m2 = 2523.0 / 4096.0 * 128.0;
+      constexpr double c1 = 3424.0 / 4096.0;
+      constexpr double c2 = 2413.0 / 4096.0 * 32.0;
+      constexpr double c3 = 2392.0 / 4096.0 * 32.0;
+      const double lp = std::pow(clamped, m1);
+      return static_cast<float>(std::pow((c1 + c2 * lp) / (1.0 + c3 * lp), m2));
+    }
 
     // Must match the AnalysisParams constant buffer in both HDR analysis shaders.
     struct AnalysisParams {
@@ -342,17 +364,26 @@ namespace platf::dxgi {
       query_t before_copy;
       query_t after_copy;
       query_t end;
+      query_t hdr_reduce_start;
+      query_t hdr_staging_copy_start;
+      query_t hdr_staging_copy_end;
       bool cs_used = false;
       bool scratch_copy = false;
       bool direct_uav = false;
       bool p010 = false;
       bool scaled = false;
       bool borrowed_vdd = false;
+      bool hdr_analysis = false;
+      bool hdr_dispatched = false;
     };
 
     struct gpu_timing_stats_t {
       timing_bucket_t total;
       timing_bucket_t dispatch;
+      timing_bucket_t cs_plain_dispatch;
+      timing_bucket_t cs_hdr_analysis_dispatch;
+      timing_bucket_t hdr_reduce;
+      timing_bucket_t hdr_staging_copy;
       timing_bucket_t unbind;
       timing_bucket_t scratch_copy;
       uint64_t cs_samples = 0;
@@ -368,6 +399,10 @@ namespace platf::dxgi {
       reset() {
         total.reset();
         dispatch.reset();
+        cs_plain_dispatch.reset();
+        cs_hdr_analysis_dispatch.reset();
+        hdr_reduce.reset();
+        hdr_staging_copy.reset();
         unbind.reset();
         scratch_copy.reset();
         cs_samples = 0;
@@ -475,15 +510,6 @@ namespace platf::dxgi {
           return -1;
         }
         const auto submit_start = vram_timing_enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
-
-        gpu_timing_sample_t gpu_timing_sample;
-        gpu_timing_sample_t *gpu_timing = nullptr;
-        // D3D11 timestamps cannot identify the time spent on the separate VPE engine.
-        if (vram_timing_enabled && !(vpe_eligible && vpe_converter->available()) &&
-            begin_gpu_timing_sample(gpu_timing_sample)) {
-          gpu_timing = &gpu_timing_sample;
-          gpu_timing->borrowed_vdd = img.borrowed_vdd_texture;
-        }
 
         bool capture_mutex_released = false;
         auto release_capture_mutex = [&]() -> bool {
@@ -663,6 +689,14 @@ namespace platf::dxgi {
         // type0, no rotation; scaling supported via *_scaled variants).
         const bool hdr_analysis_due =
           can_analyze_hdr_frame && should_dispatch_hdr_analysis();
+        gpu_timing_sample_t gpu_timing_sample;
+        gpu_timing_sample_t *gpu_timing = nullptr;
+        // D3D11 timestamps cannot identify the time spent on the separate VPE engine.
+        if (vram_timing_enabled && !(vpe_eligible && vpe_converter->available()) &&
+            begin_gpu_timing_sample(gpu_timing_sample, hdr_analysis_due)) {
+          gpu_timing = &gpu_timing_sample;
+          gpu_timing->borrowed_vdd = img.borrowed_vdd_texture;
+        }
         if (hdr_analysis_due) {
           // Clear once before the fused converter or full-frame pass casts any votes.
           const UINT zero[4] {};
@@ -685,18 +719,21 @@ namespace platf::dxgi {
           if (cs_for_p010) {
             // HDR P010: shader expects linear scRGB FP16 input.
             if (input_is_linear_fp16) {
-              const bool write_hdr_analysis_snapshot =
-                hdr_analysis_due && hdr_analysis_snapshot_enabled;
-              cs_t &shader = write_hdr_analysis_snapshot ?
+              const bool write_hdr_analysis =
+                hdr_analysis_due && (cs_is_scaled ? hdr_analysis_snapshot_enabled : hdr_analysis_direct_reduce_enabled);
+              cs_t &shader = write_hdr_analysis ?
                                (cs_is_scaled ? cs_p010_scaled_hdr_analysis : cs_p010_hdr_analysis) :
                                (cs_is_scaled ? cs_p010_scaled : cs_p010);
               cs_used = try_dispatch_cs_convert(
                 conversion_input_srv,
                 shader,
-                write_hdr_analysis_snapshot,
+                write_hdr_analysis,
                 gpu_timing);
+              if (gpu_timing && cs_used && write_hdr_analysis) {
+                gpu_timing->hdr_analysis = true;
+              }
               hdr_analysis_snapshot_written =
-                cs_used && write_hdr_analysis_snapshot;
+                cs_used && write_hdr_analysis;
             }
           } else {
             // SDR NV12: pick variant based on per-frame input format.
@@ -709,13 +746,7 @@ namespace platf::dxgi {
             }
           }
         }
-        if (!vpe_used && !cs_used) {
-          draw(conversion_input_srv, out_Y_or_YUV_viewports, out_UV_viewport);
-          mark_draw_gpu_timing(gpu_timing);
-        }
-
-        ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
-        device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
+        const bool pixel_shader_draw = !vpe_used && !cs_used;
 
         // VPE scaling/filtering is driver-specific. Analyze the actual encoded-domain
         // output instead of reusing statistics from a different source/resampler.
@@ -725,18 +756,41 @@ namespace platf::dxgi {
                                           prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture);
         }
 
+        // A pixel-shader frame has to end with its conversion draw. After a compute
+        // dispatch, some NVIDIA configurations keep reporting this context as busy on
+        // the 3D engine until the next full pixel-shader draw, so a dispatch recorded
+        // after the conversion marks the engine busy until the next frame.
+        if (hdr_analysis_source && pixel_shader_draw) {
+          dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
+          hdr_analysis_source = HdrAnalysisSource {};
+        }
+
+        if (pixel_shader_draw) {
+          draw(conversion_input_srv, out_Y_or_YUV_viewports, out_UV_viewport);
+          mark_draw_gpu_timing(gpu_timing);
+        }
+
+        ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
+        device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
+
+        if (gpu_timing) {
+          device_ctx->End(gpu_timing->end.get());
+        }
         // Release encoder mutex to allow capture code to reuse this image.
-        finish_gpu_timing_sample(gpu_timing, std::move(gpu_timing_sample));
         if (!release_capture_mutex()) {
+          finish_gpu_timing_sample(gpu_timing);
           return -1;
         }
         if (vram_timing_enabled) {
           cpu_submit_timing.add(elapsed_ms(std::chrono::steady_clock::now() - submit_start));
-          log_cpu_timing();
         }
 
         if (hdr_analysis_source) {
-          dispatch_hdr_analysis(hdr_analysis_source);
+          dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
+        }
+        finish_gpu_timing_sample(gpu_timing);
+        if (vram_timing_enabled) {
+          log_cpu_timing();
         }
       }
 
@@ -834,6 +888,17 @@ namespace platf::dxgi {
         }
         else {
           hdr_analysis_cbuf = std::move(analysis_cbuf);
+          if (hdr_analysis_direct_reduce_enabled) {
+            const HdrAnalysisDirectParams direct_params {
+              static_cast<uint32_t>(cs_dispatch_groups_x),
+              hdr_analysis_max_nits,
+              nits_to_pq_scalar(hdr_analysis_max_nits),
+              0,
+            };
+            if (auto direct_cbuf = make_buffer(device.get(), direct_params)) {
+              hdr_analysis_direct_cbuf = std::move(direct_cbuf);
+            }
+          }
         }
       }
 
@@ -1563,7 +1628,7 @@ namespace platf::dxgi {
       ID3D11Query *query_p = nullptr;
       const auto status = device->CreateQuery(&desc, &query_p);
       if (FAILED(status)) {
-        BOOST_LOG(debug) << "[vram] GPU timing query creation failed [0x"sv
+        BOOST_LOG(debug) << "[vram] GPU query creation failed [0x"sv
                          << util::hex(status).to_string_view() << ']';
         return nullptr;
       }
@@ -1572,12 +1637,14 @@ namespace platf::dxgi {
     }
 
     bool
-    begin_gpu_timing_sample(gpu_timing_sample_t &sample) {
+    begin_gpu_timing_sample(gpu_timing_sample_t &sample, bool hdr_analysis_due) {
       if (gpu_timing_disabled) {
         return false;
       }
-      ++gpu_timing_frame_counter;
-      if ((gpu_timing_frame_counter % vram_gpu_timing_sample_interval) != 0 ||
+      // Sample actual analysis frames independently of the conversion cadence.
+      auto &frame_counter = hdr_analysis_due ? hdr_gpu_timing_frame_counter : gpu_timing_frame_counter;
+      const auto interval = hdr_analysis_due ? vram_hdr_gpu_timing_sample_interval : vram_gpu_timing_sample_interval;
+      if ((frame_counter++ % interval) != 0 ||
           gpu_timing_pending.size() >= vram_gpu_timing_max_pending) {
         return false;
       }
@@ -1588,8 +1655,14 @@ namespace platf::dxgi {
       sample.before_copy = make_query(D3D11_QUERY_TIMESTAMP);
       sample.after_copy = make_query(D3D11_QUERY_TIMESTAMP);
       sample.end = make_query(D3D11_QUERY_TIMESTAMP);
+      if (hdr_analysis_due) {
+        sample.hdr_reduce_start = make_query(D3D11_QUERY_TIMESTAMP);
+        sample.hdr_staging_copy_start = make_query(D3D11_QUERY_TIMESTAMP);
+        sample.hdr_staging_copy_end = make_query(D3D11_QUERY_TIMESTAMP);
+      }
       if (!sample.disjoint || !sample.start || !sample.after_dispatch ||
-          !sample.before_copy || !sample.after_copy || !sample.end) {
+          !sample.before_copy || !sample.after_copy || !sample.end ||
+          (hdr_analysis_due && (!sample.hdr_reduce_start || !sample.hdr_staging_copy_start || !sample.hdr_staging_copy_end))) {
         gpu_timing_disabled = true;
         return false;
       }
@@ -1615,14 +1688,13 @@ namespace platf::dxgi {
     }
 
     void
-    finish_gpu_timing_sample(gpu_timing_sample_t *timing, gpu_timing_sample_t &&sample) {
-      if (!timing) {
+    finish_gpu_timing_sample(gpu_timing_sample_t *sample) {
+      if (!sample) {
         return;
       }
 
-      device_ctx->End(timing->end.get());
-      device_ctx->End(timing->disjoint.get());
-      gpu_timing_pending.emplace_back(std::move(sample));
+      device_ctx->End(sample->disjoint.get());
+      gpu_timing_pending.emplace_back(std::move(*sample));
     }
 
     void
@@ -1630,28 +1702,45 @@ namespace platf::dxgi {
       while (!gpu_timing_pending.empty()) {
         auto &sample = gpu_timing_pending.front();
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
-        HRESULT status = device_ctx->GetData(sample.disjoint.get(), &disjoint, sizeof(disjoint), 0);
-        if (status != S_OK) {
-          break;
-        }
-
         UINT64 start = 0;
         UINT64 after_dispatch = 0;
         UINT64 before_copy = 0;
         UINT64 after_copy = 0;
         UINT64 end = 0;
+        UINT64 hdr_reduce_start = 0;
+        UINT64 hdr_staging_copy_start = 0;
+        UINT64 hdr_staging_copy_end = 0;
+        HRESULT status = S_OK;
+        auto read_query = [&](query_t &query, auto &result) {
+          status = device_ctx->GetData(query.get(), &result, sizeof(result), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+          return status == S_OK;
+        };
         const bool ready =
-          device_ctx->GetData(sample.start.get(), &start, sizeof(start), 0) == S_OK &&
-          device_ctx->GetData(sample.after_dispatch.get(), &after_dispatch, sizeof(after_dispatch), 0) == S_OK &&
-          device_ctx->GetData(sample.before_copy.get(), &before_copy, sizeof(before_copy), 0) == S_OK &&
-          device_ctx->GetData(sample.after_copy.get(), &after_copy, sizeof(after_copy), 0) == S_OK &&
-          device_ctx->GetData(sample.end.get(), &end, sizeof(end), 0) == S_OK;
+          read_query(sample.disjoint, disjoint) &&
+          read_query(sample.start, start) &&
+          read_query(sample.after_dispatch, after_dispatch) &&
+          read_query(sample.before_copy, before_copy) &&
+          read_query(sample.after_copy, after_copy) &&
+          read_query(sample.end, end) &&
+          (!sample.hdr_dispatched ||
+           (read_query(sample.hdr_reduce_start, hdr_reduce_start) &&
+            read_query(sample.hdr_staging_copy_start, hdr_staging_copy_start) &&
+            read_query(sample.hdr_staging_copy_end, hdr_staging_copy_end)));
         if (!ready) {
+          if (FAILED(status)) {
+            BOOST_LOG(debug) << "[vram] GPU timing query failed: "sv << util::log_hex(status);
+            gpu_timing_pending.clear();
+            gpu_timing_disabled = true;
+          }
           break;
         }
 
         if (!disjoint.Disjoint && disjoint.Frequency != 0) {
           gpu_timing_stats.total.add(gpu_delta_ms(start, end, disjoint.Frequency));
+          if (sample.hdr_dispatched) {
+            gpu_timing_stats.hdr_reduce.add(gpu_delta_ms(hdr_reduce_start, hdr_staging_copy_start, disjoint.Frequency));
+            gpu_timing_stats.hdr_staging_copy.add(gpu_delta_ms(hdr_staging_copy_start, hdr_staging_copy_end, disjoint.Frequency));
+          }
           if (sample.cs_used) {
             ++gpu_timing_stats.cs_samples;
             if (sample.direct_uav) {
@@ -1669,7 +1758,14 @@ namespace platf::dxgi {
             if (sample.borrowed_vdd) {
               ++gpu_timing_stats.borrowed_vdd_samples;
             }
-            gpu_timing_stats.dispatch.add(gpu_delta_ms(start, after_dispatch, disjoint.Frequency));
+            const double dispatch_ms = gpu_delta_ms(start, after_dispatch, disjoint.Frequency);
+            gpu_timing_stats.dispatch.add(dispatch_ms);
+            if (sample.hdr_analysis) {
+              gpu_timing_stats.cs_hdr_analysis_dispatch.add(dispatch_ms);
+            }
+            else {
+              gpu_timing_stats.cs_plain_dispatch.add(dispatch_ms);
+            }
             gpu_timing_stats.unbind.add(gpu_delta_ms(after_dispatch, before_copy, disjoint.Frequency));
             if (sample.scratch_copy) {
               gpu_timing_stats.scratch_copy.add(gpu_delta_ms(before_copy, after_copy, disjoint.Frequency));
@@ -1705,6 +1801,8 @@ namespace platf::dxgi {
 
       BOOST_LOG(info) << "[vram] GPU timing: samples="sv << gpu_timing_stats.total.samples
                       << " cs="sv << gpu_timing_stats.cs_samples
+                      << " hdr_analysis="sv << gpu_timing_stats.cs_hdr_analysis_dispatch.samples
+                      << " hdr_reduce_samples="sv << gpu_timing_stats.hdr_reduce.samples
                       << " draw="sv << gpu_timing_stats.draw_samples
                       << " direct_uav="sv << gpu_timing_stats.direct_uav_samples
                       << " scratch="sv << gpu_timing_stats.scratch_samples
@@ -1719,6 +1817,18 @@ namespace platf::dxgi {
                       << " dispatch_ms="sv << gpu_timing_stats.dispatch.min_ms
                       << "/"sv << gpu_timing_stats.dispatch.avg_ms()
                       << "/"sv << gpu_timing_stats.dispatch.max_ms
+                      << " cs_plain_ms="sv << gpu_timing_stats.cs_plain_dispatch.min_ms
+                      << "/"sv << gpu_timing_stats.cs_plain_dispatch.avg_ms()
+                      << "/"sv << gpu_timing_stats.cs_plain_dispatch.max_ms
+                      << " cs_hdr_ms="sv << gpu_timing_stats.cs_hdr_analysis_dispatch.min_ms
+                      << "/"sv << gpu_timing_stats.cs_hdr_analysis_dispatch.avg_ms()
+                      << "/"sv << gpu_timing_stats.cs_hdr_analysis_dispatch.max_ms
+                      << " hdr_reduce_ms="sv << gpu_timing_stats.hdr_reduce.min_ms
+                      << "/"sv << gpu_timing_stats.hdr_reduce.avg_ms()
+                      << "/"sv << gpu_timing_stats.hdr_reduce.max_ms
+                      << " hdr_staging_copy_ms="sv << gpu_timing_stats.hdr_staging_copy.min_ms
+                      << "/"sv << gpu_timing_stats.hdr_staging_copy.avg_ms()
+                      << "/"sv << gpu_timing_stats.hdr_staging_copy.max_ms
                       << " unbind_ms="sv << gpu_timing_stats.unbind.min_ms
                       << "/"sv << gpu_timing_stats.unbind.avg_ms()
                       << "/"sv << gpu_timing_stats.unbind.max_ms
@@ -1749,9 +1859,28 @@ namespace platf::dxgi {
                       << "/"sv << cpu_acquire_timing.max_ms
                       << " command_submit_ms="sv << cpu_submit_timing.min_ms
                       << "/"sv << cpu_submit_timing.avg_ms()
-                      << "/"sv << cpu_submit_timing.max_ms;
+                      << "/"sv << cpu_submit_timing.max_ms
+                      << " hdr_submits="sv << cpu_hdr_analysis_timing.samples
+                      << " hdr_analysis_cpu_ms="sv << cpu_hdr_analysis_timing.min_ms
+                      << "/"sv << cpu_hdr_analysis_timing.avg_ms()
+                      << "/"sv << cpu_hdr_analysis_timing.max_ms
+                      << " hdr_query_pending="sv << hdr_readback_query_pending
+                      << " hdr_map_calls="sv << cpu_hdr_map_timing.samples
+                      << " hdr_map_busy="sv << hdr_map_busy
+                      << " hdr_map_cpu_ms="sv << cpu_hdr_map_timing.min_ms
+                      << "/"sv << cpu_hdr_map_timing.avg_ms()
+                      << "/"sv << cpu_hdr_map_timing.max_ms
+                      << " hdr_readbacks="sv << hdr_submit_to_map_timing.samples
+                      << " hdr_submit_to_map_ms="sv << hdr_submit_to_map_timing.min_ms
+                      << "/"sv << hdr_submit_to_map_timing.avg_ms()
+                      << "/"sv << hdr_submit_to_map_timing.max_ms;
       cpu_acquire_timing.reset();
       cpu_submit_timing.reset();
+      cpu_hdr_analysis_timing.reset();
+      cpu_hdr_map_timing.reset();
+      hdr_submit_to_map_timing.reset();
+      hdr_readback_query_pending = 0;
+      hdr_map_busy = 0;
       cpu_timing_last_log = now;
     }
 
@@ -2028,9 +2157,16 @@ namespace platf::dxgi {
     gpu_timing_stats_t gpu_timing_stats;
     timing_bucket_t cpu_acquire_timing;
     timing_bucket_t cpu_submit_timing;
+    timing_bucket_t cpu_hdr_analysis_timing;
+    timing_bucket_t cpu_hdr_map_timing;
+    timing_bucket_t hdr_submit_to_map_timing;
     std::chrono::steady_clock::time_point gpu_timing_last_log {};
     std::chrono::steady_clock::time_point cpu_timing_last_log {};
+    std::chrono::steady_clock::time_point hdr_analysis_submitted_at {};
     uint64_t gpu_timing_frame_counter = 0;
+    uint64_t hdr_gpu_timing_frame_counter = 0;
+    uint64_t hdr_readback_query_pending = 0;
+    uint64_t hdr_map_busy = 0;
     bool vram_timing_enabled = env_flag_enabled("SUNSHINE_VRAM_TIMING");
     bool gpu_timing_disabled = false;
 
@@ -2055,20 +2191,25 @@ namespace platf::dxgi {
     buf_t hdr_global_histogram_buf;        // 256-bin PQ histogram accumulated while scanning pixels
     uav_t hdr_global_histogram_uav;        // Typed R32_UINT UAV (clearable + atomic-capable)
     buf_t hdr_staging_buf;                 // One non-blocking CPU readback; new analysis waits while pending
+    query_t hdr_readback_query;
     buf_t hdr_analysis_cbuf;               // Constant buffer for pass 1 (analysis resolution)
     buf_t hdr_analysis_snapshot_cbuf;      // Shared converter/pass 1 params for the snapshot
+    buf_t hdr_analysis_direct_cbuf;        // Direct-reduce converter params (b2)
     buf_t hdr_reduce_cbuf;                 // Constant buffer for pass 2 (numGroups)
+    buf_t hdr_direct_reduce_cbuf;          // Constant buffer for pass 2 when 1:1 converter reduced groups directly
     uint32_t hdr_analysis_width = 0;       // Analysis grid width (downsampled from source)
     uint32_t hdr_analysis_height = 0;      // Analysis grid height (downsampled from source)
     uint32_t hdr_num_groups = 0;           // Number of thread groups dispatched in pass 1
+    uint32_t hdr_group_results_capacity = 0; // Allocated GroupResult capacity (covers full-res direct reduce)
     uint64_t hdr_analysis_frame_index = 0; // Used to downsample analysis frequency
     uint64_t hdr_analysis_sample_sequence = 0; // Counts completed, independent GPU samples
     bool hdr_analysis_pending = false;     // Prevents overwriting a readback the GPU has not completed
-    bool hdr_analysis_flushed = false;  // Startup polling explicitly submits each pending sample at most once
+    bool hdr_analysis_flushed = false;     // Explicitly submit a pending readback at most once
     std::optional<bool> hdr_analysis_init_result;  // Analyzer setup result for this device
     bool hdr_analysis_enabled = false;     // Whether analysis runs: resources exist and the stream can carry metadata
     ::video::hdr_metadata::formats_t hdr_metadata_formats;  // Dynamic metadata formats this stream may carry
-    bool hdr_analysis_snapshot_enabled = false; // P010 converter fills the private analysis texture
+    bool hdr_analysis_snapshot_enabled = false; // Scaled P010 converter fills the private analysis texture
+    bool hdr_analysis_direct_reduce_enabled = false; // 1:1 P010 converter reduces GroupResult directly
     float hdr_analysis_max_nits = 10000.0f; // Clamp metadata to the encoded transfer-function range
     std::string hdr_analysis_failure_reason;
 
@@ -2195,6 +2336,9 @@ namespace platf::dxgi {
       uint32_t groups_x = (hdr_analysis_width + 15) / 16;
       uint32_t groups_y = (hdr_analysis_height + 15) / 16;
       hdr_num_groups = groups_x * groups_y;
+      uint32_t full_groups_x = (width + 15) / 16;
+      uint32_t full_groups_y = (height + 15) / 16;
+      hdr_group_results_capacity = std::max(hdr_num_groups, full_groups_x * full_groups_y);
 
       // Keep the capture extent for validating fallback frames. Snapshot and
       // VPE analysis have their own inputs and need no full-size scRGB copy.
@@ -2225,7 +2369,7 @@ namespace platf::dxgi {
 
       // --- Pass 1 output: structured buffer with UAV + SRV ---
       D3D11_BUFFER_DESC buf_desc = {};
-      buf_desc.ByteWidth = hdr_num_groups * sizeof(GroupResult);
+      buf_desc.ByteWidth = hdr_group_results_capacity * sizeof(GroupResult);
       buf_desc.Usage = D3D11_USAGE_DEFAULT;
       buf_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
       buf_desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
@@ -2241,7 +2385,7 @@ namespace platf::dxgi {
       D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
       uav_desc.Format = DXGI_FORMAT_UNKNOWN;
       uav_desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-      uav_desc.Buffer.NumElements = hdr_num_groups;
+      uav_desc.Buffer.NumElements = hdr_group_results_capacity;
 
       status = device->CreateUnorderedAccessView(hdr_group_results_buf.get(), &uav_desc, &hdr_group_results_uav);
       if (FAILED(status)) {
@@ -2253,7 +2397,7 @@ namespace platf::dxgi {
       D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
       srv_desc.Format = DXGI_FORMAT_UNKNOWN;
       srv_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-      srv_desc.Buffer.NumElements = hdr_num_groups;
+      srv_desc.Buffer.NumElements = hdr_group_results_capacity;
 
       status = device->CreateShaderResourceView(hdr_group_results_buf.get(), &srv_desc, &hdr_group_results_srv);
       if (FAILED(status)) {
@@ -2331,7 +2475,7 @@ namespace platf::dxgi {
         return -1;
       }
 
-      // --- Staging ring for asynchronous CPU readback ---
+      // --- Staging buffer for asynchronous CPU readback ---
       D3D11_BUFFER_DESC staging_desc = {};
       staging_desc.ByteWidth = sizeof(FinalResult);
       staging_desc.Usage = D3D11_USAGE_STAGING;
@@ -2342,6 +2486,7 @@ namespace platf::dxgi {
         BOOST_LOG(warning) << "Failed to create HDR staging buffer: " << util::log_hex(status);
         return -1;
       }
+      hdr_readback_query = make_query(D3D11_QUERY_EVENT);
 
       BOOST_LOG(info) << "HDR luminance analyzer initialized (two-pass): " << width << "x" << height
                       << ", analysis " << hdr_analysis_width << "x" << hdr_analysis_height
@@ -2443,6 +2588,9 @@ namespace platf::dxgi {
       bool snapshot_written,
       ID3D11Texture2D *encoder_texture) {
       if (snapshot_written) {
+        if (!cs_is_scaled && hdr_analysis_direct_reduce_enabled) {
+          return { nullptr, nullptr, nullptr, true };
+        }
         return {
           hdr_analysis_snapshot_srv.get(),
           hdr_analysis_snapshot_cbuf.get(),
@@ -2500,9 +2648,10 @@ namespace platf::dxgi {
      * Pass 2: Global reduction — reads per-group results, writes 1 final result
      * Then copies final result to staging for async CPU readback next frame.
      * @param source Unified full-frame or snapshot analysis input.
+     * @param timing Optional GPU timestamps for this conversion and analysis sample.
      */
     void
-    dispatch_hdr_analysis(const HdrAnalysisSource &source) {
+    dispatch_hdr_analysis(const HdrAnalysisSource &source, gpu_timing_sample_t *timing) {
       if (!hdr_analysis_enabled || !source) return;
       if (hdr_analysis_pending) {
         // The GPU is already behind this analysis cadence. Drop the new sample
@@ -2510,32 +2659,39 @@ namespace platf::dxgi {
         return;
       }
 
+      const auto submit_start = vram_timing_enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+      if (timing) {
+        device_ctx->End(timing->hdr_reduce_start.get());
+      }
+
       // Unbind render targets to avoid resource hazard (SRV vs RTV conflict)
       ID3D11RenderTargetView *null_rtv = nullptr;
       device_ctx->OMSetRenderTargets(1, &null_rtv, nullptr);
 
-      // ===== Pass 1: Per-tile analysis =====
-      device_ctx->CSSetShader(hdr_pass1_cs.get(), nullptr, 0);
-      ID3D11ShaderResourceView *pass1_srvs[] = { source.statistics, source.encodedChroma };
-      device_ctx->CSSetShaderResources(0, 2, pass1_srvs);
-      ID3D11UnorderedAccessView *pass1_uavs[] = { hdr_group_results_uav.get(), hdr_global_histogram_uav.get() };
-      device_ctx->CSSetUnorderedAccessViews(0, 2, pass1_uavs, nullptr);
-      ID3D11Buffer *analysis_params = source.parameters;
-      device_ctx->CSSetConstantBuffers(0, 1, &analysis_params);
-      ID3D11Buffer *hdr_params = hdr_encoding_cbuf.get();
-      device_ctx->CSSetConstantBuffers(3, 1, &hdr_params);
-      uint32_t groups_x = (hdr_analysis_width + 15) / 16;
-      uint32_t groups_y = (hdr_analysis_height + 15) / 16;
-      device_ctx->Dispatch(groups_x, groups_y, 1);
-
-      // Unbind pass 1 resources
       ID3D11ShaderResourceView *null_srv = nullptr;
-      ID3D11ShaderResourceView *null_srvs[2] = { nullptr, nullptr };
       ID3D11UnorderedAccessView *null_uavs[2] = { nullptr, nullptr };
-      device_ctx->CSSetShaderResources(0, 2, null_srvs);
-      device_ctx->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
-      ID3D11Buffer *null_hdr_params = nullptr;
-      device_ctx->CSSetConstantBuffers(3, 1, &null_hdr_params);
+      if (!source.directReduced) {
+        // ===== Pass 1: Per-tile analysis =====
+        device_ctx->CSSetShader(hdr_pass1_cs.get(), nullptr, 0);
+        ID3D11ShaderResourceView *pass1_srvs[] = { source.statistics, source.encodedChroma };
+        device_ctx->CSSetShaderResources(0, 2, pass1_srvs);
+        ID3D11UnorderedAccessView *pass1_uavs[] = { hdr_group_results_uav.get(), hdr_global_histogram_uav.get() };
+        device_ctx->CSSetUnorderedAccessViews(0, 2, pass1_uavs, nullptr);
+        ID3D11Buffer *analysis_params = source.parameters;
+        device_ctx->CSSetConstantBuffers(0, 1, &analysis_params);
+        ID3D11Buffer *hdr_params = hdr_encoding_cbuf.get();
+        device_ctx->CSSetConstantBuffers(3, 1, &hdr_params);
+        uint32_t groups_x = (hdr_analysis_width + 15) / 16;
+        uint32_t groups_y = (hdr_analysis_height + 15) / 16;
+        device_ctx->Dispatch(groups_x, groups_y, 1);
+
+        // Unbind pass 1 resources
+        ID3D11ShaderResourceView *null_srvs[2] = { nullptr, nullptr };
+        device_ctx->CSSetShaderResources(0, 2, null_srvs);
+        device_ctx->CSSetUnorderedAccessViews(0, 2, null_uavs, nullptr);
+        ID3D11Buffer *null_hdr_params = nullptr;
+        device_ctx->CSSetConstantBuffers(3, 1, &null_hdr_params);
+      }
 
       // ===== Pass 2: Global reduction =====
       device_ctx->CSSetShader(hdr_pass2_cs.get(), nullptr, 0);
@@ -2543,7 +2699,7 @@ namespace platf::dxgi {
       device_ctx->CSSetShaderResources(0, 1, &group_srv);
       ID3D11UnorderedAccessView *pass2_uavs[] = { hdr_final_result_uav.get(), hdr_global_histogram_uav.get() };
       device_ctx->CSSetUnorderedAccessViews(0, 2, pass2_uavs, nullptr);
-      ID3D11Buffer *cbuf = hdr_reduce_cbuf.get();
+      ID3D11Buffer *cbuf = source.directReduced ? hdr_direct_reduce_cbuf.get() : hdr_reduce_cbuf.get();
       device_ctx->CSSetConstantBuffers(0, 1, &cbuf);
 
       device_ctx->Dispatch(1, 1, 1);  // Single group of 256 threads
@@ -2555,7 +2711,21 @@ namespace platf::dxgi {
       device_ctx->CSSetConstantBuffers(0, 1, &null_cb);
       device_ctx->CSSetShader(nullptr, nullptr, 0);
 
+      if (timing) {
+        device_ctx->End(timing->hdr_staging_copy_start.get());
+      }
       device_ctx->CopyResource(hdr_staging_buf.get(), hdr_final_result_buf.get());
+      if (timing) {
+        device_ctx->End(timing->hdr_staging_copy_end.get());
+        timing->hdr_dispatched = true;
+      }
+      if (hdr_readback_query) {
+        device_ctx->End(hdr_readback_query.get());
+      }
+      hdr_analysis_submitted_at = std::chrono::steady_clock::now();
+      if (vram_timing_enabled) {
+        cpu_hdr_analysis_timing.add(elapsed_ms(hdr_analysis_submitted_at - submit_start));
+      }
       hdr_analysis_pending = true;
       hdr_analysis_flushed = false;
     }
@@ -2570,17 +2740,46 @@ namespace platf::dxgi {
       if (!hdr_analysis_pending) {
         return;
       }
-      if (submit_pending && !hdr_analysis_flushed) {
-        // Startup can hold encoding with no further capture/convert calls to
-        // submit this analysis. Flush submits commands without waiting for GPU
-        // completion; Map below remains non-blocking on every poll.
+      bool copy_pending = false;
+      if (hdr_readback_query) {
+        const auto status = device_ctx->GetData(hdr_readback_query.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        copy_pending = status == S_FALSE;
+        if (copy_pending) {
+          if (vram_timing_enabled) {
+            ++hdr_readback_query_pending;
+          }
+          submit_pending = submit_pending || std::chrono::steady_clock::now() - hdr_analysis_submitted_at >= hdr_readback_submit_delay;
+        }
+        if (FAILED(status)) {
+          BOOST_LOG(debug) << "[vram] HDR readback query failed: "sv << util::log_hex(status);
+          hdr_readback_query.reset();
+        }
+      }
+      // When encoding has not submitted the batch, flush once during startup
+      // or after a short grace period. A completed query needs no flush.
+      if ((copy_pending || !hdr_readback_query) && submit_pending && !hdr_analysis_flushed) {
         device_ctx->Flush();
         hdr_analysis_flushed = true;
       }
+      if (copy_pending) {
+        return;
+      }
       D3D11_MAPPED_SUBRESOURCE mapped = {};
+      const auto map_start = vram_timing_enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
       HRESULT status = device_ctx->Map(
         hdr_staging_buf.get(), 0,
         D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+      if (vram_timing_enabled) {
+        const auto map_end = std::chrono::steady_clock::now();
+        cpu_hdr_map_timing.add(elapsed_ms(map_end - map_start));
+        if (status == DXGI_ERROR_WAS_STILL_DRAWING) {
+          ++hdr_map_busy;
+        }
+        else if (SUCCEEDED(status)) {
+          // Includes the wait until the next poll, which can be long on a static desktop.
+          hdr_submit_to_map_timing.add(elapsed_ms(map_end - hdr_analysis_submitted_at));
+        }
+      }
 
       if (status == DXGI_ERROR_WAS_STILL_DRAWING) {
         // GPU hasn't finished yet — skip this readback, try next frame
@@ -2712,7 +2911,10 @@ namespace platf::dxgi {
       hdr_analysis_snapshot_srv.reset();
       hdr_analysis_snapshot_uav.reset();
       hdr_analysis_snapshot_cbuf.reset();
+      hdr_analysis_direct_cbuf.reset();
+      hdr_direct_reduce_cbuf.reset();
       hdr_analysis_snapshot_enabled = false;
+      hdr_analysis_direct_reduce_enabled = false;
       cs_scratch_tex.reset();
       cs_y_uav.reset();
       cs_uv_uav.reset();
@@ -2748,14 +2950,14 @@ namespace platf::dxgi {
         return;
       }
 
-      // Automatic mode uses the compute path where it has a clear payoff:
-      // scaling, or fusing HDR conversion with luminance-analysis sampling.
+      // Automatic mode uses compute conversion for scaling. At native size, the
+      // pixel-shader path can submit HDR luminance analysis when a sample is due.
       const auto &cfg = config::video.capture_compute_shader;
       if (cfg == "off") {
         cs_fallback_reason = "disabled";
         return;
       }
-      if (cfg == "auto" && !is_scaled && !(is_p010 && hdr_analysis_enabled)) {
+      if (cfg == "auto" && !is_scaled) {
         cs_fallback_reason = "not_beneficial";
         return;
       }
@@ -2904,7 +3106,6 @@ namespace platf::dxgi {
       };
 
       bool any_cs_created = false;
-      bool hdr_analysis_2x2 = false;
       if (is_p010) {
         if (is_scaled) {
           auto &blob = use_pq ? convert_yuv420_p010_cs_perceptual_quantizer_scaled_hlsl
@@ -2921,19 +3122,10 @@ namespace platf::dxgi {
                               : convert_yuv420_p010_cs_hybrid_log_gamma_hlsl;
           any_cs_created = make_cs(blob.get(), cs_p010);
           if (hdr_analysis_enabled) {
-            if (active_w == static_cast<int>(hdr_analysis_width * 2) &&
-                active_h == static_cast<int>(hdr_analysis_height * 2)) {
-              auto &analysis_blob = use_pq ?
-                                      convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl :
-                                      convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl;
-              hdr_analysis_2x2 = make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
-            }
-            if (!hdr_analysis_2x2) {
-              auto &analysis_blob = use_pq ?
-                                      convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl :
-                                      convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
-              make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
-            }
+            auto &analysis_blob = use_pq ?
+                                    convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl :
+                                    convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl;
+            make_cs(analysis_blob.get(), cs_p010_hdr_analysis);
           }
         }
       } else {
@@ -2989,11 +3181,39 @@ namespace platf::dxgi {
       // it already owns the shared scRGB source. The luminance passes consume them
       // after the keyed mutex is released, avoiding a full-resolution CopyResource
       // without losing extrema to a point-sampled analysis grid.
-      const bool has_hdr_analysis_shader =
-        is_p010 && (is_scaled ? bool(cs_p010_scaled_hdr_analysis) : bool(cs_p010_hdr_analysis));
-      if (hdr_analysis_enabled && has_hdr_analysis_shader &&
-          active_w >= static_cast<int>(hdr_analysis_width) &&
-          active_h >= static_cast<int>(hdr_analysis_height)) {
+      // Dispatch only over the active rect (saves work on letterbox/pillarbox borders;
+      // those were initialized to black by the one-time clear above).
+      cs_dispatch_groups_x = (active_w + 15) / 16;
+      cs_dispatch_groups_y = (active_h + 15) / 16;
+
+      if (hdr_analysis_enabled && is_p010 && !is_scaled && cs_p010_hdr_analysis) {
+        const uint32_t direct_groups =
+          static_cast<uint32_t>(cs_dispatch_groups_x) * static_cast<uint32_t>(cs_dispatch_groups_y);
+        if (direct_groups > 0 && direct_groups <= hdr_group_results_capacity) {
+          const HdrAnalysisDirectParams direct_params {
+            static_cast<uint32_t>(cs_dispatch_groups_x),
+            hdr_analysis_max_nits,
+            nits_to_pq_scalar(hdr_analysis_max_nits),
+            0,
+          };
+          struct {
+            uint32_t numGroups;
+            uint32_t pad[3];
+          } reduce_data = { direct_groups, {} };
+          hdr_analysis_direct_cbuf = make_buffer(device.get(), direct_params);
+          hdr_direct_reduce_cbuf = make_buffer(device.get(), reduce_data);
+          if (hdr_analysis_direct_cbuf && hdr_direct_reduce_cbuf) {
+            hdr_analysis_direct_reduce_enabled = true;
+            BOOST_LOG(info) << "HDR analysis direct group reduction fused into 1:1 P010 conversion ("
+                            << cs_dispatch_groups_x << "x" << cs_dispatch_groups_y << " groups)";
+          } else {
+            hdr_analysis_direct_cbuf.reset();
+            hdr_direct_reduce_cbuf.reset();
+          }
+        }
+      } else if (hdr_analysis_enabled && is_p010 && is_scaled && cs_p010_scaled_hdr_analysis &&
+                 active_w >= static_cast<int>(hdr_analysis_width) &&
+                 active_h >= static_cast<int>(hdr_analysis_height)) {
         D3D11_TEXTURE2D_DESC snapshot_desc = {};
         snapshot_desc.Width = hdr_analysis_width;
         snapshot_desc.Height = hdr_analysis_height;
@@ -3033,9 +3253,8 @@ namespace platf::dxgi {
 
         if (SUCCEEDED(snapshot_status)) {
           hdr_analysis_snapshot_enabled = true;
-          BOOST_LOG(info) << "HDR analysis cell statistics fused into P010 conversion at "
-                          << hdr_analysis_width << "x" << hdr_analysis_height
-                          << (hdr_analysis_2x2 ? " (2x2 cells)" : "");
+          BOOST_LOG(info) << "HDR analysis cell statistics fused into scaled P010 conversion at "
+                          << hdr_analysis_width << "x" << hdr_analysis_height;
         } else {
           hdr_analysis_snapshot_tex.reset();
           hdr_analysis_snapshot_srv.reset();
@@ -3045,11 +3264,6 @@ namespace platf::dxgi {
                           << util::log_hex(snapshot_status);
         }
       }
-
-      // Dispatch only over the active rect (saves work on letterbox/pillarbox borders;
-      // those were initialized to black by the one-time clear above).
-      cs_dispatch_groups_x = (active_w + 15) / 16;
-      cs_dispatch_groups_y = (active_h + 15) / 16;
 
       // Logical output extent the encoder consumes. Intel QSV input surfaces are
       // commonly aligned up internally (e.g. 1080 -> 1088 rows), so the underlying
@@ -3118,10 +3332,14 @@ namespace platf::dxgi {
       device_ctx->CSSetShaderResources(0, 1, &input_srv);
       ID3D11SamplerState *cs_samp = sampler_linear.get();
       device_ctx->CSSetSamplers(0, 1, &cs_samp);
+      const bool direct_reduce =
+        write_hdr_analysis_snapshot && !cs_is_scaled && hdr_analysis_direct_reduce_enabled;
       ID3D11UnorderedAccessView *uavs[4] = {
         cs_y_uav.get(),
         cs_uv_uav.get(),
-        write_hdr_analysis_snapshot ? hdr_analysis_snapshot_uav.get() : nullptr,
+        write_hdr_analysis_snapshot ?
+          (direct_reduce ? hdr_group_results_uav.get() : hdr_analysis_snapshot_uav.get()) :
+          nullptr,
         write_hdr_analysis_snapshot ? hdr_global_histogram_uav.get() : nullptr,
       };
       const UINT uav_count = write_hdr_analysis_snapshot ? 4 : 2;
@@ -3129,7 +3347,9 @@ namespace platf::dxgi {
       ID3D11Buffer *cbufs[3] = {
         color_matrix.get(),
         cs_layout_cbuf.get(),
-        write_hdr_analysis_snapshot ? hdr_analysis_snapshot_cbuf.get() : nullptr,
+        write_hdr_analysis_snapshot ?
+          (direct_reduce ? hdr_analysis_direct_cbuf.get() : hdr_analysis_snapshot_cbuf.get()) :
+          nullptr,
       };
       const UINT cbuf_count = write_hdr_analysis_snapshot ? 3 : 2;
       device_ctx->CSSetConstantBuffers(0, cbuf_count, cbufs);
@@ -4971,13 +5191,12 @@ namespace platf::dxgi {
 
     // The optional compute shaders used to be one task that compiled about twenty of them one after the other; that chain, not the required shaders, set the
     // time of platf::init (the start logs of 2026-11 show a median of 1.1 s). Each one is a task of its own now: they are independent files and blobs.
-    static const D3D_SHADER_MACRO hdr_analysis_snapshot_defines[] = {
-      { "HDR_ANALYSIS_SNAPSHOT", "1" },
+    static const D3D_SHADER_MACRO hdr_analysis_direct_reduce_defines[] = {
+      { "HDR_ANALYSIS_DIRECT_REDUCE", "1" },
       { nullptr, nullptr },
     };
-    static const D3D_SHADER_MACRO hdr_analysis_2x2_defines[] = {
+    static const D3D_SHADER_MACRO hdr_analysis_snapshot_defines[] = {
       { "HDR_ANALYSIS_SNAPSHOT", "1" },
-      { "HDR_ANALYSIS_2X2", "1" },
       { nullptr, nullptr },
     };
     std::vector<std::future<void>> optional;
@@ -5001,14 +5220,10 @@ namespace platf::dxgi {
       "Failed to compile P010 PQ compute shader, HDR PQ compute fast path disabled");
     compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", nullptr,
       "Failed to compile P010 HLG compute shader, HDR HLG compute fast path disabled");
-    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_snapshot_defines,
-      "Failed to compile HDR analysis snapshot compute shader (PQ), full-resolution analysis copy fallback will be used");
-    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_snapshot_defines,
-      "Failed to compile HDR analysis snapshot compute shader (HLG), full-resolution analysis copy fallback will be used");
-    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_2x2_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_2x2_defines,
-      "Failed to compile 2x2 HDR analysis snapshot compute shader (PQ), using generic analysis fallback");
-    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_2x2_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_2x2_defines,
-      "Failed to compile 2x2 HDR analysis snapshot compute shader (HLG), using generic analysis fallback");
+    compile_optional(convert_yuv420_p010_cs_perceptual_quantizer_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_perceptual_quantizer.hlsl", hdr_analysis_direct_reduce_defines,
+      "Failed to compile HDR analysis direct-reduce compute shader (PQ), full-resolution analysis copy fallback will be used");
+    compile_optional(convert_yuv420_p010_cs_hybrid_log_gamma_hdr_analysis_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_cs_hybrid_log_gamma.hlsl", hdr_analysis_direct_reduce_defines,
+      "Failed to compile HDR analysis direct-reduce compute shader (HLG), full-resolution analysis copy fallback will be used");
 
     // SDR RGB->NV12 compute shaders (Phase 2 fast path; non-fatal if they fail)
     compile_optional(convert_yuv420_nv12_cs_passthrough_hlsl, SUNSHINE_SHADERS_DIR "/convert_yuv420_nv12_cs_passthrough.hlsl", nullptr,
