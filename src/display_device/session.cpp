@@ -549,9 +549,15 @@ namespace display_device {
       }
 
       boost::optional<device_info_map_t> captured_pre_vdd_devices;
-      const auto prepare_result = prepare_vdd(*parsed_config, session, captured_pre_vdd_devices, pending_vdd_.monitor_created);
+      bool monitor_created { false };
+      const auto prepare_result = prepare_vdd(*parsed_config, session, captured_pre_vdd_devices, monitor_created);
       if (captured_pre_vdd_devices) {
         pending_vdd_.pre_vdd_devices = std::move(*captured_pre_vdd_devices);
+      }
+      // 标记保留到配置成功或清理为止：首次配置被延迟后，重试会沿用同一个 VDD，
+      // 不能在再次准备时把尚未消费的强制提交资格冲掉。
+      if (monitor_created) {
+        pending_vdd_.monitor_created = true;
       }
 
       if (prepare_result != vdd_stage_result_e::ready) {
