@@ -343,6 +343,7 @@ namespace platf::dxgi {
       query_t after_dispatch;
       query_t before_copy;
       query_t after_copy;
+      query_t before_unlock;
       query_t end;
       query_t hdr_reduce_start;
       query_t hdr_staging_copy_start;
@@ -353,12 +354,18 @@ namespace platf::dxgi {
       bool p010 = false;
       bool scaled = false;
       bool borrowed_vdd = false;
+      bool analysis_frame = false;
       bool hdr_analysis = false;
       bool hdr_dispatched = false;
     };
 
     struct gpu_timing_stats_t {
-      timing_bucket_t total;
+      // Analysis frames are sampled far more often than plain frames, so each
+      // class keeps its own total and encoder-lock time.
+      timing_bucket_t plain_total;
+      timing_bucket_t analysis_total;
+      timing_bucket_t plain_locked;
+      timing_bucket_t analysis_locked;
       timing_bucket_t dispatch;
       timing_bucket_t cs_plain_dispatch;
       timing_bucket_t cs_hdr_analysis_dispatch;
@@ -377,7 +384,10 @@ namespace platf::dxgi {
 
       void
       reset() {
-        total.reset();
+        plain_total.reset();
+        analysis_total.reset();
+        plain_locked.reset();
+        analysis_locked.reset();
         dispatch.reset();
         cs_plain_dispatch.reset();
         cs_hdr_analysis_dispatch.reset();
@@ -754,7 +764,7 @@ namespace platf::dxgi {
         device_ctx->PSSetShaderResources(0, 1, &emptyShaderResourceView);
 
         if (gpu_timing) {
-          device_ctx->End(gpu_timing->end.get());
+          device_ctx->End(gpu_timing->before_unlock.get());
         }
         // Release encoder mutex to allow capture code to reuse this image.
         if (!release_capture_mutex()) {
@@ -1624,6 +1634,7 @@ namespace platf::dxgi {
       sample.before_copy = make_query(D3D11_QUERY_TIMESTAMP);
       sample.after_copy = make_query(D3D11_QUERY_TIMESTAMP);
       sample.end = make_query(D3D11_QUERY_TIMESTAMP);
+      sample.before_unlock = make_query(D3D11_QUERY_TIMESTAMP);
       if (hdr_analysis_due) {
         sample.hdr_reduce_start = make_query(D3D11_QUERY_TIMESTAMP);
         sample.hdr_staging_copy_start = make_query(D3D11_QUERY_TIMESTAMP);
@@ -1631,10 +1642,12 @@ namespace platf::dxgi {
       }
       if (!sample.disjoint || !sample.start || !sample.after_dispatch ||
           !sample.before_copy || !sample.after_copy || !sample.end ||
+          !sample.before_unlock ||
           (hdr_analysis_due && (!sample.hdr_reduce_start || !sample.hdr_staging_copy_start || !sample.hdr_staging_copy_end))) {
         gpu_timing_disabled = true;
         return false;
       }
+      sample.analysis_frame = hdr_analysis_due;
 
       device_ctx->Begin(sample.disjoint.get());
       device_ctx->End(sample.start.get());
@@ -1662,6 +1675,7 @@ namespace platf::dxgi {
         return;
       }
 
+      device_ctx->End(sample->end.get());
       device_ctx->End(sample->disjoint.get());
       gpu_timing_pending.emplace_back(std::move(*sample));
     }
@@ -1676,6 +1690,7 @@ namespace platf::dxgi {
         UINT64 before_copy = 0;
         UINT64 after_copy = 0;
         UINT64 end = 0;
+        UINT64 before_unlock = 0;
         UINT64 hdr_reduce_start = 0;
         UINT64 hdr_staging_copy_start = 0;
         UINT64 hdr_staging_copy_end = 0;
@@ -1691,6 +1706,7 @@ namespace platf::dxgi {
           read_query(sample.before_copy, before_copy) &&
           read_query(sample.after_copy, after_copy) &&
           read_query(sample.end, end) &&
+          read_query(sample.before_unlock, before_unlock) &&
           (!sample.hdr_dispatched ||
            (read_query(sample.hdr_reduce_start, hdr_reduce_start) &&
             read_query(sample.hdr_staging_copy_start, hdr_staging_copy_start) &&
@@ -1705,7 +1721,12 @@ namespace platf::dxgi {
         }
 
         if (!disjoint.Disjoint && disjoint.Frequency != 0) {
-          gpu_timing_stats.total.add(gpu_delta_ms(start, end, disjoint.Frequency));
+          // start to end covers every stage submitted on either conversion path.
+          // start to before_unlock is the part that held the encoder mutex.
+          timing_bucket_t &total = sample.analysis_frame ? gpu_timing_stats.analysis_total : gpu_timing_stats.plain_total;
+          timing_bucket_t &locked = sample.analysis_frame ? gpu_timing_stats.analysis_locked : gpu_timing_stats.plain_locked;
+          total.add(gpu_delta_ms(start, end, disjoint.Frequency));
+          locked.add(gpu_delta_ms(start, before_unlock, disjoint.Frequency));
           if (sample.hdr_dispatched) {
             gpu_timing_stats.hdr_reduce.add(gpu_delta_ms(hdr_reduce_start, hdr_staging_copy_start, disjoint.Frequency));
             gpu_timing_stats.hdr_staging_copy.add(gpu_delta_ms(hdr_staging_copy_start, hdr_staging_copy_end, disjoint.Frequency));
@@ -1764,13 +1785,15 @@ namespace platf::dxgi {
       if (now - gpu_timing_last_log < vram_timing_telemetry_interval) {
         return;
       }
-      if (gpu_timing_stats.total.samples == 0 && gpu_timing_stats.disjoint_samples == 0) {
+      if (gpu_timing_stats.plain_total.samples == 0 && gpu_timing_stats.analysis_total.samples == 0 &&
+          gpu_timing_stats.disjoint_samples == 0) {
         return;
       }
 
-      BOOST_LOG(info) << "[vram] GPU timing: samples="sv << gpu_timing_stats.total.samples
+      BOOST_LOG(info) << "[vram] GPU timing: plain="sv << gpu_timing_stats.plain_total.samples
+                      << " analysis="sv << gpu_timing_stats.analysis_total.samples
                       << " cs="sv << gpu_timing_stats.cs_samples
-                      << " hdr_analysis="sv << gpu_timing_stats.cs_hdr_analysis_dispatch.samples
+                      << " cs_hdr="sv << gpu_timing_stats.cs_hdr_analysis_dispatch.samples
                       << " hdr_reduce_samples="sv << gpu_timing_stats.hdr_reduce.samples
                       << " draw="sv << gpu_timing_stats.draw_samples
                       << " direct_uav="sv << gpu_timing_stats.direct_uav_samples
@@ -1780,9 +1803,18 @@ namespace platf::dxgi {
                       << " borrowed_vdd="sv << gpu_timing_stats.borrowed_vdd_samples
                       << " pending="sv << gpu_timing_pending.size()
                       << " disjoint="sv << gpu_timing_stats.disjoint_samples
-                      << " total_ms="sv << gpu_timing_stats.total.min_ms
-                      << "/"sv << gpu_timing_stats.total.avg_ms()
-                      << "/"sv << gpu_timing_stats.total.max_ms
+                      << " plain_total_ms="sv << gpu_timing_stats.plain_total.min_ms
+                      << "/"sv << gpu_timing_stats.plain_total.avg_ms()
+                      << "/"sv << gpu_timing_stats.plain_total.max_ms
+                      << " analysis_total_ms="sv << gpu_timing_stats.analysis_total.min_ms
+                      << "/"sv << gpu_timing_stats.analysis_total.avg_ms()
+                      << "/"sv << gpu_timing_stats.analysis_total.max_ms
+                      << " plain_locked_ms="sv << gpu_timing_stats.plain_locked.min_ms
+                      << "/"sv << gpu_timing_stats.plain_locked.avg_ms()
+                      << "/"sv << gpu_timing_stats.plain_locked.max_ms
+                      << " analysis_locked_ms="sv << gpu_timing_stats.analysis_locked.min_ms
+                      << "/"sv << gpu_timing_stats.analysis_locked.avg_ms()
+                      << "/"sv << gpu_timing_stats.analysis_locked.max_ms
                       << " dispatch_ms="sv << gpu_timing_stats.dispatch.min_ms
                       << "/"sv << gpu_timing_stats.dispatch.avg_ms()
                       << "/"sv << gpu_timing_stats.dispatch.max_ms
@@ -2701,20 +2733,23 @@ namespace platf::dxgi {
       if (hdr_readback_query) {
         const auto status = device_ctx->GetData(hdr_readback_query.get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
         copy_pending = status == S_FALSE;
-        if (copy_pending) {
-          if (vram_timing_enabled) {
-            ++hdr_readback_query_pending;
-          }
-          submit_pending = submit_pending || std::chrono::steady_clock::now() - hdr_analysis_submitted_at >= hdr_readback_submit_delay;
-        }
         if (FAILED(status)) {
           BOOST_LOG(debug) << "[vram] HDR readback query failed: "sv << util::log_hex(status);
           hdr_readback_query.reset();
         }
       }
-      // When encoding has not submitted the batch, flush once during startup
-      // or after a short grace period. A completed query needs no flush.
-      if ((copy_pending || !hdr_readback_query) && submit_pending && !hdr_analysis_flushed) {
+
+      // Without a completed event the copy may still be in flight. When encoding
+      // has not submitted the batch, flush once during startup or after a short
+      // grace period. A completed query needs no flush.
+      const bool copy_outstanding = copy_pending || !hdr_readback_query;
+      if (copy_outstanding) {
+        if (vram_timing_enabled && copy_pending) {
+          ++hdr_readback_query_pending;
+        }
+        submit_pending = submit_pending || std::chrono::steady_clock::now() - hdr_analysis_submitted_at >= hdr_readback_submit_delay;
+      }
+      if (copy_outstanding && submit_pending && !hdr_analysis_flushed) {
         device_ctx->Flush();
         hdr_analysis_flushed = true;
       }
