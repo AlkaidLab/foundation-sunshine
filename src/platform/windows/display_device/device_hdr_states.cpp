@@ -37,11 +37,15 @@ namespace display_device {
         }
 
         // 目标与当前一致时跳过，避免对已处于目标状态的显示器重复提交 HDR。
-        // VDD 例外：请求启用时不跳过——get_hdr_state 可能在 VDD 刚变更后滞后误报为
-        // 已 enabled，跳过会导致主机端实际仍为 SDR，因此 VDD 仍始终执行 set。
+        // 请求启用时只跳过名称已确认的物理显示器：VDD 的状态读取可能滞后，
+        // 需要始终提交；名称查询失败按未知处理，同样保守提交。
         if (state == current_state) {
-          const bool is_vdd_display { get_display_friendly_name(device_id) == ZAKO_NAME };
-          if (!is_vdd_display || state == hdr_state_e::disabled) {
+          bool safe_to_skip { state == hdr_state_e::disabled };
+          if (!safe_to_skip) {
+            const auto friendly_name { get_display_friendly_name(device_id) };
+            safe_to_skip = !friendly_name.empty() && friendly_name != ZAKO_NAME;
+          }
+          if (safe_to_skip) {
             BOOST_LOG(debug) << "HDR state for " << device_id << " is already " << to_string(current_state) << ", skipping";
             continue;
           }

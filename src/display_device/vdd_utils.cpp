@@ -23,6 +23,7 @@
 #include <future>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -409,10 +410,19 @@ namespace display_device {
 
     // SETMODES 命令缓存：内容未变化时跳过 IOCTL，避免每次会话准备都触发
     // 驱动重新发布模式表（部分驱动版本上可感知为一次全屏闪烁）。
-    // 由 session 锁串行化；VDD 创建/销毁时清空以匹配驱动的实际模式表状态。
-    // 若驱动在 Sunshine 运行期间被外部重置，缓存会多跳过一次 SETMODES；
-    // 请求模式未发布时由调用方清空缓存，下一次会话准备重新发送完整命令。
+    // VDD 创建/销毁时清空以匹配驱动的实际模式表状态。若驱动在 Sunshine
+    // 运行期间被外部重置，缓存会多跳过一次 SETMODES；请求模式未发布时由
+    // 调用方清空缓存，下一次会话准备重新发送完整命令。
+    // 托盘线程和创建后的确认线程会在不持有会话锁的情况下创建或销毁 VDD，
+    // 与会话准备并发访问这份缓存，因此由专用互斥量保护全部读写。
+    static std::mutex session_setmodes_mutex;
     static std::wstring last_session_setmodes_command;
+
+    static void
+    clear_session_mode_cache() {
+      std::lock_guard cache_lock { session_setmodes_mutex };
+      last_session_setmodes_command.clear();
+    }
 
     set_vdd_result
     set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings) {
@@ -437,14 +447,18 @@ namespace display_device {
         BOOST_LOG(warning) << "SETMODES skipped: full VDD mode list is empty";
         return set_vdd_result::invalid_config;
       }
-      if (command_string == last_session_setmodes_command) {
-        BOOST_LOG(debug) << "SETMODES skipped: session mode list is unchanged";
-        return set_vdd_result::ok;
-      }
       if (plan.configured_left_out > 0) {
         BOOST_LOG(info) << "VDD mode list limited to " << mode_count << " modes; " << plan.configured_left_out
                         << " configured resolution and refresh-rate combination(s) left out (driver limit "
                         << vdd_mode_list::kMaxTotalModes << " modes)";
+      }
+
+      // 比较、下发和更新在同一临界区内完成，保证失效不会与在途的下发交错，
+      // 旧操作也不会在失效之后把过期的命令写回缓存。
+      std::lock_guard cache_lock { session_setmodes_mutex };
+      if (command_string == last_session_setmodes_command) {
+        BOOST_LOG(debug) << "SETMODES skipped: session mode list is unchanged";
+        return set_vdd_result::ok;
       }
 
       switch (vdd_ioctl::send_command(command_string)) {
@@ -467,7 +481,7 @@ namespace display_device {
 
     void
     invalidate_session_mode_cache() {
-      last_session_setmodes_command.clear();
+      clear_session_mode_cache();
     }
 
     std::string
@@ -526,7 +540,7 @@ namespace display_device {
 
     bool
     create_vdd_monitor(const std::string &client_identifier, const hdr_brightness_t &hdr_brightness, const physical_size_t &physical_size) {
-      last_session_setmodes_command.clear();
+      clear_session_mode_cache();
       const auto status = get_vdd_status();
       if (!status.is_usable()) {
         const auto error_code = status.installed ? "VDD_DRIVER_UNAVAILABLE" : "VDD_DRIVER_NOT_INSTALLED";
@@ -604,7 +618,7 @@ namespace display_device {
 
     bool
     destroy_vdd_monitor() {
-      last_session_setmodes_command.clear();
+      clear_session_mode_cache();
       // 如果VDD已不存在，直接返回成功
       if (find_device_by_friendlyname(ZAKO_NAME).empty()) {
         BOOST_LOG(debug) << "VDD设备已不存在，跳过销毁";
@@ -636,7 +650,7 @@ namespace display_device {
 
     void
     destroy_vdd_monitor_nolog() {
-      last_session_setmodes_command.clear();
+      clear_session_mode_cache();
       (void) vdd_ioctl::send_command(L"DESTROYMONITOR");
     }
 
