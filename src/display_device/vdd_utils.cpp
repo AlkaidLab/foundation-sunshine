@@ -425,7 +425,7 @@ namespace display_device {
     }
 
     set_vdd_result
-    set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings) {
+    set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings, bool allow_cached) {
       if (!config.resolution || !config.refresh_rate) {
         BOOST_LOG(debug) << "SETMODES skipped: session resolution or refresh rate is not set";
         return set_vdd_result::invalid_config;
@@ -456,7 +456,7 @@ namespace display_device {
       // 比较、下发和更新在同一临界区内完成，保证失效不会与在途的下发交错，
       // 旧操作也不会在失效之后把过期的命令写回缓存。
       std::lock_guard cache_lock { session_setmodes_mutex };
-      if (command_string == last_session_setmodes_command) {
+      if (allow_cached && command_string == last_session_setmodes_command) {
         BOOST_LOG(debug) << "SETMODES skipped: session mode list is unchanged";
         return set_vdd_result::ok;
       }

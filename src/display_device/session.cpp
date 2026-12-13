@@ -890,6 +890,15 @@ namespace display_device {
       case vdd_utils::set_vdd_result::ok: {
         BOOST_LOG(info) << "VDD会话模式列表更新完成（未写入XML）: " << new_setting;
         const display_mode_t requested_mode { *config.resolution, *config.refresh_rate };
+        if (!vdd_device_id.empty() && !vdd_utils::is_mode_advertised(vdd_device_id, requested_mode)) {
+          // 请求模式未发布时缓存可能已过期：驱动在 Sunshine 运行期间被重置后，
+          // 内存模式表会回退，而相同命令仍会命中缓存。本次准备强制重发完整
+          // 命令并重新检查，仍缺失才重建监视器，让本次连接即可恢复请求模式。
+          BOOST_LOG(info) << "The VDD does not advertise " << new_setting << "; resending the session mode list";
+          if (vdd_utils::set_vdd_session_mode(config, vdd_settings, false) != vdd_utils::set_vdd_result::ok) {
+            BOOST_LOG(warning) << "Resending the VDD session mode list failed";
+          }
+        }
         const bool mode_advertised =
           !vdd_device_id.empty() && vdd_utils::is_mode_advertised(vdd_device_id, requested_mode);
         if (vdd_device_id.empty() || mode_advertised) {
