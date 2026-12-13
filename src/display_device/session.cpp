@@ -199,7 +199,9 @@ namespace display_device {
     current_device_prep.reset();
     current_vdd_prep.reset();
     current_use_vdd.reset();
-    pending_vdd_.reset();
+    // 常驻或无头保护会留下 VDD，它之后的首次 HDR 提交仍需要强制项，
+    // 新建标记留到显示配置成功应用时再清除。
+    pending_vdd_.reset_keeping_monitor_created();
     // 恢复原始的 output_name，避免下一个会话使用已销毁的 VDD 设备 ID
     if (original_output_name) {
       config::video.output_name = *original_output_name;
@@ -554,7 +556,7 @@ namespace display_device {
       if (captured_pre_vdd_devices) {
         pending_vdd_.pre_vdd_devices = std::move(*captured_pre_vdd_devices);
       }
-      // 标记保留到配置成功或清理为止：首次配置被延迟后，重试会沿用同一个 VDD，
+      // 标记只在显示配置成功应用后清除：首次配置被延迟后，重试会沿用同一个 VDD，
       // 不能在再次准备时把尚未消费的强制提交资格冲掉。
       if (monitor_created) {
         pending_vdd_.monitor_created = true;
@@ -590,11 +592,8 @@ namespace display_device {
       // 可靠的交互式 CCD 拓扑。因此这里不修改拓扑和显示设置，最终由编码器探测
       // 确认 VDD 是否可捕获，避免在持有会话锁时等待一个不会改变处理结果的条件。
       BOOST_LOG(info) << "[Display] SYSTEM RDP session: VDD is ready; skipping topology and display-setting changes";
-      // 这个分支不应用显示设置，HDR 首次提交还没发生。保留新建标记，之后的
-      // 配置沿用同一个 VDD 时仍会强制提交；其余挂起状态照常清除。
-      const bool keep_monitor_created { pending_vdd_.monitor_created };
-      pending_vdd_.reset();
-      pending_vdd_.monitor_created = keep_monitor_created;
+      // 这个分支不应用显示设置，HDR 首次提交还没发生，新建标记留给之后的配置。
+      pending_vdd_.reset_keeping_monitor_created();
       timer->setup_timer(nullptr);
       return {
         configure_result_t::result_e::success,

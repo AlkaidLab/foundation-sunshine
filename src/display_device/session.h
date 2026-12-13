@@ -267,13 +267,21 @@ namespace display_device {
     struct pending_vdd_context_t {
       boost::optional<active_topology_t> initial_topology;
       boost::optional<device_info_map_t> pre_vdd_devices;
-      bool monitor_created = false; /**< 本次准备新建或重建了 VDD monitor，含恢复重建。 */
+      bool monitor_created = false; /**< 新建或重建后尚未成功应用过显示配置的 VDD monitor，含恢复重建。 */
 
       void
       reset() {
         initial_topology.reset();
         pre_vdd_devices.reset();
         monitor_created = false;
+      }
+
+      /** 清除拓扑和快照，保留新建标记，直到一次显示配置成功应用。 */
+      void
+      reset_keeping_monitor_created() {
+        const bool keep_monitor_created { monitor_created };
+        reset();
+        monitor_created = keep_monitor_created;
       }
     };
 
