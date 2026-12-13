@@ -267,11 +267,13 @@ namespace display_device {
     struct pending_vdd_context_t {
       boost::optional<active_topology_t> initial_topology;
       boost::optional<device_info_map_t> pre_vdd_devices;
+      bool monitor_created = false; /**< 本次准备新建或重建了 VDD monitor，含恢复重建。 */
 
       void
       reset() {
         initial_topology.reset();
         pre_vdd_devices.reset();
+        monitor_created = false;
       }
     };
 
@@ -314,7 +316,7 @@ namespace display_device {
      * @brief 执行依赖可访问交互式 Windows 会话的 VDD 显示操作。
      */
     static vdd_stage_result_e
-    apply_vdd_display_stage(const parsed_config_t &config, const boost::optional<device_info_map_t> &pre_vdd_devices);
+    apply_vdd_display_stage(const parsed_config_t &config, const boost::optional<device_info_map_t> &pre_vdd_devices, bool monitor_created);
 
     settings_t settings; /**< A class for managing display device settings. */
     std::mutex mutex; /**< A mutex for ensuring thread-safety. */
@@ -341,11 +343,14 @@ namespace display_device {
      * @param session 用于标识和配置显示器的启动会话。
      * @param pre_vdd_devices 接收新建显示器前捕获的物理显示器快照；
      *        有值但为空表示主机确实无头。
+     * @param monitor_created 接收本次准备是否新建或重建了 VDD monitor，
+     *        包括等待设备失败后的恢复重建。
      */
     vdd_stage_result_e
     prepare_vdd(parsed_config_t &config,
       const rtsp_stream::launch_session_t &session,
-      boost::optional<device_info_map_t> &pre_vdd_devices);
+      boost::optional<device_info_map_t> &pre_vdd_devices,
+      bool &monitor_created);
 
     vdd_mode_update_e
     update_vdd_resolution(const parsed_config_t &config,
