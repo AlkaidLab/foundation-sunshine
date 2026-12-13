@@ -79,6 +79,7 @@ extern "C" {
   #include "usb_stream_tunnel.h"
 #endif
 #include "streaming/broadcast_send.h"
+#include "streaming/control_sessions.h"
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
@@ -573,7 +574,7 @@ namespace stream {
     std::unordered_map<std::uint16_t, std::function<void(session_t *, const std::string_view &)>> _map_type_cb;
 
     // All active sessions (including those still waiting for a peer to connect)
-    sync_util::sync_t<std::vector<session_t *>> _sessions;
+    streaming::control_sessions_t<session_t> _sessions;
 
     // ENet peer to session mapping for sessions with a peer connected
     sync_util::sync_t<std::unordered_map<net::peer_t, session_t *>> _peer_to_session;
@@ -2885,14 +2886,14 @@ namespace stream {
       sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
       encrypted_payload;
 
-    auto lg = server->_sessions.lock();
-    for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
-      auto session = *pos;
-
-      // The normal STOPPING path removes sessions from _sessions and updates
-      // the clipboard bridge immediately. If the control thread exits via the
-      // final shutdown path instead, make the same paired lifecycle update here
-      // so capability/session_count cannot retain stale launch IDs.
+    // Joiners can release a session as soon as controlEnd is raised. Detach
+    // the borrowed pointers first, even if another thread keeps the broadcast.
+    const auto sessions = server->_sessions.close();
+    {
+      auto peers_lock = server->_peer_to_session.lock();
+      server->_peer_to_session->clear();
+    }
+    for (auto *session : sessions) {
       clipboard_bridge::bridge_t::instance().session_stopped(session->launch_session_id);
       file_transfer_pull::session_stopped(session->launch_session_id);
       text_context::bridge_t::instance().session_stopped(session->launch_session_id);
@@ -5238,21 +5239,21 @@ namespace stream {
         BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
       }
 
-      // Register with the text-context bridge before publishing the session:
-      // once the pointer is in the shared list the control thread may dispatch
-      // input immediately, and an unregistered launch ID would silently drop
-      // that first click/touch candidate.
+      // The control thread can dispatch input or retire the session as soon
+      // as it is published. Register the bridges before either can happen.
       text_context::bridge_t::instance().session_started(session.launch_session_id);
+      clipboard_bridge::bridge_t::instance().session_started(session.launch_session_id);
 
       // Before the session is shared: the control thread may change the frame rate as soon as it can see it.
       session.video_frame_interval_ns.store(streaming::video_frame_interval(session.config.monitor.get_effective_framerate()).count(), std::memory_order_relaxed);
 
-      // 将完成初始化的会话加入共享列表。
-      {
-        auto lg = session.broadcast_ref->control_server._sessions.lock();
-        session.broadcast_ref->control_server._sessions->push_back(&session);
+      if (!session.broadcast_ref->control_server._sessions.add(session)) {
+        text_context::bridge_t::instance().session_stopped(session.launch_session_id);
+        clipboard_bridge::bridge_t::instance().session_stopped(session.launch_session_id);
+        starting_guard.disable();
+        session.lifecycle.set_state(state_e::STOPPED);
+        return -1;
       }
-      clipboard_bridge::bridge_t::instance().session_started(session.launch_session_id);
 
       // Publish before capture threads run so a perf snapshot can see the
       // first frames. The handle drops the publication when the session
@@ -5500,10 +5501,28 @@ namespace stream {
       return session;
     }
 
+    static void
+    queue_dynamic_param_change(session_t &session, const video::dynamic_param_t &param) {
+      if (param.type == video::dynamic_param_type_e::BITRATE && param.valid) {
+        // The requested total includes FEC. The encoder thread applies the new budget.
+        const auto total = request_total_bitrate(session, param.value.int_value);
+        perf::update_session_bitrate(session.launch_session_id, total);
+        BOOST_LOG(info) << "Updated session total bitrate for client " << logging::quoted_name(session.client_name)
+                        << ": " << total << " Kbps (including FEC)";
+        if (!send_host_bitrate_update(&session, total)) {
+          BOOST_LOG(debug) << "Client " << logging::quoted_name(session.client_name)
+                           << " did not negotiate host bitrate callbacks; 0x5506 update omitted";
+        }
+        return;
+      }
+
+      session.video.dynamic_param_change_events->raise(param);
+      BOOST_LOG(info) << "Sent dynamic parameter change event to client " << logging::quoted_name(session.client_name)
+                      << ": type=" << static_cast<int>(param.type);
+    }
+
     bool
     change_dynamic_param_for_client(const std::string &client_name, const video::dynamic_param_t &param) {
-      auto effective_param = param;
-
       // 先检查是否有活动的广播引用，避免在无活跃session时
       // 触发start_broadcast/end_broadcast循环（"僵尸广播"），
       // 这可能阻塞HTTPS服务器线程导致客户端显示主机离线
@@ -5521,29 +5540,42 @@ namespace stream {
       for (auto session_p : *broadcast_ref->control_server._sessions) {
         if (session_p->client_name == client_name &&
             session_p->lifecycle.state() == state_e::RUNNING) {
-          // Update session's current total bitrate if this is a bitrate change
-          if (effective_param.type == video::dynamic_param_type_e::BITRATE && effective_param.valid) {
-            // The param.value.int_value is the total bitrate (user-configured, including FEC)
-            effective_param.value.int_value = request_total_bitrate(*session_p, effective_param.value.int_value);
-            perf::update_session_bitrate(session_p->launch_session_id, effective_param.value.int_value);
-            BOOST_LOG(info) << "Updated session total bitrate for client " << logging::quoted_name(client_name)
-                            << ": " << effective_param.value.int_value << " Kbps (including FEC)";
-            if (!send_host_bitrate_update(session_p, effective_param.value.int_value)) {
-              BOOST_LOG(debug) << "Client " << logging::quoted_name(client_name)
-                               << " did not negotiate host bitrate callbacks; 0x5506 update omitted";
-            }
-            return true;
-          }
-
-          session_p->video.dynamic_param_change_events->raise(effective_param);
-          BOOST_LOG(info) << "Sent dynamic parameter change event to client " << logging::quoted_name(client_name)
-                          << ": type=" << (int) effective_param.type;
+          queue_dynamic_param_change(*session_p, param);
           return true;
         }
       }
 
       BOOST_LOG(warning) << "No active session found for client: " << logging::quoted_name(client_name);
       return false;
+    }
+
+    streaming::dynamic_param_session_status_e
+    change_dynamic_param_for_authenticated_client(std::string_view client_cert_uuid, std::string_view client_name, const video::dynamic_param_t &param) {
+      if (client_cert_uuid.empty()) return streaming::dynamic_param_session_status_e::not_found;
+
+      auto broadcast_ref = broadcast_shared.try_ref();
+      if (!broadcast_ref) return streaming::dynamic_param_session_status_e::not_found;
+
+      auto &sessions = broadcast_ref->control_server._sessions;
+      auto lg = sessions.lock();
+      const auto &active_sessions = *sessions;
+      std::vector<streaming::dynamic_param_candidate_t> candidates;
+      candidates.reserve(active_sessions.size());
+      for (const auto *session : active_sessions) {
+        if (session) {
+          candidates.push_back({ session->client_cert_uuid, session->client_name,
+            session->lifecycle.state() == state_e::RUNNING, session->control_only,
+            static_cast<bool>(session->config.monitor.bitrate_budget) });
+        }
+        else {
+          candidates.emplace_back();
+        }
+      }
+      const auto match = streaming::select_dynamic_param_session(candidates, client_cert_uuid, client_name);
+      if (match.status == streaming::dynamic_param_session_status_e::matched) {
+        queue_dynamic_param_change(*active_sessions[match.index], param);
+      }
+      return match.status;
     }
 
     std::vector<bitrate_cap_result_t>
