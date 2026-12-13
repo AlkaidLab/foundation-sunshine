@@ -241,6 +241,16 @@ namespace display_device::vdd_utils {
   set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings);
 
   /**
+   * @brief Forget the last successfully pushed SETMODES command.
+   * @details Call when the VDD monitor failed to publish the requested mode
+   *          (e.g. the driver was restarted outside Sunshine and its in-memory
+   *          mode list reverted), so the next session preparation resends the
+   *          full SETMODES command instead of relying on the cache.
+   */
+  void
+  invalidate_session_mode_cache();
+
+  /**
    * @brief 从客户端标识符生成GUID字符串（用于驱动识别）
    * @param identifier 客户端标识符，如果为空则返回空字符串
    * @return GUID格式字符串: {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}，如果identifier为空则返回空字符串

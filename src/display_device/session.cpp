@@ -398,13 +398,17 @@ namespace display_device {
       if (!vdd_utils::wait_for_mode_publication(config.device_id, requested_mode)) {
         BOOST_LOG(error) << "VDD monitor did not publish "
                          << to_string(*config.resolution) << "@" << to_string(*config.refresh_rate);
+        // 请求模式未发布时缓存可能已过期（如驱动在运行期间被外部重置），
+        // 丢弃缓存让下一次会话准备重新发送完整 SETMODES。
+        vdd_utils::invalidate_session_mode_cache();
         return vdd_stage_result_e::modes_failed;
       }
     }
 
-    // 在 settings_t 应用目标 HDR 状态前先重置新准备的显示器。
+    // 仅对新创建/重建的显示器复位 HDR：已保留的显示器在恢复时状态未变，
+    // 先关再开会造成一次所有屏幕可见的 HDR 提交闪烁。
     // 此处失败不作为最终错误，实际 HDR 操作及结果仍以 settings_t 为准。
-    if (config.change_hdr_state && !vdd_utils::set_hdr_state(false)) {
+    if (config.change_hdr_state && pre_vdd_devices && !vdd_utils::set_hdr_state(false)) {
       BOOST_LOG(debug) << "首次设置HDR状态失败，等待设备稳定后重试";
       std::this_thread::sleep_for(500ms);
       vdd_utils::set_hdr_state(false);
@@ -641,6 +645,7 @@ namespace display_device {
           const auto vdd_stage_result = apply_vdd_display_stage(config_copy, pre_vdd_devices);
           if (vdd_stage_result == vdd_stage_result_e::modes_failed) {
             BOOST_LOG(warning) << "[Display Deferred Retry] The rebuilt VDD has not published the requested mode yet; retrying later";
+            vdd_utils::invalidate_session_mode_cache();
             return false;
           }
           if (vdd_stage_result == vdd_stage_result_e::topology_failed) {
@@ -649,7 +654,7 @@ namespace display_device {
           }
         }
 
-        if (!settings.apply_config(config_copy, retry_session, initial_topology)) {
+        if (!settings.apply_config(config_copy, retry_session, initial_topology, pre_vdd_devices.has_value())) {
           BOOST_LOG(warning) << "[Display Deferred Retry] Applying display settings failed; stopping retries while allowing the stream to continue";
           // WARNING! After call to the method below, this lambda function is no longer valid!
           // DO NOT access anything from the capture list!
@@ -704,7 +709,7 @@ namespace display_device {
       }
     }
 
-    auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+    auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology, pending_vdd_.pre_vdd_devices.has_value());
 #ifdef _WIN32
     if (intent.privacy_artwork && apply_result.result == settings_t::apply_result_t::result_e::modes_fail &&
         (parsed_config->resolution || parsed_config->refresh_rate)) {
@@ -712,7 +717,7 @@ namespace display_device {
       BOOST_LOG(warning) << "The physical display rejected the requested mode; keeping its current mode for the privacy artwork stream";
       parsed_config->resolution.reset();
       parsed_config->refresh_rate.reset();
-      apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+      apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology, pending_vdd_.pre_vdd_devices.has_value());
     }
 #endif
     if (apply_result) {

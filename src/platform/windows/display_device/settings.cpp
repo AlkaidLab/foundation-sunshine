@@ -559,7 +559,7 @@ namespace display_device {
      * @return Display HDR states to be used when reverting all settings (can be empty map), or an empty optional if the function fails.
      */
     boost::optional<hdr_state_map_t>
-    handle_hdr_state_configuration(const boost::optional<bool> &change_hdr_state, const hdr_state_map_t &previous_hdr_states, const topology_metadata_t &metadata) {
+    handle_hdr_state_configuration(const boost::optional<bool> &change_hdr_state, const hdr_state_map_t &previous_hdr_states, const topology_metadata_t &metadata, const std::string &force_commit_device_id) {
       // Build valid device ID set from current topology to filter stale entries
       const auto valid_device_ids { get_device_ids_from_topology(metadata.current_topology) };
       const std::unordered_set<std::string> valid_ids_set(valid_device_ids.begin(), valid_device_ids.end());
@@ -577,6 +577,29 @@ namespace display_device {
 
         auto new_hdr_states { determine_new_hdr_states(change_hdr_state, original_hdr_states, metadata) };
         filter_stale_devices(new_hdr_states, valid_ids_set, "HDR states");
+
+        // 已处于目标状态的显示器不再重复提交，避免 HDR 会话恢复时出现屏幕切换。
+        // 例外一：本次新启用的显示器仍走原有的 blank 规避，防止 IDD 偏色。
+        // 例外二：force_commit_device_id（刚创建/重建的 VDD）状态读取可能滞后，
+        // 跳过会导致主机端实际仍为 SDR。
+        for (auto it = new_hdr_states.begin(); it != new_hdr_states.end();) {
+          const auto current_it { current_hdr_states.find(it->first) };
+          const bool newly_enabled { metadata.newly_enabled_devices.contains(it->first) };
+          const bool needs_commit { newly_enabled || current_it == std::end(current_hdr_states) ||
+                                    current_it->second != it->second || it->first == force_commit_device_id };
+          if (!needs_commit) {
+            BOOST_LOG(debug) << "HDR state for " << it->first << " is already " << to_string(it->second) << ", skipping";
+            it = new_hdr_states.erase(it);
+          }
+          else {
+            ++it;
+          }
+        }
+
+        if (new_hdr_states.empty()) {
+          BOOST_LOG(info) << "All HDR states already match the target; skipping the HDR commit";
+          return original_hdr_states;
+        }
 
         BOOST_LOG(info) << "Changing hdr states to: " << to_string(new_hdr_states);
         if (!blank_hdr_states(new_hdr_states, metadata.newly_enabled_devices) || !set_hdr_states(new_hdr_states)) {
@@ -950,7 +973,8 @@ namespace display_device {
   settings_t::apply_config(
     const parsed_config_t &config,
     const rtsp_stream::launch_session_t &session,
-    const boost::optional<active_topology_t> &pre_saved_initial_topology) {
+      const boost::optional<active_topology_t> &pre_saved_initial_topology,
+      bool force_commit_vdd_hdr) {
     auto profile_setting = color_profile::resolve_client_hdr_profile(
       config::get_clients_config(), session.client_cert_uuid, session.client_name);
     if (!profile_setting) {
@@ -962,7 +986,14 @@ namespace display_device {
     }
 
     const bool client_hdr_enabled = session.enable_hdr;
-    const auto do_apply_config { [this, &pre_saved_initial_topology, &profile_setting, &session, client_hdr_enabled](const parsed_config_t &config) -> settings_t::apply_result_t {
+    // force_commit_device_id 仅在本次刚创建/重建 VDD 时为 VDD 设备 ID：
+    // 此时其 HDR 状态读取可能滞后，需要无条件提交一次。
+    std::string force_commit_device_id;
+    if (force_commit_vdd_hdr) {
+      force_commit_device_id = config.device_id;
+    }
+
+    const auto do_apply_config { [this, &pre_saved_initial_topology, &profile_setting, &session, client_hdr_enabled, &force_commit_device_id](const parsed_config_t &config) -> settings_t::apply_result_t {
       // 检测是否为VDD模式
       const bool is_vdd_mode = config.use_vdd && *config.use_vdd;
 
@@ -1112,7 +1143,7 @@ namespace display_device {
         }
       }
 
-      const auto original_hdr_states { handle_hdr_state_configuration(config.change_hdr_state, current_settings.original_hdr_states, topology_result->metadata) };
+      const auto original_hdr_states { handle_hdr_state_configuration(config.change_hdr_state, current_settings.original_hdr_states, topology_result->metadata, force_commit_device_id) };
       if (!original_hdr_states) {
         // Error already logged
         return { apply_result_t::result_e::hdr_states_fail };

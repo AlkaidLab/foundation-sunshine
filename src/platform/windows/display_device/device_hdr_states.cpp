@@ -1,5 +1,7 @@
 // local includes
+#include "src/display_device/display_device.h"
 #include "src/display_device/to_string.h"
+#include "src/globals.h"
 #include "src/logging.h"
 #include "windows_utils.h"
 
@@ -34,11 +36,15 @@ namespace display_device {
           return false;
         }
 
-        // 仅当「请求关闭且当前已关闭」时跳过。请求启用 HDR 时始终执行 set，避免因 get_hdr_state
-        // 滞后/错误（如 VDD 或拓扑刚变更）误判为已 enabled 而跳过，导致主机端实际仍为 SDR。
-        if (state == hdr_state_e::disabled && current_state == hdr_state_e::disabled) {
-          BOOST_LOG(debug) << "HDR state for " << device_id << " is already disabled, skipping";
-          continue;
+        // 目标与当前一致时跳过，避免对已处于目标状态的显示器重复提交 HDR。
+        // VDD 例外：请求启用时不跳过——get_hdr_state 可能在 VDD 刚变更后滞后误报为
+        // 已 enabled，跳过会导致主机端实际仍为 SDR，因此 VDD 仍始终执行 set。
+        if (state == current_state) {
+          const bool is_vdd_display { get_display_friendly_name(device_id) == ZAKO_NAME };
+          if (!is_vdd_display || state == hdr_state_e::disabled) {
+            BOOST_LOG(debug) << "HDR state for " << device_id << " is already " << to_string(current_state) << ", skipping";
+            continue;
+          }
         }
 
         if (!w_utils::set_hdr_state(*path, state == hdr_state_e::enabled)) {

@@ -407,6 +407,13 @@ namespace display_device {
       }
     }
 
+    // SETMODES 命令缓存：内容未变化时跳过 IOCTL，避免每次会话准备都触发
+    // 驱动重新发布模式表（部分驱动版本上可感知为一次全屏闪烁）。
+    // 由 session 锁串行化；VDD 创建/销毁时清空以匹配驱动的实际模式表状态。
+    // 若驱动在 Sunshine 运行期间被外部重置，缓存会多跳过一次 SETMODES；
+    // 请求模式未发布时由调用方清空缓存，下一次会话准备重新发送完整命令。
+    static std::wstring last_session_setmodes_command;
+
     set_vdd_result
     set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings) {
       if (!config.resolution || !config.refresh_rate) {
@@ -430,6 +437,10 @@ namespace display_device {
         BOOST_LOG(warning) << "SETMODES skipped: full VDD mode list is empty";
         return set_vdd_result::invalid_config;
       }
+      if (command_string == last_session_setmodes_command) {
+        BOOST_LOG(debug) << "SETMODES skipped: session mode list is unchanged";
+        return set_vdd_result::ok;
+      }
       if (plan.configured_left_out > 0) {
         BOOST_LOG(info) << "VDD mode list limited to " << mode_count << " modes; " << plan.configured_left_out
                         << " configured resolution and refresh-rate combination(s) left out (driver limit "
@@ -441,6 +452,7 @@ namespace display_device {
           BOOST_LOG(info) << "VDD live mode list updated via SETMODES: " << mode_count
                           << " modes; requested " << to_string(*config.resolution)
                           << "@" << *session_refresh_hz << "Hz";
+          last_session_setmodes_command = command_string;
           return set_vdd_result::ok;
         case vdd_ioctl::result::failed:
           BOOST_LOG(warning) << "VDD SETMODES IOCTL failed";
@@ -451,6 +463,11 @@ namespace display_device {
       }
 
       return set_vdd_result::failed;
+    }
+
+    void
+    invalidate_session_mode_cache() {
+      last_session_setmodes_command.clear();
     }
 
     std::string
@@ -509,6 +526,7 @@ namespace display_device {
 
     bool
     create_vdd_monitor(const std::string &client_identifier, const hdr_brightness_t &hdr_brightness, const physical_size_t &physical_size) {
+      last_session_setmodes_command.clear();
       const auto status = get_vdd_status();
       if (!status.is_usable()) {
         const auto error_code = status.installed ? "VDD_DRIVER_UNAVAILABLE" : "VDD_DRIVER_NOT_INSTALLED";
@@ -586,6 +604,7 @@ namespace display_device {
 
     bool
     destroy_vdd_monitor() {
+      last_session_setmodes_command.clear();
       // 如果VDD已不存在，直接返回成功
       if (find_device_by_friendlyname(ZAKO_NAME).empty()) {
         BOOST_LOG(debug) << "VDD设备已不存在，跳过销毁";
@@ -617,6 +636,7 @@ namespace display_device {
 
     void
     destroy_vdd_monitor_nolog() {
+      last_session_setmodes_command.clear();
       (void) vdd_ioctl::send_command(L"DESTROYMONITOR");
     }
 
