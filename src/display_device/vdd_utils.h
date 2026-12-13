@@ -235,10 +235,23 @@ namespace display_device::vdd_utils {
    *          This does not persist the session resolution to vdd_settings.xml.
    * @param config Parsed display configuration containing the requested session mode.
    * @param settings Full standard mode list plus the requested session mode.
+   * @param allow_cached 为 false 时忽略缓存并强制下发完整命令。监视器不存在
+   *                      或即将重建时传 false；请求模式未发布时也用它在本
+   *                      次准备中恢复驱动的模式表。
    * @return Typed outcome describing whether the complete live update was accepted.
    */
   set_vdd_result
-  set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings);
+  set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings, bool allow_cached = true);
+
+  /**
+   * @brief Forget the last successfully pushed SETMODES command.
+   * @details Call when the VDD monitor failed to publish the requested mode
+   *          (e.g. the driver was restarted outside Sunshine and its in-memory
+   *          mode list reverted), so the next session preparation resends the
+   *          full SETMODES command instead of relying on the cache.
+   */
+  void
+  invalidate_session_mode_cache();
 
   /**
    * @brief 从客户端标识符生成GUID字符串（用于驱动识别）

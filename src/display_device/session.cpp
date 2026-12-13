@@ -199,7 +199,9 @@ namespace display_device {
     current_device_prep.reset();
     current_vdd_prep.reset();
     current_use_vdd.reset();
-    pending_vdd_.reset();
+    // 常驻或无头保护会留下 VDD，它之后的首次 HDR 提交仍需要强制项，
+    // 新建标记留到 VDD 显示配置成功应用时再清除。
+    pending_vdd_.clear(false);
     // 恢复原始的 output_name，避免下一个会话使用已销毁的 VDD 设备 ID
     if (original_output_name) {
       config::video.output_name = *original_output_name;
@@ -385,7 +387,8 @@ namespace display_device {
 
   session_t::vdd_stage_result_e
   session_t::apply_vdd_display_stage(const parsed_config_t &config,
-    const boost::optional<device_info_map_t> &pre_vdd_devices) {
+    const boost::optional<device_info_map_t> &pre_vdd_devices,
+    bool monitor_created) {
     if (config.vdd_prep != parsed_config_t::vdd_prep_e::no_operation &&
         !vdd_utils::apply_vdd_prep(config.device_id, config.vdd_prep, pre_vdd_devices)) {
       return vdd_stage_result_e::topology_failed;
@@ -398,13 +401,17 @@ namespace display_device {
       if (!vdd_utils::wait_for_mode_publication(config.device_id, requested_mode)) {
         BOOST_LOG(error) << "VDD monitor did not publish "
                          << to_string(*config.resolution) << "@" << to_string(*config.refresh_rate);
+        // 请求模式未发布时缓存可能已过期（如驱动在运行期间被外部重置），
+        // 丢弃缓存让下一次会话准备重新发送完整 SETMODES。
+        vdd_utils::invalidate_session_mode_cache();
         return vdd_stage_result_e::modes_failed;
       }
     }
 
-    // 在 settings_t 应用目标 HDR 状态前先重置新准备的显示器。
+    // 仅对新创建/重建的显示器复位 HDR：已保留的显示器在恢复时状态未变，
+    // 先关再开会造成一次所有屏幕可见的 HDR 提交闪烁。
     // 此处失败不作为最终错误，实际 HDR 操作及结果仍以 settings_t 为准。
-    if (config.change_hdr_state && !vdd_utils::set_hdr_state(false)) {
+    if (config.change_hdr_state && monitor_created && !vdd_utils::set_hdr_state(false)) {
       BOOST_LOG(debug) << "首次设置HDR状态失败，等待设备稳定后重试";
       std::this_thread::sleep_for(500ms);
       vdd_utils::set_hdr_state(false);
@@ -544,9 +551,15 @@ namespace display_device {
       }
 
       boost::optional<device_info_map_t> captured_pre_vdd_devices;
-      const auto prepare_result = prepare_vdd(*parsed_config, session, captured_pre_vdd_devices);
+      bool monitor_created { false };
+      const auto prepare_result = prepare_vdd(*parsed_config, session, captured_pre_vdd_devices, monitor_created);
       if (captured_pre_vdd_devices) {
         pending_vdd_.pre_vdd_devices = std::move(*captured_pre_vdd_devices);
+      }
+      // 标记只在 VDD 显示配置成功应用后清除：首次配置被延迟后，重试会沿用同一个 VDD，
+      // 不能在再次准备时把尚未消费的强制提交资格冲掉。
+      if (monitor_created) {
+        pending_vdd_.monitor_created = true;
       }
 
       if (prepare_result != vdd_stage_result_e::ready) {
@@ -579,7 +592,8 @@ namespace display_device {
       // 可靠的交互式 CCD 拓扑。因此这里不修改拓扑和显示设置，最终由编码器探测
       // 确认 VDD 是否可捕获，避免在持有会话锁时等待一个不会改变处理结果的条件。
       BOOST_LOG(info) << "[Display] SYSTEM RDP session: VDD is ready; skipping topology and display-setting changes";
-      pending_vdd_.reset();
+      // 这个分支不应用显示设置，HDR 首次提交还没发生，新建标记留给之后的配置。
+      pending_vdd_.clear(false);
       timer->setup_timer(nullptr);
       return {
         configure_result_t::result_e::success,
@@ -604,6 +618,7 @@ namespace display_device {
                            hdr_capabilities = session.hdr_capabilities,
                            initial_topology = pending_vdd_.initial_topology,
                            pre_vdd_devices = pending_vdd_.pre_vdd_devices,
+                           monitor_created = pending_vdd_.monitor_created,
                            should_prepare_vdd,
                            vulkan_hdr_bridge_requested]() {
         if (settings.is_changing_settings_going_to_fail()) {
@@ -638,9 +653,10 @@ namespace display_device {
         }
 
         if (should_prepare_vdd) {
-          const auto vdd_stage_result = apply_vdd_display_stage(config_copy, pre_vdd_devices);
+          const auto vdd_stage_result = apply_vdd_display_stage(config_copy, pre_vdd_devices, monitor_created);
           if (vdd_stage_result == vdd_stage_result_e::modes_failed) {
             BOOST_LOG(warning) << "[Display Deferred Retry] The rebuilt VDD has not published the requested mode yet; retrying later";
+            vdd_utils::invalidate_session_mode_cache();
             return false;
           }
           if (vdd_stage_result == vdd_stage_result_e::topology_failed) {
@@ -649,7 +665,7 @@ namespace display_device {
           }
         }
 
-        if (!settings.apply_config(config_copy, retry_session, initial_topology)) {
+        if (!settings.apply_config(config_copy, retry_session, initial_topology, monitor_created)) {
           BOOST_LOG(warning) << "[Display Deferred Retry] Applying display settings failed; stopping retries while allowing the stream to continue";
           // WARNING! After call to the method below, this lambda function is no longer valid!
           // DO NOT access anything from the capture list!
@@ -667,7 +683,7 @@ namespace display_device {
         }
 #endif
         BOOST_LOG(info) << "[Display Deferred Retry] Display settings applied successfully";
-        pending_vdd_.reset();
+        pending_vdd_.clear(should_prepare_vdd);
         return true;
       });
 
@@ -684,7 +700,7 @@ namespace display_device {
     cancel_pending_display_retry();
 
     if (should_prepare_vdd) {
-      const auto vdd_stage_result = apply_vdd_display_stage(*parsed_config, pending_vdd_.pre_vdd_devices);
+      const auto vdd_stage_result = apply_vdd_display_stage(*parsed_config, pending_vdd_.pre_vdd_devices, pending_vdd_.monitor_created);
       if (vdd_stage_result == vdd_stage_result_e::topology_failed) {
         restore_state_impl(revert_reason_e::config_cleanup);
         return {
@@ -704,7 +720,7 @@ namespace display_device {
       }
     }
 
-    auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+    auto apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology, pending_vdd_.monitor_created);
 #ifdef _WIN32
     if (intent.privacy_artwork && apply_result.result == settings_t::apply_result_t::result_e::modes_fail &&
         (parsed_config->resolution || parsed_config->refresh_rate)) {
@@ -712,13 +728,13 @@ namespace display_device {
       BOOST_LOG(warning) << "The physical display rejected the requested mode; keeping its current mode for the privacy artwork stream";
       parsed_config->resolution.reset();
       parsed_config->refresh_rate.reset();
-      apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology);
+      apply_result = settings.apply_config(*parsed_config, session, pending_vdd_.initial_topology, pending_vdd_.monitor_created);
     }
 #endif
     if (apply_result) {
       auto result = make_apply_configure_result(apply_result);
       timer->setup_timer(nullptr);
-      pending_vdd_.reset();
+      pending_vdd_.clear(should_prepare_vdd);
 #ifdef _WIN32
       if (protect_topology) {
         const auto mode = intent.privacy_artwork ? physical_screen_mode_e::artwork : physical_screen_mode_e::off;
@@ -880,11 +896,27 @@ namespace display_device {
 
     const auto new_setting = to_string(*config.resolution) + "@" + to_string(*config.refresh_rate);
 
-    const auto setmodes_result = vdd_utils::set_vdd_session_mode(config, vdd_settings);
+    // 监视器不存在或即将重建时没有可检查的已发布模式，缓存过期会漏发命令，
+    // 这条路径始终完整下发；沿用现有 monitor 时才允许命中缓存。
+    bool allow_cached { !vdd_device_id.empty() };
+    const auto setmodes_result = vdd_utils::set_vdd_session_mode(config, vdd_settings, allow_cached);
     switch (setmodes_result) {
       case vdd_utils::set_vdd_result::ok: {
         BOOST_LOG(info) << "VDD会话模式列表更新完成（未写入XML）: " << new_setting;
         const display_mode_t requested_mode { *config.resolution, *config.refresh_rate };
+        if (!vdd_device_id.empty() && !vdd_utils::is_mode_advertised(vdd_device_id, requested_mode)) {
+          // 请求模式未发布时缓存可能已过期：驱动在 Sunshine 运行期间被重置后，
+          // 内存模式表会回退，而相同命令仍会命中缓存。本次准备强制重发完整
+          // 命令并重新检查，仍缺失才重建监视器，让本次连接即可恢复请求模式。
+          BOOST_LOG(info) << "The VDD does not advertise " << new_setting << "; resending the session mode list";
+          if (vdd_utils::set_vdd_session_mode(config, vdd_settings, false) != vdd_utils::set_vdd_result::ok) {
+            // 重发失败说明驱动当前不可用，重建出的显示器同样拿不到请求模式。
+            // 保留现有显示器并清空缓存，下一次准备重新发送。
+            BOOST_LOG(warning) << "Resending the VDD session mode list failed";
+            vdd_utils::invalidate_session_mode_cache();
+            return vdd_mode_update_e::failed;
+          }
+        }
         const bool mode_advertised =
           !vdd_device_id.empty() && vdd_utils::is_mode_advertised(vdd_device_id, requested_mode);
         if (vdd_device_id.empty() || mode_advertised) {
@@ -920,8 +952,9 @@ namespace display_device {
   }
 
   session_t::vdd_stage_result_e
-  session_t::prepare_vdd(parsed_config_t &config, const rtsp_stream::launch_session_t &session, boost::optional<device_info_map_t> &pre_vdd_devices) {
+  session_t::prepare_vdd(parsed_config_t &config, const rtsp_stream::launch_session_t &session, boost::optional<device_info_map_t> &pre_vdd_devices, bool &monitor_created) {
     pre_vdd_devices.reset();
+    monitor_created = false;
 
     const std::string current_client_id = get_client_id_from_session(session);
     const vdd_utils::hdr_brightness_t hdr_brightness {
@@ -1044,6 +1077,7 @@ namespace display_device {
         BOOST_LOG(error) << "VDD monitor creation command failed";
         return vdd_stage_result_e::create_failed;
       }
+      monitor_created = true;
       std::this_thread::sleep_for(200ms);
     }
 
@@ -1073,6 +1107,8 @@ namespace display_device {
         }
         return vdd_stage_result_e::create_failed;
       }
+      // 恢复流程同样新建了 monitor
+      monitor_created = true;
     }
 
     if (device_zako.empty()) {
