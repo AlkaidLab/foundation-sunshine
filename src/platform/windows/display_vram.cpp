@@ -355,6 +355,7 @@ namespace platf::dxgi {
       bool scaled = false;
       bool borrowed_vdd = false;
       bool analysis_frame = false;
+      bool lock_released = false;
       bool hdr_analysis = false;
       bool hdr_dispatched = false;
     };
@@ -686,6 +687,7 @@ namespace platf::dxgi {
             begin_gpu_timing_sample(gpu_timing_sample, hdr_analysis_due)) {
           gpu_timing = &gpu_timing_sample;
           gpu_timing->borrowed_vdd = img.borrowed_vdd_texture;
+          gpu_timing->lock_released = capture_mutex_released;
         }
         if (hdr_analysis_due) {
           // Clear once before the fused converter or full-frame pass casts any votes.
@@ -1722,11 +1724,15 @@ namespace platf::dxgi {
 
         if (!disjoint.Disjoint && disjoint.Frequency != 0) {
           // start to end covers every stage submitted on either conversion path.
-          // start to before_unlock is the part that held the encoder mutex.
+          // start to before_unlock is the part that held the encoder mutex. A
+          // pre-encode filter releases it before conversion, so those frames
+          // only report the total.
           timing_bucket_t &total = sample.analysis_frame ? gpu_timing_stats.analysis_total : gpu_timing_stats.plain_total;
           timing_bucket_t &locked = sample.analysis_frame ? gpu_timing_stats.analysis_locked : gpu_timing_stats.plain_locked;
           total.add(gpu_delta_ms(start, end, disjoint.Frequency));
-          locked.add(gpu_delta_ms(start, before_unlock, disjoint.Frequency));
+          if (!sample.lock_released) {
+            locked.add(gpu_delta_ms(start, before_unlock, disjoint.Frequency));
+          }
           if (sample.hdr_dispatched) {
             gpu_timing_stats.hdr_reduce.add(gpu_delta_ms(hdr_reduce_start, hdr_staging_copy_start, disjoint.Frequency));
             gpu_timing_stats.hdr_staging_copy.add(gpu_delta_ms(hdr_staging_copy_start, hdr_staging_copy_end, disjoint.Frequency));
