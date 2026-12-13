@@ -9,8 +9,9 @@ rem Implementation note: previous pure-batch versions parsed PATH with delayed
 rem expansion + `for` substring tricks. That is O(n^2) on PATH length and
 rem brittle on PATHs containing `!`, `&` or unbalanced quotes — large machines
 rem hit this and the Inno uninstaller appeared to hang. This version offloads
-rem the parsing to PowerShell and writes the registry directly via
-rem Set-ItemProperty (REG_EXPAND_SZ, no WM_SETTINGCHANGE broadcast — so no
+rem the parsing to PowerShell and reads/writes the registry directly via .NET
+rem RegistryKey with DoNotExpandEnvironmentNames so existing `%VAR%` entries in
+rem REG_EXPAND_SZ are preserved intact (no WM_SETTINGCHANGE broadcast — so no
 rem 5-second SendMessageTimeout wait per top-level window).
 rem ============================================================================
 setlocal
@@ -25,26 +26,35 @@ if "%~1"=="" (
 set "SUNSHINE_PATH_ACTION=%~1"
 for %%I in ("%~dp0\..") do set "SUNSHINE_PATH_ROOT=%%~fI"
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference = 'Stop';" ^
-  "$action = $env:SUNSHINE_PATH_ACTION;" ^
-  "$root   = $env:SUNSHINE_PATH_ROOT;" ^
-  "$tools  = Join-Path $root 'tools';" ^
-  "$key    = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment';" ^
-  "$cur    = (Get-ItemProperty -Path $key -Name Path -ErrorAction Stop).Path;" ^
-  "$parts  = @($cur -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' });" ^
-  "$targets = @($root, $tools);" ^
-  "switch ($action.ToLower()) {" ^
-  "  'add'    { foreach ($t in $targets) { if (-not ($parts -icontains $t)) { $parts += $t } } }" ^
-  "  'remove' { $parts = @($parts | Where-Object { -not ($targets -icontains $_) }) }" ^
-  "  default  { Write-Host (\"Unknown action: \" + $action); exit 2 }" ^
-  "}" ^
-  "$new = ($parts -join ';');" ^
-  "if ($new -ne $cur) {" ^
-  "  Set-ItemProperty -Path $key -Name Path -Value $new -Type ExpandString;" ^
-  "  Write-Host 'PATH updated.';" ^
-  "} else {" ^
-  "  Write-Host 'PATH unchanged.';" ^
+  "$action  = $env:SUNSHINE_PATH_ACTION;" ^
+  "$root    = $env:SUNSHINE_PATH_ROOT;" ^
+  "$tools   = Join-Path $root 'tools';" ^
+  "$regPath = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';" ^
+  "$key     = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($regPath, $true);" ^
+  "if ($null -eq $key) { throw 'Unable to open system environment registry key.' };" ^
+  "try {" ^
+  "  $cur = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames);" ^
+  "  $trailingSep = $cur.EndsWith(';');" ^
+  "  $parts = @(if ($cur -ne '') { $cur -split ';' });" ^
+  "  if ($trailingSep -and $parts.Count -gt 0 -and $parts[-1] -eq '') { $parts = @(if ($parts.Count -gt 1) { $parts[0..($parts.Count - 2)] }) };" ^
+  "  $targets = @($root, $tools);" ^
+  "  switch ($action.ToLowerInvariant()) {" ^
+  "    'add'    { foreach ($t in $targets) { if (-not ($parts -icontains $t)) { $parts += $t } } }" ^
+  "    'remove' { $parts = @($parts | Where-Object { -not ($targets -icontains $_) }) }" ^
+  "    default  { Write-Host ('Unknown action: ' + $action); exit 2 }" ^
+  "  }" ^
+  "  $new = ($parts -join ';');" ^
+  "  if ($trailingSep -and $new -ne '') { $new += ';' };" ^
+  "  if ($new -cne $cur) {" ^
+  "    $key.SetValue('Path', $new, [Microsoft.Win32.RegistryValueKind]::ExpandString);" ^
+  "    Write-Host 'PATH updated.';" ^
+  "  } else {" ^
+  "    Write-Host 'PATH unchanged.';" ^
+  "  }" ^
+  "} finally {" ^
+  "  $key.Dispose();" ^
   "}"
 
 exit /b %ERRORLEVEL%
