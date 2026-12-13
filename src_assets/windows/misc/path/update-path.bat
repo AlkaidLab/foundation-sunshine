@@ -41,8 +41,8 @@ for %%I in ("%~dp0\..") do set "SUNSHINE_PATH_ROOT=%%~fI"
   "  if ($trailingSep -and $parts.Count -gt 0 -and $parts[-1] -eq '') { $parts = @(if ($parts.Count -gt 1) { $parts[0..($parts.Count - 2)] }) };" ^
   "  $targets = @($root, $tools);" ^
   "  switch ($action.ToLowerInvariant()) {" ^
-  "    'add'    { foreach ($t in $targets) { if (-not ($parts -icontains $t)) { $parts += $t } } }" ^
-  "    'remove' { $parts = @($parts | Where-Object { -not ($targets -icontains $_) }) }" ^
+  "    'add'    { $expanded = @($parts | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Trim()) }); foreach ($t in $targets) { if (-not ($expanded -icontains $t)) { $parts += $t } } }" ^
+  "    'remove' { $parts = @($parts | Where-Object { -not ($targets -icontains [Environment]::ExpandEnvironmentVariables($_.Trim())) }) }" ^
   "    default  { Write-Host ('Unknown action: ' + $action); exit 2 }" ^
   "  }" ^
   "  $new = ($parts -join ';');" ^
