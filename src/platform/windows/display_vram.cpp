@@ -69,7 +69,9 @@ namespace platf::dxgi {
     constexpr DWORD vdd_borrow_encoder_acquire_timeout_ms = 16;
     constexpr auto hdr_readback_submit_delay = std::chrono::milliseconds(40);
     constexpr auto vram_timing_telemetry_interval = std::chrono::seconds(5);
-    constexpr uint64_t vram_gpu_timing_sample_interval = 30;
+    // Keep this coprime with the three ordinary frames per HDR analysis cycle
+    // so timing samples rotate through all three positions.
+    constexpr uint64_t vram_gpu_timing_sample_interval = 31;
     constexpr uint64_t vram_hdr_gpu_timing_sample_interval = 4;
     constexpr size_t vram_gpu_timing_max_pending = 8;
 
