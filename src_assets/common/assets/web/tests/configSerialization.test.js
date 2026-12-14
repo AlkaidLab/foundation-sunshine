@@ -4,6 +4,7 @@ import { resetBootstrapDataCache } from '../config/bootstrapData.js'
 
 import {
   filterValidFps,
+  normalizeBooleanValue,
   normalizeEnabledDisabledValue,
   parseResolutions,
   parseHevcGopSize,
@@ -68,6 +69,58 @@ test('boolean-like config values normalize to enabled and disabled select values
   assert.equal(normalizeEnabledDisabledValue(false), 'disabled')
   assert.equal(normalizeEnabledDisabledValue(''), '')
   assert.equal(normalizeEnabledDisabledValue(undefined), undefined)
+})
+
+test('boolean-like config values normalize to booleans for switch controls', () => {
+  assert.equal(normalizeBooleanValue('true'), true)
+  assert.equal(normalizeBooleanValue('enabled'), true)
+  assert.equal(normalizeBooleanValue('1'), true)
+  assert.equal(normalizeBooleanValue(true), true)
+  assert.equal(normalizeBooleanValue('false'), false)
+  assert.equal(normalizeBooleanValue('disabled'), false)
+  assert.equal(normalizeBooleanValue('0'), false)
+  assert.equal(normalizeBooleanValue(false), false)
+  assert.equal(normalizeBooleanValue(''), '')
+  assert.equal(normalizeBooleanValue(undefined), undefined)
+})
+
+test('toggling boolean switches back to initial values leaves no unsaved changes', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = { dispatchEvent() {} }
+  t.after(() => {
+    globalThis.window = previousWindow
+    resetBootstrapDataCache()
+  })
+  const hostConfig = {
+    platform: 'windows',
+    status: true,
+    notify_pre_releases: 'disabled',
+    stop_on_last_video_session: 'false',
+  }
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(hostConfig), { status: 200 }))
+  resetBootstrapDataCache()
+  const state = useConfig()
+  state.initTabs()
+  await state.loadConfig()
+
+  assert.equal(state.config.value.launch_splash, true)
+  assert.equal(state.config.value.notify_pre_releases, false)
+  assert.equal(state.config.value.stop_on_last_video_session, false)
+  assert.equal(state.config.value.stop_and_terminate_on_last_video_session, false)
+  assert.equal(state.config.value.usb_wired_streaming_enabled, false)
+  assert.equal(state.hasUnsavedChanges(), false)
+  assert.deepEqual(state.changedEntries(), [])
+
+  state.config.value.launch_splash = false
+  state.config.value.notify_pre_releases = true
+  state.config.value.stop_and_terminate_on_last_video_session = true
+  assert.equal(state.hasUnsavedChanges(), true)
+
+  state.config.value.launch_splash = true
+  state.config.value.notify_pre_releases = false
+  state.config.value.stop_and_terminate_on_last_video_session = false
+  assert.equal(state.hasUnsavedChanges(), false)
+  assert.deepEqual(state.changedEntries(), [])
 })
 
 test('VPE defaults off, loads boolean values, and survives settings save and reload', async (t) => {

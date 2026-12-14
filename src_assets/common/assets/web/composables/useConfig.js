@@ -34,11 +34,15 @@ const DEFAULT_TABS = [
       min_log_level: 2,
       sleep_mode: 0,
       global_prep_cmd: '[]',
-      notify_pre_releases: 'disabled',
+      notify_pre_releases: false,
       pin_prompt: 'fullscreen',
-      stop_on_last_video_session: 'disabled',
-      stop_and_terminate_on_last_video_session: 'disabled',
-      launch_splash: 'enabled',
+      system_tray: true,
+      stop_on_last_video_session: false,
+      stop_and_terminate_on_last_video_session: false,
+      launch_splash: true,
+      max_log_size_mb: 50,
+      restore_log: false,
+      fs_host_icon: '',
     },
   },
   {
@@ -47,6 +51,7 @@ const DEFAULT_TABS = [
     options: {
       controller: 'enabled',
       gamepad: 'auto',
+      client_gamepad_override: true,
       ds4_back_as_touchpad_click: 'enabled',
       motion_as_ds4: 'enabled',
       touchpad_as_ds4: 'enabled',
@@ -75,6 +80,7 @@ const DEFAULT_TABS = [
     id: 'av',
     name: 'Audio/Video',
     options: {
+      stream_audio: true,
       audio_sink: '',
       virtual_sink: '',
       mat_live: 'disabled',
@@ -94,6 +100,7 @@ const DEFAULT_TABS = [
       manual_resolution: '',
       refresh_rate_change: 'automatic',
       manual_refresh_rate: '',
+      dynamic_resolution_follow_display: 'enabled',
       hdr_prep: 'automatic',
       resolutions: '[1280x720,1920x1080,2560x1080,2560x1440,2560x1600,3440x1440,3840x2160]',
       fps: '[60,90,120,144]',
@@ -122,6 +129,15 @@ const DEFAULT_TABS = [
       fec_percentage: 20,
       fec_auto: 'disabled',
       fec_auto_max_percentage: 50,
+      client_fingerprint_remote_rules: true,
+      client_fingerprint_rules_url: '',
+      client_fingerprint_rules_refresh_hours: 24,
+      client_fingerprint_rules_certificate: '',
+      network_external_check: 'enabled',
+      network_external_endpoint: '',
+      network_bypass_proxy: 'enabled',
+      stun_servers: '',
+      usb_wired_streaming_enabled: false,
     },
   },
   {
@@ -144,6 +160,12 @@ const DEFAULT_TABS = [
       capture_target: 'display',
       capture_compute_shader: 'auto',
       window_title: '',
+      wgc_disable_secure_desktop: false,
+      input_activity_boost: true,
+      input_activity_boost_fps: 60,
+      input_activity_boost_window_ms: 150,
+      downscaling_quality: 'balanced',
+      vaapi_strict_rc_buffer: false,
       hevc_mode: 0,
       av1_mode: 0,
       capture: '',
@@ -198,6 +220,8 @@ const DEFAULT_TABS = [
           amd_preanalysis: '',
           amd_vbaq: '',
           amd_coder: 'auto',
+          amd_slices_per_frame: '0',
+          amd_qvbr_quality: 23,
           amd_avcodec_compat: 'disabled',
           amd_vpe: 'disabled',
           amd_hevc_gop_size: -1,
@@ -308,6 +332,36 @@ export const normalizeEnabledDisabledValue = (value) => {
 
   return value
 }
+
+export const normalizeBooleanValue = (value) => {
+  if (value === undefined || value === null || value === '') return value
+
+  const normalized = String(value).trim().toLowerCase()
+  if (['true', 'yes', 'enable', 'enabled', 'on', '1'].includes(normalized)) return true
+  if (['false', 'no', 'disable', 'disabled', 'off', '0'].includes(normalized)) return false
+
+  return value
+}
+
+const BOOLEAN_SWITCH_KEYS = [
+  'notify_pre_releases',
+  'system_tray',
+  'stop_on_last_video_session',
+  'stop_and_terminate_on_last_video_session',
+  'launch_splash',
+  'restore_log',
+  'client_gamepad_override',
+  'capture_cursor',
+  'amf_draw_mouse_cursor',
+  'stream_audio',
+  'keep_sink_default',
+  'stream_mic',
+  'client_fingerprint_remote_rules',
+  'usb_wired_streaming_enabled',
+  'wgc_disable_secure_desktop',
+  'input_activity_boost',
+  'vaapi_strict_rc_buffer',
+]
 
 const RISK_SEVERITY_WEIGHT = {
   critical: 3,
@@ -459,12 +513,18 @@ export function useConfig() {
     configData.amd_avcodec_compat = normalizeEnabledDisabledValue(configData.amd_avcodec_compat)
     configData.amd_vpe = normalizeEnabledDisabledValue(configData.amd_vpe)
     configData.amd_hevc_gop_size = parseHevcGopSize(configData.amd_hevc_gop_size) ?? -1
+    configData.dynamic_resolution_follow_display = normalizeEnabledDisabledValue(configData.dynamic_resolution_follow_display)
     configData.fec_auto = normalizeEnabledDisabledValue(configData.fec_auto)
     configData.mat_live = normalizeEnabledDisabledValue(configData.mat_live)
+    configData.network_bypass_proxy = normalizeEnabledDisabledValue(configData.network_bypass_proxy)
+    configData.network_external_check = normalizeEnabledDisabledValue(configData.network_external_check)
     configData.nvenc_manage_driver_settings = normalizeEnabledDisabledValue(configData.nvenc_manage_driver_settings)
     configData.nvenc_spatial_aq = normalizeEnabledDisabledValue(configData.nvenc_spatial_aq)
     configData.nvenc_vdd_force_vsync = normalizeEnabledDisabledValue(configData.nvenc_vdd_force_vsync)
     configData.vdd_privacy_screen = normalizeEnabledDisabledValue(configData.vdd_privacy_screen)
+    for (const key of BOOLEAN_SWITCH_KEYS) {
+      configData[key] = normalizeBooleanValue(configData[key])
+    }
     config.value = configData
 
     fillDefaultValues()

@@ -157,6 +157,22 @@ const portRows = computed(() => {
         <CfgRow id="webhook" title="Webhook" icon="notifications" />
       </MGroup>
     </MSection>
+
+    <!-- USB 有线串流: the VoidLink host opt-in, which client platforms have it and where to get that client -->
+    <MSection v-if="platform === 'windows'" :title="$t('shell.usb_wired_streaming')" :description="$t('config.usb_wired_streaming_description')">
+      <MGroup>
+        <CfgSwitch :config="config" k="usb_wired_streaming_enabled" :on="true" :off="false" def="false" />
+        <MItem icon="mobile" :title="$t('config.usb_wired_platform_ios')" :value="$t('config.usb_wired_platform_ios_status')" />
+        <MItem icon="android" :title="$t('config.usb_wired_platform_android')" :value="$t('config.usb_wired_platform_wip')" />
+        <MItem icon="desktop_windows" :title="$t('config.usb_wired_platform_pc')" :value="$t('config.usb_wired_platform_wip')" />
+      </MGroup>
+      <MNotice>
+        <span>{{ $t('config.usb_wired_ios_notice') }}</span>
+        <template #action>
+          <MButton variant="text" size="sm" @click="openVoidLink">{{ $t('config.usb_wired_get_voidlink') }}</MButton>
+        </template>
+      </MNotice>
+    </MSection>
   </CfgTop>
 
   <CfgSub id="expert" :title="$t('tabs.advanced')" inline>
@@ -199,22 +215,6 @@ const portRows = computed(() => {
   </CfgSub>
 
   <CfgSub id="webhook" title="Webhook"><WebhookCard /></CfgSub>
-
-  <!-- USB 有线串流: the VoidLink host opt-in, which client platforms have it and where to get that client -->
-  <MSection v-if="platform === 'windows'" :title="$t('shell.usb_wired_streaming')" :description="$t('config.usb_wired_streaming_description')">
-    <MGroup>
-      <CfgSwitch :config="config" k="usb_wired_streaming_enabled" :on="true" :off="false" def="false" />
-      <MItem icon="mobile" :title="$t('config.usb_wired_platform_ios')" :value="$t('config.usb_wired_platform_ios_status')" />
-      <MItem icon="android" :title="$t('config.usb_wired_platform_android')" :value="$t('config.usb_wired_platform_wip')" />
-      <MItem icon="desktop_windows" :title="$t('config.usb_wired_platform_pc')" :value="$t('config.usb_wired_platform_wip')" />
-    </MGroup>
-    <MNotice>
-      <span>{{ $t('config.usb_wired_ios_notice') }}</span>
-      <template #action>
-        <MButton variant="text" size="sm" @click="openVoidLink">{{ $t('config.usb_wired_get_voidlink') }}</MButton>
-      </template>
-    </MNotice>
-  </MSection>
 
   <MDialog v-model="upnpAsk" :title="rm.confirmTitle" icon="warning" tone="warning">
     <p>{{ rm.confirmText }}</p>
