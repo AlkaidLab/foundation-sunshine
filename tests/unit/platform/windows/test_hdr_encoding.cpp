@@ -15,6 +15,8 @@
   #include <d3dcompiler.h>
   #include <wrl/client.h>
 
+  #include "src/platform/windows/hdr_analysis_input.h"
+
 namespace {
   using Microsoft::WRL::ComPtr;
 
@@ -303,6 +305,72 @@ void main(uint3 id : SV_DispatchThreadID) {
     return std::pow((3424.0 / 4096.0 + (2413.0 / 128.0) * p) /
                       (1.0 + (2392.0 / 128.0) * p),
       2523.0 / 32.0);
+  }
+
+  TEST(HdrEncoding, DirectAnalysisRequiresTheCurrentDrawTexture) {
+    using platf::dxgi::hdr_analysis_input_e;
+    using platf::dxgi::select_hdr_analysis_input;
+    ComPtr<ID3D11Device> device;
+    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
+
+    D3D11_TEXTURE2D_DESC desc {};
+    desc.Width = 16;
+    desc.Height = 8;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> capture, filtered;
+    ComPtr<ID3D11ShaderResourceView> capture_srv, filtered_srv;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &capture));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &filtered));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(capture.Get(), nullptr, &capture_srv));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(filtered.Get(), nullptr, &filtered_srv));
+
+    EXPECT_EQ(select_hdr_analysis_input(desc, capture.Get(), capture_srv.Get()), hdr_analysis_input_e::direct);
+    EXPECT_EQ(select_hdr_analysis_input(desc, filtered.Get(), filtered_srv.Get()), hdr_analysis_input_e::direct);
+    // A filter's output can have the same dimensions as the original capture.
+    EXPECT_EQ(select_hdr_analysis_input(desc, filtered.Get(), capture_srv.Get()), hdr_analysis_input_e::copy);
+    // Analysis deferred past unlock must still make a private copy.
+    EXPECT_EQ(select_hdr_analysis_input(desc, capture.Get(), nullptr), hdr_analysis_input_e::copy);
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC array_desc {};
+    array_desc.Format = desc.Format;
+    array_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    array_desc.Texture2DArray.MipLevels = array_desc.Texture2DArray.ArraySize = 1;
+    ComPtr<ID3D11ShaderResourceView> array_srv;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(capture.Get(), &array_desc, &array_srv));
+    EXPECT_EQ(select_hdr_analysis_input(desc, capture.Get(), array_srv.Get()), hdr_analysis_input_e::copy);
+  }
+
+  TEST(HdrEncoding, IncompatibleAnalysisInputSkipsBothDirectAndCopy) {
+    using platf::dxgi::hdr_analysis_input_e;
+    using platf::dxgi::select_hdr_analysis_input;
+    ComPtr<ID3D11Device> device;
+    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
+    D3D11_TEXTURE2D_DESC expected {};
+    expected.Width = 16;
+    expected.Height = 8;
+    expected.MipLevels = expected.ArraySize = expected.SampleDesc.Count = 1;
+    expected.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    expected.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    EXPECT_EQ(select_hdr_analysis_input(expected, nullptr, nullptr), hdr_analysis_input_e::skip);
+
+    auto resized = expected;
+    resized.Width /= 2;
+    auto wrong_format = expected;
+    wrong_format.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    auto mipmapped = expected;
+    mipmapped.MipLevels = 2;
+    for (const auto &desc : { resized, wrong_format, mipmapped }) {
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> srv;
+      ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture));
+      ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &srv));
+      EXPECT_EQ(select_hdr_analysis_input(expected, texture.Get(), srv.Get()), hdr_analysis_input_e::skip);
+      EXPECT_EQ(select_hdr_analysis_input(expected, texture.Get(), nullptr), hdr_analysis_input_e::skip);
+    }
   }
 
   void
@@ -643,68 +711,6 @@ void main(uint3 id : SV_DispatchThreadID) {
         context->Unmap(snapshot_readback.Get(), 0);
       }
     }
-  }
-
-  TEST(HdrEncoding, FinalUvDrawPreservesEveryUnorm16Code) {
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
-    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
-
-    const auto dir = std::filesystem::path(SUNSHINE_SHADERS_DIR);
-    ComPtr<ID3DBlob> vs_code, ps_code;
-    ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile((dir / "convert_yuv420_planar_y_vs.hlsl").c_str(),
-      nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main_vs", "vs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs_code, nullptr));
-    ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile((dir / "convert_yuv420_p010_uv_copy_ps.hlsl").c_str(),
-      nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main_ps", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps_code, nullptr));
-    ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> ps;
-    ASSERT_HRESULT_SUCCEEDED(device->CreateVertexShader(vs_code->GetBufferPointer(), vs_code->GetBufferSize(), nullptr, &vs));
-    ASSERT_HRESULT_SUCCEEDED(device->CreatePixelShader(ps_code->GetBufferPointer(), ps_code->GetBufferSize(), nullptr, &ps));
-
-    // Exercise the UV plane's view format directly, without requiring P010 support on WARP.
-    constexpr UINT size = 256;
-    std::array<uint16_t, size * size * 2> codes;
-    for (UINT i = 0; i < size * size; ++i) {
-      codes[2 * i] = static_cast<uint16_t>(i);
-      codes[2 * i + 1] = static_cast<uint16_t>(65535 - i);
-    }
-    D3D11_TEXTURE2D_DESC desc {};
-    desc.Width = desc.Height = size;
-    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_R16G16_UNORM;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    const D3D11_SUBRESOURCE_DATA initial { codes.data(), size * 4, 0 };
-    ComPtr<ID3D11Texture2D> source, target, readback;
-    ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11RenderTargetView> rtv;
-    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, &initial, &source));
-    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(source.Get(), nullptr, &srv));
-    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target));
-    ASSERT_HRESULT_SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv));
-    desc.BindFlags = 0;
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback));
-
-    const D3D11_VIEWPORT viewport { 0, 0, size, size, 0, 1 };
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->RSSetViewports(1, &viewport);
-    context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-    context->VSSetShader(vs.Get(), nullptr, 0);
-    context->PSSetShader(ps.Get(), nullptr, 0);
-    context->PSSetShaderResources(0, 1, srv.GetAddressOf());
-    context->Draw(3, 0);
-    context->OMSetRenderTargets(0, nullptr, nullptr);
-    context->CopyResource(readback.Get(), target.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped {};
-    ASSERT_HRESULT_SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
-    for (UINT y = 0; y < size; ++y) {
-      const auto *row = reinterpret_cast<const uint16_t *>(static_cast<const uint8_t *>(mapped.pData) + y * mapped.RowPitch);
-      EXPECT_TRUE(std::equal(row, row + size * 2, codes.data() + y * size * 2)) << "UV row " << y;
-    }
-    context->Unmap(readback.Get(), 0);
   }
 
   TEST(HdrEncoding, ShaderFallbackStillAnalyzesLinearScRgb) {

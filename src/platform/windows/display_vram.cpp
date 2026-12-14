@@ -29,6 +29,7 @@ extern "C" {
 #include "src/image_enhancement/config.h"
 #include "display_cursor.h"
 #include "display_vram_internal.h"
+#include "hdr_analysis_input.h"
 #include "misc.h"
 #include "pre_encode_filter.h"
 #include "src/config.h"
@@ -740,26 +741,30 @@ namespace platf::dxgi {
         }
         const bool pixel_shader_draw = !vpe_used && !cs_used;
 
-        // VPE scaling/filtering is driver-specific. Analyze the actual encoded-domain
-        // output instead of reusing statistics from a different source/resampler.
-        HdrAnalysisSource hdr_analysis_source;
-        if (hdr_analysis_due) {
-          hdr_analysis_source = vpe_used ? prepare_vpe_hdr_analysis_source() :
-                                          prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture);
-        }
-
-        // A pixel-shader frame has to end with its conversion draw. After a compute
-        // dispatch, some NVIDIA configurations keep reporting this context as busy on
-        // the 3D engine until the next full pixel-shader draw, so a dispatch recorded
-        // after the conversion marks the engine busy until the next frame.
-        if (hdr_analysis_source && pixel_shader_draw) {
-          dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
-          hdr_analysis_source = HdrAnalysisSource {};
-        }
-
+        HdrAnalysisSource deferred_analysis;
         if (pixel_shader_draw) {
+          if (hdr_analysis_due) {
+            // The draw input is still locked, or is the filter's private output.
+            // Consume and unbind it here. Some NVIDIA drivers report the 3D engine
+            // busy until the next full PS draw if a dispatch follows conversion.
+            auto *draw_srv = hdr_analysis_direct_ps ? conversion_input_srv : nullptr;
+            dispatch_hdr_analysis(prepare_full_frame_hdr_analysis(conversion_input_texture, draw_srv), gpu_timing);
+          }
           draw(conversion_input_srv, out_Y_or_YUV_viewports, out_UV_viewport);
           mark_draw_gpu_timing(gpu_timing);
+        }
+        else if (hdr_analysis_due) {
+          // Only private resources may be used after releasing the capture mutex.
+          if (vpe_used) {
+            // Analyze the actual output of the driver's VPE resampler.
+            deferred_analysis = prepare_vpe_hdr_analysis_source();
+          }
+          else if (hdr_analysis_snapshot_written) {
+            deferred_analysis = { hdr_analysis_snapshot_srv.get(), hdr_analysis_snapshot_cbuf.get() };
+          }
+          else {
+            deferred_analysis = prepare_full_frame_hdr_analysis(conversion_input_texture, nullptr);
+          }
         }
 
         ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
@@ -777,17 +782,8 @@ namespace platf::dxgi {
           cpu_submit_timing.add(elapsed_ms(std::chrono::steady_clock::now() - submit_start));
         }
 
-        if (hdr_analysis_source) {
-          dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
-        }
-        // Only private resources are read here. The UV variant needs its draw
-        // on every CS frame, including frames where analysis was skipped.
-        if (cs_used && hdr_finish.shader) {
-          draw_hdr_finish();
-          if (hdr_analysis_snapshot_written && !img.dummy && !hdr_finish.logged) {
-            BOOST_LOG(info) << "[vram] Fused P010 final draw active: "sv << (hdr_finish.tiny_target ? "tiny" : "uv");
-            hdr_finish.logged = true;
-          }
+        if (deferred_analysis) {
+          dispatch_hdr_analysis(deferred_analysis, gpu_timing);
         }
         finish_gpu_timing_sample(gpu_timing);
         if (vram_timing_enabled) {
@@ -1294,7 +1290,7 @@ namespace platf::dxgi {
         int active_h = static_cast<int>(std::lround(out_height_f));
         int active_off_x = static_cast<int>(std::lround(offsetX));
         int active_off_y = static_cast<int>(std::lround(offsetY));
-        init_compute_path(out_width, out_height, active_w, active_h, active_off_x, active_off_y, colorspace, is_probe);
+        init_compute_path(out_width, out_height, active_w, active_h, active_off_x, active_off_y, colorspace);
         init_vpe_path(out_width, out_height, active_w, active_h, active_off_x, active_off_y, colorspace, is_probe);
       }
 
@@ -2150,13 +2146,6 @@ namespace platf::dxgi {
     ps_t convert_UV_ps;
     ps_t convert_UV_fp16_ps;
 
-    struct {
-      ps_t shader;
-      shader_res_t uv_source;
-      render_target_t tiny_target;
-      bool logged = false;
-    } hdr_finish;
-
     std::array<D3D11_VIEWPORT, 3> out_Y_or_YUV_viewports, out_Y_or_YUV_viewports_for_clear;
     D3D11_VIEWPORT out_UV_viewport, out_UV_viewport_for_clear;
 
@@ -2200,6 +2189,8 @@ namespace platf::dxgi {
     cs_t hdr_pass1_cs;                     // First pass: per-tile analysis
     cs_t hdr_pass2_cs;                     // Second pass: global reduction
     D3D11_TEXTURE2D_DESC hdr_analysis_input_desc {}; // Matches the full-frame analysis constant buffer
+    bool hdr_analysis_direct_ps = false;
+    bool hdr_analysis_direct_logged = false;
     std::chrono::steady_clock::time_point hdr_analysis_input_retry_at {};
     texture2d_t hdr_analysis_input_tex;    // Allocated on the first compatible full-frame fallback
     shader_res_t hdr_analysis_input_srv;   // SRV for the copied HDR frame
@@ -2596,40 +2587,24 @@ namespace platf::dxgi {
       return { vpe_analysis_y_srv.get(), vpe_analysis_cbuf.get(), vpe_analysis_uv_srv.get() };
     }
 
-    /**
-     * @brief Prepare the common analysis contract from either available source.
-     */
+    // A non-null draw_srv is borrowed only for the immediate, pre-draw dispatch.
+    // Deferred analysis always gets an encoder-owned copy.
     HdrAnalysisSource
-    prepare_hdr_analysis_source(
-      bool snapshot_written,
-      ID3D11Texture2D *encoder_texture) {
-      if (snapshot_written) {
-        return {
-          hdr_analysis_snapshot_srv.get(),
-          hdr_analysis_snapshot_cbuf.get(),
-        };
+    prepare_full_frame_hdr_analysis(ID3D11Texture2D *input_texture, ID3D11ShaderResourceView *draw_srv) {
+      const auto &analysis_desc = hdr_analysis_input_desc;
+      switch (select_hdr_analysis_input(analysis_desc, input_texture, draw_srv)) {
+        case hdr_analysis_input_e::skip:
+          return {};
+        case hdr_analysis_input_e::direct:
+          if (!hdr_analysis_direct_logged) {
+            BOOST_LOG(info) << "[vram] HDR analysis using pixel shader input directly"sv;
+            hdr_analysis_direct_logged = true;
+          }
+          return { draw_srv, hdr_analysis_cbuf.get() };
+        case hdr_analysis_input_e::copy:
+          break;
       }
 
-      // Pixel-shader fallback: preserve the source outside the encoder keyed
-      // mutex, then analyze the same unmodified scRGB signal used for encoding.
-      if (!encoder_texture) {
-        return {};
-      }
-      const auto &analysis_desc = hdr_analysis_input_desc;
-      D3D11_TEXTURE2D_DESC encoder_desc {};
-      encoder_texture->GetDesc(&encoder_desc);
-      if (analysis_desc.Width != encoder_desc.Width ||
-          analysis_desc.Height != encoder_desc.Height ||
-          analysis_desc.MipLevels != encoder_desc.MipLevels ||
-          analysis_desc.ArraySize != encoder_desc.ArraySize ||
-          analysis_desc.Format != encoder_desc.Format ||
-          analysis_desc.SampleDesc.Count != encoder_desc.SampleDesc.Count ||
-          analysis_desc.SampleDesc.Quality != encoder_desc.SampleDesc.Quality) {
-        // WGC window capture may change size independently of the display-sized
-        // analysis resources. Dropping this sample is safer than copying
-        // incompatible resources and reusing stale luminance metadata.
-        return {};
-      }
       if (!hdr_analysis_input_tex) {
         const auto now = std::chrono::steady_clock::now();
         if (now < hdr_analysis_input_retry_at) return {};
@@ -2648,7 +2623,7 @@ namespace platf::dxgi {
         hdr_analysis_input_tex = std::move(texture);
         hdr_analysis_input_srv = std::move(srv);
       }
-      device_ctx->CopyResource(hdr_analysis_input_tex.get(), encoder_texture);
+      device_ctx->CopyResource(hdr_analysis_input_tex.get(), input_texture);
       return {
         hdr_analysis_input_srv.get(),
         hdr_analysis_cbuf.get(),
@@ -2900,62 +2875,6 @@ namespace platf::dxgi {
       }
     }
 
-    // Compare a real chroma draw with a one-pixel draw that leaves P010 untouched.
-    // Only the full UV variant redirects u1, and only after all setup succeeds.
-    bool
-    init_hdr_finish(int width, int height, bool tiny) {
-      auto code = compile_pixel_shader(SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_uv_copy_ps.hlsl");
-      ps_t shader;
-      if (!code || FAILED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader))) {
-        return false;
-      }
-
-      D3D11_TEXTURE2D_DESC desc {};
-      desc.Width = tiny ? 1u : static_cast<UINT>(width / 2);
-      desc.Height = tiny ? 1u : static_cast<UINT>(height / 2);
-      desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-      desc.Format = DXGI_FORMAT_R16G16_UNORM;
-      desc.Usage = D3D11_USAGE_DEFAULT;
-      desc.BindFlags = tiny ? D3D11_BIND_RENDER_TARGET : (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
-
-      texture2d_t texture;
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture))) {
-        return false;
-      }
-      if (tiny) {
-        if (FAILED(device->CreateRenderTargetView(texture.get(), nullptr, &hdr_finish.tiny_target))) {
-          return false;
-        }
-      }
-      else {
-        uav_t target;
-        if (FAILED(device->CreateUnorderedAccessView(texture.get(), nullptr, &target)) ||
-            FAILED(device->CreateShaderResourceView(texture.get(), nullptr, &hdr_finish.uv_source))) {
-          return false;
-        }
-        cs_uv_uav = std::move(target);
-      }
-      hdr_finish.shader = std::move(shader);
-      return true;
-    }
-
-    void
-    draw_hdr_finish() {
-      const bool tiny = static_cast<bool>(hdr_finish.tiny_target);
-      const D3D11_VIEWPORT pixel { 0, 0, 1, 1, 0, 1 };
-      auto *target = tiny ? hdr_finish.tiny_target.get() : out_UV_rtv.get();
-      auto *input = tiny ? hdr_analysis_snapshot_srv.get() : hdr_finish.uv_source.get();
-      device_ctx->OMSetRenderTargets(1, &target, nullptr);
-      device_ctx->RSSetViewports(1, tiny ? &pixel : &out_UV_viewport);
-      device_ctx->VSSetShader(convert_Y_or_YUV_vs.get(), nullptr, 0);
-      device_ctx->PSSetShader(hdr_finish.shader.get(), nullptr, 0);
-      device_ctx->PSSetShaderResources(0, 1, &input);
-      device_ctx->Draw(3, 0);
-      input = nullptr;
-      device_ctx->PSSetShaderResources(0, 1, &input);
-      device_ctx->OMSetRenderTargets(0, nullptr, nullptr);
-    }
-
     // ===== Compute-shader RGB->P010 fast path (Phase 1) =====
     // Allocates a P010 scratch texture with UAV bind, creates plane UAVs and a layout cbuffer.
     // Probes runtime support; if anything fails, leaves cs_path_active = false (PS path stays active).
@@ -2964,12 +2883,13 @@ namespace platf::dxgi {
     init_compute_path(int out_width, int out_height,
                       int active_w, int active_h,
                       int active_offset_x, int active_offset_y,
-                      const ::video::sunshine_colorspace_t &colorspace, bool is_probe) {
+                      const ::video::sunshine_colorspace_t &colorspace) {
       cs_path_active = false;
       cs_writes_output_directly = false;
-      hdr_finish = {};
       cs_for_p010 = false;
       cs_is_scaled = false;
+      hdr_analysis_direct_ps = false;
+      hdr_analysis_direct_logged = false;
       cs_p010.reset();
       cs_p010_hdr_analysis.reset();
       cs_nv12_pass.reset();
@@ -3048,6 +2968,9 @@ namespace platf::dxgi {
       const bool nvidia_monitor_capture = nvidia_adapter && display->captures_monitor;
       const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_monitor_capture;
       if (cfg == "auto" && !is_scaled && !fuse_native_hdr_analysis) {
+        // Only the native NVIDIA monitor path selected above borrows the draw
+        // input. Explicit "off" retains the full-frame copy as a fallback.
+        hdr_analysis_direct_ps = is_p010 && hdr_analysis_enabled && nvidia_monitor_capture;
         cs_fallback_reason = "not_beneficial";
         return;
       }
@@ -3356,15 +3279,6 @@ namespace platf::dxgi {
       cs_use_pq = use_pq;
       cs_for_p010 = is_p010;
       cs_is_scaled = is_scaled;
-      if (!is_probe && cfg == "on" && nvidia_monitor_capture && !is_scaled && is_p010 &&
-          hdr_analysis_snapshot_enabled && cs_writes_output_directly && out_UV_rtv &&
-          active_w == out_width && active_h == out_height && active_offset_x == 0 && active_offset_y == 0) {
-        const char *mode = std::getenv("SUNSHINE_HDR_UV_FINISH");
-        const bool tiny = mode && "tiny"sv == mode;
-        if (mode && (tiny || "1"sv == mode) && !init_hdr_finish(active_w, active_h, tiny)) {
-          BOOST_LOG(warning) << "[vram] Experimental final draw unavailable, keeping direct P010";
-        }
-      }
       if (is_p010) {
         BOOST_LOG(info) << "CS RGB->P010 fast path enabled ("
                         << (use_pq ? "PQ" : "HLG") << ", "
