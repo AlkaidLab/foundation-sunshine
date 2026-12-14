@@ -390,6 +390,12 @@ namespace platf::dxgi {
     sleep_overshoot_logger.reset();
 
     while (true) {
+      // Check independently of FrameReady, including on a static lock screen.
+      if (streaming::display_mode_gate.pending()) {
+        BOOST_LOG(info) << "[Display Deferred Retry] Releasing capture before mode change";
+        return capture_e::reinit;
+      }
+
       // This will return false if the HDR state changes or for any number of other
       // display or GPU changes. We should reinit to examine the updated state of
       // the display subsystem. It is recommended to call this once per frame.

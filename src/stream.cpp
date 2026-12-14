@@ -773,6 +773,7 @@ namespace stream {
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
+    std::shared_ptr<std::atomic_bool> display_request_alive;
 
     // 保存 launch_session 的关键字段，用于动态参数更新
     bool enable_sops { false };
@@ -2183,6 +2184,7 @@ namespace stream {
 
       rtsp_stream::launch_session_t temp_launch_session {};
       temp_launch_session.id = session->launch_session_id;
+      temp_launch_session.display_request_alive = session->display_request_alive;
       temp_launch_session.client_cert_uuid = session->client_cert_uuid;
       temp_launch_session.client_name = session->client_name;
       temp_launch_session.width = new_width;
@@ -2279,7 +2281,9 @@ namespace stream {
     server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
       if (!session->video.ccfb) return;
       const auto now = std::chrono::steady_clock::now();
-      const auto stats = session->video.ccfb->feedback(payload, now);
+      const bool debug_enabled = config::sunshine.min_log_level <= debug.default_severity();
+      const auto log_interval = debug_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
+      const auto stats = session->video.ccfb->feedback(payload, now, log_interval);
       if (!stats) return;
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
                        << " covered=" << stats->covered << " received=" << stats->received
@@ -2292,11 +2296,12 @@ namespace stream {
       };
       log_span("peak_regular_frame", stats->peak_regular);
       log_span("peak_IDR", stats->peak_idr);
-      if (config::sunshine.min_log_level > debug.default_severity()) return;
+      if (!debug_enabled) return;
       const auto observation = session->video.ccfb->observe(now);
+      const auto sample_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
       const auto log_cohort = [&](const char *kind, const auto &cohort) {
         const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
-        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " cohort=" << kind
+        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sample_ms=" << sample_ms << " cohort=" << kind
                          << " retained=" << cohort.retained << " sent=" << cohort.sent
                          << " covered=" << cohort.covered << " received=" << cohort.received
                          << " CE=" << cohort.ce << " timed=" << cohort.timed
@@ -2306,6 +2311,7 @@ namespace stream {
       log_cohort("earlier", observation.earlier);
       log_cohort("recent", observation.recent);
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id
+                       << " sample_ms=" << sample_ms
                        << " newest_covered_submit_age_ms=" << observation.newest_covered_submit_age_ms.value_or(-1.0)
                        << " relative_delay_change_available=" << observation.relative_delay_change_ms.has_value()
                        << " relative_delay_change_ms=" << observation.relative_delay_change_ms.value_or(0.0);
@@ -4902,6 +4908,7 @@ namespace stream {
       if (!session.lifecycle.request_stop(reason)) {
         return;
       }
+      session.display_request_alive->store(false);
 
       BOOST_LOG(info) << "Stopping streaming session "sv << session.launch_session_id
                       << " [client_uuid="sv << session.client_cert_uuid
@@ -5388,6 +5395,7 @@ namespace stream {
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->launch_session_id = launch_session.id;
+      session->display_request_alive = launch_session.display_request_alive;
       session->nvidia_vsync_lease = launch_session.nvidia_vsync_lease;
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;
       if (!launch_session.control_only) session->privacy_lease = launch_session.privacy_lease;

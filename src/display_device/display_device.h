@@ -178,6 +178,10 @@ namespace display_device {
   device_display_mode_map_t
   get_current_display_modes(const std::unordered_set<std::string> &device_ids);
 
+  /** Compare requested modes using the same refresh-rate tolerance as SetDisplayConfig verification. */
+  bool
+  display_modes_match(const device_display_mode_map_t &current, const device_display_mode_map_t &requested);
+
   /**
    * @brief Set new display modes for the devices.
    * @param modes A map of modes to set.
