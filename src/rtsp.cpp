@@ -48,6 +48,7 @@ extern "C" {
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "process.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
 #include "rtsp.h"
@@ -932,11 +933,44 @@ namespace rtsp_stream {
       // join 可能等待编码和网络线程，等待期间不能持有会话表锁，
       // 否则其他 RTSP/NVHTTP 请求也会被一起堵住。
       for (const auto &session : sessions_to_join) {
-        stream::session::join(*session);
+        stream::session::join(*session, last_video);
       }
+
+      // clear(false) follows every RTSP event, including ticket expiry and
+      // successful ANNOUNCE. A forced clear supersedes any automatic stop.
+      if (all) last_video.cancel();
+      else check_last_video();
     }
 
     streaming::stream_lifecycle_t lifecycle;
+    stream::session::last_video_session_t last_video;
+    bool checking_last_video {};
+
+    void
+    check_last_video() {
+      if (checking_last_video || !last_video.pending() || stream::session::has_active_video_sessions() ||
+          _launch_sessions.has_unstarted_session()) return;
+
+      // A concurrent HTTP preparation can still publish a ticket. Recheck
+      // under cleanup admission and consume the request exactly once.
+      checking_last_video = true;
+      post_cleanup([this] {
+        checking_last_video = false;
+        // A local rescue or explicit /cancel may already be queued behind
+        // this check. Let its own intent win before committing an auto-stop.
+        if (lifecycle.stopping() || stream::session::global_cancel_pending()) {
+          last_video.cancel();
+          return;
+        }
+        const auto stop = last_video.take_if_idle(
+          stream::session::has_active_video_sessions(), _launch_sessions.has_unstarted_session());
+        if (!stop) return;
+        clear(true, stream::session::stop_reason_e::client_cancel);
+        if (stop->terminate_run) {
+          finish_on_worker([run_id = stop->terminate_run] { proc::proc.terminate_instance(run_id); });
+        }
+      });
+    }
 
     // Keep registry/stream changes on the RTSP executor. Slow completion
     // (application exit and CCD restoration) runs on one worker. Its reservation
@@ -1006,19 +1040,15 @@ namespace rtsp_stream {
 
     streaming::stream_lifecycle_t::lease_t
     begin_display() {
-      return lifecycle.begin_display([this, target = std::weak_ptr(release_target)](auto generation, auto action, auto app_run_id) {
+      return lifecycle.begin_display([this, target = std::weak_ptr(release_target)](auto generation, auto action) {
         if (!target.lock()) return;
-        post_cleanup([this, generation, action, app_run_id] {
+        post_cleanup([this, generation, action] {
           using release = streaming::display_release_e;
           if (!lifecycle.consume_release(generation) || action == release::pause) return;
           if (action == release::abandoned) {
             BOOST_LOG(info) << "Display preparation "sv << generation << " ended without a video session; restoring the desktop"sv;
           }
-          // Only a real last-video disconnect may close control-only sessions or the app.
-          if (action == release::stop || action == release::terminate) {
-            clear(true, stream::session::stop_reason_e::client_cancel);
-          }
-          finish_on_worker([action, app_run_id] { stream::session::finish_global_cancel(action == release::terminate, app_run_id); });
+          finish_on_worker(stream::session::restore_stream_display);
         });
       });
     }

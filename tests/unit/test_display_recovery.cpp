@@ -203,13 +203,13 @@ TEST(PrivacySession, DisplayLeaseKeepsPrivacyUntilTheLastOwnerAndRestoresEvenOnP
   display_device::privacy_session_t privacy;
   streaming::stream_lifecycle_t lifecycle;
   std::vector<streaming::display_release_e> actions;
-  auto ticket = lifecycle.begin_display([&](auto, auto action, auto) { actions.push_back(action); });
+  auto ticket = lifecycle.begin_display([&](auto, auto action) { actions.push_back(action); });
   ticket->privacy = privacy.begin(physical_screen_mode_e::artwork);
   auto stream = lifecycle.current();
   ticket.reset();
   ASSERT_TRUE(privacy.acquire());
   stream->video_connected();
-  stream->video_ended(true, true, false, false);
+  stream->video_ended(true, streaming::display_release_e::pause);
   EXPECT_TRUE(actions.empty());
   stream.reset();
   EXPECT_FALSE(privacy.acquire());

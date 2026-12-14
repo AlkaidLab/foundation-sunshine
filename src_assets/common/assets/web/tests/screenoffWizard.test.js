@@ -46,6 +46,15 @@ test('息屏串流的说明解释黑屏行为并指向自动结束串流', () =>
   for (const locale of [en, zh]) assert.ok(locale.config.screenoff_tip.includes('Ctrl+Alt+Shift+Home'))
 })
 
+test('自动结束应用的提示区分首次连接失败和已连接客户端断开后的重连', () => {
+  for (const lang of ['en', 'en_GB', 'en_US', 'zh', 'zh_TW']) {
+    const { config } = JSON.parse(readFileSync(join(WEB, 'public/assets/locale', lang + '.json'), 'utf8'))
+    const hint = config.stop_and_terminate_on_last_video_session_desc
+    assert.match(hint, /failed initial connection|首次连|首次連/)
+    assert.match(hint, /all retries fail|全部失败|全部失敗/)
+  }
+})
+
 test('息屏串流的中英文文案齐全，旧组合提示与确认框键已移除', () => {
   const en = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/zh.json'), 'utf8'))

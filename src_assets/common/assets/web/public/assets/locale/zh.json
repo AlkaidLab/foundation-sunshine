@@ -1057,7 +1057,7 @@
     "stop_on_last_video_session": "自动结束串流",
     "stop_on_last_video_session_desc": "最后一个视频客户端断开后，自动结束串流并恢复显示器状态。应用继续运行，客户端可以重新连接继续串流；若开启「断开后同时结束应用」，应用会一并结束。",
     "stop_and_terminate_on_last_video_session": "断开后同时结束应用",
-    "stop_and_terminate_on_last_video_session_desc": "配合自动结束串流使用：最后一个客户端断开时，连同当前应用一起结束（旧版本行为）。关闭时应用继续运行。",
+    "stop_and_terminate_on_last_video_session_desc": "最后一个视频客户端断开后结束应用。若有人正在重连，连上就继续串流，全部失败才结束应用。首次连接未建立视频时，应用会保留。",
     "launch_splash": "启动画面",
     "launch_splash_desc": "游戏启动时，在串流的显示器上显示游戏名称和进度，直到游戏窗口出现。",
     "stream_audio": "启用串流音频",

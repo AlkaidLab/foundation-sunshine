@@ -1203,7 +1203,7 @@
     "stop_on_last_video_session": "Спиране на поточното предаване, когато всички клиенти прекъснат връзката",
     "stop_on_last_video_session_desc": "След като запазите и приложите тази настройка, Sunshine ще затвори приложението и ще възстанови дисплея, когато всички клиенти прекъснат връзката. Когато е изключено, съществуващото поведение за Resume се запазва.",
     "stop_and_terminate_on_last_video_session": "Also end the app on disconnect",
-    "stop_and_terminate_on_last_video_session_desc": "Together with auto-end, the running app is terminated as well when the last client disconnects. This restores the previous behavior where a disconnect could close the app.",
+    "stop_and_terminate_on_last_video_session_desc": "End the app when the last video client disconnects. If clients are reconnecting, end the app only if all retries fail. A failed initial connection alone leaves the app open.",
     "launch_splash": "Екран при стартиране",
     "launch_splash_desc": "Докато играта се стартира, предаваният дисплей показва името и напредъка ѝ, докато се появи прозорецът на играта.",
     "stream_audio": "Активиране на предаване на звука",

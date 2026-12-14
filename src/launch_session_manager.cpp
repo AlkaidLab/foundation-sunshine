@@ -216,6 +216,15 @@ namespace rtsp_stream {
     });
   }
 
+  bool
+  launch_session_manager_t::has_unstarted_session() const {
+    std::lock_guard lock { _impl->mutex };
+    // Only the RTSP executor sets stream_session_started, on successful ANNOUNCE.
+    return std::any_of(_impl->tickets.begin(), _impl->tickets.end(), [](const auto &ticket) {
+      return !ticket.session->stream_session_started;
+    });
+  }
+
   launch_session_manager_t::clock_t::time_point
   launch_session_manager_t::next_expiration() const {
     std::lock_guard lock { _impl->mutex };

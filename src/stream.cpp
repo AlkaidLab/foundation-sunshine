@@ -856,7 +856,7 @@ namespace stream {
     }
 
     // 只递减低位的会话计数，保留可能并发存在的重配置占用位。
-    // 返回注销后的会话数，由最后一个会话负责执行平台停止和显示恢复逻辑。
+    // 返回注销后的会话数，由最后一个会话触发平台停止和自动结束检查。
     std::uint32_t
     unregister_video_session() {
       auto state = video_session_state.load(boost::memory_order_acquire);
@@ -4722,10 +4722,8 @@ namespace stream {
     });
 
     if (session->shutdown_event->peek() || std::chrono::steady_clock::now() >= session->handshake_deadline) return;
-    if (session->display_lease) {
-      session->display_lease->video_connected();
-      session->video_ready = true;
-    }
+    session->video_ready = true;
+    if (session->display_lease) session->display_lease->video_connected();
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
     auto address = session->video.peer.address();
@@ -4855,14 +4853,15 @@ namespace stream {
       return video_session_count() > 0;
     }
 
-    void
-    finish_global_cancel(bool terminate_app, std::optional<std::uint64_t> app_run_id) {
-      launch_splash::end();
+    bool
+    global_cancel_pending() {
+      return global_cancel_state.load(boost::memory_order_acquire) != cancel_idle;
+    }
+
+    static void
+    terminate_current_app() {
       try {
-        if (terminate_app) {
-          if (app_run_id) proc::proc.terminate_instance(*app_run_id);
-          else if (proc::proc.running() > 0) proc::proc.terminate();  // Explicit /cancel.
-        }
+        if (proc::proc.running() > 0) proc::proc.terminate();  // Explicit /cancel.
       }
       catch (const std::exception &e) {
         BOOST_LOG(error) << "Failed to terminate the running application during app cancel: "sv << e.what();
@@ -4870,21 +4869,25 @@ namespace stream {
       catch (...) {
         BOOST_LOG(error) << "Failed to terminate the running application during app cancel"sv;
       }
+    }
 
+    void
+    restore_stream_display() {
+      launch_splash::end();
       try {
         watch_display_restore([] { display_device::session_t::get().restore_after_stream(); });
       }
       catch (const std::exception &e) {
-        BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
+        BOOST_LOG(error) << "Failed to restore the stream display: "sv << e.what();
       }
       catch (...) {
-        BOOST_LOG(error) << "Failed to restore display state during app cancel"sv;
+        BOOST_LOG(error) << "Failed to restore the stream display"sv;
       }
     }
 
     void
-    request_global_cancel(std::string_view source, bool terminate_app) {
-      const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
+    request_global_cancel(std::string_view source, bool close_app) {
+      const int desired = close_app ? cancel_stop_and_terminate : cancel_stop;
       // A concurrent /cancel upgrades a local display rescue to app termination.
       int previous = cancel_idle;
       while (!global_cancel_state.compare_exchange_weak(previous, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
@@ -4895,7 +4898,9 @@ namespace stream {
       rtsp_stream::terminate_sessions_async_if(
         stop_reason_e::client_cancel, {}, [](bool started) {
           const auto intent = global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
-          if (started) finish_global_cancel(intent == cancel_stop_and_terminate);
+          if (!started) return;
+          if (intent == cancel_stop_and_terminate) terminate_current_app();
+          restore_stream_display();
         });
     }
 
@@ -5016,7 +5021,7 @@ namespace stream {
     }
 
     void
-    join(session_t &session) {
+    join(session_t &session, last_video_session_t &last_video) {
       // Current Nvidia drivers have a bug where NVENC can deadlock the encoder thread with hardware-accelerated
       // GPU scheduling enabled. If this happens, we will terminate ourselves and the service can restart.
       // The alternative is that Sunshine can never start another session until it's manually restarted.
@@ -5089,11 +5094,11 @@ namespace stream {
 
         const bool last_registered = unregister_video_session() == 0;
         const bool app_running = (last_registered || session.video_ready) && proc::proc.running() > 0;
+        const bool auto_stop = last_video_session_t::automatic(stop_reason, config::stream.stop_on_last_video_session);
+        last_video.video_ended(session.video_ready, auto_stop, config::stream.stop_and_terminate_on_last_video_session, session.app_run_id);
         if (session.display_lease) {
-          const bool explicit_stop = stop_reason == stop_reason_e::client_cancel || stop_reason == stop_reason_e::host_terminate;
-          session.display_lease->video_ended(session.video_ready, app_running,
-            config::stream.stop_on_last_video_session, config::stream.stop_and_terminate_on_last_video_session,
-            explicit_stop, session.app_run_id);
+          using release = streaming::display_release_e;
+          session.display_lease->video_ended(session.video_ready, app_running && !auto_stop ? release::pause : release::restore);
         }
 
         // Platform callbacks follow thread registration, independent of channel readiness.

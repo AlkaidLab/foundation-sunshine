@@ -323,7 +323,9 @@ provide the desktop of a separate RDP session.
             If no client has reached the video channel since display preparation, a handshake timeout
             restores the display and leaves the application running regardless of either setting.
             If a video client disconnected while another was connecting, a failed reconnect
-            completes the earlier disconnect action. Automatic termination only affects the original app instance.
+            completes the earlier disconnect action. A successful reconnect keeps the app running.
+            Display restoration never requests application termination. An automatic stop only affects
+            the original app instance.
             A new application launch that fails to publish its ticket is still rolled back.
         </td>
     </tr>

@@ -21,6 +21,7 @@
 #include "audio.h"
 #include "crypto.h"
 #include "session_info.h"
+#include "streaming/last_video_session.h"
 #include "video.h"
 
 namespace rtsp_stream {
@@ -82,17 +83,6 @@ namespace stream {
   };
 
   namespace session {
-    enum class stop_reason_e : int {
-      none,
-      control_disconnect,
-      control_timeout,
-      protocol_error,
-      video_ended,
-      audio_ended,
-      client_cancel,
-      host_terminate,
-    };
-
     const char *
     stop_reason_name(stop_reason_e reason);
 
@@ -160,7 +150,7 @@ namespace stream {
     void
     stop(session_t &session, stop_reason_e reason = stop_reason_e::none);
     void
-    join(session_t &session);
+    join(session_t &session, last_video_session_t &last_video);
     state_e
     state(session_t &session);
 
@@ -174,15 +164,18 @@ namespace stream {
     bool
     has_active_video_sessions();
 
+    bool
+    global_cancel_pending();
+
     /**
      * @brief Stop streaming asynchronously, optionally terminating the application.
      */
     void
-    request_global_cancel(std::string_view source, bool terminate_app = true);
+    request_global_cancel(std::string_view source, bool close_app = true);
 
-    // Called on the cleanup worker while cleanup owns display admission.
+    // The display worker has no authority to stop a session or an app.
     void
-    finish_global_cancel(bool terminate_app, std::optional<std::uint64_t> app_run_id = std::nullopt);
+    restore_stream_display();
 
     void watch_display_restore(const std::function<void()> &restore);
 

@@ -9,9 +9,9 @@
 #include <utility>
 
 namespace streaming {
-  // One display preparation can be shared by several tickets and video sessions.
-  // An abandoned preparation must never inherit the app termination preference.
-  enum class display_release_e { abandoned, pause, restore, stop, terminate };
+  // A display release can only keep or restore the desktop. An abandoned
+  // preparation also needs to dismiss the launch splash.
+  enum class display_release_e { abandoned, pause, restore };
 
   // ANNOUNCE does not grant another complete idle timeout to the first
   // video ping or USB reader if the ticket has nearly exhausted its budget.
@@ -27,7 +27,6 @@ namespace streaming {
     // Keep the privacy token live even between HTTP admission and ticket binding.
     std::shared_ptr<std::atomic_bool> privacy;
     display_release_e action { display_release_e::abandoned };
-    std::uint64_t app_run_id {};
 
     // A continuous stretch without a working video channel has a fixed budget.
     // Overlapping clients cannot keep an abandoned desktop alive by taking turns.
@@ -52,21 +51,14 @@ namespace streaming {
     // Called after joining the video thread, including when another ANNOUNCE
     // already started threads but has not yet established its own channel.
     void
-    video_ended(bool ready, bool app_running, bool auto_stop, bool terminate_app,
-                bool explicit_stop = false, std::uint64_t run_id = 0) {
+    video_ended(bool ready, display_release_e on_last_video) {
       if (!ready) return;
       std::lock_guard lock { window_mutex_ };
       if (--ready_count_ != 0) return;
       // An existing pending ticket can bridge the disconnect to a later
       // request. That request must not restart the full no-video timeout.
       last_disconnect_ = clock::now();
-      app_run_id = run_id;
-      if (auto_stop && !explicit_stop) {
-        action = terminate_app ? display_release_e::terminate : display_release_e::stop;
-      }
-      else {
-        action = app_running ? display_release_e::pause : display_release_e::restore;
-      }
+      action = on_last_video;
     }
 
   private:
@@ -159,9 +151,8 @@ namespace streaming {
         // A protected capture must uncover the local desktop even on pause.
         const auto action = owner->privacy && owner->action == display_release_e::pause ?
                               display_release_e::restore : owner->action;
-        const auto run_id = owner->app_run_id;
         delete owner;
-        released(generation, action, run_id);
+        released(generation, action);
       });
       std::lock_guard lock { mutex_ };
       outstanding_ = true;
