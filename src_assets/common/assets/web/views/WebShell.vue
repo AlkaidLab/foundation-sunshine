@@ -129,6 +129,7 @@ const VIEWS = {
   downloads: lazy(() => import('./Downloads.vue')),
   troubleshooting: lazy(() => import('./Troubleshooting.vue')),
   password: lazy(() => import('./SecurityLogin.vue')),
+  'qq-mail': lazy(() => import('./QqMailSettings.vue')),
   'help-page': lazy(() => import('./Help.vue')),
   about: lazy(() => import('./About.vue')),
   appearance: lazy(() => import('./Appearance.vue')),
@@ -190,6 +191,7 @@ const PAGES = {
   downloads: { rail: 'stream', path: '/downloads', icon: 'download', tone: 'success', label: 'resource_card.client_downloads' },
   config: { rail: 'config', path: '/config', icon: 'tune', tone: 'primary', label: 'navbar.configuration' },
   password: { rail: 'config', path: '/password', icon: 'verified_user', tone: 'error', label: 'navbar.security' },
+  'qq-mail': { rail: 'config', path: '/password#qq-mail', icon: 'inbox', label: 'welcome.qq_mode' },
   // 输入与外设: a place of the input tab each (USB forwarding exists on a Windows host only; the list of the devices on the computer is the control panel's own page)
   gamepad: { rail: 'input', place: true, path: '/config', icon: 'sports_esports', tone: 'primary', label: 'shell.gamepad' },
   keyboard: { rail: 'input', place: true, path: '/config', icon: 'keyboard', tone: 'secondary', label: 'config.input_keyboard_title' },
@@ -247,7 +249,8 @@ const pageLabel = (p) => {
   return ''
 }
 const idFromPath = (path) => {
-  const p = normalise(path)
+  if (/^\/password(?:\.html)?#qq-mail$/.test(path)) return 'qq-mail'
+  const p = normalise(path.split(/[?#]/, 1)[0])
   if (p === '/index') return 'home'
   if (p === '/diagnostics') return 'troubleshooting'
   return Object.keys(PAGES).find((id) => PAGES[id].path === p) || 'home'
@@ -271,7 +274,7 @@ const nav = createNav({
   entriesFrom: (location) => {
     // the old address of the DualSense page: it is part of the gamepad page of 输入 now
     if (normalise(location.pathname) === '/dualsense') return [{ id: 'gamepad' }]
-    const id = hashPage(location.hash) || idFromPath(location.pathname)
+    const id = hashPage(location.hash) || idFromPath(location.pathname + location.hash)
     // the configuration opens on the tab (and setting) that the address names
     if (id === 'config') {
       const params = parseSettingsHash(location.hash, SEARCH_INDEX) || { tab: 'general' }
@@ -293,16 +296,18 @@ const nav = createNav({
 // Inside the control panel the panel's own navigation is the shell; the page shows only its content.
 const embedded = window.isTauri === true && window.parent !== window
 registerPending({ t, te, locale: uiLocale.value, embedded })
-const embeddedId = ref(idFromPath(window.location.pathname))
+const currentEmbeddedId = () => idFromPath(window.location.pathname + window.location.hash)
+const embeddedId = ref(currentEmbeddedId())
 // The control panel keeps ONE frame for the pages of the Web (a new frame per address was a new document: html, scripts, mount, first paint, 136 to 151 ms on the real host). It tells the frame the page by a message and the frame
 // swaps the view; the address is replaced (never pushed: Back is the panel's) so that a reload of the frame lands on the same page. At idle the chunks of the other framed pages are loaded, so the swap finds them in memory.
-const FRAMED_IDS = ['pin', 'apps', 'config', 'downloads', 'password']
+const FRAMED_IDS = ['pin', 'apps', 'config', 'downloads', 'password', 'qq-mail']
 if (embedded) {
+  window.addEventListener('hashchange', () => { embeddedId.value = currentEmbeddedId() })
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.data?.type !== 'foundation-frame-go' || typeof event.data.path !== 'string') return
     const path = event.data.path
     if (!path.startsWith('/') || path.startsWith('//')) return
-    const id = idFromPath(path.split(/[?#]/, 1)[0])
+    const id = idFromPath(path)
     if (!FRAMED_IDS.includes(id)) return
     try { history.replaceState(history.state, '', path) } catch { /* a frame that cannot rewrite its address keeps it */ }
     embeddedId.value = id

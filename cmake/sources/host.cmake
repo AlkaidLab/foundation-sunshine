@@ -237,6 +237,7 @@ set(SUNSHINE_HOST_SOURCES
     # src/confighttp
     src/confighttp/common.cpp src/confighttp/common.h
     src/confighttp/auth.cpp src/confighttp/auth.h
+    src/confighttp/qq_mail.cpp src/confighttp/qq_mail.h
     src/confighttp/local_auth_token.cpp src/confighttp/local_auth_token.h
     src/confighttp/session_store.cpp src/confighttp/session_store.h
     src/confighttp/login_throttle.cpp src/confighttp/login_throttle.h

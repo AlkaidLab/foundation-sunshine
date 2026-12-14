@@ -427,3 +427,13 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
 <!-- CONTRIBUTORS:END -->
 
 [查看贡献记录](https://github.com/AlkaidLab/foundation-sunshine/graphs/contributors)
+
+## QQ 邮箱登录
+
+同一 QQ 邮箱的 Moonlight 客户端会自动配对，无需手动输入 PIN。Sunshine 先向串流专用文件夹写入签名回复，再发送通知邮件。手机收到回复后还需通过局域网或公网 IPv6 连到这台主机。
+
+在 Sunshine 本机 Web UI 中打开「设置 → QQ 邮箱登录」，输入至少 6 位的数字 QQ 号或完整 QQ 邮箱，并填写已开通 IMAP/SMTP 的邮箱授权码。登录后可用同邮箱的 Moonlight 邮箱版发现主机。Windows 使用当前运行账户的 DPAPI 和受限文件权限保存授权码。本地 WebUI 账号仍在「安全与登录」中单独创建。
+如果 Windows 运行账户发生变化，导致 Sunshine 无法读取原来的邮箱绑定，重新输入邮箱和有效授权码即可恢复。QQ 邮箱验证成功后，Sunshine 才会替换无法读取的旧绑定。
+多台主机可以共用邮箱。主机会在回信中附上电脑名称，供手机选择；后续连接按主机 ID 匹配。每台主机只能绑定一个 QQ 邮箱。登录成功或再次打开页面时会显示已绑定的邮箱地址。 选择「退出登录」即可解除当前邮箱绑定，然后登录另一个邮箱。本地账号可以继续使用。
+
+邮箱页会列出更新后通过 QQ 邮箱完成配对的设备，显示正在串流或上次串流结束时间。对正在串流的设备可选择「断开连接」，结束该设备的串流并保留配对。配对记录在「连接设备」中管理。

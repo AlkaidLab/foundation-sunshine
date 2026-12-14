@@ -422,6 +422,31 @@ namespace confighttp::clients {
     }
 
     void
+    disconnectClient(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+      if (!require_localhost(response, request, "disconnecting a streaming client")) return;
+
+      json output { { "status", false } };
+      try {
+        const auto input = json::parse(request->content.string());
+        const auto uuid = input.at("uuid").get<std::string>();
+        if (uuid.empty() || uuid.size() > 64 || !nvhttp::find_paired_client(uuid)) {
+          output["error"] = "Client not found or invalid UUID";
+        }
+        else {
+          rtsp_stream::terminate_client_sessions(uuid);
+          output["status"] = true;
+        }
+      }
+      catch (const std::exception &error) {
+        BOOST_LOG(warning) << "Disconnect client: "sv << error.what();
+        output["error"] = "Could not disconnect client";
+      }
+      send_response(response, output);
+    }
+
+    void
     updateClient(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json")) return;
       if (!authenticate(response, request)) return;
@@ -631,6 +656,7 @@ namespace confighttp::clients {
     server.resource["^/api/clients/list$"]["POST"] = saveClients;
     server.resource["^/api/color-profiles$"]["GET"] = listColorProfiles;
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
+    server.resource["^/api/clients/disconnect$"]["POST"] = disconnectClient;
     server.resource["^/api/clients/rename$"]["POST"] = renameClient;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
     server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = approveRemoteEnrollment;

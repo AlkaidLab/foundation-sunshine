@@ -1,4 +1,5 @@
 #include "pairing.h"
+#include "src/confighttp/qq_mail.h"
 #include "pairing_pending.h"
 
 #include <algorithm>
@@ -107,6 +108,7 @@ namespace nvhttp {
       std::string uuid;
       std::string cert;
       bool enabled { true };
+      bool paired_by_mailbox { false };
       client_family::record_t family;
       std::int64_t last_session_ended { 0 };
       // The pairing owns the authorization. Existing sessions only hold weak references.
@@ -243,6 +245,7 @@ namespace nvhttp {
           named_cert_node.put("cert"s, named_cert.cert);
           named_cert_node.put("uuid"s, named_cert.uuid);
           named_cert_node.put("enabled", named_cert.enabled);
+          named_cert_node.put("paired_by_mailbox", named_cert.paired_by_mailbox);
           named_cert_node.put("last_session_ended"s, named_cert.last_session_ended);
           named_cert_node.put("family"s, client_family::to_string(named_cert.family.family));
           named_cert_node.put("family_version"s, named_cert.family.version);
@@ -295,13 +298,14 @@ namespace nvhttp {
     }
 
     void
-    add_authorized_client(const std::string &name, std::string &&cert, client_family::record_t family) {
+    add_authorized_client(const std::string &name, std::string &&cert, client_family::record_t family, bool paired_by_mailbox = false) {
       std::lock_guard mutation_lock { client_mutation_mutex };
       named_cert_t named_cert;
       named_cert.name = name;
       named_cert.cert = std::move(cert);
       named_cert.uuid = uuid_util::uuid_t::generate().string();
       named_cert.family = std::move(family);
+      named_cert.paired_by_mailbox = paired_by_mailbox;
       {
         std::unique_lock<std::shared_mutex> ul(client_state_mutex);
         // A client that pairs again with the certificate it already has is the same device: it keeps its entry and its UUID
@@ -317,6 +321,7 @@ namespace nvhttp {
           if (same_cert->enabled) {
             same_cert->fresh_pairing_until = fresh_pairing_until;
           }
+          same_cert->paired_by_mailbox = named_cert.paired_by_mailbox;
           if (named_cert.family.family != client_family::family_e::unknown) {
             same_cert->family = std::move(named_cert.family);
           }
@@ -358,11 +363,16 @@ namespace nvhttp {
 
       auto uniqID { get_arg(args, "uniqueid") };
 
-      std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
+      std::unique_lock map_lock(map_id_sess_mutex);
+      const auto now = std::chrono::steady_clock::now();
+      std::erase_if(map_id_sess, [&](const auto &entry) {
+        return entry.second.mail_deadline && now >= *entry.second.mail_deadline;
+      });
 
       args_t::const_iterator it;
       if (it = args.find("phrase"); it != std::end(args)) {
-        if (it->second == "getservercert"sv) {
+        const bool mail_pair = it->second == "mailboxcert"sv;
+        if (mail_pair || it->second == "getservercert"sv) {
           if (!pair_rate_limit.check_and_record(client_ip)) {
             BOOST_LOG(warning) << "Pairing rate limited for IP: " << client_ip;
             tree.put("root.<xmlattr>.status_code", 429);
@@ -382,7 +392,36 @@ namespace nvhttp {
           pair_session_t sess;
 
           sess.client.uniqueID = uniqID;
-          sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
+          const auto encoded_cert = get_arg(args, "clientcert", "");
+          if (mail_pair && (encoded_cert.size() < 2 || encoded_cert.size() > 32768 ||
+                            encoded_cert.size() % 2 != 0 ||
+                            encoded_cert.find_first_not_of("0123456789ABCDEFabcdef") != std::string::npos)) {
+            tree.put("root.<xmlattr>.status_code", 400);
+            tree.put("root.paired", 0);
+            return;
+          }
+          sess.client.cert = util::from_hex_vec(encoded_cert, true);
+          std::string mail_secret;
+          if (mail_pair) {
+            const auto salt = get_arg(args, "salt", "");
+            if (salt.size() != 32 || salt.find_first_not_of("0123456789ABCDEF") != std::string::npos ||
+                !crypto::x509(sess.client.cert)) {
+              tree.put("root.<xmlattr>.status_code", 400);
+              tree.put("root.paired", 0);
+              return;
+            }
+            map_lock.unlock();
+            auto mail = confighttp::qq_mail::claim(get_arg(args, "ticket", ""), sess.client.cert);
+            map_lock.lock();
+            if (mail.status != 200 || pairing_pending::has_pending(uniqID)) {
+              tree.put("root.<xmlattr>.status_code", mail.status == 200 ? 409 : mail.status);
+              tree.put("root.<xmlattr>.status_message", mail.message);
+              tree.put("root.paired", 0);
+              return;
+            }
+            mail_secret = std::move(mail.secret);
+            sess.mail_deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+          }
           // The Foundation extension sends clientname; standard Moonlight (macOS Enhanced among them) sends devicename.
           last_pair_name = client_family::pairing_device_name(get_arg(args, "clientname", ""), get_arg(args, "devicename", ""));
           if (last_pair_name.empty()) {
@@ -404,6 +443,11 @@ namespace nvhttp {
           auto ptr = map_id_sess.insert_or_assign(sess.client.uniqueID, std::move(sess)).first;
 
           ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
+          if (mail_pair) {
+            ptr->second.client.name = last_pair_name;
+            getservercert_checked(ptr->second, tree, mail_secret, last_pair_name);
+            return;
+          }
           if (config::sunshine.flags[config::flag::PIN_STDIN]) {
             std::string pin;
 
@@ -559,6 +603,7 @@ namespace nvhttp {
           named_cert.cert = el.get_child("cert").get_value<std::string>();
           named_cert.uuid = el.get_child("uuid").get_value<std::string>();
           named_cert.enabled = el.get<bool>("enabled", true);
+          named_cert.paired_by_mailbox = el.get<bool>("paired_by_mailbox", false);
           named_cert.last_session_ended = el.get<std::int64_t>("last_session_ended", 0);
           named_cert.family.family = client_family::family_from_string(el.get<std::string>("family", "unknown"));
           named_cert.family.version = el.get<std::string>("family_version", "");
@@ -870,7 +915,7 @@ namespace nvhttp {
 
       client.family_observation.now = client_family::unix_now();
       auto family = client_family::merge({}, client.family_observation);
-      add_authorized_client(client.name, std::move(client.cert), std::move(family));
+      add_authorized_client(client.name, std::move(client.cert), std::move(family), sess.mail_deadline.has_value());
     }
     else {
       tree.put("root.paired", 0);
@@ -978,6 +1023,7 @@ namespace nvhttp {
       named_cert_node["name"] = named_cert.name;
       named_cert_node["uuid"] = named_cert.uuid;
       named_cert_node["enabled"] = named_cert.enabled;
+      named_cert_node["pairedByMailbox"] = named_cert.paired_by_mailbox;
       named_cert_node["lastSessionEnded"] = named_cert.last_session_ended;
       named_cert_node.update(client_family::record_json(named_cert.family));
       named_cert_nodes.push_back(named_cert_node);

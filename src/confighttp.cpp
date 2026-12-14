@@ -3,6 +3,10 @@
  * @brief Web UI HTTPS listener lifecycle and module shutdown.
  */
 #include "confighttp.h"
+#include "confighttp/qq_mail.h"
+#include "httpcommon.h"
+#include "nvhttp.h"
+#include <boost/asio.hpp>
 #include "ai/http_stream.h"
 #include "config.h"
 #include "confighttp/local_auth_token.h"
@@ -175,7 +179,23 @@ namespace confighttp {
     }
 
     // Wait for any event
+    std::jthread mailbox_worker([](std::stop_token stop) {
+      qq_mail::listen_mailbox(stop, net::map_port(nvhttp::PORT_HTTP), http::unique_id, []() -> std::string {
+        using boost::asio::ip::udp;
+        boost::asio::io_context io;
+        boost::system::error_code ec;
+        udp::socket socket(io);
+        socket.open(udp::v6(),ec);
+        if (ec) return {};
+        socket.connect({boost::asio::ip::make_address_v6("2001:4860:4860::8888"),53},ec);
+        if (ec) return {};
+        const auto local=socket.local_endpoint(ec);
+        if (ec || !local.address().is_v6() || (local.address().to_v6().to_bytes()[0] & 0xe0)!=0x20) return {};
+        return local.address().to_string();
+      });
+    });
     shutdown_event->view();
+    mailbox_worker.request_stop();
 
     local_auth_token::stop_monitor();
     ai::http::shutdown_streams();

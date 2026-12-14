@@ -5,6 +5,7 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 #include "auth.h"
+#include "qq_mail.h"
 #include "common.h"
 #include "local_auth_token.h"
 #include "login_throttle.h"
@@ -808,6 +809,88 @@ load();
       response->write(web::StatusCode::ok, result.dump(), headers);
     }
 
+    bool
+    read_mail_request(resp_https_t response, req_https_t request, nlohmann::json &body) {
+      if (!authorize_browser_request(response, request)) return false;
+      if (!address_allowed(request)) {
+        response->write(web::StatusCode::forbidden);
+        return false;
+      }
+      return check_content_type(response, request, "application/json") && read_json_request(response, request, body);
+    }
+
+    void
+    handleMailboxLogin(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) return;
+      nlohmann::json body;
+      if (!read_mail_request(response, request, body)) return;
+      const auto remote = net::addr_to_normalized_string(request->remote_endpoint().address());
+      if (!is_local(request)) {
+        write_json_error(response, web::StatusCode::forbidden, "mail_local_only");
+        return;
+      }
+      if (!body.contains("email") || !body["email"].is_string() ||
+          !body.contains("authorization") || !body["authorization"].is_string()) {
+        write_json_error(response, web::StatusCode::bad_request, "mail_invalid");
+        return;
+      }
+      if (!login_throttle().check(remote, "qq-mail").allowed) {
+        write_json_error(response, web::StatusCode::too_many_requests, "mail_wait");
+        return;
+      }
+      if (!qq_mail::connected_email().empty()) {
+        write_json_error(response, web::StatusCode::conflict, "mail_already_connected");
+        return;
+      }
+      const auto owner = body["email"].get<std::string>();
+      if (!qq_mail::authenticate_mailbox(owner, body["authorization"].get_ref<const std::string &>())) {
+        if (!qq_mail::connected_email().empty()) {
+          write_json_error(response, web::StatusCode::conflict, "mail_already_connected");
+          return;
+        }
+        login_throttle().record_failure(remote, "qq-mail");
+        write_json_error(response, web::StatusCode::forbidden, "mail_invalid");
+        return;
+      }
+      login_throttle().record_success(remote, "qq-mail");
+      write_json(response, web::StatusCode::ok, {{"status", true}});
+    }
+
+    void
+    handleMailboxLogout(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) return;
+      nlohmann::json body;
+      if (!read_mail_request(response, request, body)) return;
+      if (!is_local(request)) {
+        write_json_error(response, web::StatusCode::forbidden, "mail_local_only");
+        return;
+      }
+      std::string email;
+      if (!read_string(body, "email", email) || email.empty()) {
+        write_json_error(response, web::StatusCode::bad_request, "mail_invalid");
+        return;
+      }
+      const auto result = qq_mail::disconnect_mailbox(email);
+      if (result == qq_mail::logout_result::changed) {
+        write_json_error(response, web::StatusCode::conflict, "mail_account_changed");
+      } else if (result == qq_mail::logout_result::failed) {
+        write_json_error(response, web::StatusCode::internal_server_error, "mail_disconnect_failed");
+      } else {
+        write_json(response, web::StatusCode::ok, {{"status", true}});
+      }
+    }
+
+    void
+    handleMailboxStatus(resp_https_t response, req_https_t request) {
+      if (!is_local(request)) {
+        write_json_error(response, web::StatusCode::forbidden, "mail_local_only");
+        return;
+      }
+      if (!authenticate(response, request)) return;
+      const auto email = qq_mail::connected_email();
+      write_json(response, web::StatusCode::ok, {{"connected", !email.empty()}, {"email", email}});
+    }
+
     void
     handleSetup(resp_https_t response, req_https_t request) {
       if (!authorize_browser_request(response, request)) return;
@@ -1331,6 +1414,9 @@ load();
 
       server.resource["^/api/auth/login$"]["POST"] = handleLogin;
       server.resource["^/api/auth/logout$"]["POST"] = handleSessionLogout;
+      server.resource["^/api/qq-mail/disconnect$"]["POST"] = handleMailboxLogout;
+      server.resource["^/api/qq-mail/status$"]["GET"] = handleMailboxStatus;
+      server.resource["^/api/qq-mail/connect$"]["POST"] = handleMailboxLogin;
       server.resource["^/api/auth/session$"]["GET"] = handleSessionInfo;
       server.resource["^/api/auth/sessions$"]["GET"] = handleSessionList;
       server.resource["^/api/auth/sessions$"]["DELETE"] = handleSessionDelete;
