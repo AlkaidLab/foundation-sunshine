@@ -255,22 +255,31 @@ namespace display_device {
     EXPECT_TRUE(data_modified);
   }
 
-  TEST_F(DisplaySettingsRestore, DeferredModesExcludeStandaloneAndTemporaryVirtualTargets) {
+  TEST_F(DisplaySettingsRestore, ExcludesStandaloneAndTemporaryVirtualTargets) {
     device_display_mode_map_t modes { { "dummy", mode } };
-    filter_deferred_modes(modes, true, is_dummy);
+    filter_persisted_modes(modes, dummy_only, true, is_dummy);
     EXPECT_TRUE(modes.empty());
 
     modes = { { "monitor", mode }, { "dummy", mode } };
-    filter_deferred_modes(modes, false, is_dummy);
+    filter_persisted_modes(modes, cloned, false, is_dummy);
     EXPECT_EQ(modes.size(), 1u);
     EXPECT_TRUE(modes.contains("monitor"));
+  }
+
+  TEST_F(DisplaySettingsRestore, FirstDesktopSnapshotKeepsOnlyVirtualTargetsClonedWithPhysicalDisplays) {
+    const active_topology_t topology { { "monitor", "dummy" }, { "other_vdd" } };
+    device_display_mode_map_t modes { { "monitor", mode }, { "dummy", mode }, { "other_vdd", mode } };
+    filter_persisted_modes(modes, topology, true, [](const auto &entry) { return entry.first != "monitor"; });
+    EXPECT_TRUE(modes.contains("monitor"));
+    EXPECT_TRUE(modes.contains("dummy"));
+    EXPECT_FALSE(modes.contains("other_vdd"));
   }
 
   TEST_F(DisplaySettingsRestore, RestoresBothTargetsOfPersistentCloneWithoutSwitchingTopology) {
     display_api.current_topology = cloned;
     const device_display_mode_map_t modes { { "dummy", mode }, { "monitor", { mode.resolution, { 120, 1 } } } };
     display_restore_state_t saved { { cloned, cloned }, {}, modes, {} };
-    filter_deferred_modes(saved.original_modes, true, is_dummy);
+    filter_persisted_modes(saved.original_modes, cloned, true, is_dummy);
     bool data_modified = false;
 
     EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);

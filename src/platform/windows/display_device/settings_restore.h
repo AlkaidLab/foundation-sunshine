@@ -6,16 +6,22 @@
 
 namespace display_device {
 
-  // Deferred writes target exactly one source. A physical clone can only be
-  // restored with all its persistent targets. Never save a VDD-only source.
+  // Restoration requires a complete snapshot of each physical clone group.
+  // Never persist unrelated VDD-only sources, even in a full desktop snapshot.
   inline void
-  filter_deferred_modes(device_display_mode_map_t &modes, bool keep_vdd, auto is_vdd) {
-    if (keep_vdd) {
-      if (std::ranges::all_of(modes, is_vdd)) modes.clear();
+  filter_persisted_modes(device_display_mode_map_t &modes, const active_topology_t &topology, bool keep_vdd, auto is_vdd) {
+    std::unordered_set<std::string> excluded;
+    for (const auto &entry : modes) {
+      if (is_vdd(entry)) excluded.insert(entry.first);
     }
-    else {
-      std::erase_if(modes, is_vdd);
+    if (keep_vdd && !excluded.empty()) {
+      for (const auto &group : topology) {
+        if (std::ranges::any_of(group, [&](const auto &id) { return modes.contains(id) && !excluded.contains(id); })) {
+          for (const auto &id : group) excluded.erase(id);
+        }
+      }
     }
+    for (const auto &id : excluded) modes.erase(id);
   }
 
   // Deferred writes can leave a baseline for only one clone group.

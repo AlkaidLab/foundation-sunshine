@@ -995,7 +995,7 @@ namespace display_device {
     if (display_modes_match(original, requested)) return true;
 
     // Preserve the first physical mode across retries and subsequent reconfigurations.
-    filter_deferred_modes(original, config::video.vdd_keep_enabled, is_vdd_entry);
+    filter_persisted_modes(original, topology.modified, config::video.vdd_keep_enabled, is_vdd_entry);
     if (!original.empty()) {
       if (!persistent_data) {
         persistent_data = std::make_unique<persistent_data_t>();
@@ -1174,10 +1174,7 @@ namespace display_device {
         // Error already logged
         return { apply_result_t::result_e::modes_fail };
       }
-      // Keep a deferred clone snapshot across reconfiguration, without adding new VDD IDs.
-      std::erase_if(*original_modes, [&](const auto &entry) {
-        return !current_settings.original_modes.contains(entry.first) && is_vdd_entry(entry);
-      });
+      filter_persisted_modes(*original_modes, current_settings.topology.modified, config::video.vdd_keep_enabled, is_vdd_entry);
       current_settings.original_modes = std::move(*original_modes);
 
       // 如果有HDR切换操作，等待其他操作稳定后再进行HDR切换
