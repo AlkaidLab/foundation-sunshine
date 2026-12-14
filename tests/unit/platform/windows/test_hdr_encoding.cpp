@@ -645,6 +645,68 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
 
+  TEST(HdrEncoding, FinalUvDrawPreservesEveryUnorm16Code) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context));
+
+    const auto dir = std::filesystem::path(SUNSHINE_SHADERS_DIR);
+    ComPtr<ID3DBlob> vs_code, ps_code;
+    ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile((dir / "convert_yuv420_planar_y_vs.hlsl").c_str(),
+      nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main_vs", "vs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs_code, nullptr));
+    ASSERT_HRESULT_SUCCEEDED(D3DCompileFromFile((dir / "convert_yuv420_p010_uv_copy_ps.hlsl").c_str(),
+      nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main_ps", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps_code, nullptr));
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateVertexShader(vs_code->GetBufferPointer(), vs_code->GetBufferSize(), nullptr, &vs));
+    ASSERT_HRESULT_SUCCEEDED(device->CreatePixelShader(ps_code->GetBufferPointer(), ps_code->GetBufferSize(), nullptr, &ps));
+
+    // Exercise the UV plane's view format directly, without requiring P010 support on WARP.
+    constexpr UINT size = 256;
+    std::array<uint16_t, size * size * 2> codes;
+    for (UINT i = 0; i < size * size; ++i) {
+      codes[2 * i] = static_cast<uint16_t>(i);
+      codes[2 * i + 1] = static_cast<uint16_t>(65535 - i);
+    }
+    D3D11_TEXTURE2D_DESC desc {};
+    desc.Width = desc.Height = size;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R16G16_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    const D3D11_SUBRESOURCE_DATA initial { codes.data(), size * 4, 0 };
+    ComPtr<ID3D11Texture2D> source, target, readback;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, &initial, &source));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(source.Get(), nullptr, &srv));
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &rtv));
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &readback));
+
+    const D3D11_VIEWPORT viewport { 0, 0, size, size, 0, 1 };
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    context->VSSetShader(vs.Get(), nullptr, 0);
+    context->PSSetShader(ps.Get(), nullptr, 0);
+    context->PSSetShaderResources(0, 1, srv.GetAddressOf());
+    context->Draw(3, 0);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CopyResource(readback.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped {};
+    ASSERT_HRESULT_SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    for (UINT y = 0; y < size; ++y) {
+      const auto *row = reinterpret_cast<const uint16_t *>(static_cast<const uint8_t *>(mapped.pData) + y * mapped.RowPitch);
+      EXPECT_TRUE(std::equal(row, row + size * 2, codes.data() + y * size * 2)) << "UV row " << y;
+    }
+    context->Unmap(readback.Get(), 0);
+  }
+
   TEST(HdrEncoding, ShaderFallbackStillAnalyzesLinearScRgb) {
     check_vpe_p010_analysis(false, false, 10000, 1, true);
   }

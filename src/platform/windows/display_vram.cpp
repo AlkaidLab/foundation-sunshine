@@ -780,6 +780,15 @@ namespace platf::dxgi {
         if (hdr_analysis_source) {
           dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
         }
+        // Only private resources are read here. The UV variant needs its draw
+        // on every CS frame, including frames where analysis was skipped.
+        if (cs_used && hdr_finish.shader) {
+          draw_hdr_finish();
+          if (hdr_analysis_snapshot_written && !img.dummy && !hdr_finish.logged) {
+            BOOST_LOG(info) << "[vram] Fused P010 final draw active: "sv << (hdr_finish.tiny_target ? "tiny" : "uv");
+            hdr_finish.logged = true;
+          }
+        }
         finish_gpu_timing_sample(gpu_timing);
         if (vram_timing_enabled) {
           log_cpu_timing();
@@ -1285,7 +1294,7 @@ namespace platf::dxgi {
         int active_h = static_cast<int>(std::lround(out_height_f));
         int active_off_x = static_cast<int>(std::lround(offsetX));
         int active_off_y = static_cast<int>(std::lround(offsetY));
-        init_compute_path(out_width, out_height, active_w, active_h, active_off_x, active_off_y, colorspace);
+        init_compute_path(out_width, out_height, active_w, active_h, active_off_x, active_off_y, colorspace, is_probe);
         init_vpe_path(out_width, out_height, active_w, active_h, active_off_x, active_off_y, colorspace, is_probe);
       }
 
@@ -2141,6 +2150,13 @@ namespace platf::dxgi {
     ps_t convert_UV_ps;
     ps_t convert_UV_fp16_ps;
 
+    struct {
+      ps_t shader;
+      shader_res_t uv_source;
+      render_target_t tiny_target;
+      bool logged = false;
+    } hdr_finish;
+
     std::array<D3D11_VIEWPORT, 3> out_Y_or_YUV_viewports, out_Y_or_YUV_viewports_for_clear;
     D3D11_VIEWPORT out_UV_viewport, out_UV_viewport_for_clear;
 
@@ -2884,6 +2900,62 @@ namespace platf::dxgi {
       }
     }
 
+    // Compare a real chroma draw with a one-pixel draw that leaves P010 untouched.
+    // Only the full UV variant redirects u1, and only after all setup succeeds.
+    bool
+    init_hdr_finish(int width, int height, bool tiny) {
+      auto code = compile_pixel_shader(SUNSHINE_SHADERS_DIR "/convert_yuv420_p010_uv_copy_ps.hlsl");
+      ps_t shader;
+      if (!code || FAILED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader))) {
+        return false;
+      }
+
+      D3D11_TEXTURE2D_DESC desc {};
+      desc.Width = tiny ? 1u : static_cast<UINT>(width / 2);
+      desc.Height = tiny ? 1u : static_cast<UINT>(height / 2);
+      desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+      desc.Format = DXGI_FORMAT_R16G16_UNORM;
+      desc.Usage = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = tiny ? D3D11_BIND_RENDER_TARGET : (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+
+      texture2d_t texture;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture))) {
+        return false;
+      }
+      if (tiny) {
+        if (FAILED(device->CreateRenderTargetView(texture.get(), nullptr, &hdr_finish.tiny_target))) {
+          return false;
+        }
+      }
+      else {
+        uav_t target;
+        if (FAILED(device->CreateUnorderedAccessView(texture.get(), nullptr, &target)) ||
+            FAILED(device->CreateShaderResourceView(texture.get(), nullptr, &hdr_finish.uv_source))) {
+          return false;
+        }
+        cs_uv_uav = std::move(target);
+      }
+      hdr_finish.shader = std::move(shader);
+      return true;
+    }
+
+    void
+    draw_hdr_finish() {
+      const bool tiny = static_cast<bool>(hdr_finish.tiny_target);
+      const D3D11_VIEWPORT pixel { 0, 0, 1, 1, 0, 1 };
+      auto *target = tiny ? hdr_finish.tiny_target.get() : out_UV_rtv.get();
+      auto *input = tiny ? hdr_analysis_snapshot_srv.get() : hdr_finish.uv_source.get();
+      device_ctx->OMSetRenderTargets(1, &target, nullptr);
+      device_ctx->RSSetViewports(1, tiny ? &pixel : &out_UV_viewport);
+      device_ctx->VSSetShader(convert_Y_or_YUV_vs.get(), nullptr, 0);
+      device_ctx->PSSetShader(hdr_finish.shader.get(), nullptr, 0);
+      device_ctx->PSSetShaderResources(0, 1, &input);
+      device_ctx->Draw(3, 0);
+      input = nullptr;
+      device_ctx->PSSetShaderResources(0, 1, &input);
+      device_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+
     // ===== Compute-shader RGB->P010 fast path (Phase 1) =====
     // Allocates a P010 scratch texture with UAV bind, creates plane UAVs and a layout cbuffer.
     // Probes runtime support; if anything fails, leaves cs_path_active = false (PS path stays active).
@@ -2892,9 +2964,10 @@ namespace platf::dxgi {
     init_compute_path(int out_width, int out_height,
                       int active_w, int active_h,
                       int active_offset_x, int active_offset_y,
-                      const ::video::sunshine_colorspace_t &colorspace) {
+                      const ::video::sunshine_colorspace_t &colorspace, bool is_probe) {
       cs_path_active = false;
       cs_writes_output_directly = false;
+      hdr_finish = {};
       cs_for_p010 = false;
       cs_is_scaled = false;
       cs_p010.reset();
@@ -3283,6 +3356,15 @@ namespace platf::dxgi {
       cs_use_pq = use_pq;
       cs_for_p010 = is_p010;
       cs_is_scaled = is_scaled;
+      if (!is_probe && cfg == "on" && nvidia_monitor_capture && !is_scaled && is_p010 &&
+          hdr_analysis_snapshot_enabled && cs_writes_output_directly && out_UV_rtv &&
+          active_w == out_width && active_h == out_height && active_offset_x == 0 && active_offset_y == 0) {
+        const char *mode = std::getenv("SUNSHINE_HDR_UV_FINISH");
+        const bool tiny = mode && "tiny"sv == mode;
+        if (mode && (tiny || "1"sv == mode) && !init_hdr_finish(active_w, active_h, tiny)) {
+          BOOST_LOG(warning) << "[vram] Experimental final draw unavailable, keeping direct P010";
+        }
+      }
       if (is_p010) {
         BOOST_LOG(info) << "CS RGB->P010 fast path enabled ("
                         << (use_pq ? "PQ" : "HLG") << ", "
