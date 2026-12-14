@@ -173,6 +173,7 @@ const onHash = () => {
   asGamepad.value = target.focus === 'ds5-block'
   openTab(target.tab)
   if (target.sub) nextTick(() => openSub(target.sub, target.tab))
+  else subNav.open('', true)
   if (target.focus) landOn(target.focus)
 }
 
