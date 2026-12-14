@@ -146,12 +146,12 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
         </template>
         <template #control>
           <fieldset class="privacy-posters" :aria-label="t('config.vdd_privacy_image')">
-            <label v-for="[path, title] in posters" :key="path" class="privacy-poster" :class="{ 'privacy-poster--selected': posterPath === path }">
+            <label v-for="[path, title] in posters" :key="path" class="privacy-poster" :title="t(`config.${title}`)" :class="{ 'privacy-poster--selected': posterPath === path }">
               <img :src="`/${path}`" alt="" width="384" height="216" loading="lazy" />
-              <span class="privacy-poster__label">
-                <input v-model="posterPath" type="radio" name="vdd_privacy_image" :value="path" />
-                {{ t(`config.${title}`) }}
-              </span>
+              <input v-model="posterPath" type="radio" name="vdd_privacy_image" :value="path" :aria-label="t(`config.${title}`)" />
+              <svg v-if="posterPath === path" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m6 12 4 4 8-8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
             </label>
           </fieldset>
         </template>
@@ -195,53 +195,54 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 <style scoped>
 .privacy-posters {
   display: grid;
-  /* Keep each trio on one row when it fits, even in wide settings panels. */
-  grid-template-columns: repeat(auto-fit, minmax(max(30%, min(100%, 13rem)), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.5vw, 16px);
   min-inline-size: 0;
   margin: 0;
-  padding: 0;
+  padding: 6px;
   border: 0;
 }
 .privacy-poster {
-  display: flex;
-  align-items: center;
-  min-inline-size: 0;
-  overflow: hidden;
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: 12px;
+  position: relative;
+  border-radius: clamp(8px, 1.5vw, 16px);
   background: var(--md-sys-color-surface-container);
-  cursor: pointer;
-}
-.privacy-poster--selected {
-  border-color: var(--md-sys-color-primary);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-}
-.privacy-poster:focus-within {
-  outline: 2px solid var(--md-sys-color-primary);
-  outline-offset: 2px;
 }
 .privacy-poster img {
   display: block;
-  flex: none;
-  width: 4rem;
+  width: 100%;
   height: auto;
-  object-fit: contain;
-  background: #151515;
+  border-radius: inherit;
 }
-.privacy-poster__label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
-  word-break: keep-all;
-  padding: 6px 8px;
-}
-.privacy-poster__label input {
-  flex: none;
+.privacy-poster input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
-  accent-color: var(--md-sys-color-primary);
+  opacity: 0;
+  cursor: pointer;
+}
+.privacy-poster:not(.privacy-poster--selected):hover {
+  outline: 2px solid var(--md-sys-color-outline);
+  outline-offset: 2px;
+}
+.privacy-poster--selected {
+  outline: 3px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.privacy-poster:has(:focus-visible) {
+  outline: 3px dashed var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.privacy-poster svg {
+  position: absolute;
+  right: 5%;
+  bottom: 8%;
+  width: clamp(18px, 12%, 28px);
+  border-radius: 50%;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  box-shadow: 0 0 0 2px white, 0 2px 6px #0004;
+  pointer-events: none;
 }
 </style>
