@@ -165,6 +165,33 @@ TEST(InstallerWebView2, pvOfTheClientKeyDecidesWhetherTheRuntimeIsThere) {
   EXPECT_FALSE(pv_means_installed(L"0.0.0.0"));
 }
 
+TEST(InstallerWebView2, pvNeedsUpdateChecksMajorVersionThreshold) {
+  EXPECT_TRUE(pv_needs_update(L"133.0.3065.92"));
+  EXPECT_TRUE(pv_needs_update(L"139.9.9999.99"));
+  EXPECT_FALSE(pv_needs_update(L"140.0.0.0"));
+  EXPECT_FALSE(pv_needs_update(L"158.0.4370.45"));
+  EXPECT_FALSE(pv_needs_update(L""));
+  EXPECT_FALSE(pv_needs_update(L"0.0.0.0"));
+}
+
+TEST(InstallerWebView2, outdatedRuntimeTriggersBestEffortUpdateWithoutFailingInstall) {
+  fixture f;
+  f.present = true;
+  steps s = f.make();
+  bool outdated = true;
+  s.runtime_needs_update = [&] { return outdated; };
+  s.run_bootstrapper = [&](unsigned long *) {
+    outdated = false;
+    return true;
+  };
+  EXPECT_EQ(ensure_runtime(s).what, outcome::installed);
+
+  // If download fails while an outdated runtime is already present, fall back to already_installed.
+  f.download_ok = false;
+  outdated = true;
+  EXPECT_EQ(ensure_runtime(s).what, outcome::already_installed);
+}
+
 TEST(InstallerWebView2, theSignerMustBeExactlyMicrosoftCorporation) {
   EXPECT_TRUE(signer_is_microsoft(L"Microsoft Corporation"));
   EXPECT_FALSE(signer_is_microsoft(L""));

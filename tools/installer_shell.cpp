@@ -291,6 +291,27 @@ namespace {
     return false;
   }
 
+  bool
+  webview2_runtime_needs_update() {
+    if (GetEnvironmentVariableW(L"FOUNDATION_SETUP_FORCE_NO_WEBVIEW2", nullptr, 0) != 0) return false;
+    constexpr wchar_t kClient[] = L"\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    const std::wstring machine = std::wstring(L"SOFTWARE") + kClient;
+    const std::wstring user = std::wstring(L"Software") + kClient;
+    const auto outdated = [](HKEY root, const std::wstring &key, REGSAM view) {
+      HKEY handle = nullptr;
+      if (RegOpenKeyExW(root, key.c_str(), 0, KEY_QUERY_VALUE | view, &handle) != ERROR_SUCCESS) return false;
+      wchar_t buffer[128] {};
+      DWORD size = sizeof(buffer) - sizeof(wchar_t);
+      DWORD type = 0;
+      const bool read = RegQueryValueExW(handle, L"pv", nullptr, &type, reinterpret_cast<LPBYTE>(buffer), &size) == ERROR_SUCCESS && type == REG_SZ;
+      RegCloseKey(handle);
+      return read && installer_webview2::pv_needs_update(buffer);
+    };
+    for (const REGSAM view : { KEY_WOW64_64KEY, KEY_WOW64_32KEY })
+      if (outdated(HKEY_LOCAL_MACHINE, machine, view) || outdated(HKEY_CURRENT_USER, user, view)) return true;
+    return false;
+  }
+
   // A VNC server is running on this machine, in any session (Toolhelp lists every process; see installer_remote_capture.h).
   // FOUNDATION_SETUP_IGNORE_VNC keeps the web front end whatever is running; --native selects the native window by hand.
   bool
@@ -468,6 +489,7 @@ namespace {
     const std::wstring setup = directory + L"\\MicrosoftEdgeWebview2Setup.exe";
     installer_webview2::steps s;
     s.runtime_present = [] { return webview2_runtime_present(); };
+    s.runtime_needs_update = [] { return webview2_runtime_needs_update(); };
     s.download = [setup](unsigned long *code) {
       const std::string_view link = installer_webview2::kBootstrapperUrl;
       const std::wstring url(link.begin(), link.end());  // ASCII
