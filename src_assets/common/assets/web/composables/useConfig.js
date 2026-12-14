@@ -336,7 +336,7 @@ export const normalizeEnabledDisabledValue = (value) => {
 export const normalizeBooleanValue = (value) => {
   if (value === undefined || value === null || value === '') return value
 
-  const normalized = String(value).trim().toLowerCase()
+  const normalized = String(value).toLowerCase()
   if (['true', 'yes', 'enable', 'enabled', 'on', '1'].includes(normalized)) return true
   if (['false', 'no', 'disable', 'disabled', 'off', '0'].includes(normalized)) return false
 
