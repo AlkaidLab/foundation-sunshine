@@ -743,30 +743,28 @@ namespace platf::dxgi {
         }
         const bool pixel_shader_draw = !vpe_used && !cs_used;
 
-        HdrAnalysisSource deferred_analysis;
+        // VPE scaling/filtering is driver-specific. Analyze the actual encoded-domain
+        // output instead of reusing statistics from a different source/resampler.
+        HdrAnalysisSource hdr_analysis_source;
+        if (hdr_analysis_due) {
+          // Only the PS path consumes the draw input before releasing it.
+          auto *draw_srv = pixel_shader_draw && hdr_analysis_direct_ps ? conversion_input_srv : nullptr;
+          hdr_analysis_source = vpe_used ? prepare_vpe_hdr_analysis_source() :
+                                          prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture, draw_srv);
+        }
+
+        // A pixel-shader frame has to end with its conversion draw. After a compute
+        // dispatch, some NVIDIA configurations keep reporting this context as busy on
+        // the 3D engine until the next full pixel-shader draw, so a dispatch recorded
+        // after the conversion marks the engine busy until the next frame.
+        if (hdr_analysis_source && pixel_shader_draw) {
+          dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
+          hdr_analysis_source = HdrAnalysisSource {};
+        }
+
         if (pixel_shader_draw) {
-          if (hdr_analysis_due) {
-            // The draw input is still locked, or is the filter's private output.
-            // Consume and unbind it here. Some NVIDIA drivers report the 3D engine
-            // busy until the next full PS draw if a dispatch follows conversion.
-            auto *draw_srv = hdr_analysis_direct_ps ? conversion_input_srv : nullptr;
-            dispatch_hdr_analysis(prepare_full_frame_hdr_analysis(conversion_input_texture, draw_srv), gpu_timing);
-          }
           draw(conversion_input_srv, out_Y_or_YUV_viewports, out_UV_viewport);
           mark_draw_gpu_timing(gpu_timing);
-        }
-        else if (hdr_analysis_due) {
-          // Only private resources may be used after releasing the capture mutex.
-          if (vpe_used) {
-            // Analyze the actual output of the driver's VPE resampler.
-            deferred_analysis = prepare_vpe_hdr_analysis_source();
-          }
-          else if (hdr_analysis_snapshot_written) {
-            deferred_analysis = { hdr_analysis_snapshot_srv.get(), hdr_analysis_snapshot_cbuf.get() };
-          }
-          else {
-            deferred_analysis = prepare_full_frame_hdr_analysis(conversion_input_texture, nullptr);
-          }
         }
 
         ID3D11ShaderResourceView *emptyShaderResourceView = nullptr;
@@ -784,8 +782,8 @@ namespace platf::dxgi {
           cpu_submit_timing.add(elapsed_ms(std::chrono::steady_clock::now() - submit_start));
         }
 
-        if (deferred_analysis) {
-          dispatch_hdr_analysis(deferred_analysis, gpu_timing);
+        if (hdr_analysis_source) {
+          dispatch_hdr_analysis(hdr_analysis_source, gpu_timing);
         }
         finish_gpu_timing_sample(gpu_timing);
         if (vram_timing_enabled) {
@@ -2589,22 +2587,45 @@ namespace platf::dxgi {
       return { vpe_analysis_y_srv.get(), vpe_analysis_cbuf.get(), vpe_analysis_uv_srv.get() };
     }
 
-    // A non-null draw_srv is borrowed only for the immediate, pre-draw dispatch.
-    // Deferred analysis always gets an encoder-owned copy.
+    /**
+     * @brief Prepare the common analysis contract from either available source.
+     */
     HdrAnalysisSource
-    prepare_full_frame_hdr_analysis(ID3D11Texture2D *input_texture, ID3D11ShaderResourceView *draw_srv) {
+    prepare_hdr_analysis_source(
+      bool snapshot_written,
+      ID3D11Texture2D *encoder_texture,
+      ID3D11ShaderResourceView *draw_srv) {
+      if (snapshot_written) {
+        return {
+          hdr_analysis_snapshot_srv.get(),
+          hdr_analysis_snapshot_cbuf.get(),
+        };
+      }
+
+      if (!encoder_texture) {
+        return {};
+      }
       const auto &analysis_desc = hdr_analysis_input_desc;
-      switch (select_hdr_analysis_input(analysis_desc, input_texture, draw_srv)) {
-        case hdr_analysis_input_e::skip:
-          return {};
-        case hdr_analysis_input_e::direct:
-          if (!hdr_analysis_direct_logged) {
-            BOOST_LOG(info) << "[vram] HDR analysis using pixel shader input directly"sv;
-            hdr_analysis_direct_logged = true;
-          }
-          return { draw_srv, hdr_analysis_cbuf.get() };
-        case hdr_analysis_input_e::copy:
-          break;
+      D3D11_TEXTURE2D_DESC encoder_desc {};
+      encoder_texture->GetDesc(&encoder_desc);
+      if (analysis_desc.Width != encoder_desc.Width ||
+          analysis_desc.Height != encoder_desc.Height ||
+          analysis_desc.MipLevels != encoder_desc.MipLevels ||
+          analysis_desc.ArraySize != encoder_desc.ArraySize ||
+          analysis_desc.Format != encoder_desc.Format ||
+          analysis_desc.SampleDesc.Count != encoder_desc.SampleDesc.Count ||
+          analysis_desc.SampleDesc.Quality != encoder_desc.SampleDesc.Quality) {
+        // WGC window capture may change size independently of the display-sized
+        // analysis resources. Dropping this sample is safer than copying
+        // incompatible resources and reusing stale luminance metadata.
+        return {};
+      }
+      if (can_reuse_hdr_analysis_srv(encoder_texture, draw_srv)) {
+        if (!hdr_analysis_direct_logged) {
+          BOOST_LOG(info) << "[vram] HDR analysis using pixel shader input directly"sv;
+          hdr_analysis_direct_logged = true;
+        }
+        return { draw_srv, hdr_analysis_cbuf.get() };
       }
 
       if (!hdr_analysis_input_tex) {
@@ -2625,7 +2646,7 @@ namespace platf::dxgi {
         hdr_analysis_input_tex = std::move(texture);
         hdr_analysis_input_srv = std::move(srv);
       }
-      device_ctx->CopyResource(hdr_analysis_input_tex.get(), input_texture);
+      device_ctx->CopyResource(hdr_analysis_input_tex.get(), encoder_texture);
       return {
         hdr_analysis_input_srv.get(),
         hdr_analysis_cbuf.get(),
@@ -2970,8 +2991,6 @@ namespace platf::dxgi {
       const bool nvidia_monitor_capture = nvidia_adapter && display->captures_monitor;
       const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_monitor_capture;
       if (cfg == "auto" && !is_scaled && !fuse_native_hdr_analysis) {
-        // Only the native NVIDIA monitor path selected above borrows the draw
-        // input. Explicit "off" retains the full-frame copy as a fallback.
         hdr_analysis_direct_ps = is_p010 && hdr_analysis_enabled && nvidia_monitor_capture;
         cs_fallback_reason = "not_beneficial";
         return;

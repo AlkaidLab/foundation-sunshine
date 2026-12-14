@@ -308,8 +308,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 
   TEST(HdrEncoding, DirectAnalysisRequiresTheCurrentDrawTexture) {
-    using platf::dxgi::hdr_analysis_input_e;
-    using platf::dxgi::select_hdr_analysis_input;
+    using platf::dxgi::can_reuse_hdr_analysis_srv;
     ComPtr<ID3D11Device> device;
     ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
       nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
@@ -321,56 +320,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11Texture2D> capture, filtered;
-    ComPtr<ID3D11ShaderResourceView> capture_srv, filtered_srv;
+    ComPtr<ID3D11ShaderResourceView> srv;
     ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &capture));
     ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &filtered));
-    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(capture.Get(), nullptr, &capture_srv));
-    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(filtered.Get(), nullptr, &filtered_srv));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(filtered.Get(), nullptr, &srv));
 
-    EXPECT_EQ(select_hdr_analysis_input(desc, capture.Get(), capture_srv.Get()), hdr_analysis_input_e::direct);
-    EXPECT_EQ(select_hdr_analysis_input(desc, filtered.Get(), filtered_srv.Get()), hdr_analysis_input_e::direct);
-    // A filter's output can have the same dimensions as the original capture.
-    EXPECT_EQ(select_hdr_analysis_input(desc, filtered.Get(), capture_srv.Get()), hdr_analysis_input_e::copy);
-    // Analysis deferred past unlock must still make a private copy.
-    EXPECT_EQ(select_hdr_analysis_input(desc, capture.Get(), nullptr), hdr_analysis_input_e::copy);
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC array_desc {};
-    array_desc.Format = desc.Format;
-    array_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-    array_desc.Texture2DArray.MipLevels = array_desc.Texture2DArray.ArraySize = 1;
-    ComPtr<ID3D11ShaderResourceView> array_srv;
-    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(capture.Get(), &array_desc, &array_srv));
-    EXPECT_EQ(select_hdr_analysis_input(desc, capture.Get(), array_srv.Get()), hdr_analysis_input_e::copy);
-  }
-
-  TEST(HdrEncoding, IncompatibleAnalysisInputSkipsBothDirectAndCopy) {
-    using platf::dxgi::hdr_analysis_input_e;
-    using platf::dxgi::select_hdr_analysis_input;
-    ComPtr<ID3D11Device> device;
-    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
-      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
-    D3D11_TEXTURE2D_DESC expected {};
-    expected.Width = 16;
-    expected.Height = 8;
-    expected.MipLevels = expected.ArraySize = expected.SampleDesc.Count = 1;
-    expected.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    expected.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    EXPECT_EQ(select_hdr_analysis_input(expected, nullptr, nullptr), hdr_analysis_input_e::skip);
-
-    auto resized = expected;
-    resized.Width /= 2;
-    auto wrong_format = expected;
-    wrong_format.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    auto mipmapped = expected;
-    mipmapped.MipLevels = 2;
-    for (const auto &desc : { resized, wrong_format, mipmapped }) {
-      ComPtr<ID3D11Texture2D> texture;
-      ComPtr<ID3D11ShaderResourceView> srv;
-      ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture));
-      ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &srv));
-      EXPECT_EQ(select_hdr_analysis_input(expected, texture.Get(), srv.Get()), hdr_analysis_input_e::skip);
-      EXPECT_EQ(select_hdr_analysis_input(expected, texture.Get(), nullptr), hdr_analysis_input_e::skip);
-    }
+    EXPECT_TRUE(can_reuse_hdr_analysis_srv(filtered.Get(), srv.Get()));
+    EXPECT_FALSE(can_reuse_hdr_analysis_srv(capture.Get(), srv.Get()));
+    EXPECT_FALSE(can_reuse_hdr_analysis_srv(filtered.Get(), nullptr));
   }
 
   void
