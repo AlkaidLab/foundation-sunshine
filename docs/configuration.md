@@ -320,8 +320,11 @@ provide the desktop of a separate RDP session.
             the display. The application stays available for Resume unless
             <code>stop_and_terminate_on_last_video_session</code> is also enabled.
             With auto-end disabled, an ordinary stream can stay paused while the application runs.
-            If a connection never reaches the video channel and no other client needs the display,
-            Sunshine restores the display and leaves the application running regardless of either setting.
+            If no client has reached the video channel since display preparation, a handshake timeout
+            restores the display and leaves the application running regardless of either setting.
+            If a video client disconnected while another was connecting, a failed reconnect
+            completes the earlier disconnect action. Automatic termination only affects the original app instance.
+            A new application launch that fails to publish its ticket is still rolled back.
         </td>
     </tr>
     <tr>
@@ -1847,6 +1850,9 @@ stop_and_terminate_on_last_video_session = disabled
         <td>Description</td>
         <td colspan="2">
             How long to wait, in milliseconds, for data from Moonlight before shutting down the stream.
+            During RTSP setup, partial requests refresh the idle timeout. The handshake also has an
+            absolute deadline of 60000 ms or the configured ping timeout, whichever is longer.
+            Replacing the pending ticket does not extend that deadline.
         </td>
     </tr>
     <tr>

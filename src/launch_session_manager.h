@@ -31,6 +31,7 @@ namespace rtsp_stream {
     global_limit,
     client_limit,
     client_busy,
+    expired,
     denied,
   };
 

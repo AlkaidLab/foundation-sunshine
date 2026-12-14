@@ -9,6 +9,7 @@
 #include "settings.h"
 #include "privacy_session.h"
 #include "vdd_utils.h"
+#include "vdd_ownership.h"
 
 namespace display_device {
 
@@ -196,15 +197,12 @@ namespace display_device {
     bool
     create_vdd_monitor(const std::string &client_name = "");
 
-    /**
-     * Create a VDD without displaying Core UI. Intended for tray providers.
-     */
-    bool
-    create_vdd_monitor_noninteractive();
+    // Both tray providers must present the creation token for timed rollbacks.
+    // An explicit close has no token and is refused while the display is busy.
+    std::uint64_t create_tray_vdd();
+    bool close_tray_vdd(std::optional<std::uint64_t> token = std::nullopt);
 
-    /**
-     * @brief Destroy VDD monitor
-     */
+    // Internal display configuration and restore paths already hold mutex.
     bool
     destroy_vdd_monitor();
 
@@ -326,6 +324,7 @@ namespace display_device {
 
     settings_t settings; /**< A class for managing display device settings. */
     std::mutex mutex; /**< A mutex for ensuring thread-safety. */
+    tray_vdd_owner_t tray_vdd_;
     std::string current_vdd_client_id; /**< Current client ID associated with VDD monitor. */
     std::string current_vdd_identifier; /**< Identity passed to the driver when creating this monitor. */
     std::string current_vdd_device_id;

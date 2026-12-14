@@ -773,6 +773,9 @@ namespace stream {
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
     streaming::stream_lifecycle_t::lease_t display_lease;
+    std::uint64_t app_run_id {};
+    std::chrono::steady_clock::time_point handshake_deadline;
+    bool video_ready {};  // Written by this video thread and read only after join().
     std::shared_ptr<std::atomic_bool> privacy_lease;
     std::shared_ptr<std::atomic_bool> display_request_alive;
 
@@ -2161,6 +2164,7 @@ namespace stream {
     });
 
     auto handle_resolution_change = [](session_t *session, int new_width, int new_height) {
+      if (session->control_only || !session->display_lease) return;
       int old_width = session->config.monitor.width;
       int old_height = session->config.monitor.height;
 
@@ -4636,12 +4640,15 @@ namespace stream {
     auto start_time = std::chrono::steady_clock::now();
     auto current_time = start_time;
 
-    while (current_time - start_time < config::stream.ping_timeout) {
-      auto delta_time = current_time - start_time;
-
-      auto msg_opt = messages->pop(config::stream.ping_timeout - delta_time);
+    // A stop (including the local rescue shortcut) must wake the initial
+    // handshake well before the join watchdog, even for long ping timeouts.
+    const auto deadline = start_time + timeout;
+    while (current_time < deadline && !session->shutdown_event->peek()) {
+      auto msg_opt = messages->pop(std::min<std::chrono::steady_clock::duration>(100ms, deadline - current_time));
+      if (session->shutdown_event->peek()) return -1;
       if (!msg_opt) {
-        break;
+        current_time = std::chrono::steady_clock::now();
+        continue;
       }
 
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
@@ -4689,20 +4696,19 @@ namespace stream {
     while_starting_do_nothing(session->lifecycle);
 
     auto ref = broadcast_shared.ref();
+    const auto timeout = streaming::remaining_handshake_time(session->handshake_deadline, config::stream.ping_timeout);
 #ifdef _WIN32
     if (!session->video.direct_usb) {
 #endif
-      auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
+      auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, timeout);
       if (error < 0) return;
 #ifdef _WIN32
     }
-    else if (!session->video.direct_usb->wait_for_reader(config::stream.ping_timeout)) {
+    else if (!session->video.direct_usb->wait_for_reader(timeout)) {
       BOOST_LOG(warning) << "Direct USB video reader did not start";
       return;
     }
 #endif
-
-    if (session->display_lease) session->display_lease->video_ready.store(true);
 
     auto refresh_cleanup = util::fail_guard([&]() {
       if (auto refresh = session->video.endpoint_refresh.load(std::memory_order_acquire)) {
@@ -4714,6 +4720,12 @@ namespace stream {
 #endif
       ref->message_queue_queue->raise(socket_e::video, av_session_id_t { session->video.ping_payload }, nullptr, nullptr);
     });
+
+    if (session->shutdown_event->peek() || std::chrono::steady_clock::now() >= session->handshake_deadline) return;
+    if (session->display_lease) {
+      session->display_lease->video_connected();
+      session->video_ready = true;
+    }
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
     auto address = session->video.peer.address();
@@ -4844,10 +4856,13 @@ namespace stream {
     }
 
     void
-    finish_global_cancel(bool terminate_app) {
+    finish_global_cancel(bool terminate_app, std::optional<std::uint64_t> app_run_id) {
       launch_splash::end();
       try {
-        if (terminate_app && proc::proc.running() > 0) proc::proc.terminate();
+        if (terminate_app) {
+          if (app_run_id) proc::proc.terminate_instance(*app_run_id);
+          else if (proc::proc.running() > 0) proc::proc.terminate();  // Explicit /cancel.
+        }
       }
       catch (const std::exception &e) {
         BOOST_LOG(error) << "Failed to terminate the running application during app cancel: "sv << e.what();
@@ -4857,7 +4872,7 @@ namespace stream {
       }
 
       try {
-        display_device::session_t::get().restore_after_stream();
+        watch_display_restore([] { display_device::session_t::get().restore_after_stream(); });
       }
       catch (const std::exception &e) {
         BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -4984,6 +4999,23 @@ namespace stream {
     }  // namespace join_hang
 
     void
+    watch_display_restore(const std::function<void()> &restore) {
+      // Restoration can outlive join() or follow an abandoned ticket. Give it
+      // the same watchdog budget it had when it was a synchronous join step.
+      constexpr auto stage = streaming::join_stage_e::display_restore;
+      const auto progress = std::make_shared<streaming::join_progress_t>();
+      const auto generation = progress->enter(stage);
+      auto timer = task_pool.pushDelayed([progress, generation] {
+        if (const auto at = progress->hung_stage(generation)) join_hang::trap(*at);
+      }, streaming::join_stage_budget(stage)).task_id;
+      auto done = util::fail_guard([&] {
+        progress->finish();
+        task_pool.cancel(timer);
+      });
+      restore();
+    }
+
+    void
     join(session_t &session) {
       // Current Nvidia drivers have a bug where NVENC can deadlock the encoder thread with hardware-accelerated
       // GPU scheduling enabled. If this happens, we will terminate ourselves and the service can restart.
@@ -5055,10 +5087,18 @@ namespace stream {
 
         const auto stop_reason = session.lifecycle.snapshot().stop_reason;
 
-        // If this is the last non-control-only session, invoke the platform callbacks
-        if (unregister_video_session() == 0) {
+        const bool last_registered = unregister_video_session() == 0;
+        const bool app_running = (last_registered || session.video_ready) && proc::proc.running() > 0;
+        if (session.display_lease) {
+          const bool explicit_stop = stop_reason == stop_reason_e::client_cancel || stop_reason == stop_reason_e::host_terminate;
+          session.display_lease->video_ended(session.video_ready, app_running,
+            config::stream.stop_on_last_video_session, config::stream.stop_and_terminate_on_last_video_session,
+            explicit_stop, session.app_run_id);
+        }
+
+        // Platform callbacks follow thread registration, independent of channel readiness.
+        if (last_registered) {
           launch_splash::end();  // the stream ended: a splash that is still up goes with it
-          const bool app_running = proc::proc.running() > 0;
           if (app_running) {
             tray_state::set_paused(proc::proc.get_last_run_app_name());
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
@@ -5072,11 +5112,6 @@ namespace stream {
 #endif
           }
 
-          if (session.display_lease) {
-            const bool explicit_stop = stop_reason == stop_reason_e::client_cancel || stop_reason == stop_reason_e::host_terminate;
-            session.display_lease->last_video_ended(app_running && !explicit_stop,
-              config::stream.stop_on_last_video_session && !explicit_stop, config::stream.stop_and_terminate_on_last_video_session);
-          }
           enter(streaming::join_stage_e::platform_stop);
           platf::streaming_will_stop();
         }
@@ -5368,6 +5403,8 @@ namespace stream {
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->launch_session_id = launch_session.id;
+      session->app_run_id = launch_session.app_run_id;
+      session->handshake_deadline = launch_session.handshake_deadline;
       session->display_request_alive = launch_session.display_request_alive;
       session->nvidia_vsync_lease = launch_session.nvidia_vsync_lease;
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;

@@ -438,6 +438,26 @@ namespace display_device {
       restore_state_impl();
     }
     if (pending_restore_ && settings.load_privacy_baseline()) {
+      // A remote user may be unable to plug the old panel back in. Only
+      // reuse a verified VDD for a request already targeting that VDD. The
+      // exact probe and protected binding prevent falling back to a real screen.
+      if (resolved_intent && resolved_intent->target == display_intent_t::target_e::vdd &&
+          !resolved_intent->privacy_artwork && session.physical_screen_mode != physical_screen_mode_e::artwork &&
+          config.capture_target != "window" && !w_utils::is_current_session_rdp() &&
+          !settings.is_changing_settings_going_to_fail()) {
+        const auto devices = enum_available_devices_checked();
+        if (is_isolated_vdd(devices, get_current_topology(), ZAKO_NAME)) {
+          configure_result_t result { configure_result_t::result_e::success, {}, {} };
+          result.privacy_lease = privacy_.begin(physical_screen_mode_e::off);
+          result.privacy_display_id = privacy_display_id_ = devices->begin()->first;
+          cancel_pending_display_retry();
+          tray_vdd_.invalidate();
+          display_configured_ = true;
+          SessionEventListener::set_recovery_hotkey(true);
+          BOOST_LOG(info) << "Reusing the only active VDD without changing the saved desktop";
+          return result;
+        }
+      }
       return { configure_result_t::result_e::privacy_screen_fail,
         "Windows has not restored the previous physical display layout.",
         "Unlock the host and reconnect after the original displays are available." };
@@ -529,6 +549,7 @@ namespace display_device {
         "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
     }
 #endif
+    tray_vdd_.invalidate();
     display_configured_ = true;
     if (should_prepare_vdd) {
       const bool vdd_already_exists = !display_device::find_device_by_friendlyname(ZAKO_NAME).empty();
@@ -832,9 +853,11 @@ namespace display_device {
         return privacy_.owns(generation);
       },
       [this, generation, reason](bool terminated) {
-        std::lock_guard lock { mutex };
-        if (!terminated || !privacy_.owns(generation)) return;
-        restore_state_impl(reason);
+        if (!terminated) return;
+        stream::session::watch_display_restore([&] {
+          std::lock_guard lock { mutex };
+          if (privacy_.owns(generation)) restore_state_impl(reason);
+        });
       });
   }
 
@@ -874,13 +897,33 @@ namespace display_device {
     return vdd_utils::create_vdd_monitor(vdd_identifier, vdd_utils::hdr_brightness_t { 1000.0f, 0.001f, 1000.0f }, physical_size);
   }
 
+  std::uint64_t
+  session_t::create_tray_vdd() {
+    std::lock_guard lock { mutex };
+    if (pending_restore_ || rtsp_stream::session_starting_or_active() || is_display_on()) return 0;
+    if (!vdd_utils::create_vdd_monitor_noninteractive()) return 0;
+    return tray_vdd_.created();
+  }
+
   bool
-  session_t::create_vdd_monitor_noninteractive() {
-    return vdd_utils::create_vdd_monitor_noninteractive();
+  session_t::close_tray_vdd(std::optional<std::uint64_t> token) {
+    std::lock_guard lock { mutex };
+    const bool busy = pending_restore_ || rtsp_stream::session_starting_or_active();
+    if (!tray_vdd_.can_close(token, busy, config::video.vdd_keep_enabled)) {
+      BOOST_LOG(info) << "Ignoring a stale or busy tray VDD close";
+      return false;
+    }
+    if (!token && settings.load_privacy_baseline()) {
+      // Explicit close of a paused exclusive desktop must first re-enable it.
+      restore_state_impl();
+      return !pending_restore_;
+    }
+    return destroy_vdd_monitor();
   }
 
   bool
   session_t::destroy_vdd_monitor() {
+    tray_vdd_.invalidate();
     current_vdd_client_id.clear();
     current_vdd_identifier.clear();
     current_vdd_device_id.clear();
@@ -1223,6 +1266,7 @@ namespace display_device {
 
   void
   session_t::restore_state_impl(revert_reason_e reason) {
+    tray_vdd_.invalidate();
 #ifdef _WIN32
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing

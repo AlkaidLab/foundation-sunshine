@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -11,26 +13,67 @@ namespace streaming {
   // An abandoned preparation must never inherit the app termination preference.
   enum class display_release_e { abandoned, pause, restore, stop, terminate };
 
+  // ANNOUNCE does not grant another complete idle timeout to the first
+  // video ping or USB reader if the ticket has nearly exhausted its budget.
+  inline std::chrono::milliseconds
+  remaining_handshake_time(std::chrono::steady_clock::time_point deadline,
+                           std::chrono::milliseconds idle_timeout,
+                           std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+    if (deadline <= now) return std::chrono::milliseconds::zero();
+    return std::min(idle_timeout, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now));
+  }
+
   struct display_lease_t {
     // Keep the privacy token live even between HTTP admission and ticket binding.
     std::shared_ptr<std::atomic_bool> privacy;
-    std::atomic_bool video_ready {};
     display_release_e action { display_release_e::abandoned };
+    std::uint64_t app_run_id {};
 
-    // Only the last video join (on the RTSP executor) decides the disconnect
-    // policy. An outstanding handshake can postpone, but cannot lose, this decision.
+    // A continuous stretch without a working video channel has a fixed budget.
+    // Overlapping clients cannot keep an abandoned desktop alive by taking turns.
+    using clock = std::chrono::steady_clock;
+    clock::time_point
+    handshake_deadline(clock::time_point now, clock::duration budget) {
+      std::lock_guard lock { window_mutex_ };
+      if (ready_count_ != 0) return now + budget;
+      if (deadline_ == clock::time_point::max()) {
+        deadline_ = std::min(now, last_disconnect_) + budget;
+      }
+      return deadline_;
+    }
+
     void
-    last_video_ended(bool app_running, bool auto_stop, bool terminate_app) {
-      // ANNOUNCE starts the threads, but the client can still disappear before
-      // the initial video ping (or the direct USB reader) ever arrives.
-      if (!video_ready.load()) return;
-      if (auto_stop) {
+    video_connected() {
+      std::lock_guard lock { window_mutex_ };
+      ++ready_count_;
+      deadline_ = clock::time_point::max();
+    }
+
+    // Called after joining the video thread, including when another ANNOUNCE
+    // already started threads but has not yet established its own channel.
+    void
+    video_ended(bool ready, bool app_running, bool auto_stop, bool terminate_app,
+                bool explicit_stop = false, std::uint64_t run_id = 0) {
+      if (!ready) return;
+      std::lock_guard lock { window_mutex_ };
+      if (--ready_count_ != 0) return;
+      // An existing pending ticket can bridge the disconnect to a later
+      // request. That request must not restart the full no-video timeout.
+      last_disconnect_ = clock::now();
+      app_run_id = run_id;
+      if (auto_stop && !explicit_stop) {
         action = terminate_app ? display_release_e::terminate : display_release_e::stop;
       }
       else {
         action = app_running ? display_release_e::pause : display_release_e::restore;
       }
     }
+
+  private:
+    std::mutex window_mutex_;
+    unsigned ready_count_ {};
+    clock::time_point deadline_ { clock::time_point::max() };
+    clock::time_point last_disconnect_ { clock::time_point::max() };
   };
 
   class stream_lifecycle_t {
@@ -42,41 +85,69 @@ namespace streaming {
     bool
     begin_prepare() {
       std::lock_guard lock { mutex_ };
-      if (preparing_ || cleanup_reserved_) return false;
+      if (preparing_ || queued_ || shutting_down_) return false;
       preparing_ = true;
       return true;
     }
 
+    // A session leaves the RTSP slot table before join, and the last ticket
+    // may have expired before its cleanup runs. Tray actions must wait for both.
     bool
-    preparing() const {
+    display_busy() const {
       std::lock_guard lock { mutex_ };
-      return preparing_;
+      return preparing_ || outstanding_ || queued_ || shutting_down_;
     }
 
-    // True means the RTSP executor needs waking up to drain its cleanup queue.
+    // Reserve before posting to Asio. Even an accepted /cancel that has not
+    // run yet excludes a successor. Each queued operation owns its own slot.
+    void
+    queue_cleanup() {
+      std::lock_guard lock { mutex_ };
+      ++queued_;
+    }
+
     bool
     end_prepare() {
       std::lock_guard lock { mutex_ };
       preparing_ = false;
-      return cleanup_reserved_;
+      return queued_ != 0;
     }
 
     bool
-    reserve_cleanup() {
+    can_clean() const {
       std::lock_guard lock { mutex_ };
-      cleanup_reserved_ = true;
       return !preparing_;
     }
 
     void
     end_cleanup() {
       std::lock_guard lock { mutex_ };
-      cleanup_reserved_ = false;
+      --queued_;
+    }
+
+    void
+    shutdown() {
+      std::lock_guard lock { mutex_ };
+      shutting_down_ = true;
+    }
+
+    bool
+    stopping() const {
+      std::lock_guard lock { mutex_ };
+      return shutting_down_;
     }
 
     // Access to the weak owner and generation is exclusive to the admitted
     // HTTP preparation or the reserved RTSP cleanup. No registry lock is needed.
     lease_t current() const { return current_.lock(); }
+
+    // A weak_ptr expires before its deleter can enqueue the terminal action.
+    // Do not advance the generation during that gap or when prune() just
+    // released the last ticket inside an already admitted HTTP request.
+    bool awaiting_release() const {
+      std::lock_guard lock { mutex_ };
+      return outstanding_ && current_.expired();
+    }
 
     template<class Released>
     lease_t
@@ -88,9 +159,12 @@ namespace streaming {
         // A protected capture must uncover the local desktop even on pause.
         const auto action = owner->privacy && owner->action == display_release_e::pause ?
                               display_release_e::restore : owner->action;
+        const auto run_id = owner->app_run_id;
         delete owner;
-        released(generation, action);
+        released(generation, action, run_id);
       });
+      std::lock_guard lock { mutex_ };
+      outstanding_ = true;
       current_ = lease;
       return lease;
     }
@@ -104,14 +178,18 @@ namespace streaming {
 
     void
     invalidate() {
+      std::lock_guard lock { mutex_ };
       ++generation_;
+      outstanding_ = false;
       current_.reset();
     }
 
   private:
     mutable std::mutex mutex_;
     bool preparing_ {};
-    bool cleanup_reserved_ {};
+    bool shutting_down_ {};
+    unsigned queued_ {};
+    bool outstanding_ {};
     std::weak_ptr<display_lease_t> current_;
     std::uint64_t generation_ {};
   };

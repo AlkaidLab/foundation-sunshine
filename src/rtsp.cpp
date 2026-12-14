@@ -264,9 +264,8 @@ namespace rtsp_stream {
     }
 
     void
-    start(std::string remote, std::chrono::milliseconds timeout) {
-      remote_address = std::move(remote);
-      handshake_timer.expires_after(timeout);
+    arm_handshake_timer(std::chrono::steady_clock::time_point deadline) {
+      handshake_timer.expires_at(deadline);
       handshake_timer.async_wait([socket = shared_from_this()](const boost::system::error_code &ec) {
         if (ec == boost::asio::error::operation_aborted) {
           return;
@@ -275,6 +274,12 @@ namespace rtsp_stream {
         boost::system::error_code close_ec;
         socket->sock.close(close_ec);
       });
+    }
+
+    void
+    start(std::string remote, std::chrono::milliseconds timeout) {
+      remote_address = std::move(remote);
+      arm_handshake_timer(std::chrono::steady_clock::now() + timeout);
       boost::asio::async_read(
         sock,
         boost::asio::buffer(&initial_type_and_length, sizeof(initial_type_and_length)),
@@ -313,6 +318,10 @@ namespace rtsp_stream {
         boost::system::error_code close_ec;
         socket->sock.close(close_ec);
         return;
+      }
+      // A claimed plaintext socket owns the ticket until its final read.
+      if (socket->session->handshake_deadline < socket->handshake_timer.expiry()) {
+        socket->arm_handshake_timer(socket->session->handshake_deadline);
       }
       std::memcpy(socket->msg_buf.data(), &socket->initial_type_and_length, sizeof(socket->initial_type_and_length));
       socket->begin = socket->msg_buf.data() + sizeof(socket->initial_type_and_length);
@@ -657,6 +666,7 @@ namespace rtsp_stream {
     void
     handle_data(msg_t &&req) {
       handshake_timer.cancel();
+      if (std::chrono::steady_clock::now() >= session->handshake_deadline) return;
       handle_data_fn(sock, *session, std::move(req));
     }
 
@@ -928,13 +938,39 @@ namespace rtsp_stream {
 
     streaming::stream_lifecycle_t lifecycle;
 
-    // Only the RTSP executor touches the queue. If a launch is in progress,
-    // its guard posts the wake-up, so neither side waits on the other.
+    // Keep registry/stream changes on the RTSP executor. Slow completion
+    // (application exit and CCD restoration) runs on one worker. Its reservation
+    // remains held until completion, without blocking socket and timer handlers.
+    void
+    finish_on_worker(std::function<void()> completion) {
+      if (!cleanup_worker) cleanup_worker.emplace(1);
+      boost::asio::post(*cleanup_worker, [this, completion = std::move(completion)] {
+        try {
+          completion();
+        }
+        catch (const std::exception &e) {
+          BOOST_LOG(error) << "Stream cleanup completion failed: "sv << e.what();
+        }
+        catch (...) {
+          BOOST_LOG(error) << "Stream cleanup completion failed"sv;
+        }
+        boost::asio::post(io_context, [this] {
+          worker_busy = false;
+          lifecycle.end_cleanup();
+          drain_cleanup();
+        });
+      });
+      worker_busy = true;
+    }
+
+    void
+    join_cleanup_worker() {
+      if (cleanup_worker) cleanup_worker->join();
+    }
+
     void
     drain_cleanup() {
-      if (cleanup_queue.empty() || !lifecycle.reserve_cleanup()) return;
-      auto release = util::fail_guard([this] { lifecycle.end_cleanup(); });
-      while (!cleanup_queue.empty()) {
+      while (!worker_busy && !cleanup_queue.empty() && lifecycle.can_clean()) {
         auto task = std::move(cleanup_queue.front());
         cleanup_queue.pop_front();
         try {
@@ -946,15 +982,19 @@ namespace rtsp_stream {
         catch (...) {
           BOOST_LOG(error) << "Stream cleanup failed"sv;
         }
+        if (!worker_busy) lifecycle.end_cleanup();
       }
     }
 
     void
     post_cleanup(std::function<void()> task) {
+      lifecycle.queue_cleanup();
+      auto undo = util::fail_guard([this] { lifecycle.end_cleanup(); });
       boost::asio::post(io_context, [this, task = std::move(task)]() mutable {
         cleanup_queue.push_back(std::move(task));
         drain_cleanup();
       });
+      undo.disable();
     }
 
     void
@@ -966,9 +1006,9 @@ namespace rtsp_stream {
 
     streaming::stream_lifecycle_t::lease_t
     begin_display() {
-      return lifecycle.begin_display([this, target = std::weak_ptr(release_target)](auto generation, auto action) {
+      return lifecycle.begin_display([this, target = std::weak_ptr(release_target)](auto generation, auto action, auto app_run_id) {
         if (!target.lock()) return;
-        post_cleanup([this, generation, action] {
+        post_cleanup([this, generation, action, app_run_id] {
           using release = streaming::display_release_e;
           if (!lifecycle.consume_release(generation) || action == release::pause) return;
           if (action == release::abandoned) {
@@ -978,15 +1018,22 @@ namespace rtsp_stream {
           if (action == release::stop || action == release::terminate) {
             clear(true, stream::session::stop_reason_e::client_cancel);
           }
-          stream::session::finish_global_cancel(action == release::terminate);
+          finish_on_worker([action, app_run_id] { stream::session::finish_global_cancel(action == release::terminate, app_run_id); });
         });
       });
     }
 
     void
     terminate_sessions_async(stream::session::stop_reason_e reason, boost::function<void()> completion) {
-      terminate_sessions_async_if(reason, {}, [completion = std::move(completion)](bool started) {
-        if (started) stream::session::finish_global_cancel(false);
+      // The local panel and Game Bar only disconnect clients. Let the normal
+      // last-owner path retain an ordinary paused app and uncover privacy modes.
+      post_cleanup([this, reason, completion = std::move(completion)] {
+        try {
+          clear(true, reason);
+        }
+        catch (const std::exception &e) {
+          BOOST_LOG(error) << "Failed to stop local streaming sessions: "sv << e.what();
+        }
         if (completion) completion();
       });
     }
@@ -1031,16 +1078,8 @@ namespace rtsp_stream {
           BOOST_LOG(error) << "Failed to terminate streaming sessions asynchronously"sv;
         }
 
-        try {
-          if (completion) {
-            completion(termination_started);
-          }
-        }
-        catch (const std::exception &e) {
-          BOOST_LOG(error) << "Streaming session termination callback failed: "sv << e.what();
-        }
-        catch (...) {
-          BOOST_LOG(error) << "Streaming session termination callback failed"sv;
+        if (completion) {
+          finish_on_worker([completion = std::move(completion), termination_started] { completion(termination_started); });
         }
       });
     }
@@ -1103,6 +1142,8 @@ namespace rtsp_stream {
 
     std::shared_ptr<socket_t> next_socket;
     std::deque<std::function<void()>> cleanup_queue;
+    std::optional<boost::asio::thread_pool> cleanup_worker;
+    bool worker_busy {};
     // Socket handlers can be destroyed during io_context teardown.
     std::shared_ptr<bool> release_target = std::make_shared<bool>(true);
   };
@@ -1114,6 +1155,10 @@ namespace rtsp_stream {
     if (admitted_) {
       server._launch_sessions.prune();
       existing_ = server.lifecycle.current();
+      if (!existing_ && server.lifecycle.awaiting_release()) {
+        server.end_prepare();
+        admitted_ = false;
+      }
     }
   }
 
@@ -1150,9 +1195,14 @@ namespace rtsp_stream {
     return server.pending_session_count();
   }
 
+  void
+  begin_shutdown() {
+    server.lifecycle.shutdown();
+  }
+
   bool
   session_starting_or_active() {
-    return server.lifecycle.preparing() ||
+    return server.lifecycle.display_busy() ||
            server.pending_session_count() != 0 ||
            server.session_count() != 0;
   }
@@ -2382,7 +2432,8 @@ namespace rtsp_stream {
       respond(sock, session, &option, 403, "Client disabled or unpaired", req->sequenceNumber, {});
       return;
     }
-    if (!session.display_lease || !server->_launch_sessions.registered(session)) {
+    if (server->lifecycle.stopping() || !session.display_lease ||
+        std::chrono::steady_clock::now() >= session.handshake_deadline || !server->_launch_sessions.registered(session)) {
       respond(sock, session, &option, 454, "Session Not Found", req->sequenceNumber, {});
       return;
     }
@@ -2485,8 +2536,10 @@ namespace rtsp_stream {
     shutdown_event->view();
 
     // Stop the server and join the server thread
+    begin_shutdown();
     server.stop();
     rtsp_thread.join();
+    server.join_cleanup_worker();
   }
 
   void

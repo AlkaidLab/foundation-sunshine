@@ -1,9 +1,11 @@
 #include "src/display_device/deferred_mode.h"
 #include "src/display_device/privacy_session.h"
+#include "src/display_device/vdd_ownership.h"
 #include "src/streaming/display_recovery.h"
 #include "src/streaming/stream_lifecycle.h"
 
 #include <future>
+#include <map>
 #include <gtest/gtest.h>
 #include <map>
 #include <memory>
@@ -201,13 +203,13 @@ TEST(PrivacySession, DisplayLeaseKeepsPrivacyUntilTheLastOwnerAndRestoresEvenOnP
   display_device::privacy_session_t privacy;
   streaming::stream_lifecycle_t lifecycle;
   std::vector<streaming::display_release_e> actions;
-  auto ticket = lifecycle.begin_display([&](auto, auto action) { actions.push_back(action); });
+  auto ticket = lifecycle.begin_display([&](auto, auto action, auto) { actions.push_back(action); });
   ticket->privacy = privacy.begin(physical_screen_mode_e::artwork);
   auto stream = lifecycle.current();
   ticket.reset();
   ASSERT_TRUE(privacy.acquire());
-  stream->video_ready.store(true);
-  stream->last_video_ended(true, false, false);
+  stream->video_connected();
+  stream->video_ended(true, true, false, false);
   EXPECT_TRUE(actions.empty());
   stream.reset();
   EXPECT_FALSE(privacy.acquire());
@@ -294,4 +296,33 @@ TEST(DisplayRecovery, NewSessionInheritsOnlyFromActiveSession) {
   EXPECT_EQ(choose(), "active");
   sessions.clear();
   EXPECT_EQ(choose(), "physical");
+}
+
+TEST(DisplayRecovery, TrayTimeoutCannotCloseAReusedOrRebuiltVdd) {
+  display_device::tray_vdd_owner_t owner;
+  const auto initial = owner.created();
+  EXPECT_TRUE(owner.can_close(initial, false, false));
+  EXPECT_FALSE(owner.can_close(initial, true, false));
+  owner.invalidate();  // Stream took over, then ended with a retained VDD.
+  EXPECT_FALSE(owner.can_close(initial, false, false));
+  const auto next = owner.created();
+  EXPECT_FALSE(owner.can_close(initial, false, false));
+  EXPECT_FALSE(owner.can_close(next, false, true));
+  EXPECT_FALSE(owner.can_close(std::nullopt, true, false));
+  EXPECT_TRUE(owner.can_close(std::nullopt, false, false));
+}
+
+TEST(DisplayRecovery, PendingRecoveryCanOnlyReuseTheVerifiedSoleVirtualDisplay) {
+  struct device { std::string friendly_name; };
+  using devices_t = std::map<std::string, device>;
+  using layout_t = std::vector<std::vector<std::string>>;
+  std::optional<devices_t> devices;
+  const layout_t active { { "vdd" } };
+  EXPECT_FALSE(display_device::is_isolated_vdd(devices, active, "Zako"));
+  devices = devices_t { { "vdd", { "Zako" } } };
+  EXPECT_TRUE(display_device::is_isolated_vdd(devices, active, "Zako"));
+  EXPECT_FALSE(display_device::is_isolated_vdd(devices, layout_t {}, "Zako"));
+  EXPECT_FALSE(display_device::is_isolated_vdd(devices, layout_t { { "other" } }, "Zako"));
+  devices->emplace("monitor", device { "physical" });
+  EXPECT_FALSE(display_device::is_isolated_vdd(devices, active, "Zako"));
 }

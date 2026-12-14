@@ -48,7 +48,7 @@ namespace rtsp_stream {
     void
     prune_locked(clock_t::time_point now) {
       tickets.erase(std::remove_if(tickets.begin(), tickets.end(), [now](const auto &ticket) {
-                      return !ticket.session ||
+                      return !ticket.session || now >= ticket.session->handshake_deadline ||
                              (ticket.state == launch_ticket_state_e::pending && now >= ticket.expires_at);
                     }),
                     tickets.end());
@@ -77,6 +77,12 @@ namespace rtsp_stream {
     std::lock_guard lock { _impl->mutex };
     _impl->prune_locked(now);
 
+    // Keep the configured idle timeout. A slow host explicitly configured
+    // for longer than a minute still gets one full timeout.
+    const auto budget = std::max(timeout, std::chrono::milliseconds { 60000 });
+    const auto deadline = session->display_lease ? session->display_lease->handshake_deadline(now, budget) : now + budget;
+    if (now >= deadline) return launch_ticket_register_e::expired;
+
     if (!session->client_cert_uuid.empty() || (!session->unique_id.empty() && session->unique_id != "unknown")) {
       auto same_client = std::find_if(_impl->tickets.begin(), _impl->tickets.end(), [&session](const auto &ticket) {
         return same_authenticated_client(ticket, *session) || same_legacy_client(ticket, *session);
@@ -86,6 +92,7 @@ namespace rtsp_stream {
           return launch_ticket_register_e::client_busy;
         }
 
+        session->handshake_deadline = std::min(deadline, same_client->session->handshake_deadline);
         same_client->session = std::move(session);
         same_client->state = launch_ticket_state_e::pending;
         same_client->claim_count = 0;
@@ -108,6 +115,7 @@ namespace rtsp_stream {
       return launch_ticket_register_e::global_limit;
     }
 
+    session->handshake_deadline = deadline;
     _impl->tickets.push_back({
       .session = std::move(session),
       .state = launch_ticket_state_e::pending,
@@ -213,6 +221,7 @@ namespace rtsp_stream {
     std::lock_guard lock { _impl->mutex };
     auto next = clock_t::time_point::max();
     for (const auto &ticket : _impl->tickets) {
+      next = std::min(next, ticket.session->handshake_deadline);
       if (ticket.state == launch_ticket_state_e::pending) next = std::min(next, ticket.expires_at);
     }
     return next;

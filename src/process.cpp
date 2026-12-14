@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <mutex>
@@ -196,6 +197,8 @@ namespace proc {
     std::lock_guard lifecycle(_lifecycle_mutex);
     if (running()) return 409;
     terminate();
+    static std::atomic_uint64_t next_run { 1 };
+    launch_session->app_run_id = _run_id = next_run.fetch_add(1, std::memory_order_relaxed);
     _app_id = util::from_view(app.id);
     _app = app;
     client_interface::record_session_start(_app.id);
@@ -403,6 +406,18 @@ namespace proc {
     return 0;
   }
 
+  std::pair<int, std::uint64_t>
+  proc_t::running_instance() {
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    return { running(), _run_id };
+  }
+
+  void
+  proc_t::terminate_instance(std::uint64_t expected) {
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    if (expected && _run_id == expected && running() > 0) terminate();
+  }
+
   void
   proc_t::terminate() {
     std::lock_guard lifecycle(_lifecycle_mutex);
@@ -472,6 +487,7 @@ namespace proc {
     }
 
     _app_id = -1;
+    _run_id = 0;
 
     // Reset mouse mode to auto when app terminates
     platf::set_mouse_mode(0);

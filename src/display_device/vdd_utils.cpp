@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "src/globals.h"
+#include "session.h"
 #include "src/file_handler.h"
 #include "src/platform/common.h"
 #include "src/platform/run_command.h"
@@ -696,8 +697,7 @@ namespace display_device {
       last_toggle_time = now;
 
       if (is_display_on()) {
-        destroy_vdd_monitor();
-        return true;
+        return session_t::get().close_tray_vdd();
       }
 
       // 创建前先确认
@@ -709,32 +709,11 @@ namespace display_device {
         return false;
       }
 
-      if (!create_vdd_monitor("", vdd_utils::hdr_brightness_t {}, vdd_utils::physical_size_t {})) {
-        return false;
-      }
+      const auto token = session_t::get().create_tray_vdd();
+      if (!token) return false;
 
-      // 保存创建虚拟显示器前的物理设备列表
-      // 同时从所有可用设备中查找物理显示器（包括可能被禁用的）
-      const auto physical_devices_before = collect_physical_devices_for_preservation();
-
-      // 后台线程确保VDD处于扩展模式，并进行二次确认
-      std::thread([vdd_device_id = find_device_by_friendlyname(ZAKO_NAME), physical_devices_before]() mutable {
-        if (vdd_device_id.empty()) {
-          std::this_thread::sleep_for(std::chrono::seconds(2));
-          vdd_device_id = find_device_by_friendlyname(ZAKO_NAME);
-        }
-
-        if (vdd_device_id.empty()) {
-          BOOST_LOG(warning) << "无法找到基地显示器设备，跳过配置";
-        }
-        else {
-          BOOST_LOG(info) << "找到基地显示器设备: " << vdd_device_id;
-
-          if (ensure_vdd_extended_mode(vdd_device_id, physical_devices_before)) {
-            BOOST_LOG(info) << "已确保基地显示器处于扩展模式";
-          }
-        }
-
+      // Never hold the display mutex across an interactive confirmation.
+      std::thread([token]() {
         // 创建后二次确认，20秒超时
         constexpr auto timeout = std::chrono::seconds(20);
         std::wstring dialog_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
@@ -766,7 +745,7 @@ namespace display_device {
           }
         }
 
-        destroy_vdd_monitor();
+        session_t::get().close_tray_vdd(token);
       }).detach();
 
       return true;

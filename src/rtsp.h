@@ -78,6 +78,8 @@ namespace rtsp_stream {
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
     streaming::stream_lifecycle_t::lease_t display_lease;
+    std::uint64_t app_run_id {};
+    std::chrono::steady_clock::time_point handshake_deadline { std::chrono::steady_clock::time_point::max() };
     std::shared_ptr<std::atomic_bool> privacy_lease;
     // One per launch, even when the same client reconnects. Deferred display
     // requests observe this weakly across the RTSP handoff to the video stream.
@@ -214,10 +216,13 @@ namespace rtsp_stream {
   pending_session_count();
 
   /**
-   * @brief Check whether an NVHTTP launch, RTSP handshake, or stream session is active.
+   * @brief Check whether a launch, handshake, active stream or its cleanup owns the display.
    */
   bool
   session_starting_or_active();
+
+  // Close admission before any shutdown display restoration.
+  void begin_shutdown();
 
   /**
    * @brief Terminates all streaming sessions on the RTSP execution context.

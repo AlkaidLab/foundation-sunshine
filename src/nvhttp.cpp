@@ -427,6 +427,12 @@ namespace nvhttp {
       return true;
     }
 
+    if (result == rtsp_stream::launch_ticket_register_e::expired) {
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", "Display handshake expired. Retry after cleanup.");
+      tree.put(std::string { "root." } + std::string { result_node }, 0);
+      return false;
+    }
     const auto busy = result == rtsp_stream::launch_ticket_register_e::client_busy;
     tree.put("root.<xmlattr>.status_code", busy ? 409 : 503);
     tree.put("root.<xmlattr>.status_message",
@@ -831,9 +837,7 @@ namespace nvhttp {
     if (!register_launch_ticket(tree, launch_session, result_node)) {
       // The application was started solely for this launch request. Roll it
       // back if the bounded ticket registry cannot publish the handshake.
-      if (appid > 0 && proc::proc.running() == appid) {
-        proc::proc.terminate();
-      }
+      if (appid > 0) proc::proc.terminate_instance(launch_session->app_run_id);
       return;
     }
 
@@ -961,7 +965,7 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Stream cleanup in progress. Retry shortly.");
       return;
     }
-    const auto current_appid = proc::proc.running();
+    const auto [current_appid, app_run_id] = proc::proc.running_instance();
     if (current_appid == 0) {
       const auto requested = find_arg(args, "appid");
       if (!requested) {
@@ -1022,6 +1026,7 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
       return;
     }
+    launch_session->app_run_id = app_run_id;
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
       BOOST_LOG(warning) << "Resume request has no usable mode; keeping the current display resolution and refresh rate for compatibility. "sv

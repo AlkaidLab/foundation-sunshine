@@ -7,8 +7,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -178,9 +180,11 @@ namespace stream {
     void
     request_global_cancel(std::string_view source, bool terminate_app = true);
 
-    // Called only by the RTSP executor while cleanup owns display admission.
+    // Called on the cleanup worker while cleanup owns display admission.
     void
-    finish_global_cancel(bool terminate_app);
+    finish_global_cancel(bool terminate_app, std::optional<std::uint64_t> app_run_id = std::nullopt);
+
+    void watch_display_restore(const std::function<void()> &restore);
 
     /**
      * @brief Send dynamic parameter change event to a specific client session.
