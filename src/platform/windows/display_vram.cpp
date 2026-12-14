@@ -2947,10 +2947,12 @@ namespace platf::dxgi {
 
       // Automatic mode uses the compute path where it has a clear payoff:
       // scaling, or fusing HDR conversion with luminance-analysis sampling.
-      // NVIDIA is left out of the native-size fusion (reproduced on an RTX 4070):
-      // after a compute dispatch the 3D engine keeps reporting this context as
-      // busy until the next full pixel-shader draw, so those frames have to end
-      // with the conversion draw.
+      // NVIDIA is left out of the native-size fusion for monitor capture
+      // (reproduced on an RTX 4070): after a compute dispatch the 3D engine keeps
+      // reporting this context as busy until the next full pixel-shader draw, so
+      // those frames have to end with the conversion draw. WGC window capture
+      // keeps the fusion: its source has the window size, which the pixel-shader
+      // analysis fallback rejects when it differs from the display size.
       const auto &cfg = config::video.capture_compute_shader;
       if (cfg == "off") {
         cs_fallback_reason = "disabled";
@@ -2964,7 +2966,8 @@ namespace platf::dxgi {
           SUCCEEDED(dxgi_device->GetAdapter(&adapter)) && adapter) {
         nvidia_adapter = SUCCEEDED(adapter->GetDesc(&adapter_desc)) && adapter_desc.VendorId == 0x10de;
       }
-      const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_adapter;
+      const bool nvidia_monitor_capture = nvidia_adapter && display->captures_monitor;
+      const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_monitor_capture;
       if (cfg == "auto" && !is_scaled && !fuse_native_hdr_analysis) {
         cs_fallback_reason = "not_beneficial";
         return;
