@@ -492,7 +492,7 @@ namespace confighttp::assets {
     server.resource["^/images/logo-natpierce.png$"]["GET"] = getNatPierceLogoImage;
     server.resource["^/boxart/.+$"]["GET"] = getBoxArt;
 #ifdef _WIN32
-    server.resource[R"(^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic))\.jpg)$)"]["GET"] = getPrivacyPoster;
+    server.resource[R"(^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic)|minimal/(?:soft-gold|pine-mist|dawn-arc))\.jpg)$)"]["GET"] = getPrivacyPoster;
 #endif
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
   }
