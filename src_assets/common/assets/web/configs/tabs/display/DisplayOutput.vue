@@ -61,6 +61,9 @@ const posters = [
   ['privacy-screen/do-not-disturb/door-hanger.jpg', 'vdd_privacy_door_hanger'],
   ['privacy-screen/do-not-disturb/pixel-den.jpg', 'vdd_privacy_pixel_den'],
   ['privacy-screen/do-not-disturb/arcade-comic.jpg', 'vdd_privacy_arcade_comic'],
+  ['privacy-screen/minimal/soft-gold.jpg', 'vdd_privacy_soft_gold'],
+  ['privacy-screen/minimal/pine-mist.jpg', 'vdd_privacy_pine_mist'],
+  ['privacy-screen/minimal/dawn-arc.jpg', 'vdd_privacy_dawn_arc'],
 ]
 const posterPath = computed({
   get: () => props.config.vdd_privacy_image || posters[0][0],

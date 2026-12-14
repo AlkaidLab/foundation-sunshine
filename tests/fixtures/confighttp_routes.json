@@ -369,7 +369,7 @@
     "method": "GET"
   },
   {
-    "pattern": "^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic))\\.jpg)$",
+    "pattern": "^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic)|minimal/(?:soft-gold|pine-mist|dawn-arc))\\.jpg)$",
     "method": "GET",
     "windows": true
   },
