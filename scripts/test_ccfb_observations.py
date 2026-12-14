@@ -47,7 +47,7 @@ class ObservationsTest(unittest.TestCase):
 
     def test_partial_snapshots_are_skipped_without_filling_missing_data(self):
         lines = snapshot()[:2] + [line.replace("timed=6 ", "") if "cohort=recent" in line else line
-                                 for line in snapshot(sample_ms=1100)] + snapshot(sample_ms=1200)
+                                  for line in snapshot(sample_ms=1100)] + snapshot(sample_ms=1200)
         diagnostic = io.StringIO()
         rows = observations.parse_observations(lines, diagnostics=diagnostic)
         self.assertEqual(len(rows), 1)

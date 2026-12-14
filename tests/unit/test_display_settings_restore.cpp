@@ -18,6 +18,7 @@ namespace display_device {
     const active_topology_t extended { { "dummy" }, { "monitor" } };
     const active_topology_t cloned { { "dummy", "monitor" } };
     const active_topology_t monitor_only { { "monitor" } };
+    constexpr auto is_dummy = [](const auto &entry) { return entry.first == "dummy"; };
 
     TEST(PrivacyResume, RebuiltVirtualDisplayRetainsSavedPrimary) {
       display_restore_state_t state {};
@@ -36,6 +37,7 @@ namespace display_device {
       active_topology_t current_topology;
       std::vector<active_topology_t> topology_writes;
       device_display_mode_map_t mode_writes;
+      device_display_mode_map_t live_modes;
       hdr_state_map_t hdr_writes;
       std::vector<std::string> primary_writes;
       std::vector<active_topology_t> primary_write_layouts;
@@ -53,6 +55,31 @@ namespace display_device {
     };
 
   }  // namespace
+
+  device_display_mode_map_t
+  get_current_display_modes(const std::unordered_set<std::string> &ids) {
+    device_display_mode_map_t modes;
+    for (const auto &id : ids) {
+      if (display_api.live_modes.contains(id)) modes.emplace(id, display_api.live_modes.at(id));
+    }
+    return modes;
+  }
+
+  TEST_F(DisplaySettingsRestore, CompletingDeferredBaselinePreservesFirstModeAndAddsSecondDisplay) {
+    device_display_mode_map_t baseline { { "dummy", mode } };
+    display_api.live_modes = { { "dummy", { { 800, 600 }, { 60, 1 } } }, { "monitor", { { 3840, 2160 }, { 120, 1 } } } };
+    ASSERT_TRUE(complete_mode_baseline(baseline, get_device_ids_from_topology(extended)));
+    EXPECT_EQ(baseline.at("dummy").resolution.width, 2560u);
+    EXPECT_EQ(baseline.at("monitor").resolution.width, 3840u);
+    EXPECT_EQ(baseline.at("monitor").refresh_rate.numerator, 120u);
+    EXPECT_EQ(baseline.at("monitor").refresh_rate.denominator, 1u);
+  }
+
+  TEST_F(DisplaySettingsRestore, MissingDisplayModeDoesNotCreateZeroBaseline) {
+    device_display_mode_map_t baseline { { "dummy", mode } };
+    EXPECT_FALSE(complete_mode_baseline(baseline, get_device_ids_from_topology(extended)));
+    EXPECT_FALSE(baseline.contains("monitor"));
+  }
 
   active_topology_t
   get_current_topology() {
@@ -226,6 +253,40 @@ namespace display_device {
     EXPECT_TRUE(saved.original_modes.empty());
     EXPECT_TRUE(saved.original_hdr_states.empty());
     EXPECT_TRUE(data_modified);
+  }
+
+  TEST_F(DisplaySettingsRestore, ExcludesStandaloneAndTemporaryVirtualTargets) {
+    device_display_mode_map_t modes { { "dummy", mode } };
+    filter_persisted_modes(modes, dummy_only, true, is_dummy);
+    EXPECT_TRUE(modes.empty());
+
+    modes = { { "monitor", mode }, { "dummy", mode } };
+    filter_persisted_modes(modes, cloned, false, is_dummy);
+    EXPECT_EQ(modes.size(), 1u);
+    EXPECT_TRUE(modes.contains("monitor"));
+  }
+
+  TEST_F(DisplaySettingsRestore, FirstDesktopSnapshotKeepsOnlyVirtualTargetsClonedWithPhysicalDisplays) {
+    const active_topology_t topology { { "monitor", "dummy" }, { "other_vdd" } };
+    device_display_mode_map_t modes { { "monitor", mode }, { "dummy", mode }, { "other_vdd", mode } };
+    filter_persisted_modes(modes, topology, true, [](const auto &entry) { return entry.first != "monitor"; });
+    EXPECT_TRUE(modes.contains("monitor"));
+    EXPECT_TRUE(modes.contains("dummy"));
+    EXPECT_FALSE(modes.contains("other_vdd"));
+  }
+
+  TEST_F(DisplaySettingsRestore, RestoresBothTargetsOfPersistentCloneWithoutSwitchingTopology) {
+    display_api.current_topology = cloned;
+    const device_display_mode_map_t modes { { "dummy", mode }, { "monitor", { mode.resolution, { 120, 1 } } } };
+    display_restore_state_t saved { { cloned, cloned }, {}, modes, {} };
+    filter_persisted_modes(saved.original_modes, cloned, true, is_dummy);
+    bool data_modified = false;
+
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
+    EXPECT_TRUE(display_api.topology_writes.empty());
+    ASSERT_EQ(display_api.mode_writes.size(), 2u);
+    EXPECT_EQ(display_api.mode_writes.at("dummy").refresh_rate.numerator, 60u);
+    EXPECT_EQ(display_api.mode_writes.at("monitor").refresh_rate.numerator, 120u);
   }
 
   TEST_F(DisplaySettingsRestore, DoesNotRestoreModeAcrossChangedCloneMembership) {

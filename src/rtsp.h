@@ -77,6 +77,9 @@ namespace rtsp_stream {
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
+    // One per launch, even when the same client reconnects. Deferred display
+    // requests observe this weakly across the RTSP handoff to the video stream.
+    std::shared_ptr<std::atomic_bool> display_request_alive = std::make_shared<std::atomic_bool>(true);
 
     bool host_audio;
     std::string unique_id;

@@ -422,6 +422,7 @@ namespace doctor {
         snapshot.public_reachability.configured.kind == public_address::kind_e::empty &&
         snapshot.public_reachability.endpoints.empty();
       facts.mesh_verdict = std::string { reachability::to_string(snapshot.mesh.verdict) };
+      facts.mesh_adapter_down = std::ranges::find(snapshot.mesh.reasons, "mesh_adapter_down") != snapshot.mesh.reasons.end();
       for (const auto &e : snapshot.public_reachability.evidence) facts.evidence_kinds.push_back(e.kind);
       for (const auto &e : snapshot.mesh.evidence) facts.evidence_kinds.push_back(e.kind);
       // global unicast IPv6 (2000::/3) of the adapters that are up

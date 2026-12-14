@@ -1035,7 +1035,7 @@ namespace doctor {
     else if (facts.public_verdict == "unreachable") {
       std::string detail = facts.wan_ip_class == "cgnat" ? tr(lang, "Not reachable: the router's WAN address is carrier-grade NAT", "连不上:路由器的外网地址是运营商级 NAT") : tr(lang, "Not reachable", "连不上");
       items.push_back(make("network.public", group, status_e::warn, tr(lang, "From the internet", "公网"), detail,
-        open_page(tr(lang, "Use a mesh network (Tailscale, ZeroTier…) or forward the ports.", "使用组网(Tailscale、ZeroTier…)或转发端口。"), "network")));
+        open_page(tr(lang, "For supported hosts, pair and approve V+ on the same network, then tap the host when away. Manual setup is optional.", "支持异地直连的主机，同网配对并授权后，在 V+ 点主机即可尝试直连。手动组网可选。"), "network")));
     }
     else {
       items.push_back(make("network.public", group, status_e::skip, tr(lang, "From the internet", "公网"),
@@ -1043,16 +1043,20 @@ namespace doctor {
         open_page(tr(lang, "See the paths on the Network page.", "到「网络」页看各条路径。"), "network")));
     }
     if (facts.mesh_verdict == "verified" || facts.mesh_verdict == "likely") {
-      items.push_back(make("network.mesh", group, status_e::pass, tr(lang, "Mesh network", "组网"),
-        facts.mesh_verdict == "verified" ? tr(lang, "Verified", "已验证") : tr(lang, "Likely reachable", "很可能可连")));
+      items.push_back(make("network.mesh", group, status_e::pass, tr(lang, "Mesh adapter", "组网网卡"),
+        facts.mesh_verdict == "verified" ? tr(lang, "A client previously connected over a mesh network", "曾有客户端通过组网连接") : tr(lang, "Likely reachable", "很可能可连")));
+    }
+    else if (facts.mesh_verdict == "unknown" && facts.mesh_adapter_down) {
+      items.push_back(make("network.mesh", group, status_e::skip, tr(lang, "Mesh adapter", "组网网卡"),
+        tr(lang, "Not checked: adapter offline. This check does not test V+ direct access.", "未检查：网卡未连接。此项不检测 V+ 异地直连。")));
     }
     else if (facts.mesh_verdict == "unknown") {
-      items.push_back(make("network.mesh", group, status_e::warn, tr(lang, "Mesh network", "组网"),
-        tr(lang, "A mesh adapter exists but Sunshine is not reachable on it", "有组网网卡,但 Sunshine 在上面不可达"),
+      items.push_back(make("network.mesh", group, status_e::warn, tr(lang, "Mesh adapter", "组网网卡"),
+        tr(lang, "Could not verify access through the mesh adapter", "无法确认能否通过组网网卡访问 Sunshine"),
         open_page(tr(lang, "See the mesh path on the Network page.", "到「网络」页看组网路径。"), "network")));
     }
     else {
-      items.push_back(make("network.mesh", group, status_e::skip, tr(lang, "Mesh network", "组网"), tr(lang, "Not checked: no mesh adapter", "未检查:没有组网网卡")));
+      items.push_back(make("network.mesh", group, status_e::skip, tr(lang, "Mesh adapter", "组网网卡"), tr(lang, "Not checked: no adapter detected. This check does not test V+ direct access.", "未检查：未检测到网卡。此项不检测 V+ 异地直连。")));
     }
     items.push_back(make("network.lan", group, facts.lan_listening ? status_e::pass : status_e::fail, tr(lang, "Local network", "局域网"),
       !facts.lan_listening     ? tr(lang, "Sunshine listens on no LAN address", "Sunshine 没有在任何局域网地址上监听") :
