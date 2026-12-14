@@ -28,35 +28,47 @@ namespace display_device {
     bool init_complete_ = false;
     bool init_success_ = false;
     constexpr UINT update_hotkey = WM_APP + 1;
-    constexpr int recovery_hotkey = 1;
-    bool hotkey_registered = false;  // Window thread only.
-    std::atomic<HWND> hotkey_window { nullptr };
+    // Invalidate the shortcut synchronously even when Windows queues WM_HOTKEY
+    // ahead of the unregister message. Each registration gets a fresh ID.
+    std::mutex hotkey_mutex;
+    HWND hotkey_window = nullptr;
+    int requested_hotkey = 0;
+    int registered_hotkey = 0;  // Window thread only.
   }
 
   void
   SessionEventListener::set_recovery_hotkey(bool enabled) {
-    if (const auto window = hotkey_window.load()) {
-      PostMessageW(window, update_hotkey, enabled, 0);
-    }
+    std::lock_guard lock { hotkey_mutex };
+    if (!hotkey_window || enabled == (requested_hotkey != 0)) return;
+    static int next_id = 0;
+    if (enabled) next_id = next_id % 0xbfff + 1;
+    requested_hotkey = enabled ? next_id : 0;
+    PostMessageW(hotkey_window, update_hotkey, 0, 0);
   }
 
   LRESULT CALLBACK
   SessionEventListener::window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == update_hotkey) {
-      if (wparam && !hotkey_registered) {
-        hotkey_registered = RegisterHotKey(hwnd, recovery_hotkey, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_HOME);
-        if (!hotkey_registered) {
+      std::lock_guard lock { hotkey_mutex };
+      if (registered_hotkey == requested_hotkey) return 0;
+      if (registered_hotkey) UnregisterHotKey(hwnd, registered_hotkey);
+      registered_hotkey = 0;
+      if (requested_hotkey) {
+        if (RegisterHotKey(hwnd, requested_hotkey, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_HOME)) {
+          registered_hotkey = requested_hotkey;
+        }
+        else {
+          requested_hotkey = 0;
           BOOST_LOG(warning) << "Cannot register Ctrl+Alt+Shift+Home for display recovery: " << GetLastError();
         }
       }
-      else if (!wparam && hotkey_registered) {
-        UnregisterHotKey(hwnd, recovery_hotkey);
-        hotkey_registered = false;
-      }
       return 0;
     }
-    if (message == WM_HOTKEY && wparam == recovery_hotkey && hotkey_registered) {
-      stream::session::request_global_cancel("Host display recovery shortcut", false);
+    if (message == WM_HOTKEY) {
+      std::lock_guard lock { hotkey_mutex };
+      if (registered_hotkey && registered_hotkey == requested_hotkey && wparam == static_cast<WPARAM>(registered_hotkey)) {
+        stream::session::request_global_cancel("Host display recovery shortcut", false);
+      }
       return 0;
     }
     if (message == WM_WTSSESSION_CHANGE) {
@@ -144,7 +156,10 @@ namespace display_device {
       return;
     }
 
-    hotkey_window.store(hidden_window_);
+    {
+      std::lock_guard lock { hotkey_mutex };
+      hotkey_window = hidden_window_;
+    }
     BOOST_LOG(info) << "[SessionListener] 会话事件监听器初始化成功";
     
     {
@@ -161,10 +176,12 @@ namespace display_device {
     }
 
     if (hidden_window_) {
-      hotkey_window.store(nullptr);
-      if (hotkey_registered) {
-        UnregisterHotKey(hidden_window_, recovery_hotkey);
-        hotkey_registered = false;
+      {
+        std::lock_guard lock { hotkey_mutex };
+        hotkey_window = nullptr;
+        requested_hotkey = 0;
+        if (registered_hotkey) UnregisterHotKey(hidden_window_, registered_hotkey);
+        registered_hotkey = 0;
       }
       WTSUnRegisterSessionNotification(hidden_window_);
       DestroyWindow(hidden_window_);

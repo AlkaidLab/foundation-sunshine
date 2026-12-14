@@ -83,7 +83,8 @@ namespace display_device {
   }
 
   display_restore_result_t
-  restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified) {
+  restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified,
+                           bool retiring_primary_vdd) {
     if (!data.privacy_primary.empty() && !data.original_primary_display.empty()) {
       // Earlier privacy snapshots also stored this in the working topology.
       // It can only be made primary after re-enabling its physical output.
@@ -195,8 +196,16 @@ namespace display_device {
     // The original primary may only become active after reinstating the initial topology.
     const bool privacy_restore = !data.privacy_primary.empty();
     auto &saved_primary = privacy_restore ? data.privacy_primary : data.original_primary_display;
-    if (result.success && !saved_primary.empty() &&
-        (!privacy_restore || get_device_ids_from_topology(restore_topology.initial).contains(saved_primary))) {
+    const bool restore_saved_primary = !privacy_restore || (!retiring_primary_vdd &&
+      get_device_ids_from_topology(data.topology.initial).contains(saved_primary));
+    if (result.success && privacy_restore && restore_saved_primary &&
+        !get_device_ids_from_topology(restore_topology.initial).contains(saved_primary)) {
+      // Bring back any surviving outputs above, but keep the original snapshot
+      // through a partial enumeration during unlock or monitor wake.
+      BOOST_LOG(warning) << "Waiting for the saved primary display: " << saved_primary;
+      result.success = false;
+    }
+    if (result.success && !saved_primary.empty() && restore_saved_primary) {
       const bool primary_active = get_device_ids_from_topology(result.active_topology).contains(saved_primary);
       if (!primary_active) {
         BOOST_LOG(info) << "Skipping saved primary absent from the restored topology: " << saved_primary;

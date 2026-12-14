@@ -890,8 +890,9 @@ main(int argc, char *argv[]) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   system_tray::end_tray();
 #endif
-  // Drain launch handlers, media and any in-flight restore before the final
-  // desktop restoration. No late HTTP preparation may switch it back to VDD.
+  // Drain launch handlers and media before the final desktop restoration.
+  // The display mutex serializes any in-flight restore. Application undo
+  // commands can outlast the shutdown watchdog, so wait for them afterwards.
   httpThread.join();
   configThread.join();
   rtspThread.join();
@@ -901,6 +902,7 @@ main(int argc, char *argv[]) {
   }
   catch (...) {
   }
+  rtsp_stream::join_cleanup();
   display_device_deinit_guard = nullptr;
 
   // the sessions have ended: the last events go to the disk queue (no wait for the network) and the sender stops

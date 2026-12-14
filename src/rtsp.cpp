@@ -863,12 +863,12 @@ namespace rtsp_stream {
       return _session_slots->size();
     }
 
-    bool
-    can_toggle_auxiliary_vdd(std::uint64_t requester) {
-      if (!lifecycle.display_stable() || _launch_sessions.has_unstarted_session()) return false;
+    std::optional<std::string>
+    auxiliary_vdd_capture(std::uint64_t requester) {
+      if (!lifecycle.display_stable() || _launch_sessions.has_unstarted_session()) return std::nullopt;
       auto lock = _session_slots.lock();
-      return _session_slots->size() == 1 &&
-             stream::session::can_toggle_auxiliary_vdd(**_session_slots->begin(), requester);
+      if (_session_slots->size() != 1) return std::nullopt;
+      return stream::session::auxiliary_vdd_capture(**_session_slots->begin(), requester);
     }
 
     int
@@ -1168,9 +1168,9 @@ namespace rtsp_stream {
     server.lifecycle.shutdown();
   }
 
-  bool
-  can_toggle_auxiliary_vdd(std::uint64_t requester) {
-    return server.can_toggle_auxiliary_vdd(requester);
+  std::optional<std::string>
+  auxiliary_vdd_capture(std::uint64_t requester) {
+    return server.auxiliary_vdd_capture(requester);
   }
 
   bool
@@ -2512,6 +2512,10 @@ namespace rtsp_stream {
     begin_shutdown();
     server.stop();
     rtsp_thread.join();
+  }
+
+  void
+  join_cleanup() {
     server.cleanup.join();
   }
 

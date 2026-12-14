@@ -176,7 +176,7 @@ namespace display_device {
     // Both tray providers must present the creation token for timed rollbacks.
     // An explicit close has no token and is refused while the display is busy.
     std::uint64_t create_tray_vdd();
-    bool close_tray_vdd(std::optional<std::uint64_t> token = std::nullopt);
+    vdd_close_e close_tray_vdd(std::optional<std::uint64_t> token = std::nullopt);
 
     // Internal display configuration and restore paths already hold mutex.
     bool
@@ -270,7 +270,7 @@ namespace display_device {
     // Called with mutex held. Never keep it across an interactive dialog.
     bool manual_vdd_allowed(std::optional<std::uint64_t> requester, bool closing);
     std::uint64_t create_manual_vdd(std::optional<std::uint64_t> requester);
-    bool close_manual_vdd(std::optional<std::uint64_t> requester, std::optional<std::uint64_t> token);
+    vdd_close_e close_manual_vdd(std::optional<std::uint64_t> requester, std::optional<std::uint64_t> token);
     std::chrono::steady_clock::time_point next_toggle_ {};
 
 #ifdef _WIN32

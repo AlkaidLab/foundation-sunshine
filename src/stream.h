@@ -95,8 +95,8 @@ namespace stream {
     state_e
     state(session_t &session);
 
-    bool
-    can_toggle_auxiliary_vdd(const session_t &session, std::uint64_t requester);
+    std::optional<std::string>
+    auxiliary_vdd_capture(const session_t &session, std::uint64_t requester);
     bool
     belongs_to_client(const session_t &session, const std::string &uuid);
 

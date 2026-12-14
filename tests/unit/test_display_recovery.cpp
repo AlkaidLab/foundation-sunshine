@@ -300,15 +300,39 @@ TEST(DisplayRecovery, NewSessionInheritsOnlyFromActiveSession) {
 TEST(DisplayRecovery, TrayTimeoutCannotCloseAReusedOrRebuiltVdd) {
   display_device::manual_vdd_owner_t owner;
   const auto initial = owner.created();
-  EXPECT_TRUE(owner.can_close(initial, false, false));
-  EXPECT_FALSE(owner.can_close(initial, true, false));
-  owner.invalidate();  // Stream took over, then ended with a retained VDD.
-  EXPECT_FALSE(owner.can_close(initial, false, false));
+  using result = display_device::vdd_close_e;
+  EXPECT_EQ(owner.close_blocker(initial, false, true, true), result::retry);
+  EXPECT_FALSE(owner.close_blocker(initial, false, false, true));
+  EXPECT_EQ(owner.close_blocker(initial, false, true, false), result::rejected);
+  owner.invalidate();
+  EXPECT_EQ(owner.close_blocker(initial, false, true, true), result::rejected);
   const auto next = owner.created();
-  EXPECT_FALSE(owner.can_close(initial, false, false));
-  EXPECT_FALSE(owner.can_close(next, false, true));
-  EXPECT_FALSE(owner.can_close(std::nullopt, true, false));
-  EXPECT_TRUE(owner.can_close(std::nullopt, false, false));
+  EXPECT_EQ(owner.close_blocker(initial, false, false, true), result::rejected);
+  EXPECT_EQ(owner.close_blocker(next, true, true, true), result::rejected);
+  EXPECT_EQ(owner.close_blocker(0, false, false, true), result::rejected);
+  EXPECT_EQ(owner.close_blocker(std::nullopt, false, true, true), result::rejected);
+  EXPECT_FALSE(owner.close_blocker(std::nullopt, false, false, true));
+}
+
+TEST(DisplayRecovery, FailedEnumerationNeitherConfirmsRemovalNorCreatesAHeadlessDisplay) {
+  using action = display_device::vdd_recovery_e;
+  struct device { std::string friendly_name; };
+  using devices_t = std::map<std::string, device>;
+  std::optional<devices_t> devices;
+  auto recover = [&](bool keep, bool headless, bool cold_start) {
+    return display_device::vdd_recovery(devices, "Zako", keep, headless, cold_start);
+  };
+  EXPECT_EQ(recover(false, false, false), action::retry);
+  EXPECT_EQ(recover(true, true, true), action::retry);
+  devices.emplace();
+  EXPECT_EQ(recover(false, true, true), action::create);
+  EXPECT_EQ(recover(false, true, false), action::keep);
+  devices->emplace("id", device { "Zako" });
+  EXPECT_EQ(recover(false, true, false), action::keep);
+  EXPECT_EQ(recover(false, false, false), action::remove);
+  devices->emplace("panel", device { "panel" });
+  EXPECT_EQ(recover(false, true, false), action::remove);
+  EXPECT_EQ(recover(true, false, false), action::keep);
 }
 
 TEST(DisplayRecovery, RemoteCloseRequiresAnUnambiguousNonVirtualCapture) {

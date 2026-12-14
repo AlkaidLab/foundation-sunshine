@@ -221,8 +221,9 @@ namespace rtsp_stream {
   bool
   session_starting_or_active();
 
-  bool
-  can_toggle_auxiliary_vdd(std::uint64_t requester);
+  // Only the sole, ready, physical stream may manage an auxiliary VDD.
+  std::optional<std::string>
+  auxiliary_vdd_capture(std::uint64_t requester);
 
   // Close admission before any shutdown display restoration.
   void begin_shutdown();
@@ -254,4 +255,7 @@ namespace rtsp_stream {
    * @brief Runs the RTSP server loop.
    */
   void start();
+
+  // Call after start() returns and the host has attempted desktop recovery.
+  void join_cleanup();
 }  // namespace rtsp_stream

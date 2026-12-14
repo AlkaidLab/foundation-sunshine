@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
 
 namespace display_device {
+  enum class vdd_close_e { closed, retry, rejected };
+
   // All operations run under the display session mutex. The driver's device
   // ID may be reused across an arbitrarily late tray or shortcut confirmation.
   class manual_vdd_owner_t {
@@ -12,14 +15,32 @@ namespace display_device {
     std::uint64_t created() { return ++generation_; }
     void invalidate() { ++generation_; }
 
-    bool
-    can_close(std::optional<std::uint64_t> token, bool busy, bool keep_enabled) const {
-      return !busy && !keep_enabled && (!token || (*token != 0 && *token == generation_));
+    std::optional<vdd_close_e>
+    close_blocker(std::optional<std::uint64_t> token, bool keep_enabled, bool busy, bool from_tray) const {
+      if (keep_enabled || (token && (*token == 0 || *token != generation_))) return vdd_close_e::rejected;
+      if (!busy) return std::nullopt;
+      // A tray rollback may wait out a launch that fails before taking over.
+      // Remote requests cannot follow a capture switch or a new requester.
+      return token && from_tray ? vdd_close_e::retry : vdd_close_e::rejected;
     }
 
   private:
     std::uint64_t generation_ {};
   };
+
+  enum class vdd_recovery_e { retry, keep, remove, create };
+
+  template<class Devices>
+  vdd_recovery_e
+  vdd_recovery(const Devices &devices, const std::string &vdd_name, bool keep, bool headless, bool cold_start) {
+    if (!devices) return vdd_recovery_e::retry;
+    if (devices->empty() && headless && cold_start) return vdd_recovery_e::create;
+    if (keep || (headless && devices->size() == 1)) return vdd_recovery_e::keep;
+    const bool present = std::ranges::any_of(*devices, [&](const auto &entry) {
+      return entry.second.friendly_name == vdd_name;
+    });
+    return present ? vdd_recovery_e::remove : vdd_recovery_e::keep;
+  }
 
   // A client can change capture with Ctrl+Alt+Shift+Fn after launch.
   // Only a positively identified non-VDD output permits a remote close.

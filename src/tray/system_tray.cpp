@@ -286,7 +286,7 @@ namespace system_tray {
     if (s_vdd_in_cooldown || !is_vdd_active() || config::video.vdd_keep_enabled) return;
 
     BOOST_LOG(info) << "Closing VDD from system tray (Separate Item)"sv;
-    if (display_device::session_t::get().close_tray_vdd()) start_vdd_cooldown();
+    if (display_device::session_t::get().close_tray_vdd() == display_device::vdd_close_e::closed) start_vdd_cooldown();
   };
 
   // 保持启用回调

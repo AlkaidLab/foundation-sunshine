@@ -260,8 +260,19 @@ namespace tray_http {
           try {
             auto &display = display_device::session_t::get();
             const auto created = create ? display.create_tray_vdd() : 0;
-            const bool success = create ? created != 0 : display.close_tray_vdd(token);
-            if (create && success) {
+            if (!create) {
+              const auto result = display.close_tray_vdd(token);
+              if (result == display_device::vdd_close_e::retry) {
+                task_pool.pushDelayed([operation_id, token] {
+                  if (!dispatch_tray_vdd_action(false, operation_id, token)) {
+                    finish_tray_vdd_action(operation_id, false, "Failed to retry virtual display rollback"sv);
+                  }
+                }, 1s);
+                return;
+              }
+              finish_tray_vdd_action(operation_id, result == display_device::vdd_close_e::closed, "Failed to close virtual display"sv);
+            }
+            else if (created) {
               {
                 std::lock_guard lock { tray_action_mutex };
                 tray_vdd_confirmation_token = created;
@@ -274,7 +285,7 @@ namespace tray_http {
               schedule_vdd_confirmation_timeout(operation_id);
             }
             else {
-              finish_tray_vdd_action(operation_id, success, create ? "Failed to create virtual display"sv : "Failed to close virtual display"sv);
+              finish_tray_vdd_action(operation_id, false, "Failed to create virtual display"sv);
             }
           }
           catch (const std::exception &e) {

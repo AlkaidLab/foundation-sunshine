@@ -550,11 +550,11 @@ namespace display_device {
     }
 #endif
     manual_vdd_.invalidate();
+    SessionEventListener::set_recovery_hotkey(false);
     display_configured_ = true;
     if (should_prepare_vdd) {
       const bool vdd_already_exists = !display_device::find_device_by_friendlyname(ZAKO_NAME).empty();
       if (will_disable_physical_displays) {
-        SessionEventListener::set_recovery_hotkey(true);
         settings.capture_audio_sink();
       }
 
@@ -607,7 +607,6 @@ namespace display_device {
     // A new configuration owns both the immediate and deferred paths. An
     // unlock callback already on the worker must not restore underneath it.
     cancel_pending_display_retry();
-    if (!will_disable_physical_displays) SessionEventListener::set_recovery_hotkey(false);
 
     if (is_system_rdp_vdd_session) {
       // SYSTEM 服务可以在 RDP 会话中创建 VDD，但此时 Windows 无法提供
@@ -640,7 +639,7 @@ namespace display_device {
                            initial_topology = pending_vdd_.initial_topology,
                            pre_vdd_devices = pending_vdd_.pre_vdd_devices,
                            monitor_created = pending_vdd_.monitor_created,
-                           should_prepare_vdd,
+                           should_prepare_vdd, will_disable_physical_displays,
                            mode = deferred_mode_t { get_client_id_from_session(session), should_prepare_vdd ? parsed_config->device_id : "", session.display_request_alive },
                            vulkan_hdr_bridge_requested]() mutable {
         if (!mode.owner_active()) return true;
@@ -725,6 +724,9 @@ namespace display_device {
           platf::vulkan_hdr_bridge::disable();
         }
 #endif
+        if (will_disable_physical_displays && get_current_topology() == active_topology_t { { config_copy.device_id } }) {
+          SessionEventListener::set_recovery_hotkey(true);
+        }
         BOOST_LOG(info) << "[Display Deferred Retry] Display settings applied successfully";
         pending_vdd_.clear(should_prepare_vdd);
         return true;
@@ -775,10 +777,12 @@ namespace display_device {
       timer->setup_timer(nullptr);
       pending_vdd_.clear(should_prepare_vdd);
 #ifdef _WIN32
+      const bool isolated_vdd = will_disable_physical_displays &&
+                                get_current_topology() == active_topology_t { { parsed_config->device_id } };
+      if (isolated_vdd) SessionEventListener::set_recovery_hotkey(true);
       if (protect_topology) {
         const auto mode = intent.privacy_artwork ? physical_screen_mode_e::artwork : physical_screen_mode_e::off;
-        if (mode == physical_screen_mode_e::off &&
-            get_current_topology() != active_topology_t { { parsed_config->device_id } }) {
+        if (mode == physical_screen_mode_e::off && !isolated_vdd) {
           restore_state_impl(revert_reason_e::config_cleanup);
           return { configure_result_t::result_e::topology_fail,
             "Windows did not confirm that only the virtual display is active.",
@@ -901,10 +905,11 @@ namespace display_device {
   session_t::manual_vdd_allowed(std::optional<std::uint64_t> requester, bool closing) {
     if (pending_restore_) return false;
     if (!requester) return !rtsp_stream::session_starting_or_active();
-    if (!rtsp_stream::can_toggle_auxiliary_vdd(*requester) || privacy_.configured() || settings.load_privacy_baseline()) return false;
-    if (!closing) return true;
-    const auto active = mail::man->event<std::string>(mail::active_display)->view(0ms);
-    return active && captures_other_display(enum_available_devices_checked(), *active, ZAKO_NAME);
+#ifdef _WIN32
+    if (privacy_.configured() || settings.load_privacy_baseline()) return false;
+#endif
+    const auto capture = rtsp_stream::auxiliary_vdd_capture(*requester);
+    return capture && (!closing || captures_other_display(enum_available_devices_checked(), *capture, ZAKO_NAME));
   }
 
   std::uint64_t
@@ -920,27 +925,29 @@ namespace display_device {
     return manual_vdd_.created();
   }
 
-  bool
+  vdd_close_e
   session_t::close_tray_vdd(std::optional<std::uint64_t> token) {
     std::lock_guard lock { mutex };
     return close_manual_vdd(std::nullopt, token);
   }
 
-  bool
+  vdd_close_e
   session_t::close_manual_vdd(std::optional<std::uint64_t> requester, std::optional<std::uint64_t> token) {
-    // A timed rollback may still own its VDD after its requester disconnected.
+    if (pending_restore_) return vdd_close_e::rejected;
+    const bool from_tray = !requester;
     if (token && requester && !rtsp_stream::session_starting_or_active()) requester.reset();
     const bool busy = !manual_vdd_allowed(requester, true);
-    if (!manual_vdd_.can_close(token, busy, config::video.vdd_keep_enabled)) {
-      BOOST_LOG(info) << "Ignoring a stale or busy manual VDD close";
-      return false;
+    if (const auto blocker = manual_vdd_.close_blocker(token, config::video.vdd_keep_enabled, busy, from_tray)) {
+      return *blocker;
     }
+#ifdef _WIN32
     if (!requester && !token && settings.load_privacy_baseline()) {
       // Explicit close of a paused exclusive desktop must first re-enable it.
       restore_state_impl();
-      return !pending_restore_;
+      return pending_restore_ ? vdd_close_e::rejected : vdd_close_e::closed;
     }
-    return destroy_vdd_monitor();
+#endif
+    return destroy_vdd_monitor() ? vdd_close_e::closed : vdd_close_e::rejected;
   }
 
   bool
@@ -965,7 +972,7 @@ namespace display_device {
       const auto now = std::chrono::steady_clock::now();
       if (now < next_toggle_) return false;
       next_toggle_ = now + 2s;
-      if (is_display_on()) return requester && close_manual_vdd(requester, std::nullopt);
+      if (is_display_on()) return requester && close_manual_vdd(requester, std::nullopt) == vdd_close_e::closed;
       if (!manual_vdd_allowed(requester, false)) return false;
     }
 
@@ -1355,21 +1362,16 @@ namespace display_device {
     }
     settings.release_audio_sink();
 
-    const auto vdd_id = display_device::find_device_by_friendlyname(ZAKO_NAME);
     const bool headless = config::video.vdd_headless_create_enabled;
-    if (!vdd_id.empty() && !config::video.vdd_keep_enabled) {
-      if (headless) {
-        const auto devices = display_device::enum_available_devices();
-        if (devices.empty() || (devices.size() == 1 && devices.count(vdd_id))) {
-          BOOST_LOG(info) << "Keeping the only display on a headless host";
-          return true;
-        }
-      }
-      if (!destroy_vdd_monitor()) return false;
-    }
+    const bool cold_start = !display_configured_ && reason == revert_reason_e::stream_ended;
+    const bool keep = config::video.vdd_keep_enabled;
+    if (keep && !(headless && cold_start)) return true;
 
-    if (!display_configured_ && reason == revert_reason_e::stream_ended && headless &&
-        display_device::enum_available_devices().empty()) {
+    // A CCD query failure cannot prove that a previously failed removal succeeded.
+    const auto action = vdd_recovery(enum_available_devices_checked(), ZAKO_NAME, keep, headless, cold_start);
+    if (action == vdd_recovery_e::retry) return false;
+    if (action == vdd_recovery_e::remove) return destroy_vdd_monitor();
+    if (action == vdd_recovery_e::create) {
       BOOST_LOG(info) << "无头主机检测：未找到显示设备，自动创建基地显示器";
       create_vdd_monitor("");
       for (int i = 0; i < 5 && !is_display_on(); ++i) {

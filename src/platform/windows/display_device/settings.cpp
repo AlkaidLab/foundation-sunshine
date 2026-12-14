@@ -759,7 +759,8 @@ namespace display_device {
         }
       }
 
-      auto result = restore_display_settings(data, restore_topology, data_modified);
+      const bool retiring_primary_vdd = !keep_vdd && vdd_in_initial.contains(data.privacy_primary);
+      auto result = restore_display_settings(data, restore_topology, data_modified, retiring_primary_vdd);
       // Fix HDR states for newly enabled devices
       if (!result.newly_enabled_devices.empty()) {
         const auto current_hdr_states = get_current_hdr_states(get_device_ids_from_topology(result.active_topology));

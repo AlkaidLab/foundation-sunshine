@@ -4921,12 +4921,17 @@ namespace stream {
       session.shutdown_event->raise(true);
     }
 
-    bool
-    can_toggle_auxiliary_vdd(const session_t &session, std::uint64_t requester) {
+    std::optional<std::string>
+    auxiliary_vdd_capture(const session_t &session, std::uint64_t requester) {
       // A second video or a dynamic mode change can outlive its RTSP slot.
       const auto snapshot = session.lifecycle.snapshot();
-      return session.launch_session_id == requester && snapshot.state == state_e::RUNNING && snapshot.video_ready &&
-             !session.control_only && !session.use_vdd && video_session_state.load(boost::memory_order_acquire) == 1;
+      const auto &target = session.config.monitor.capture_target;
+      if (session.launch_session_id != requester || snapshot.state != state_e::RUNNING || !snapshot.video_ready ||
+          session.control_only || session.use_vdd || video_session_state.load(boost::memory_order_acquire) != 1 || !target) {
+        return std::nullopt;
+      }
+      // The active_display event can lag a switch to the VDD.
+      return target->display_name();
     }
 
     bool

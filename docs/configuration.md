@@ -1852,9 +1852,9 @@ stop_and_terminate_on_last_video_session = disabled
         <td>Description</td>
         <td colspan="2">
             How long to wait, in milliseconds, for data from Moonlight before shutting down the stream.
-            During RTSP setup, partial requests refresh the idle timeout. The handshake also has an
-            absolute deadline of 60000 ms or the configured ping timeout, whichever is longer.
-            Replacing the pending ticket does not extend that deadline.
+            Each RTSP request must finish within the timeout from connection. Receiving part of a
+            request does not restart its timer. The entire handshake is limited to 60000 ms or
+            the configured ping timeout, whichever is longer, even if the pending ticket is replaced.
         </td>
     </tr>
     <tr>
