@@ -47,6 +47,7 @@ extern "C" {
 #include "platform/common.h"
 #include "pyrowave/capture_policy.h"
 #include "streaming/display_recovery.h"
+#include "streaming/display_mode_gate.h"
 #include "streaming/perf_recorder.h"
 #include "sync.h"
 #include "telemetry/telemetry.h"
@@ -2395,6 +2396,7 @@ namespace video {
             // only support a single display session per device/application.
             disp.reset();
 
+            streaming::display_mode_gate.wait_before_enumeration();
             refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
             bool user_switched = false;
@@ -4340,6 +4342,7 @@ namespace video {
       }
       if (!streaming::retain_active_recovery_sessions(synced_session_ctxs, [](auto &ctx) { return ctx.shutdown_event->peek(); }, [](auto &ctx) { ctx.join_event->raise(true); })) return encode_e::ok;
       // Refresh display names since a display removal might have caused the reinitialization
+      streaming::display_mode_gate.wait_before_enumeration();
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
       // Process any pending display switch with the new list of displays
@@ -4623,6 +4626,9 @@ namespace video {
 
     int last_display_width = 0;
     int last_display_height = 0;
+    auto mode_generation = streaming::display_mode_gate.generation();
+    const auto negotiated_width = config.width;
+    const auto negotiated_height = config.height;
 
     float initial_scale_x = 1.0f;
     float initial_scale_y = 1.0f;
@@ -4650,6 +4656,16 @@ namespace video {
       // For WGC window capture, display->width/height is monitor resolution, not window size
       const int current_width = display->width;
       const int current_height = display->height;
+
+      // The lock-screen mode (often 800x600) was temporary. Recompute scaling
+      // from the negotiated stream size instead of magnifying the new desktop.
+      const auto generation = streaming::display_mode_gate.generation();
+      if (mode_generation != generation) {
+        mode_generation = generation;
+        last_display_width = last_display_height = 0;
+        config.width = negotiated_width;
+        config.height = negotiated_height;
+      }
 
       // Helper lambda to compute even-aligned resolution with minimum 64
       auto compute_aligned_resolution = [](int dimension, float scale) {

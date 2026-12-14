@@ -969,6 +969,61 @@ namespace display_device {
     return no_ccd_access;
   }
 
+  namespace {
+    struct active_mode_t {
+      topology_pair_t topology;
+      device_display_mode_map_t original;
+      device_display_mode_map_t requested;
+    };
+
+    std::optional<active_mode_t>
+    read_active_mode(const parsed_config_t &config) {
+      const auto topology = get_current_topology_metadata(config.device_id);
+      if (!topology || topology->metadata.duplicated_devices.empty()) return std::nullopt;
+
+      // A clone group shares a source resolution. Leave all other sources alone.
+      const auto &group = topology->metadata.duplicated_devices;
+      const std::unordered_set<std::string> ids(group.begin(), group.end());
+      auto original = get_current_display_modes(ids);
+      if (original.size() != ids.size()) return std::nullopt;
+      auto requested = determine_new_display_modes(config.resolution, config.refresh_rate, original, topology->metadata);
+      return active_mode_t { topology->pair, std::move(original), std::move(requested) };
+    }
+  }  // namespace
+
+  std::optional<bool>
+  settings_t::active_mode_change_needed(const parsed_config_t &config) const {
+    if (!config.resolution && !config.refresh_rate) return false;
+    const auto mode = read_active_mode(config);
+    if (!mode) return std::nullopt;
+    return !display_modes_match(mode->original, mode->requested);
+  }
+
+  bool
+  settings_t::apply_active_display_mode(const parsed_config_t &config) {
+    // Re-read after capture drains, since Windows may have changed the mode.
+    auto mode = read_active_mode(config);
+    if (!mode) return false;
+    auto &[topology, original, requested] = *mode;
+    if (display_modes_match(original, requested)) return true;
+
+    // Preserve the first physical mode across retries and subsequent reconfigurations.
+    filter_vdd_devices(original);
+    if (!original.empty()) {
+      if (!persistent_data) {
+        persistent_data = std::make_unique<persistent_data_t>();
+        persistent_data->topology = topology;
+      }
+      persistent_data->original_modes.insert(original.begin(), original.end());
+      if (!save_settings(filepath, *persistent_data)) {
+        return false;
+      }
+    }
+
+    BOOST_LOG(info) << "[Display Deferred Retry] Applying active display modes: " << to_string(requested);
+    return set_display_modes(requested);
+  }
+
   settings_t::apply_result_t
   settings_t::apply_config(
     const parsed_config_t &config,

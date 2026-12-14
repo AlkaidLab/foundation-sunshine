@@ -26,6 +26,7 @@
 
 #include "src/platform/common.h"
 #include "src/streaming/frame_rate_tracker.h"
+#include "src/streaming/display_mode_gate.h"
 #include "src/platform/windows/frame_contract.h"
 #include "src/utility.h"
 #include "src/video.h"
@@ -186,6 +187,9 @@ namespace platf::dxgi {
   };
 
   class display_base_t: public display_t {
+    // Declared first so it releases only after the backend and its resources.
+    streaming::display_mode_gate_t::capture_t capture_lifetime { streaming::display_mode_gate };
+
   public:
     std::shared_ptr<perf::capture_source_counter_t> capture_frame_counter = std::make_shared<perf::capture_source_counter_t>();
 

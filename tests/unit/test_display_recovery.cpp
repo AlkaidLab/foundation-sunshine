@@ -1,11 +1,107 @@
-#include "src/streaming/display_recovery.h"
+#include "src/display_device/deferred_mode.h"
 #include "src/display_device/privacy_session.h"
+#include "src/streaming/display_recovery.h"
 
+#include <future>
 #include <gtest/gtest.h>
 #include <map>
 #include <memory>
+#include <thread>
 
 using physical_screen_mode_e = display_device::physical_screen_mode_e;
+
+TEST(DisplayRecovery, IdleCaptureReleasesBeforeModeChangeAndReopensAfterwards) {
+  using namespace std::chrono_literals;
+  using capture = streaming::display_mode_gate_t::capture_t;
+  streaming::display_mode_gate_t gate;
+  display_device::deferred_mode_t mode { "client", "vdd" };
+  auto backend = std::make_shared<capture>(gate);
+  auto encoder = backend;
+  auto change = std::async(std::launch::async, [&] {
+    return mode.apply_when_released(gate, "client", "vdd", true, [] { return true; }, [&] {
+      EXPECT_TRUE(gate.pending());
+      EXPECT_FALSE(backend);
+      EXPECT_FALSE(encoder);
+      return true; });
+  });
+  // Poll exactly as on a static desktop. No producer frame is signalled.
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+  while (!gate.pending() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+  ASSERT_TRUE(gate.pending());
+  backend.reset();
+  auto reopen = std::async(std::launch::async, [&] {
+    capture next(gate);
+    return gate.generation();
+  });
+  EXPECT_EQ(reopen.wait_for(5ms), std::future_status::timeout);
+  EXPECT_EQ(change.wait_for(0ms), std::future_status::timeout);
+  encoder.reset();
+  EXPECT_EQ(change.get(), display_device::deferred_mode_t::result_e::applied);
+  EXPECT_EQ(reopen.get(), 1u);
+}
+
+TEST(DisplayRecovery, BusyCaptureTimeoutNeverChangesModeOrBlocksFutureOpens) {
+  streaming::display_mode_gate_t gate;
+  streaming::display_mode_gate_t::capture_t busy(gate);
+  EXPECT_FALSE(gate.try_change(std::chrono::milliseconds(1), [] { ADD_FAILURE(); return true; }));
+  EXPECT_FALSE(gate.pending());
+  streaming::display_mode_gate_t::capture_t another(gate);
+  EXPECT_EQ(gate.generation(), 0u);
+}
+
+TEST(DisplayRecovery, DisconnectDuringReleaseCancelsModeChange) {
+  streaming::display_mode_gate_t gate;
+  display_device::deferred_mode_t mode { "client", "vdd" };
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return false; }, [] { ADD_FAILURE(); return true; }), display_device::deferred_mode_t::result_e::stale);
+  EXPECT_FALSE(gate.pending());
+  EXPECT_EQ(gate.generation(), 0u);
+}
+
+TEST(DisplayRecovery, UnlockRetriesUntilActiveModeIsPublished) {
+  streaming::display_mode_gate_t gate;
+  display_device::deferred_mode_t mode { "client", "vdd" };
+  using result = display_device::deferred_mode_t::result_e;
+  int calls = 0;
+  auto apply = [&]() { return ++calls == 2; };
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return true; }, apply), result::retry);
+  EXPECT_FALSE(gate.pending());
+  EXPECT_EQ(gate.generation(), 0u);
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return true; }, apply), result::applied);
+  EXPECT_EQ(gate.generation(), 1u);
+  EXPECT_EQ(calls, 2);
+}
+
+TEST(DisplayRecovery, UnlockSkipsReplacedClientsDevicesAndUnrequestedModes) {
+  streaming::display_mode_gate_t gate;
+  display_device::deferred_mode_t mode { "client", "vdd" };
+  using result = display_device::deferred_mode_t::result_e;
+  auto apply = []() { ADD_FAILURE(); return false; };
+  EXPECT_EQ(mode.apply_when_released(gate, "other", "vdd", true, [] { return true; }, apply), result::stale);
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "replacement", true, [] { return true; }, apply), result::stale);
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", false, [] { return true; }, apply), result::unchanged);
+  EXPECT_EQ(gate.generation(), 0u);
+}
+
+TEST(DisplayRecovery, UnreadableModeRetriesWithoutInterruptingCapture) {
+  streaming::display_mode_gate_t gate;
+  display_device::deferred_mode_t mode { "client", "vdd" };
+  using result = display_device::deferred_mode_t::result_e;
+  auto unexpected = [] { ADD_FAILURE(); return false; };
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", std::nullopt, unexpected, unexpected), result::retry);
+  EXPECT_FALSE(gate.pending());
+  EXPECT_EQ(gate.generation(), 0u);
+  EXPECT_EQ(mode.attempts_left, 2);
+}
+
+TEST(DisplayRecovery, UnlockBoundsPhysicalDisplayModeFailures) {
+  streaming::display_mode_gate_t gate;
+  display_device::deferred_mode_t mode { "client", "" };
+  using result = display_device::deferred_mode_t::result_e;
+  auto apply = []() { return false; };
+  EXPECT_EQ(mode.apply_when_released(gate, "", "", true, [] { return true; }, apply), result::retry);
+  EXPECT_EQ(mode.apply_when_released(gate, "", "", true, [] { return true; }, apply), result::retry);
+  EXPECT_EQ(mode.apply_when_released(gate, "", "", true, [] { return true; }, apply), result::failed);
+}
 
 TEST(PhysicalScreenMode, LaunchAndResumeAcceptOnlyOneKnownValueAndOmissionFollowsHost) {
   std::multimap<std::string, std::string> query;

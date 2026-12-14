@@ -8,6 +8,7 @@
 // local includes
 #include "artwork_display.h"
 #include "bounded_call.h"
+#include "deferred_mode.h"
 #include "parsed_config.h"
 #include "session.h"
 #include "src/globals.h"
@@ -620,7 +621,13 @@ namespace display_device {
                            pre_vdd_devices = pending_vdd_.pre_vdd_devices,
                            monitor_created = pending_vdd_.monitor_created,
                            should_prepare_vdd,
-                           vulkan_hdr_bridge_requested]() {
+                           saw_stream = rtsp_stream::session_starting_or_active(),
+                           mode = deferred_mode_t { get_client_id_from_session(session), should_prepare_vdd ? parsed_config->device_id : "" },
+                           vulkan_hdr_bridge_requested]() mutable {
+        const bool streaming_now = rtsp_stream::session_starting_or_active();
+        // Don't fall through to full topology preparation after disconnection.
+        if (!streaming_now && saw_stream) return true;
+        saw_stream = streaming_now;
         if (settings.is_changing_settings_going_to_fail()) {
           BOOST_LOG(warning) << "[Display Deferred Retry] CCD access is still unavailable; retrying later";
           return false;
@@ -640,9 +647,30 @@ namespace display_device {
         // 延迟任务不能在会话准备或采集期间重建显示路径。NVHTTP 准备计数覆盖
         // configure_display 返回到 RTSP ticket 发布之间的窗口；ticket 和活跃
         // 会话计数覆盖后续握手及串流生命周期。之后才进入的请求会阻塞在本锁上。
-        if (rtsp_stream::session_starting_or_active()) {
-          // Unlocking must not rebuild an active capture path. Restore only the
-          // ICC on the same prepared VDD, if this callback still owns it.
+        if (streaming_now) {
+          // Never run topology preparation or failure cleanup underneath live capture.
+          const auto result = mode.apply_when_released(
+            streaming::display_mode_gate, current_vdd_client_id, current_vdd_device_id,
+            settings.active_mode_change_needed(config_copy), rtsp_stream::session_starting_or_active,
+            [&]() { return settings.apply_active_display_mode(config_copy); });
+          using mode_result = deferred_mode_t::result_e;
+          switch (result) {
+            case mode_result::stale:
+              BOOST_LOG(info) << "[Display Deferred Retry] Discarding request for a disconnected session or replaced VDD";
+              return true;
+            case mode_result::retry:
+              BOOST_LOG(warning) << "[Display Deferred Retry] Active display mode unavailable; retrying later";
+              return false;
+            case mode_result::failed:
+              BOOST_LOG(warning) << "[Display Deferred Retry] Could not apply active display mode; continuing stream";
+              break;
+            case mode_result::applied:
+              BOOST_LOG(info) << "[Display Deferred Retry] Active display mode applied";
+              break;
+            case mode_result::unchanged:
+              break;
+          }
+
           if (should_prepare_vdd && client_cert_uuid == current_vdd_identifier && config_copy.device_id == current_vdd_device_id) {
             if (!hdr::apply_vdd_calibration(retry_session, config_copy.device_id)) {
               BOOST_LOG(warning) << "[Display Deferred Retry] Could not restore the client HDR calibration; reconnect to retry";
