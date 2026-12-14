@@ -2938,7 +2938,13 @@ namespace platf::dxgi {
       }
 
       // Phase 2B: scaling supported via *_scaled variants. Rotation still TBD.
-      const bool is_scaled = (active_w != display->width || active_h != display->height);
+      // WGC window capture delivers a window-sized image. The native variants read
+      // the source at output coordinates, so only a source that matches the output
+      // may take them; anything else needs the scaled variants.
+      int input_width = display->width;
+      int input_height = display->height;
+      display->get_capture_size(input_width, input_height);
+      const bool is_scaled = (active_w != input_width || active_h != input_height);
       if (display->display_rotation != DXGI_MODE_ROTATION_UNSPECIFIED &&
           display->display_rotation != DXGI_MODE_ROTATION_IDENTITY) {
         cs_fallback_reason = "rotation";
@@ -3177,7 +3183,7 @@ namespace platf::dxgi {
       } layout = {
         { active_offset_x, active_offset_y },
         { active_w, active_h },
-        { display->width, display->height },
+        { input_width, input_height },
         { 0, 0 },
       };
       cs_layout_cbuf = make_buffer(device.get(), layout);
@@ -3281,7 +3287,7 @@ namespace platf::dxgi {
         BOOST_LOG(info) << "CS RGB->P010 fast path enabled ("
                         << (use_pq ? "PQ" : "HLG") << ", "
                         << (is_scaled ? "scaled, " : "")
-                        << display->width << "x" << display->height << " -> "
+                        << input_width << "x" << input_height << " -> "
                         << active_w << "x" << active_h
                         << " into " << out_width << "x" << out_height
                         << (cs_writes_output_directly ? ", direct UAV" : ", scratch+CopyResource")
@@ -3293,7 +3299,7 @@ namespace platf::dxgi {
                         << (is_scaled ? ", scaled" : "")
                         << (has_pass ? ", passthrough" : "")
                         << (has_lin ? ", linear" : "")
-                        << ", " << display->width << "x" << display->height << " -> "
+                        << ", " << input_width << "x" << input_height << " -> "
                         << active_w << "x" << active_h
                         << " into " << out_width << "x" << out_height
                         << (cs_writes_output_directly ? ", direct UAV" : ", scratch+CopyResource")
