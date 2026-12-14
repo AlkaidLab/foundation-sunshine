@@ -316,10 +316,12 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            When enabled, Sunshine ends the application and restores the display when all clients disconnect.
-            Internally, the action is triggered when the last video session ends; any remaining control-only
-            sessions are closed as part of the same cleanup. Save and apply the setting for it to take effect.
-            When disabled, the existing Resume behavior is kept.
+            When the last video client disconnects, close any remaining control-only sessions and restore
+            the display. The application stays available for Resume unless
+            <code>stop_and_terminate_on_last_video_session</code> is also enabled.
+            With auto-end disabled, an ordinary stream can stay paused while the application runs.
+            If a connection never reaches the video channel and no other client needs the display,
+            Sunshine restores the display and leaves the application running regardless of either setting.
         </td>
     </tr>
     <tr>
@@ -335,6 +337,15 @@ provide the desktop of a separate RDP session.
             @endcode</td>
     </tr>
 </table>
+
+### [stop_and_terminate_on_last_video_session](https://localhost:47990/config/#stop_and_terminate_on_last_video_session)
+
+When <code>stop_on_last_video_session</code> is enabled, also terminate the application after
+the last video client disconnects. This setting defaults to <code>disabled</code>.
+
+@code{}
+stop_and_terminate_on_last_video_session = disabled
+@endcode
 
 ### widget_token
 

@@ -41,6 +41,7 @@ namespace display_device {
       hdr_state_map_t hdr_writes;
       std::vector<std::string> primary_writes;
       std::vector<active_topology_t> primary_write_layouts;
+      bool topology_sticks = true;
       bool modes_succeed = true;
       bool primary_succeeds = true;
       boost::optional<device_info_map_t> available_devices;
@@ -122,7 +123,7 @@ namespace display_device {
       return true;
     }
     display_api.topology_writes.push_back(topology);
-    display_api.current_topology = topology;
+    if (display_api.topology_sticks) display_api.current_topology = topology;
     return true;
   }
 
@@ -162,6 +163,21 @@ namespace display_device {
     EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
     EXPECT_EQ(display_api.topology_writes, (std::vector<active_topology_t> { monitor_only }));
     EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_EQ(display_api.current_topology, monitor_only);
+  }
+
+  TEST_F(DisplaySettingsRestore, ExclusiveRestoreKeepsBaselineUntilPhysicalOutputIsConfirmed) {
+    display_api.current_topology = dummy_only;
+    display_restore_state_t saved { { monitor_only, dummy_only }, {}, {}, {}, "monitor" };
+    bool modified = false;
+    EXPECT_FALSE(restore_display_settings(saved, { {}, dummy_only }, modified).success);
+    EXPECT_TRUE(display_api.topology_writes.empty());
+    display_api.topology_sticks = false;
+    EXPECT_FALSE(restore_display_settings(saved, saved.topology, modified).success);
+    EXPECT_EQ(display_api.current_topology, dummy_only);
+    EXPECT_EQ(saved.privacy_primary, "monitor");
+    display_api.topology_sticks = true;
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, modified).success);
     EXPECT_EQ(display_api.current_topology, monitor_only);
   }
 

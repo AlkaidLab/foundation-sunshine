@@ -20,6 +20,7 @@
 #include "image_enhancement/config.h"
 #include "launch_session_manager.h"
 #include "rtsp_limits.h"
+#include "streaming/stream_lifecycle.h"
 #include "src/platform/frame_contract.h"
 
 namespace stream::session {
@@ -76,6 +77,7 @@ namespace rtsp_stream {
     // Shared with the active stream after RTSP allocation; released on failure/expiry.
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
+    streaming::stream_lifecycle_t::lease_t display_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
     // One per launch, even when the same client reconnects. Deferred display
     // requests observe this weakly across the RTSP handoff to the video stream.
@@ -176,12 +178,19 @@ namespace rtsp_stream {
    */
   class launch_preparation_guard_t {
   public:
-    launch_preparation_guard_t() noexcept;
+    launch_preparation_guard_t();
+    explicit operator bool() const { return admitted_; }
+    bool has_display() const { return static_cast<bool>(existing_); }
+    void attach_display(launch_session_t &session) const;
     ~launch_preparation_guard_t() noexcept;
 
     launch_preparation_guard_t(const launch_preparation_guard_t &) = delete;
     launch_preparation_guard_t &
     operator=(const launch_preparation_guard_t &) = delete;
+
+  private:
+    bool admitted_;
+    streaming::stream_lifecycle_t::lease_t existing_;
   };
 
   /**

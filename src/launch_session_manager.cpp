@@ -201,6 +201,24 @@ namespace rtsp_stream {
   }
 
   bool
+  launch_session_manager_t::registered(const launch_session_t &session) const {
+    std::lock_guard lock { _impl->mutex };
+    return std::any_of(_impl->tickets.begin(), _impl->tickets.end(), [&](const auto &ticket) {
+      return ticket.session.get() == &session;
+    });
+  }
+
+  launch_session_manager_t::clock_t::time_point
+  launch_session_manager_t::next_expiration() const {
+    std::lock_guard lock { _impl->mutex };
+    auto next = clock_t::time_point::max();
+    for (const auto &ticket : _impl->tickets) {
+      if (ticket.state == launch_ticket_state_e::pending) next = std::min(next, ticket.expires_at);
+    }
+    return next;
+  }
+
+  bool
   launch_session_manager_t::activate(std::uint32_t launch_session_id) {
     return erase(launch_session_id);
   }

@@ -71,6 +71,10 @@ namespace rtsp_stream {
                     crypto::aes_t iv,
                     clock_t::time_point now = clock_t::now());
 
+    // A socket may still hold a claimed ticket when a client is revoked or cancelled.
+    bool registered(const launch_session_t &session) const;
+    clock_t::time_point next_expiration() const;
+
     bool
     activate(std::uint32_t launch_session_id);
 

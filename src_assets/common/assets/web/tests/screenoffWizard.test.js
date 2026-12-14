@@ -15,7 +15,7 @@ test('一键配置不做二次确认，点击直接写入配置', () => {
   assert.doesNotMatch(page, /<MDialog[\s\S]*?息屏串流/)
   assert.match(page, /<MButton v-if="!screenoffReady" variant="tonal" size="s" @click="applyScreenoff">/)
   assert.ok(page.includes("const screenoffReady = computed(() => exclusiveReady.value && !privacyEnabled.value)"))
-  assert.ok(page.includes("props.config.vdd_privacy_screen = 'disabled'\n  prepareExclusive()"))
+  assert.match(page, /props\.config\.vdd_privacy_screen = 'disabled'\r?\n  prepareExclusive\(\)/)
   assert.match(page, /const prepareExclusive = \(\) => \{\s*\n\s*chosen\.value = 'virtual'\s*\n\s*prepModel\.value = 'ensure_only_display'\s*\n\s*if \(\(props\.config\.capture_target \|\| 'display'\) !== 'display'\) captureTarget\.value = 'display'/)
 })
 
@@ -42,6 +42,8 @@ test('息屏串流的说明解释黑屏行为并指向自动结束串流', () =>
   assert.match(zh.config.screenoff_tip, /自动结束串流/)
   assert.match(en.config.screenoff_tip, /goes black/)
   assert.match(en.config.screenoff_tip, /Auto-end the stream/)
+  assert.match(zh.config.screenoff_tip, /连接未建立时会自动恢复/)
+  for (const locale of [en, zh]) assert.ok(locale.config.screenoff_tip.includes('Ctrl+Alt+Shift+Home'))
 })
 
 test('息屏串流的中英文文案齐全，旧组合提示与确认框键已移除', () => {

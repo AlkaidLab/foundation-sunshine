@@ -255,6 +255,184 @@ TEST(LaunchSessionManager, AuthenticatesEncryptedClaimByGcmTagAcrossRouteChanges
   EXPECT_EQ(std::string_view(reinterpret_cast<const char *>(claim.plaintext.data()), claim.plaintext.size()), plaintext);
 }
 
+namespace {
+  using release_e = streaming::display_release_e;
+
+  class DisplayHandshake: public testing::Test {
+  protected:
+    streaming::stream_lifecycle_t lifecycle;
+    std::vector<std::pair<std::uint64_t, release_e>> releases;
+    rtsp_stream::launch_session_manager_t tickets;
+    static constexpr auto now = rtsp_stream::launch_session_manager_t::clock_t::time_point {};
+
+    auto prepare() {
+      return lifecycle.begin_display([this](auto generation, auto action) {
+        releases.emplace_back(generation, action);
+      });
+    }
+  };
+}  // namespace
+
+TEST_F(DisplayHandshake, FailedProbeBeforePublicationRollsBackOnce) {
+  auto request = prepare();
+  request.reset();
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases.front().second, release_e::abandoned);
+  EXPECT_TRUE(lifecycle.consume_release(releases.front().first));
+  EXPECT_FALSE(lifecycle.consume_release(releases.front().first));
+}
+
+TEST_F(DisplayHandshake, MissingRtspRollsBackEvenWhenCountQueriesPruneBeforeTimer) {
+  auto ticket = make_session(1, "first", "192.0.2.1");
+  ticket->display_lease = prepare();
+  ASSERT_EQ(tickets.register_session(std::move(ticket), 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+  EXPECT_EQ(tickets.size(now + 9999ms), 1u);
+  EXPECT_TRUE(releases.empty());
+  EXPECT_EQ(tickets.size(now + 10s), 0u);
+  EXPECT_EQ(tickets.prune(now + 11s), 0u);
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases.front().second, release_e::abandoned);
+}
+
+TEST_F(DisplayHandshake, RetryAndPartialHandshakeShareDisplayUntilLastDeadline) {
+  auto ticket = make_session(1, "first", "192.0.2.1");
+  ticket->display_lease = prepare();
+  tickets.register_session(std::move(ticket), 10s, now);
+  auto retry = make_session(2, "first", "192.0.2.1");
+  retry->display_lease = lifecycle.current();
+  ASSERT_EQ(tickets.register_session(std::move(retry), 10s, now + 2s), rtsp_stream::launch_ticket_register_e::replaced);
+  auto second = make_session(3, "second", "192.0.2.2");
+  second->display_lease = lifecycle.current();
+  tickets.register_session(std::move(second), 10s, now + 4s);
+  EXPECT_EQ(tickets.next_expiration(), now + 12s);
+  auto claim = tickets.claim_plaintext("192.0.2.1", now + 5s);
+  ASSERT_TRUE(claim);
+  EXPECT_TRUE(tickets.registered(*claim));
+  EXPECT_EQ(tickets.next_expiration(), now + 14s);
+  EXPECT_EQ(tickets.prune(now + 14s), 1u);
+  EXPECT_TRUE(tickets.release(claim->id, 10s, now + 14s));
+  claim.reset();
+  EXPECT_TRUE(releases.empty());
+  EXPECT_EQ(tickets.prune(now + 24s), 1u);
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases.front().second, release_e::abandoned);
+}
+
+TEST_F(DisplayHandshake, LastDisconnectWaitsForAnotherHandshakeThatNeverFinishes) {
+  auto video = prepare();
+  video->video_ready.store(true);
+  auto retry = make_session(2, "second", "192.0.2.2");
+  retry->display_lease = lifecycle.current();
+  tickets.register_session(std::move(retry), 10s, now);
+  video->last_video_ended(true, true, true);
+  video.reset();
+  EXPECT_TRUE(releases.empty());
+  EXPECT_EQ(tickets.prune(now + 10s), 1u);
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases.front().second, release_e::terminate);
+}
+
+TEST_F(DisplayHandshake, SuccessfulHandoffUsesTheFinalVideoDecisionWithoutWaitingForPlayExpiry) {
+  auto first = prepare();
+  first->video_ready.store(true);
+  auto ticket = make_session(2, "second", "192.0.2.2");
+  ticket->display_lease = lifecycle.current();
+  tickets.register_session(std::move(ticket), 10s, now);
+  first->last_video_ended(true, true, true);
+  first.reset();
+  ASSERT_TRUE(releases.empty());
+
+  auto announce = tickets.claim_plaintext("192.0.2.2", now + 1s);
+  ASSERT_TRUE(announce);
+  auto next = std::move(announce->display_lease);
+  ASSERT_TRUE(next);
+  EXPECT_TRUE(tickets.release(announce->id, 10s, now + 2s));
+  next->video_ready.store(true);
+  next->last_video_ended(true, false, false);
+  next.reset();
+  EXPECT_EQ(tickets.size(now + 3s), 1u);
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases.front().second, release_e::pause);
+  EXPECT_EQ(tickets.prune(now + 12s), 1u);
+  EXPECT_EQ(releases.size(), 1u);
+}
+
+TEST_F(DisplayHandshake, LateReleaseAfterCancelCannotRollBackItsSuccessor) {
+  auto old = prepare();
+  old->video_ready.store(true);
+  old->last_video_ended(true, true, true);
+  lifecycle.invalidate();
+  auto next = prepare();
+  old.reset();
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_FALSE(lifecycle.consume_release(releases.front().first));
+  EXPECT_EQ(lifecycle.current(), next);
+  next.reset();
+  ASSERT_EQ(releases.size(), 2u);
+  EXPECT_TRUE(lifecycle.consume_release(releases.back().first));
+  EXPECT_EQ(releases.back().second, release_e::abandoned);
+}
+
+TEST_F(DisplayHandshake, RevocationRejectsLateAnnounceAndCannotUndoNewPreparation) {
+  auto ticket = make_session(1, "first", "192.0.2.1");
+  ticket->display_lease = prepare();
+  tickets.register_session(std::move(ticket), 10s, now);
+  auto socket = tickets.claim_plaintext("192.0.2.1", now);
+  ASSERT_TRUE(socket);
+  EXPECT_EQ(tickets.erase_client("first"), 1u);
+  EXPECT_FALSE(tickets.registered(*socket));
+  socket.reset();
+  ASSERT_EQ(releases.size(), 1u);
+  auto next = prepare();
+  EXPECT_FALSE(lifecycle.consume_release(releases.front().first));
+  lifecycle.invalidate();  // explicit cancel
+  next.reset();
+  EXPECT_FALSE(lifecycle.consume_release(releases.back().first));
+}
+
+TEST_F(DisplayHandshake, TicketExpiryDoesNotInterruptVideoOrTurnALostInitialPingIntoAppExit) {
+  auto ticket = make_session(1, "first", "192.0.2.1");
+  ticket->display_lease = prepare();
+  auto video = ticket->display_lease;
+  tickets.register_session(std::move(ticket), 10s, now);
+  EXPECT_EQ(tickets.prune(now + 10s), 1u);
+  EXPECT_TRUE(releases.empty());
+  video->last_video_ended(true, true, true);
+  video.reset();
+  ASSERT_EQ(releases.size(), 1u);
+  EXPECT_EQ(releases.front().second, release_e::abandoned);
+}
+
+TEST_F(DisplayHandshake, ConnectedClientHonoursPauseAndBothDisconnectOptions) {
+  for (bool stop : { false, true }) {
+    for (bool terminate : { false, true }) {
+      auto video = prepare();
+      video->video_ready.store(true);
+      video->last_video_ended(true, stop, terminate);
+      video.reset();
+      ASSERT_FALSE(releases.empty());
+      EXPECT_EQ(releases.back().second, !stop ? release_e::pause : terminate ? release_e::terminate : release_e::stop);
+    }
+  }
+  auto desktop = prepare();
+  desktop->video_ready.store(true);
+  desktop->last_video_ended(false, false, false);
+  desktop.reset();
+  EXPECT_EQ(releases.back().second, release_e::restore);
+}
+
+TEST_F(DisplayHandshake, DeferredCleanupHasPriorityAndExcludesNewHttpUntilCompletion) {
+  ASSERT_TRUE(lifecycle.begin_prepare());
+  EXPECT_FALSE(lifecycle.reserve_cleanup());
+  EXPECT_TRUE(lifecycle.end_prepare());
+  EXPECT_FALSE(lifecycle.begin_prepare());
+  ASSERT_TRUE(lifecycle.reserve_cleanup());
+  EXPECT_FALSE(lifecycle.begin_prepare());
+  lifecycle.end_cleanup();
+  ASSERT_TRUE(lifecycle.begin_prepare());
+  EXPECT_FALSE(lifecycle.end_prepare());
+}
+
 TEST(LaunchSessionManager, ExpiredTicketReleasesCompatibilityLease) {
   rtsp_stream::launch_session_manager_t manager;
   const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();

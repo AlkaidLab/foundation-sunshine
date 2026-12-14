@@ -1,4 +1,5 @@
 // local includes
+#include "src/stream.h"
 #include "session_listener.h"
 #include "windows_utils.h"
 #include "src/logging.h"
@@ -26,10 +27,38 @@ namespace display_device {
     std::mutex init_mutex_;
     bool init_complete_ = false;
     bool init_success_ = false;
+    constexpr UINT update_hotkey = WM_APP + 1;
+    constexpr int recovery_hotkey = 1;
+    bool hotkey_registered = false;  // Window thread only.
+    std::atomic<HWND> hotkey_window { nullptr };
+  }
+
+  void
+  SessionEventListener::set_recovery_hotkey(bool enabled) {
+    if (const auto window = hotkey_window.load()) {
+      PostMessageW(window, update_hotkey, enabled, 0);
+    }
   }
 
   LRESULT CALLBACK
   SessionEventListener::window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == update_hotkey) {
+      if (wparam && !hotkey_registered) {
+        hotkey_registered = RegisterHotKey(hwnd, recovery_hotkey, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_HOME);
+        if (!hotkey_registered) {
+          BOOST_LOG(warning) << "Cannot register Ctrl+Alt+Shift+Home for display recovery: " << GetLastError();
+        }
+      }
+      else if (!wparam && hotkey_registered) {
+        UnregisterHotKey(hwnd, recovery_hotkey);
+        hotkey_registered = false;
+      }
+      return 0;
+    }
+    if (message == WM_HOTKEY && wparam == recovery_hotkey && hotkey_registered) {
+      stream::session::request_global_cancel("Host display recovery shortcut", false);
+      return 0;
+    }
     if (message == WM_WTSSESSION_CHANGE) {
       switch (wparam) {
         case WTS_SESSION_UNLOCK:
@@ -115,6 +144,7 @@ namespace display_device {
       return;
     }
 
+    hotkey_window.store(hidden_window_);
     BOOST_LOG(info) << "[SessionListener] 会话事件监听器初始化成功";
     
     {
@@ -131,6 +161,11 @@ namespace display_device {
     }
 
     if (hidden_window_) {
+      hotkey_window.store(nullptr);
+      if (hotkey_registered) {
+        UnregisterHotKey(hidden_window_, recovery_hotkey);
+        hotkey_registered = false;
+      }
       WTSUnRegisterSessionNotification(hidden_window_);
       DestroyWindow(hidden_window_);
       hidden_window_ = nullptr;

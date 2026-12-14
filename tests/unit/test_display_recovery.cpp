@@ -1,6 +1,7 @@
 #include "src/display_device/deferred_mode.h"
 #include "src/display_device/privacy_session.h"
 #include "src/streaming/display_recovery.h"
+#include "src/streaming/stream_lifecycle.h"
 
 #include <future>
 #include <gtest/gtest.h>
@@ -187,7 +188,7 @@ TEST(PhysicalScreenMode, ConcurrentClientsMayFollowOrShareTheVerifiedModeWithout
   display_device::privacy_session_t session;
   for (auto mode : { physical_screen_mode_e::off, physical_screen_mode_e::artwork }) {
     ASSERT_FALSE(session.allows(mode));
-    auto ticket = session.begin(mode, [](auto) {});
+    auto ticket = session.begin(mode);
     EXPECT_TRUE(session.allows(physical_screen_mode_e::follow_host));
     EXPECT_EQ(session.allows(physical_screen_mode_e::off), mode == physical_screen_mode_e::off);
     EXPECT_EQ(session.allows(physical_screen_mode_e::artwork), mode == physical_screen_mode_e::artwork);
@@ -196,36 +197,29 @@ TEST(PhysicalScreenMode, ConcurrentClientsMayFollowOrShareTheVerifiedModeWithout
   }
 }
 
-TEST(PrivacySession, ExpiredHandshakeReleasesDisplayAndMediaHoldsItThroughHandoff) {
-  display_device::privacy_session_t session;
-  std::vector<std::uint64_t> released;
-  auto record = [&](auto generation) { released.push_back(generation); };
-  auto ticket = session.begin(physical_screen_mode_e::artwork, record);
-  const auto abandoned = session.generation();
+TEST(PrivacySession, DisplayLeaseKeepsPrivacyUntilTheLastOwnerAndRestoresEvenOnPause) {
+  display_device::privacy_session_t privacy;
+  streaming::stream_lifecycle_t lifecycle;
+  std::vector<streaming::display_release_e> actions;
+  auto ticket = lifecycle.begin_display([&](auto, auto action) { actions.push_back(action); });
+  ticket->privacy = privacy.begin(physical_screen_mode_e::artwork);
+  auto stream = lifecycle.current();
   ticket.reset();
-  ASSERT_EQ(released, (std::vector<std::uint64_t> { abandoned }));
-  EXPECT_TRUE(session.owns(abandoned));
-  EXPECT_FALSE(session.acquire());
-
-  session.revoke();
-  ticket = session.begin(physical_screen_mode_e::artwork, record);
-  const auto active = session.generation();
-  EXPECT_FALSE(session.owns(abandoned)); // A queued timeout must not restore the new client's display.
-  auto stream = session.acquire();
-  auto second_stream = session.acquire();
-  ticket.reset();
+  ASSERT_TRUE(privacy.acquire());
+  stream->video_ready.store(true);
+  stream->last_video_ended(true, false, false);
+  EXPECT_TRUE(actions.empty());
   stream.reset();
-  EXPECT_EQ(released.size(), 1u);
-  second_stream.reset();
-  EXPECT_EQ(released, (std::vector<std::uint64_t> { abandoned, active }));
+  EXPECT_FALSE(privacy.acquire());
+  EXPECT_EQ(actions, (std::vector { streaming::display_release_e::restore }));
 }
 
 TEST(PrivacySession, ARevokedHandshakeCannotStartEvenAfterAnotherGenerationOpens) {
   display_device::privacy_session_t session;
-  auto ticket = session.begin(physical_screen_mode_e::artwork, [](auto) {});
+  auto ticket = session.begin(physical_screen_mode_e::artwork);
   auto queued_announce = ticket;
   session.revoke();
-  auto next_ticket = session.begin(physical_screen_mode_e::off, [](auto) {});
+  auto next_ticket = session.begin(physical_screen_mode_e::off);
   EXPECT_FALSE(queued_announce->load());
   EXPECT_TRUE(next_ticket->load());
 }

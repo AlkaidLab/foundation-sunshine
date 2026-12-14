@@ -91,6 +91,12 @@ namespace display_device {
       data_modified = true;
     }
     const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
+    // An exclusive desktop may be temporarily absent during unlock or hotplug.
+    // Never discard its only snapshot while Windows still exposes just the VDD.
+    if (!data.privacy_primary.empty() && !is_topology_valid(restore_topology.initial)) {
+      BOOST_LOG(warning) << "Waiting for the original display paths to become available";
+      return { {}, {}, false };
+    }
     const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
     if (!topology_changed && !restore_settings && data.privacy_primary.empty()) {
       return {};
@@ -206,6 +212,18 @@ namespace display_device {
       }
     }
 
+    if (result.success && privacy_restore) {
+      // Re-read after the primary switch too. A driver can accept a change and
+      // subsequently fall back to the VDD as its only active path.
+      const auto active = get_device_ids_from_topology(get_current_topology());
+      for (const auto &id : get_device_ids_from_topology(restore_topology.initial)) {
+        if (!active.contains(id)) {
+          BOOST_LOG(warning) << "Original display is still inactive after restore: " << id;
+          result.success = false;
+          break;
+        }
+      }
+    }
     return result;
   }
 

@@ -57,6 +57,10 @@ namespace display_device {
     static void
     clear_unlock_task();
 
+    // Register the rescue shortcut only while an exclusive VDD owns the console.
+    static void
+    set_recovery_hotkey(bool enabled);
+
   private:
     // 单一mutex管理所有共享状态
     static std::mutex mutex_;

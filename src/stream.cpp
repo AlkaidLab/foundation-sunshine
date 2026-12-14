@@ -772,6 +772,7 @@ namespace stream {
     std::uint64_t broadcast_session_id = 0;
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
+    streaming::stream_lifecycle_t::lease_t display_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
     std::shared_ptr<std::atomic_bool> display_request_alive;
 
@@ -4701,6 +4702,8 @@ namespace stream {
     }
 #endif
 
+    if (session->display_lease) session->display_lease->video_ready.store(true);
+
     auto refresh_cleanup = util::fail_guard([&]() {
       if (auto refresh = session->video.endpoint_refresh.load(std::memory_order_acquire)) {
         log_endpoint_refresh_summary(*session, "video", refresh->stats());
@@ -4841,65 +4844,44 @@ namespace stream {
     }
 
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
+    finish_global_cancel(bool terminate_app) {
+      launch_splash::end();
+      try {
+        if (terminate_app && proc::proc.running() > 0) proc::proc.terminate();
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Failed to terminate the running application during app cancel: "sv << e.what();
+      }
+      catch (...) {
+        BOOST_LOG(error) << "Failed to terminate the running application during app cancel"sv;
+      }
+
+      try {
+        display_device::session_t::get().restore_after_stream();
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
+      }
+      catch (...) {
+        BOOST_LOG(error) << "Failed to restore display state during app cancel"sv;
+      }
+    }
+
+    void
+    request_global_cancel(std::string_view source, bool terminate_app) {
       const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
-      int expected = cancel_idle;
-      if (global_cancel_state.compare_exchange_strong(expected, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
-        BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
-        rtsp_stream::terminate_sessions_async_if(
-          stop_reason_e::client_cancel,
-          [require_no_video_session]() {
-            const bool cancel = !require_no_video_session ||
-                                (video_session_count() == 0 && rtsp_stream::pending_session_count() == 0);
-#ifdef _WIN32
-            if (cancel) display_device::session_t::get().revoke_privacy_tickets();
-#endif
-            return cancel;
-          },
-          [](bool termination_started) {
-            if (!termination_started) {
-              // The cancel was superseded (for example by a client resuming);
-              // release the slot so later requests are accepted.
-              global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
-              return;
-            }
-
-            try {
-              // Consume the merged intent: an explicit /cancel that arrived
-              // while this cancel was pending upgrades the slot to terminate.
-              if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
-                if (proc::proc.running() > 0) {
-                  proc::proc.terminate();
-                }
-              }
-            }
-            catch (const std::exception &e) {
-              BOOST_LOG(error) << "Failed to terminate the running application during app cancel: "sv << e.what();
-            }
-            catch (...) {
-              BOOST_LOG(error) << "Failed to terminate the running application during app cancel"sv;
-            }
-
-            try {
-              display_device::session_t::get().restore_state();
-            }
-            catch (const std::exception &e) {
-              BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
-            }
-            catch (...) {
-              BOOST_LOG(error) << "Failed to restore display state during app cancel"sv;
-            }
-
-            BOOST_LOG(info) << "Global app cancel cleanup finished"sv;
-          });
+      // A concurrent /cancel upgrades a local display rescue to app termination.
+      int previous = cancel_idle;
+      while (!global_cancel_state.compare_exchange_weak(previous, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
+        if (previous >= desired) return;
       }
-      else {
-        // Merge into the in-flight cancel; upgrading to terminate is sticky.
-        if (terminate_app && expected == cancel_stop) {
-          global_cancel_state.compare_exchange_strong(expected, cancel_stop_and_terminate, boost::memory_order_acq_rel, boost::memory_order_acquire);
-        }
-        BOOST_LOG(debug) << "Global app cancel is already in progress"sv;
-      }
+      if (previous != cancel_idle) return;
+      BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
+      rtsp_stream::terminate_sessions_async_if(
+        stop_reason_e::client_cancel, {}, [](bool started) {
+          const auto intent = global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
+          if (started) finish_global_cancel(intent == cancel_stop_and_terminate);
+        });
     }
 
     void
@@ -5076,15 +5058,12 @@ namespace stream {
         // If this is the last non-control-only session, invoke the platform callbacks
         if (unregister_video_session() == 0) {
           launch_splash::end();  // the stream ended: a splash that is still up goes with it
-          bool restore_display_state { true };
-          if (proc::proc.running()) {
+          const bool app_running = proc::proc.running() > 0;
+          if (app_running) {
             tray_state::set_paused(proc::proc.get_last_run_app_name());
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
             system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
 #endif
-
-            // TODO: make this configurable per app
-            restore_display_state = false;
           }
           else {
             tray_state::set_idle(proc::proc.get_last_run_app_name());
@@ -5093,20 +5072,13 @@ namespace stream {
 #endif
           }
 
-          if (restore_display_state) {
-            enter(streaming::join_stage_e::display_restore);
-            display_device::session_t::get().restore_state();
+          if (session.display_lease) {
+            const bool explicit_stop = stop_reason == stop_reason_e::client_cancel || stop_reason == stop_reason_e::host_terminate;
+            session.display_lease->last_video_ended(app_running && !explicit_stop,
+              config::stream.stop_on_last_video_session && !explicit_stop, config::stream.stop_and_terminate_on_last_video_session);
           }
-
           enter(streaming::join_stage_e::platform_stop);
           platf::streaming_will_stop();
-
-          if (config::stream.stop_on_last_video_session &&
-              stop_reason != stop_reason_e::client_cancel &&
-              stop_reason != stop_reason_e::host_terminate) {
-            request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session);
-          }
         }
       }
 
@@ -5114,6 +5086,7 @@ namespace stream {
       session.nvidia_vsync_lease.reset();
       session.touch_keyboard_lease.reset();
       session.privacy_lease.reset();
+      session.display_lease.reset();
       perf::end_session(session.launch_session_id);
       {
         // what the clipboard did in this session, as fixed words (counts and the offer decision only; never content)
@@ -5398,7 +5371,10 @@ namespace stream {
       session->display_request_alive = launch_session.display_request_alive;
       session->nvidia_vsync_lease = launch_session.nvidia_vsync_lease;
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;
-      if (!launch_session.control_only) session->privacy_lease = launch_session.privacy_lease;
+      if (!launch_session.control_only) {
+        session->display_lease = launch_session.display_lease;
+        session->privacy_lease = launch_session.privacy_lease;
+      }
       session->created_at_ms = steady_now_ms();
 
       session->client_name = launch_session.client_name;

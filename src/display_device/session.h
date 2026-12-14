@@ -149,6 +149,10 @@ namespace display_device {
      */
     void
     restore_state(bool shutting_down = false);
+
+    // Called with stream admission reserved, including after a forced cancel.
+    void
+    restore_after_stream();
 #ifdef _WIN32
     void revoke_privacy_tickets();
 #endif
@@ -311,12 +315,8 @@ namespace display_device {
     void
     restore_state_impl(revert_reason_e reason = revert_reason_e::stream_ended);
 
-    /**
-     * @brief Start polling mechanism as fallback when CCD API is temporarily unavailable.
-     * @param reason The reason for reverting settings.
-     */
-    void
-    start_polling_restore(revert_reason_e reason);
+    bool
+    try_restore_state(revert_reason_e reason);
 
     /**
      * @brief 执行依赖可访问交互式 Windows 会话的 VDD 显示操作。
@@ -331,9 +331,7 @@ namespace display_device {
     std::string current_vdd_device_id;
     std::optional<vdd_utils::hdr_brightness_t> current_vdd_hdr_brightness; /**< HDR capabilities currently programmed into VDD. */
     std::optional<std::string> original_output_name; /**< Original output_name, including Auto (empty), before selecting a VDD. */
-    boost::optional<parsed_config_t::device_prep_e> current_device_prep; /**< Current device preparation mode, respecting client overrides. */
-    boost::optional<parsed_config_t::vdd_prep_e> current_vdd_prep; /**< Current VDD preparation mode for VDD mode sessions. */
-    boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
+    bool display_configured_ { false }; /**< A display configuration began and still needs cleanup. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
 

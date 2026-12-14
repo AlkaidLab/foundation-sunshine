@@ -707,8 +707,8 @@ namespace display_device {
         }
       }
 
-      if (skip_vdd_destroy) {
-        BOOST_LOG(debug) << "VDD已由调用方销毁，跳过try_revert_settings中的VDD销毁逻辑";
+      if (skip_vdd_destroy || !data.privacy_primary.empty()) {
+        BOOST_LOG(debug) << "Leaving VDD removal to the session after desktop restoration";
       }
       else if (config::video.vdd_keep_enabled) {
         BOOST_LOG(debug) << "VDD保持启用模式已开启，保留VDD";
@@ -744,6 +744,18 @@ namespace display_device {
           if (removed_hdr || removed_mode) {
             data_modified = true;
           }
+        }
+      }
+
+      // A resident VDD can survive filtering even if every physical output
+      // from the exclusive baseline is temporarily absent.
+      if (!data.privacy_primary.empty() && keep_vdd && !vdd_in_initial.empty()) {
+        const auto original = get_device_ids_from_topology(data.topology.initial);
+        const auto available = get_device_ids_from_topology(restore_topology.initial);
+        if (original.size() > vdd_in_initial.size() &&
+            std::ranges::all_of(available, [&](const auto &id) { return vdd_in_initial.contains(id); })) {
+          BOOST_LOG(warning) << "Only the resident VDD is available; retaining the original desktop";
+          return false;
         }
       }
 
@@ -868,7 +880,7 @@ namespace display_device {
   settings_t::~settings_t() = default;
 
   bool
-  settings_t::save_privacy_baseline() {
+  settings_t::save_exclusive_baseline() {
     if (filepath.empty()) return false;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
@@ -884,6 +896,10 @@ namespace display_device {
       return entry.second.device_state == device_state_e::primary;
     });
     if (primary == devices->end()) return false;
+
+    // A previously created headless VDD has no physical desktop to save.
+    if (!persistent_data && primary->second.friendly_name == ZAKO_NAME &&
+        is_vdd_only_topology(topology, primary->first)) return true;
 
     persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
     if (snapshot.topology.initial.empty()) snapshot.topology.initial = topology;
@@ -902,12 +918,14 @@ namespace display_device {
   }
 
   bool
+  settings_t::load_persistent_data() {
+    if (!persistent_data) persistent_data = load_settings(filepath);
+    return persistent_data != nullptr;
+  }
+
+  bool
   settings_t::load_privacy_baseline() {
-    if (persistent_data) return !persistent_data->privacy_primary.empty();
-    auto saved = load_settings(filepath);
-    if (!saved || saved->privacy_primary.empty()) return false;
-    persistent_data = std::move(saved);
-    return true;
+    return load_persistent_data() && !persistent_data->privacy_primary.empty();
   }
 
   void
