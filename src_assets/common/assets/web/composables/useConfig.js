@@ -333,6 +333,15 @@ export const normalizeEnabledDisabledValue = (value) => {
   return value
 }
 
+// The host reads these settings as plain strings and only the exact word "enabled" switches them on
+// (network_pin.h, network_external.h): any other value is off. "on" or "true" must not become "enabled"
+// here, or a save would drop the key as the default and the host would come back with the setting on.
+export const normalizeExactEnabledValue = (value) => {
+  if (value === undefined || value === null) return value
+
+  return value === 'enabled' ? 'enabled' : 'disabled'
+}
+
 export const normalizeBooleanValue = (value) => {
   if (value === undefined || value === null || value === '') return value
 
@@ -513,8 +522,8 @@ export function useConfig() {
     configData.dynamic_resolution_follow_display = normalizeEnabledDisabledValue(configData.dynamic_resolution_follow_display)
     configData.fec_auto = normalizeEnabledDisabledValue(configData.fec_auto)
     configData.mat_live = normalizeEnabledDisabledValue(configData.mat_live)
-    configData.network_bypass_proxy = normalizeEnabledDisabledValue(configData.network_bypass_proxy)
-    configData.network_external_check = normalizeEnabledDisabledValue(configData.network_external_check)
+    configData.network_bypass_proxy = normalizeExactEnabledValue(configData.network_bypass_proxy)
+    configData.network_external_check = normalizeExactEnabledValue(configData.network_external_check)
     configData.nvenc_manage_driver_settings = normalizeEnabledDisabledValue(configData.nvenc_manage_driver_settings)
     configData.nvenc_spatial_aq = normalizeEnabledDisabledValue(configData.nvenc_spatial_aq)
     configData.nvenc_vdd_force_vsync = normalizeEnabledDisabledValue(configData.nvenc_vdd_force_vsync)

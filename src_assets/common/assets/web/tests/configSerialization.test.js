@@ -6,6 +6,7 @@ import {
   filterValidFps,
   normalizeBooleanValue,
   normalizeEnabledDisabledValue,
+  normalizeExactEnabledValue,
   parseResolutions,
   parseHevcGopSize,
   serializeFps,
@@ -83,6 +84,48 @@ test('boolean-like config values normalize to booleans for switch controls', () 
   assert.equal(normalizeBooleanValue('on '), false)
   assert.equal(normalizeBooleanValue(''), '')
   assert.equal(normalizeBooleanValue(undefined), undefined)
+})
+
+test('settings the host turns on only by the exact word enabled keep every other value off', () => {
+  assert.equal(normalizeExactEnabledValue('enabled'), 'enabled')
+  assert.equal(normalizeExactEnabledValue('on'), 'disabled')
+  assert.equal(normalizeExactEnabledValue('true'), 'disabled')
+  assert.equal(normalizeExactEnabledValue('Enabled'), 'disabled')
+  assert.equal(normalizeExactEnabledValue('disabled'), 'disabled')
+  assert.equal(normalizeExactEnabledValue(''), 'disabled')
+  assert.equal(normalizeExactEnabledValue(undefined), undefined)
+})
+
+test('a proxy bypass the host reads as off is saved as off and is not dropped as the default', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = { dispatchEvent() {} }
+  t.after(() => {
+    globalThis.window = previousWindow
+    resetBootstrapDataCache()
+  })
+  let postedConfig = null
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options?.method === 'POST') {
+      postedConfig = JSON.parse(options.body)
+      return new Response(JSON.stringify({ status: true }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ platform: 'windows', status: true, network_bypass_proxy: 'on', network_external_check: 'enabled' }), {
+      status: 200,
+    })
+  })
+  resetBootstrapDataCache()
+  const state = useConfig()
+  state.initTabs()
+  await state.loadConfig()
+
+  assert.equal(state.config.value.network_bypass_proxy, 'disabled')
+  assert.equal(state.config.value.network_external_check, 'enabled')
+  assert.equal(state.hasUnsavedChanges(), false)
+
+  state.config.value.fec_percentage = 30
+  assert.equal(await state.save(), true)
+  assert.equal(postedConfig.network_bypass_proxy, 'disabled')
+  assert.equal('network_external_check' in postedConfig, false)
 })
 
 test('toggling boolean switches back to initial values leaves no unsaved changes', async (t) => {
