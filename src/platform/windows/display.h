@@ -199,6 +199,14 @@ namespace platf::dxgi {
 
     bool captures_monitor = true;
 
+    // Size of the image capture delivers. WGC window capture returns the window
+    // size, which differs from the monitor size held in width/height.
+    virtual void
+    get_capture_size(int &capture_width, int &capture_height) const {
+      capture_width = width;
+      capture_height = height;
+    }
+
     int
     init(const ::video::config_t &config, const std::string &display_name);
 
@@ -585,6 +593,12 @@ namespace platf::dxgi {
     wgc_capture_t dup;
 
   public:
+    void
+    get_capture_size(int &capture_width, int &capture_height) const override {
+      capture_width = dup.window_capture_width > 0 ? dup.window_capture_width : width;
+      capture_height = dup.window_capture_height > 0 ? dup.window_capture_height : height;
+    }
+
     int
     init(const ::video::config_t &config, const std::string &display_name);
     std::shared_ptr<img_t>
