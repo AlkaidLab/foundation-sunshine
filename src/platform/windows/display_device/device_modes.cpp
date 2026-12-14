@@ -244,6 +244,15 @@ namespace display_device {
   }
 
   bool
+  display_modes_match(const device_display_mode_map_t &current, const device_display_mode_map_t &requested) {
+    for (const auto &[id, mode] : requested) {
+      const auto it = current.find(id);
+      if (it == current.end() || !fuzzy_compare_modes(it->second, mode)) return false;
+    }
+    return true;
+  }
+
+  bool
   set_display_modes(const device_display_mode_map_t &modes) {
     if (modes.empty()) {
       BOOST_LOG(error) << "Modes map is empty!";
@@ -292,24 +301,8 @@ namespace display_device {
     constexpr bool allow_changes { true };
     const bool first_attempt_ok { do_set_modes(modes, allow_changes) };
 
-    const auto all_modes_match = [&modes](const device_display_mode_map_t &current_modes) {
-      for (const auto &[device_id, requested_mode] : modes) {
-        auto mode_it { current_modes.find(device_id) };
-        if (mode_it == std::end(current_modes)) {
-          // This race condition of disconnecting display device is technically possible...
-          return false;
-        }
-
-        if (!fuzzy_compare_modes(mode_it->second, requested_mode)) {
-          return false;
-        }
-      }
-
-      return true;
-    };
-
     auto current_modes { get_current_display_modes(device_ids) };
-    if (first_attempt_ok && !current_modes.empty() && all_modes_match(current_modes)) {
+    if (first_attempt_ok && display_modes_match(current_modes, modes)) {
       return true;
     }
 
@@ -326,7 +319,7 @@ namespace display_device {
     BOOST_LOG(info) << "Failed to change display modes using Windows recommended modes, trying to set modes more strictly!";
     if (do_set_modes(modes, !allow_changes)) {
       current_modes = get_current_display_modes(device_ids);
-      if (!current_modes.empty() && all_modes_match(current_modes)) {
+      if (display_modes_match(current_modes, modes)) {
         return true;
       }
     }

@@ -402,6 +402,7 @@ namespace nvhttp::stream_start {
       // launch_session_t is not copy-assignable because RTSP cipher state is
       // move-only, so copy only the launch fields needed for display probing.
       recovery_session.id = launch_session.id;
+      recovery_session.display_request_alive = launch_session.display_request_alive;
       recovery_session.gcm_key = launch_session.gcm_key;
       recovery_session.iv = launch_session.iv;
       recovery_session.av_ping_payload = launch_session.av_ping_payload;
