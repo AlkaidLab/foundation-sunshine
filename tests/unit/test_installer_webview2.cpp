@@ -179,17 +179,22 @@ TEST(InstallerWebView2, outdatedRuntimeTriggersBestEffortUpdateWithoutFailingIns
   f.present = true;
   steps s = f.make();
   bool outdated = true;
+  int calls = 0;
   s.runtime_needs_update = [&] { return outdated; };
   s.run_bootstrapper = [&](unsigned long *) {
+    ++calls;
     outdated = false;
     return true;
   };
   EXPECT_EQ(ensure_runtime(s).what, outcome::installed);
+  EXPECT_EQ(calls, 1);
+  EXPECT_FALSE(outdated);
 
   // If download fails while an outdated runtime is already present, fall back to already_installed.
   f.download_ok = false;
   outdated = true;
   EXPECT_EQ(ensure_runtime(s).what, outcome::already_installed);
+  EXPECT_EQ(calls, 1);
 }
 
 TEST(InstallerWebView2, theSignerMustBeExactlyMicrosoftCorporation) {
