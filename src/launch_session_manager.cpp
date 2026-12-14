@@ -92,7 +92,10 @@ namespace rtsp_stream {
           return launch_ticket_register_e::client_busy;
         }
 
-        session->handshake_deadline = std::min(deadline, same_client->session->handshake_deadline);
+        // After ANNOUNCE the old ticket only serves PLAY. The display lease
+        // still caps retries if no video channel has actually connected.
+        const auto &previous = *same_client->session;
+        session->handshake_deadline = previous.stream_session_started ? deadline : std::min(deadline, previous.handshake_deadline);
         same_client->session = std::move(session);
         same_client->state = launch_ticket_state_e::pending;
         same_client->claim_count = 0;
@@ -216,10 +219,15 @@ namespace rtsp_stream {
     });
   }
 
+  void
+  launch_session_manager_t::mark_started(launch_session_t &session) {
+    std::lock_guard lock { _impl->mutex };
+    session.stream_session_started = true;
+  }
+
   bool
   launch_session_manager_t::has_unstarted_session() const {
     std::lock_guard lock { _impl->mutex };
-    // Only the RTSP executor sets stream_session_started, on successful ANNOUNCE.
     return std::any_of(_impl->tickets.begin(), _impl->tickets.end(), [](const auto &ticket) {
       return !ticket.session->stream_session_started;
     });
@@ -234,11 +242,6 @@ namespace rtsp_stream {
       if (ticket.state == launch_ticket_state_e::pending) next = std::min(next, ticket.expires_at);
     }
     return next;
-  }
-
-  bool
-  launch_session_manager_t::activate(std::uint32_t launch_session_id) {
-    return erase(launch_session_id);
   }
 
   bool

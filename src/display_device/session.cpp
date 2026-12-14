@@ -451,7 +451,7 @@ namespace display_device {
           result.privacy_lease = privacy_.begin(physical_screen_mode_e::off);
           result.privacy_display_id = privacy_display_id_ = devices->begin()->first;
           cancel_pending_display_retry();
-          tray_vdd_.invalidate();
+          manual_vdd_.invalidate();
           display_configured_ = true;
           SessionEventListener::set_recovery_hotkey(true);
           BOOST_LOG(info) << "Reusing the only active VDD without changing the saved desktop";
@@ -549,7 +549,7 @@ namespace display_device {
         "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
     }
 #endif
-    tray_vdd_.invalidate();
+    manual_vdd_.invalidate();
     display_configured_ = true;
     if (should_prepare_vdd) {
       const bool vdd_already_exists = !display_device::find_device_by_friendlyname(ZAKO_NAME).empty();
@@ -897,23 +897,45 @@ namespace display_device {
     return vdd_utils::create_vdd_monitor(vdd_identifier, vdd_utils::hdr_brightness_t { 1000.0f, 0.001f, 1000.0f }, physical_size);
   }
 
+  bool
+  session_t::manual_vdd_allowed(std::optional<std::uint64_t> requester, bool closing) {
+    if (pending_restore_) return false;
+    if (!requester) return !rtsp_stream::session_starting_or_active();
+    if (!rtsp_stream::can_toggle_auxiliary_vdd(*requester) || privacy_.configured() || settings.load_privacy_baseline()) return false;
+    if (!closing) return true;
+    const auto active = mail::man->event<std::string>(mail::active_display)->view(0ms);
+    return active && captures_other_display(enum_available_devices_checked(), *active, ZAKO_NAME);
+  }
+
   std::uint64_t
   session_t::create_tray_vdd() {
     std::lock_guard lock { mutex };
-    if (pending_restore_ || rtsp_stream::session_starting_or_active() || is_display_on()) return 0;
+    return create_manual_vdd(std::nullopt);
+  }
+
+  std::uint64_t
+  session_t::create_manual_vdd(std::optional<std::uint64_t> requester) {
+    if (!manual_vdd_allowed(requester, false) || is_display_on()) return 0;
     if (!vdd_utils::create_vdd_monitor_noninteractive()) return 0;
-    return tray_vdd_.created();
+    return manual_vdd_.created();
   }
 
   bool
   session_t::close_tray_vdd(std::optional<std::uint64_t> token) {
     std::lock_guard lock { mutex };
-    const bool busy = pending_restore_ || rtsp_stream::session_starting_or_active();
-    if (!tray_vdd_.can_close(token, busy, config::video.vdd_keep_enabled)) {
-      BOOST_LOG(info) << "Ignoring a stale or busy tray VDD close";
+    return close_manual_vdd(std::nullopt, token);
+  }
+
+  bool
+  session_t::close_manual_vdd(std::optional<std::uint64_t> requester, std::optional<std::uint64_t> token) {
+    // A timed rollback may still own its VDD after its requester disconnected.
+    if (token && requester && !rtsp_stream::session_starting_or_active()) requester.reset();
+    const bool busy = !manual_vdd_allowed(requester, true);
+    if (!manual_vdd_.can_close(token, busy, config::video.vdd_keep_enabled)) {
+      BOOST_LOG(info) << "Ignoring a stale or busy manual VDD close";
       return false;
     }
-    if (!token && settings.load_privacy_baseline()) {
+    if (!requester && !token && settings.load_privacy_baseline()) {
       // Explicit close of a paused exclusive desktop must first re-enable it.
       restore_state_impl();
       return !pending_restore_;
@@ -923,7 +945,7 @@ namespace display_device {
 
   bool
   session_t::destroy_vdd_monitor() {
-    tray_vdd_.invalidate();
+    manual_vdd_.invalidate();
     current_vdd_client_id.clear();
     current_vdd_identifier.clear();
     current_vdd_device_id.clear();
@@ -937,8 +959,30 @@ namespace display_device {
   }
 
   bool
-  session_t::toggle_display_power() {
-    return vdd_utils::toggle_display_power();
+  session_t::toggle_display_power(std::optional<std::uint64_t> requester) {
+    {
+      std::lock_guard lock { mutex };
+      const auto now = std::chrono::steady_clock::now();
+      if (now < next_toggle_) return false;
+      next_toggle_ = now + 2s;
+      if (is_display_on()) return requester && close_manual_vdd(requester, std::nullopt);
+      if (!manual_vdd_allowed(requester, false)) return false;
+    }
+
+    if (!vdd_utils::confirm_create_vdd()) return false;
+    std::uint64_t token;
+    {
+      std::lock_guard lock { mutex };
+      // The original session may have gone away while the dialog was open.
+      token = create_manual_vdd(requester);
+    }
+    if (!token) return false;
+    vdd_utils::confirm_keep_vdd_async([requester, token] {
+      auto &display = session_t::get();
+      std::lock_guard lock { display.mutex };
+      display.close_manual_vdd(requester, token);
+    });
+    return true;
   }
 
   session_t::vdd_mode_update_e
@@ -1238,7 +1282,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  void
+  reset_result_e
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1246,27 +1290,30 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return;
+      return reset_result_e::pending;
     }
     // A previous session may still be waiting for Windows to accept the saved layout.
     // The restore path removes that baseline only after a successful revert.
     if (settings.load_privacy_baseline()) {
-      if (!pending_restore_ && rtsp_stream::session_starting_or_active()) {
+      if (rtsp_stream::session_starting_or_active()) {
         BOOST_LOG(warning) << "Cannot reset the original display layout while a stream owns it";
-        return;
+        return reset_result_e::busy;
       }
       restore_state_impl(revert_reason_e::persistence_reset);
-      return;
+      return pending_restore_ ? reset_result_e::pending : reset_result_e::completed;
     }
+    // A successful layout revert may still be waiting to remove the VDD.
+    if (pending_restore_ && !settings.has_persistent_data()) return reset_result_e::pending;
 #endif
-    settings.reset_persistence();
+    if (!settings.reset_persistence()) return reset_result_e::failed;
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
+    return reset_result_e::completed;
   }
 
   void
   session_t::restore_state_impl(revert_reason_e reason) {
-    tray_vdd_.invalidate();
+    manual_vdd_.invalidate();
 #ifdef _WIN32
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing

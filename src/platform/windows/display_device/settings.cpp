@@ -861,7 +861,7 @@ namespace display_device {
      * remove_file("/foo/bar.json");
      * ```
      */
-    void
+    bool
     remove_file(const std::filesystem::path &filepath) {
       try {
         if (!filepath.empty()) {
@@ -870,7 +870,9 @@ namespace display_device {
       }
       catch (const std::exception &err) {
         BOOST_LOG(error) << "Failed to remove " << filepath << ". Error: " << err.what();
+        return false;
       }
+      return true;
     }
 
   }  // namespace
@@ -1330,7 +1332,7 @@ namespace display_device {
       }
 
       // 清理持久化数据
-      remove_file(filepath);
+      if (!remove_file(filepath)) return false;
       persistent_data = nullptr;
 
       // 释放音频数据
@@ -1343,39 +1345,22 @@ namespace display_device {
     return true;
   }
 
-  void
+  bool
   settings_t::reset_persistence() {
     BOOST_LOG(info) << "Purging persistent display device data (trying to reset settings one last time).";
     if (persistent_data && !revert_settings(revert_reason_e::persistence_reset)) {
       BOOST_LOG(info) << "Failed to revert settings - proceeding to reset persistence.";
     }
 
-    remove_file(filepath);
+    if (!remove_file(filepath)) return false;
     persistent_data = nullptr;
-
     release_audio_sink();
+    return true;
   }
 
   bool
   settings_t::has_persistent_data() const {
     return persistent_data != nullptr;
-  }
-
-  bool
-  settings_t::is_vdd_in_initial_topology() const {
-    if (!persistent_data) {
-      return false;
-    }
-
-    for (const auto &group : persistent_data->topology.initial) {
-      for (const auto &device_id : group) {
-        const auto friendly_name = get_display_friendly_name(device_id);
-        if (friendly_name == ZAKO_NAME) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   void

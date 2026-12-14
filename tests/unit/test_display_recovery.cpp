@@ -5,7 +5,6 @@
 #include "src/streaming/stream_lifecycle.h"
 
 #include <future>
-#include <map>
 #include <gtest/gtest.h>
 #include <map>
 #include <memory>
@@ -209,7 +208,7 @@ TEST(PrivacySession, DisplayLeaseKeepsPrivacyUntilTheLastOwnerAndRestoresEvenOnP
   ticket.reset();
   ASSERT_TRUE(privacy.acquire());
   stream->video_connected();
-  stream->video_ended(true, streaming::display_release_e::pause);
+  stream->video_ended(1, streaming::display_release_e::pause);
   EXPECT_TRUE(actions.empty());
   stream.reset();
   EXPECT_FALSE(privacy.acquire());
@@ -299,7 +298,7 @@ TEST(DisplayRecovery, NewSessionInheritsOnlyFromActiveSession) {
 }
 
 TEST(DisplayRecovery, TrayTimeoutCannotCloseAReusedOrRebuiltVdd) {
-  display_device::tray_vdd_owner_t owner;
+  display_device::manual_vdd_owner_t owner;
   const auto initial = owner.created();
   EXPECT_TRUE(owner.can_close(initial, false, false));
   EXPECT_FALSE(owner.can_close(initial, true, false));
@@ -310,6 +309,27 @@ TEST(DisplayRecovery, TrayTimeoutCannotCloseAReusedOrRebuiltVdd) {
   EXPECT_FALSE(owner.can_close(next, false, true));
   EXPECT_FALSE(owner.can_close(std::nullopt, true, false));
   EXPECT_TRUE(owner.can_close(std::nullopt, false, false));
+}
+
+TEST(DisplayRecovery, RemoteCloseRequiresAnUnambiguousNonVirtualCapture) {
+  struct device { std::string display_name, friendly_name; };
+  using devices_t = std::map<std::string, device>;
+  std::optional<devices_t> devices;
+  auto allowed = [&](const std::string &active) {
+    return display_device::captures_other_display(devices, active, "Zako");
+  };
+  EXPECT_FALSE(allowed("panel"));
+  devices = devices_t { { "id1", { "DISPLAY1", "panel" } }, { "id2", { "DISPLAY2", "Zako" } } };
+  EXPECT_TRUE(allowed("id1"));
+  EXPECT_TRUE(allowed("DISPLAY1"));
+  EXPECT_TRUE(allowed("panel"));
+  EXPECT_FALSE(allowed(""));
+  EXPECT_FALSE(allowed("missing"));
+  EXPECT_FALSE(allowed("id2"));
+  EXPECT_FALSE(allowed("DISPLAY2"));
+  EXPECT_FALSE(allowed("Zako"));
+  devices->emplace("id3", device { "DISPLAY3", "panel" });
+  EXPECT_FALSE(allowed("panel"));
 }
 
 TEST(DisplayRecovery, PendingRecoveryCanOnlyReuseTheVerifiedSoleVirtualDisplay) {

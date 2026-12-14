@@ -20,7 +20,6 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <limits>
 #include <locale>
 #include <mutex>
@@ -28,10 +27,10 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "src/globals.h"
-#include "session.h"
 #include "src/file_handler.h"
 #include "src/platform/common.h"
 #include "src/platform/run_command.h"
@@ -47,12 +46,6 @@ namespace pt = boost::property_tree;
 namespace display_device {
   namespace vdd_utils {
 
-    const std::chrono::milliseconds kDefaultDebounceInterval { 2000 };
-
-    // 上次切换显示器的时间点
-    static std::chrono::steady_clock::time_point last_toggle_time { std::chrono::steady_clock::now() };
-    // 防抖间隔
-    static std::chrono::milliseconds debounce_interval { kDefaultDebounceInterval };
     // 上一次使用的客户端UUID，用于在没有提供UUID时使用
     static std::string last_used_client_uuid;
 
@@ -682,73 +675,48 @@ namespace display_device {
     }
 
     bool
-    toggle_display_power() {
-      auto now = std::chrono::steady_clock::now();
-
-      if (now - last_toggle_time < debounce_interval) {
-        BOOST_LOG(debug) << "忽略快速重复的显示器开关请求，请等待"
-                         << std::chrono::duration_cast<std::chrono::seconds>(
-                              debounce_interval - (now - last_toggle_time))
-                              .count()
-                         << "秒";
-        return false;
-      }
-
-      last_toggle_time = now;
-
-      if (is_display_on()) {
-        return session_t::get().close_tray_vdd();
-      }
-
+    confirm_create_vdd() {
       // 创建前先确认
       std::wstring confirm_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_CREATE_TITLE));
       std::wstring confirm_message = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_CREATE_MSG));
 
-      if (MessageBoxW(NULL, confirm_message.c_str(), confirm_title.c_str(), MB_OKCANCEL | MB_ICONQUESTION) == IDCANCEL) {
+      if (MessageBoxW(NULL, confirm_message.c_str(), confirm_title.c_str(), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) {
         BOOST_LOG(info) << system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CANCEL_CREATE_LOG);
         return false;
       }
 
-      const auto token = session_t::get().create_tray_vdd();
-      if (!token) return false;
-
-      // Never hold the display mutex across an interactive confirmation.
-      std::thread([token]() {
-        // 创建后二次确认，20秒超时
-        constexpr auto timeout = std::chrono::seconds(20);
-        std::wstring dialog_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
-        std::wstring confirm_message = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_MSG));
-
-        auto future = std::async(std::launch::async, [&]() {
-          return MessageBoxW(nullptr, confirm_message.c_str(), dialog_title.c_str(), MB_YESNO | MB_ICONQUESTION) == IDYES;
-        });
-
-        if (future.wait_for(timeout) == std::future_status::ready && future.get()) {
-          BOOST_LOG(info) << "用户确认保留基地显示器";
-          return;
-        }
-
-        BOOST_LOG(info) << "用户未确认或超时，自动销毁基地显示器";
-
-        std::wstring w_dialog_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
-        if (HWND hwnd = FindWindowW(L"#32770", w_dialog_title.c_str()); hwnd && IsWindow(hwnd)) {
-          PostMessage(hwnd, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), 0);
-          PostMessage(hwnd, WM_CLOSE, 0, 0);
-
-          for (int i = 0; i < 5 && IsWindow(hwnd); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-          }
-
-          if (IsWindow(hwnd)) {
-            BOOST_LOG(warning) << "无法正常关闭确认窗口，尝试终止窗口进程";
-            EndDialog(hwnd, IDNO);
-          }
-        }
-
-        session_t::get().close_tray_vdd(token);
-      }).detach();
-
       return true;
+    }
+
+    namespace {
+      // MessageBox pumps this thread's timers. Limit dismissal to this
+      // dialog thread so a late timeout cannot reject a newer confirmation.
+      void CALLBACK
+      expire_keep_dialog(HWND, UINT, UINT_PTR, DWORD) {
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM) -> BOOL {
+          wchar_t type[32] {};
+          if (GetClassNameW(window, type, 32) && std::wstring_view(type) == L"#32770") {
+            PostMessageW(window, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), 0);
+            return FALSE;
+          }
+          return TRUE;
+        }, 0);
+      }
+    }  // namespace
+
+    void
+    confirm_keep_vdd_async(std::function<void()> rollback) {
+      std::thread([rollback = std::move(rollback)] {
+        const auto title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
+        const auto message = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_MSG));
+        const auto timer = SetTimer(nullptr, 0, 20000, expire_keep_dialog);
+        if (timer) {
+          const auto result = MessageBoxW(nullptr, message.c_str(), title.c_str(), MB_YESNO | MB_ICONQUESTION);
+          KillTimer(nullptr, timer);
+          if (result == IDYES) return;
+        }
+        rollback();
+      }).detach();
     }
 
     VddSettings

@@ -21,7 +21,6 @@ extern "C" {
 #include <cctype>
 #include <charconv>
 #include <cstring>
-#include <deque>
 #include <limits>
 #include <optional>
 #include <set>
@@ -33,7 +32,6 @@ extern "C" {
 // lib includes
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio.hpp>
-#include <boost/atomic.hpp>
 #include <boost/bind.hpp>
 
 // local includes
@@ -55,6 +53,7 @@ extern "C" {
 #include "spatial_transport/mat_live_session.h"
 #include "src/log_text.h"
 #include "stream.h"
+#include "streaming/stream_cleanup.h"
 #ifdef _WIN32
   #include "usb_stream_tunnel.h"
 #endif
@@ -864,14 +863,17 @@ namespace rtsp_stream {
       return _session_slots->size();
     }
 
+    bool
+    can_toggle_auxiliary_vdd(std::uint64_t requester) {
+      if (!lifecycle.display_stable() || _launch_sessions.has_unstarted_session()) return false;
+      auto lock = _session_slots.lock();
+      return _session_slots->size() == 1 &&
+             stream::session::can_toggle_auxiliary_vdd(**_session_slots->begin(), requester);
+    }
+
     int
     pending_session_count() {
       return static_cast<int>(_launch_sessions.size());
-    }
-
-    bool
-    activate_launch_session(std::uint32_t launch_session_id) {
-      return _launch_sessions.activate(launch_session_id);
     }
 
     void
@@ -942,6 +944,7 @@ namespace rtsp_stream {
       else check_last_video();
     }
 
+    using work_t = streaming::stream_cleanup_t::work_t;
     streaming::stream_lifecycle_t lifecycle;
     stream::session::last_video_session_t last_video;
     bool checking_last_video {};
@@ -954,101 +957,34 @@ namespace rtsp_stream {
       // A concurrent HTTP preparation can still publish a ticket. Recheck
       // under cleanup admission and consume the request exactly once.
       checking_last_video = true;
-      post_cleanup([this] {
+      cleanup.post([this]() -> work_t {
         checking_last_video = false;
         // A local rescue or explicit /cancel may already be queued behind
         // this check. Let its own intent win before committing an auto-stop.
         if (lifecycle.stopping() || stream::session::global_cancel_pending()) {
           last_video.cancel();
-          return;
+          return {};
         }
         const auto stop = last_video.take_if_idle(
           stream::session::has_active_video_sessions(), _launch_sessions.has_unstarted_session());
-        if (!stop) return;
+        if (!stop) return {};
         clear(true, stream::session::stop_reason_e::client_cancel);
-        if (stop->terminate_run) {
-          finish_on_worker([run_id = stop->terminate_run] { proc::proc.terminate_instance(run_id); });
-        }
+        if (!stop->terminate_run) return {};
+        return [run_id = stop->terminate_run] { proc::proc.terminate_instance(run_id); };
       });
-    }
-
-    // Keep registry/stream changes on the RTSP executor. Slow completion
-    // (application exit and CCD restoration) runs on one worker. Its reservation
-    // remains held until completion, without blocking socket and timer handlers.
-    void
-    finish_on_worker(std::function<void()> completion) {
-      if (!cleanup_worker) cleanup_worker.emplace(1);
-      boost::asio::post(*cleanup_worker, [this, completion = std::move(completion)] {
-        try {
-          completion();
-        }
-        catch (const std::exception &e) {
-          BOOST_LOG(error) << "Stream cleanup completion failed: "sv << e.what();
-        }
-        catch (...) {
-          BOOST_LOG(error) << "Stream cleanup completion failed"sv;
-        }
-        boost::asio::post(io_context, [this] {
-          worker_busy = false;
-          lifecycle.end_cleanup();
-          drain_cleanup();
-        });
-      });
-      worker_busy = true;
-    }
-
-    void
-    join_cleanup_worker() {
-      if (cleanup_worker) cleanup_worker->join();
-    }
-
-    void
-    drain_cleanup() {
-      while (!worker_busy && !cleanup_queue.empty() && lifecycle.can_clean()) {
-        auto task = std::move(cleanup_queue.front());
-        cleanup_queue.pop_front();
-        try {
-          task();
-        }
-        catch (const std::exception &e) {
-          BOOST_LOG(error) << "Stream cleanup failed: "sv << e.what();
-        }
-        catch (...) {
-          BOOST_LOG(error) << "Stream cleanup failed"sv;
-        }
-        if (!worker_busy) lifecycle.end_cleanup();
-      }
-    }
-
-    void
-    post_cleanup(std::function<void()> task) {
-      lifecycle.queue_cleanup();
-      auto undo = util::fail_guard([this] { lifecycle.end_cleanup(); });
-      boost::asio::post(io_context, [this, task = std::move(task)]() mutable {
-        cleanup_queue.push_back(std::move(task));
-        drain_cleanup();
-      });
-      undo.disable();
-    }
-
-    void
-    end_prepare() {
-      if (lifecycle.end_prepare()) {
-        boost::asio::post(io_context, [this] { drain_cleanup(); });
-      }
     }
 
     streaming::stream_lifecycle_t::lease_t
     begin_display() {
       return lifecycle.begin_display([this, target = std::weak_ptr(release_target)](auto generation, auto action) {
         if (!target.lock()) return;
-        post_cleanup([this, generation, action] {
+        cleanup.post([this, generation, action]() -> work_t {
           using release = streaming::display_release_e;
-          if (!lifecycle.consume_release(generation) || action == release::pause) return;
+          if (!lifecycle.consume_release(generation) || action == release::pause) return {};
           if (action == release::abandoned) {
             BOOST_LOG(info) << "Display preparation "sv << generation << " ended without a video session; restoring the desktop"sv;
           }
-          finish_on_worker(stream::session::restore_stream_display);
+          return stream::session::restore_stream_display;
         });
       });
     }
@@ -1057,7 +993,7 @@ namespace rtsp_stream {
     terminate_sessions_async(stream::session::stop_reason_e reason, boost::function<void()> completion) {
       // The local panel and Game Bar only disconnect clients. Let the normal
       // last-owner path retain an ordinary paused app and uncover privacy modes.
-      post_cleanup([this, reason, completion = std::move(completion)] {
+      cleanup.post([this, reason, completion = std::move(completion)]() -> work_t {
         try {
           clear(true, reason);
         }
@@ -1065,6 +1001,7 @@ namespace rtsp_stream {
           BOOST_LOG(error) << "Failed to stop local streaming sessions: "sv << e.what();
         }
         if (completion) completion();
+        return {};
       });
     }
 
@@ -1086,7 +1023,7 @@ namespace rtsp_stream {
       stream::session::stop_reason_e reason,
       boost::function<bool()> predicate,
       boost::function<void(bool)> completion) {
-      post_cleanup([this, reason, predicate = std::move(predicate), completion = std::move(completion)]() mutable {
+      cleanup.post([this, reason, predicate = std::move(predicate), completion = std::move(completion)]() mutable -> work_t {
         bool termination_started { false };
         try {
           if (!predicate || predicate()) {
@@ -1108,9 +1045,8 @@ namespace rtsp_stream {
           BOOST_LOG(error) << "Failed to terminate streaming sessions asynchronously"sv;
         }
 
-        if (completion) {
-          finish_on_worker([completion = std::move(completion), termination_started] { completion(termination_started); });
-        }
+        if (!completion) return {};
+        return [completion = std::move(completion), termination_started] { completion(termination_started); };
       });
     }
 
@@ -1171,11 +1107,13 @@ namespace rtsp_stream {
     boost::asio::steady_timer raised_timer { io_context };
 
     std::shared_ptr<socket_t> next_socket;
-    std::deque<std::function<void()>> cleanup_queue;
-    std::optional<boost::asio::thread_pool> cleanup_worker;
-    bool worker_busy {};
     // Socket handlers can be destroyed during io_context teardown.
     std::shared_ptr<bool> release_target = std::make_shared<bool>(true);
+
+  public:
+    streaming::stream_cleanup_t cleanup { io_context, lifecycle, [](const char *message) {
+      BOOST_LOG(error) << "Stream cleanup failed: "sv << message;
+    } };
   };
 
   rtsp_server_t server {};
@@ -1186,7 +1124,7 @@ namespace rtsp_stream {
       server._launch_sessions.prune();
       existing_ = server.lifecycle.current();
       if (!existing_ && server.lifecycle.awaiting_release()) {
-        server.end_prepare();
+        server.cleanup.end_prepare();
         admitted_ = false;
       }
     }
@@ -1195,7 +1133,7 @@ namespace rtsp_stream {
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
     if (admitted_) {
       existing_.reset();
-      server.end_prepare();
+      server.cleanup.end_prepare();
     }
   }
 
@@ -1228,6 +1166,11 @@ namespace rtsp_stream {
   void
   begin_shutdown() {
     server.lifecycle.shutdown();
+  }
+
+  bool
+  can_toggle_auxiliary_vdd(std::uint64_t requester) {
+    return server.can_toggle_auxiliary_vdd(requester);
   }
 
   bool
@@ -2486,7 +2429,7 @@ namespace rtsp_stream {
     live_lease_guard.disable();
     session.stream_announce_payload = std::move(announce_payload);
     session.endpoint_auto_refresh = config.endpoint_auto_refresh;
-    session.stream_session_started = true;
+    server->_launch_sessions.mark_started(session);
     session.mat_live_selected = config.audio.codec == audio::CODEC_MAT_LIVE;
     if (session.mat_live_selected) BOOST_LOG(info) << "Native live MAT negotiated: AEAD counter64; no finite replay";
     session.nvidia_vsync_lease.reset();
@@ -2569,7 +2512,7 @@ namespace rtsp_stream {
     begin_shutdown();
     server.stop();
     rtsp_thread.join();
-    server.join_cleanup_worker();
+    server.cleanup.join();
   }
 
   void

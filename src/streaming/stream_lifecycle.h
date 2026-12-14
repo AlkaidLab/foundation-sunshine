@@ -26,7 +26,6 @@ namespace streaming {
   struct display_lease_t {
     // Keep the privacy token live even between HTTP admission and ticket binding.
     std::shared_ptr<std::atomic_bool> privacy;
-    display_release_e action { display_release_e::abandoned };
 
     // A continuous stretch without a working video channel has a fixed budget.
     // Overlapping clients cannot keep an abandoned desktop alive by taking turns.
@@ -51,17 +50,28 @@ namespace streaming {
     // Called after joining the video thread, including when another ANNOUNCE
     // already started threads but has not yet established its own channel.
     void
-    video_ended(bool ready, display_release_e on_last_video) {
-      if (!ready) return;
+    video_ended(std::uint64_t stop_order, display_release_e on_last_video) {
+      if (!stop_order) return;
       std::lock_guard lock { window_mutex_ };
+      if (stop_order > latest_stop_) {
+        latest_stop_ = stop_order;
+        action_ = on_last_video;
+      }
       if (--ready_count_ != 0) return;
       // An existing pending ticket can bridge the disconnect to a later
       // request. That request must not restart the full no-video timeout.
       last_disconnect_ = clock::now();
-      action = on_last_video;
+    }
+
+    // Only read by the deleter after the final reference has gone away.
+    display_release_e
+    on_release() const {
+      return privacy && action_ == display_release_e::pause ? display_release_e::restore : action_;
     }
 
   private:
+    std::uint64_t latest_stop_ {};
+    display_release_e action_ { display_release_e::abandoned };
     std::mutex window_mutex_;
     unsigned ready_count_ {};
     clock::time_point deadline_ { clock::time_point::max() };
@@ -88,6 +98,14 @@ namespace streaming {
     display_busy() const {
       std::lock_guard lock { mutex_ };
       return preparing_ || outstanding_ || queued_ || shutting_down_;
+    }
+
+    // A remote shortcut may operate on an auxiliary display only while
+    // the current stream owns a stable display generation.
+    bool
+    display_stable() const {
+      std::lock_guard lock { mutex_ };
+      return !preparing_ && !queued_ && !shutting_down_ && !current_.expired();
     }
 
     // Reserve before posting to Asio. Even an accepted /cancel that has not
@@ -148,9 +166,7 @@ namespace streaming {
       // A ticket can be erased while the registry mutex is held. Only enqueue
       // work here, including for implicit expiry in size(), claim or registration.
       auto lease = lease_t(new display_lease_t, [generation, released = std::move(released)](auto *owner) {
-        // A protected capture must uncover the local desktop even on pause.
-        const auto action = owner->privacy && owner->action == display_release_e::pause ?
-                              display_release_e::restore : owner->action;
+        const auto action = owner->on_release();
         delete owner;
         released(generation, action);
       });

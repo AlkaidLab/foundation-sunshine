@@ -12,6 +12,7 @@
 #include "src/launch_session_manager.h"
 #include "src/rtsp.h"
 #include "src/streaming/last_video_session.h"
+#include "src/streaming/stream_cleanup.h"
 
 #include "../tests_common.h"
 
@@ -94,7 +95,7 @@ TEST(LaunchSessionManager, ReplacesPendingRetryButDoesNotReplaceClaimedHandshake
   auto reclaimed = manager.claim_plaintext("203.0.113.20", now);
   ASSERT_TRUE(reclaimed);
   EXPECT_EQ(reclaimed->id, 11U);
-  EXPECT_TRUE(manager.activate(11));
+  EXPECT_TRUE(manager.erase(11));
   EXPECT_EQ(manager.size(now), 0U);
 }
 
@@ -278,6 +279,51 @@ namespace {
   };
 }  // namespace
 
+TEST(StreamCleanup, PreparationAndWorkerSerializeTasksWithoutBlockingRtspEvenOnFailure) {
+  using work_t = streaming::stream_cleanup_t::work_t;
+  boost::asio::io_context io;
+  streaming::stream_lifecycle_t lifecycle;
+  std::atomic_int errors {};
+  std::promise<void> resume;
+  auto gate = resume.get_future();
+  streaming::stream_cleanup_t cleanup { io, lifecycle, [&](const char *) { ++errors; } };
+  std::vector<int> order;
+  ASSERT_TRUE(lifecycle.begin_prepare());
+  cleanup.post([&]() -> work_t {
+    order.push_back(1);
+    return [&] {
+      gate.wait();
+      throw std::runtime_error("worker failure");
+    };
+  });
+  cleanup.post([&]() -> work_t {
+    order.push_back(2);
+    throw std::runtime_error("executor failure");
+  });
+  cleanup.post([&]() -> work_t {
+    order.push_back(3);
+    return {};
+  });
+  auto guard = boost::asio::make_work_guard(io);
+  io.poll();
+  EXPECT_TRUE(order.empty());
+  cleanup.end_prepare();
+  boost::asio::post(io, [&] {
+    EXPECT_EQ(order, (std::vector<int> { 1 }));
+    EXPECT_FALSE(lifecycle.begin_prepare());
+    resume.set_value();
+  });
+  io.poll();
+  cleanup.join();
+  guard.reset();
+  io.run();
+  EXPECT_EQ(order, (std::vector<int> { 1, 2, 3 }));
+  EXPECT_EQ(errors, 2);
+  EXPECT_FALSE(lifecycle.display_busy());
+  EXPECT_TRUE(lifecycle.begin_prepare());
+  cleanup.end_prepare();
+}
+
 TEST_F(DisplayHandshake, FailedProbeBeforePublicationRollsBackOnce) {
   auto request = prepare();
   request.reset();
@@ -330,8 +376,8 @@ TEST_F(DisplayHandshake, ReconnectTimeoutReleasesDisplayAndHonoursEarlierVideoDi
   auto retry = make_session(2, "second", "192.0.2.2");
   retry->display_lease = lifecycle.current();
   tickets.register_session(std::move(retry), 10s, now);
-  video->video_ended(true, release_e::restore);
-  policy.video_ended(true, true, true, 42);
+  video->video_ended(1, release_e::restore);
+  policy.video_ended(1, true, true, 42);
   video.reset();
   EXPECT_TRUE(releases.empty());
   EXPECT_FALSE(policy.take_if_idle(false, tickets.has_unstarted_session()));
@@ -351,8 +397,8 @@ TEST_F(DisplayHandshake, SuccessfulHandoffUsesTheFinalVideoDecisionWithoutWaitin
   ticket->display_lease = lifecycle.current();
   tickets.register_session(std::move(ticket), 10s, now);
   last_video_session_t policy;
-  first->video_ended(true, release_e::restore);
-  policy.video_ended(true, true, true, 42);
+  first->video_ended(1, release_e::restore);
+  policy.video_ended(1, true, true, 42);
   first.reset();
   ASSERT_TRUE(releases.empty());
 
@@ -360,13 +406,13 @@ TEST_F(DisplayHandshake, SuccessfulHandoffUsesTheFinalVideoDecisionWithoutWaitin
   ASSERT_TRUE(announce);
   auto next = std::move(announce->display_lease);
   ASSERT_TRUE(next);
-  announce->stream_session_started = true;
+  tickets.mark_started(*announce);
   EXPECT_FALSE(tickets.has_unstarted_session());
   EXPECT_FALSE(policy.take_if_idle(true, tickets.has_unstarted_session()));
   EXPECT_TRUE(tickets.release(announce->id, 10s, now + 2s));
   next->video_connected();
-  next->video_ended(true, release_e::pause);
-  policy.video_ended(true, false, true, 43);  // Host stopped the successful successor.
+  next->video_ended(2, release_e::pause);
+  policy.video_ended(2, false, true, 43);  // Host stopped the successful successor.
   EXPECT_FALSE(policy.take_if_idle(false, tickets.has_unstarted_session()));
   next.reset();
   EXPECT_EQ(tickets.size(now + 3s), 1u);
@@ -379,7 +425,7 @@ TEST_F(DisplayHandshake, SuccessfulHandoffUsesTheFinalVideoDecisionWithoutWaitin
 TEST_F(DisplayHandshake, LateReleaseAfterCancelCannotRollBackItsSuccessor) {
   auto old = prepare();
   old->video_connected();
-  old->video_ended(true, release_e::restore);
+  old->video_ended(1, release_e::restore);
   lifecycle.invalidate();
   auto next = prepare();
   old.reset();
@@ -416,7 +462,7 @@ TEST_F(DisplayHandshake, LostInitialPingRestoresDisplayWithoutStoppingApplicatio
     ticket->display_lease = prepare();
     auto video = ticket->display_lease;
     tickets.register_session(ticket, 10s, now);
-    ticket->stream_session_started = true;
+    tickets.mark_started(*ticket);
     ticket->display_lease.reset();
     ticket.reset();
     if (control_connected) {
@@ -424,8 +470,8 @@ TEST_F(DisplayHandshake, LostInitialPingRestoresDisplayWithoutStoppingApplicatio
     }
     EXPECT_FALSE(tickets.has_unstarted_session());
     EXPECT_TRUE(releases.empty());
-    video->video_ended(false, release_e::restore);
-    policy.video_ended(false, true, true, 42);
+    video->video_ended(0, release_e::restore);
+    policy.video_ended(0, true, true, 42);
     EXPECT_FALSE(policy.take_if_idle(false, false));
     video.reset();
     ASSERT_EQ(releases.size(), 1u);
@@ -444,7 +490,7 @@ TEST(LastVideoSession, ActualDisconnectHonoursBothSettingsAndExplicitStopsWithou
     for (bool stop : { false, true }) {
       for (bool terminate : { false, true }) {
         last_video_session_t policy;
-        policy.video_ended(true, policy.automatic(reason, stop), terminate, 42);
+        policy.video_ended(1, policy.automatic(reason, stop), terminate, 42);
         const auto result = policy.take_if_idle(false, false);
         const bool automatic = stop && reason != stop_reason_e::client_cancel && reason != stop_reason_e::host_terminate;
         ASSERT_EQ(result.has_value(), automatic);
@@ -459,11 +505,11 @@ TEST(LastVideoSession, ActualDisconnectHonoursBothSettingsAndExplicitStopsWithou
 
 TEST(LastVideoSession, ActiveVideoAndLateHandshakeBothDeferTheDecision) {
   last_video_session_t policy;
-  policy.video_ended(true, true, true, 42);
+  policy.video_ended(1, true, true, 42);
   EXPECT_FALSE(policy.take_if_idle(true, false));
   EXPECT_FALSE(policy.take_if_idle(false, true));  // Published after the initial idle check.
   EXPECT_FALSE(policy.take_if_idle(true, true));
-  policy.video_ended(false, true, true, 43);  // A failed successor cannot target a new run.
+  policy.video_ended(0, true, true, 43);  // A failed successor cannot target a new run.
   const auto stop = policy.take_if_idle(false, false);
   ASSERT_TRUE(stop);
   EXPECT_EQ(stop->terminate_run, 42u);
@@ -471,9 +517,9 @@ TEST(LastVideoSession, ActiveVideoAndLateHandshakeBothDeferTheDecision) {
 
 TEST(LastVideoSession, ReconnectFailureNeverEscalatesAStreamOnlyStopToAppExit) {
   last_video_session_t policy;
-  policy.video_ended(true, true, false, 42);
+  policy.video_ended(1, true, false, 42);
   EXPECT_FALSE(policy.take_if_idle(false, true));
-  policy.video_ended(false, true, true, 43);
+  policy.video_ended(0, true, true, 43);
   const auto stop = policy.take_if_idle(false, false);
   ASSERT_TRUE(stop);
   EXPECT_EQ(stop->terminate_run, 0u);
@@ -481,14 +527,14 @@ TEST(LastVideoSession, ReconnectFailureNeverEscalatesAStreamOnlyStopToAppExit) {
 
 TEST(LastVideoSession, SuccessfulSuccessorReplacesTheRunAndForcedStopCancelsTheDecision) {
   last_video_session_t policy;
-  policy.video_ended(true, true, true, 42);
+  policy.video_ended(1, true, true, 42);
   EXPECT_FALSE(policy.take_if_idle(true, false));
-  policy.video_ended(true, true, true, 43);
+  policy.video_ended(2, true, true, 43);
   auto stop = policy.take_if_idle(false, false);
   ASSERT_TRUE(stop);
   EXPECT_EQ(stop->terminate_run, 43u);
 
-  policy.video_ended(true, true, true, 44);
+  policy.video_ended(3, true, true, 44);
   EXPECT_FALSE(policy.take_if_idle(false, true));
   policy.cancel();
   EXPECT_FALSE(policy.take_if_idle(false, false));
@@ -496,7 +542,7 @@ TEST(LastVideoSession, SuccessfulSuccessorReplacesTheRunAndForcedStopCancelsTheD
 
 TEST(LastVideoSession, NoAppAtLaunchCannotTargetALaterRun) {
   last_video_session_t policy;
-  policy.video_ended(true, true, true, 0);
+  policy.video_ended(1, true, true, 0);
   const auto stop = policy.take_if_idle(false, false);
   ASSERT_TRUE(stop);
   EXPECT_EQ(stop->terminate_run, 0u);
@@ -506,8 +552,8 @@ TEST_F(DisplayHandshake, DisplayReleaseAndAppTerminationHaveIndependentLifetimes
   last_video_session_t policy;
   auto display = prepare();
   display->video_connected();
-  display->video_ended(true, release_e::restore);
-  policy.video_ended(true, true, true, 42);
+  display->video_ended(1, release_e::restore);
+  policy.video_ended(1, true, true, 42);
   const auto stop = policy.take_if_idle(false, false);
   ASSERT_TRUE(stop);
   EXPECT_EQ(stop->terminate_run, 42u);
@@ -536,9 +582,9 @@ TEST_F(DisplayHandshake, AFailedSecondVideoNeverOverwritesThePreviousDisplayDeci
     auto first = prepare();
     auto pending = lifecycle.current();
     first->video_connected();
-    first->video_ended(true, action);
+    first->video_ended(1, action);
     first.reset();
-    pending->video_ended(false, action == release_e::pause ? release_e::restore : release_e::pause);
+    pending->video_ended(0, action == release_e::pause ? release_e::restore : release_e::pause);
     pending.reset();
     ASSERT_FALSE(releases.empty());
     EXPECT_EQ(releases.back().second, action);
@@ -550,10 +596,10 @@ TEST_F(DisplayHandshake, LastReadyVideoWinsEvenWithOverlappingUnreadyThreads) {
   auto video = prepare();
   video->video_connected();
   video->video_connected();
-  video->video_ended(true, release_e::pause);
-  EXPECT_EQ(video->action, release_e::abandoned);
-  video->video_ended(true, release_e::restore);
-  video->video_ended(false, release_e::pause);
+  video->video_ended(1, release_e::pause);
+  EXPECT_TRUE(releases.empty());
+  video->video_ended(2, release_e::restore);
+  video->video_ended(0, release_e::pause);
   video.reset();
   ASSERT_EQ(releases.size(), 1u);
   EXPECT_EQ(releases.front().second, release_e::restore);
@@ -568,8 +614,8 @@ TEST_F(DisplayHandshake, FailedResumeAtEitherSideOfExpiryCannotEraseDisplayResto
     b->display_lease = lifecycle.current();
     tickets.register_session(std::move(b), 10s, now);
     last_video_session_t policy;
-    policy.video_ended(true, true, true, 42);
-    a->video_ended(true, release_e::restore);
+    policy.video_ended(1, true, true, 42);
+    a->video_ended(1, release_e::restore);
     a.reset();
     ASSERT_TRUE(lifecycle.begin_prepare());
     tickets.prune(now + offset);
@@ -588,6 +634,102 @@ TEST_F(DisplayHandshake, FailedResumeAtEitherSideOfExpiryCannotEraseDisplayResto
     ASSERT_TRUE(stop);
     EXPECT_EQ(stop->terminate_run, 42u);
   }
+}
+
+TEST(LastVideoSession, StopBeforeFirstPingCannotAcquireAStopOrder) {
+  using namespace stream::session;
+  lifecycle_t video { state_e::RUNNING };
+  ASSERT_TRUE(video.request_stop(stop_reason_e::control_timeout));
+  EXPECT_FALSE(video.mark_video_ready());
+  EXPECT_FALSE(video.snapshot().video_ready);
+  EXPECT_EQ(video.snapshot().video_stop_order, 0u);
+}
+
+TEST(LastVideoSession, ConcurrentPingAndStopCommitOneConsistentOutcome) {
+  using namespace stream::session;
+  lifecycle_t video { state_e::RUNNING };
+  std::thread stop([&] { EXPECT_TRUE(video.request_stop(stop_reason_e::host_terminate)); });
+  const bool ready = video.mark_video_ready();
+  stop.join();
+  const auto ended = video.snapshot();
+  EXPECT_EQ(ended.video_ready, ready);
+  EXPECT_EQ(ended.video_stop_order != 0, ready);
+  EXPECT_FALSE(video.mark_video_ready());
+}
+
+TEST_F(DisplayHandshake, MixedStopsUseAcceptedStopOrderRegardlessOfJoinOrder) {
+  using namespace stream::session;
+  for (bool host_last : { false, true }) {
+    for (bool reverse_join : { false, true }) {
+      lifecycle_t earlier { state_e::RUNNING }, later { state_e::RUNNING };
+      ASSERT_TRUE(earlier.mark_video_ready());
+      ASSERT_TRUE(later.mark_video_ready());
+      const auto host = stop_reason_e::host_terminate;
+      const auto natural = stop_reason_e::control_disconnect;
+      ASSERT_TRUE(earlier.request_stop(host_last ? natural : host));
+      ASSERT_TRUE(later.request_stop(host_last ? host : natural));
+      ASSERT_FALSE(earlier.request_stop(host_last ? host : natural));
+      ASSERT_LT(earlier.snapshot().video_stop_order, later.snapshot().video_stop_order);
+
+      last_video_session_t policy;
+      auto display = prepare();
+      display->video_connected();
+      display->video_connected();
+      auto join = [&](const lifecycle_t &video) {
+        const auto stopped = video.snapshot();
+        const bool automatic = policy.automatic(stopped.stop_reason, true);
+        policy.video_ended(stopped.video_stop_order, automatic, true, 42);
+        display->video_ended(stopped.video_stop_order, automatic ? release_e::restore : release_e::pause);
+      };
+      join(reverse_join ? later : earlier);
+      EXPECT_FALSE(policy.take_if_idle(true, false));
+      join(reverse_join ? earlier : later);
+      display.reset();
+      const auto decision = policy.take_if_idle(false, false);
+      ASSERT_EQ(decision.has_value(), !host_last);
+      if (decision) EXPECT_EQ(decision->terminate_run, 42u);
+      ASSERT_FALSE(releases.empty());
+      EXPECT_EQ(releases.back().second, host_last ? release_e::pause : release_e::restore);
+      EXPECT_TRUE(lifecycle.consume_release(releases.back().first));
+    }
+  }
+}
+
+TEST_F(DisplayHandshake, PlayOnlyTicketDoesNotShortenAHealthyClientsReconnect) {
+  auto ticket = make_session(1, "cert", "192.0.2.1");
+  ticket->display_lease = prepare();
+  auto video = ticket->display_lease;
+  ASSERT_EQ(tickets.register_session(ticket, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+  for (int i = 1; i <= 5; ++i) {
+    ASSERT_TRUE(tickets.claim_plaintext("192.0.2.1", now + i * 9s));
+    ASSERT_TRUE(tickets.release(1, 10s, now + i * 9s));
+  }
+  ASSERT_TRUE(tickets.claim_plaintext("192.0.2.1", now + 54s));
+  tickets.mark_started(*ticket);
+  ticket->display_lease.reset();
+  video->video_connected();
+  ASSERT_TRUE(tickets.release(1, 10s, now + 54s));
+  auto retry = make_session(2, "cert", "192.0.2.1");
+  retry->display_lease = lifecycle.current();
+  ASSERT_EQ(tickets.register_session(retry, 10s, now + 59s), rtsp_stream::launch_ticket_register_e::replaced);
+  EXPECT_EQ(retry->handshake_deadline, now + 119s);
+  EXPECT_EQ(tickets.prune(now + 60s), 0u);
+  EXPECT_TRUE(tickets.has_unstarted_session());
+}
+
+TEST_F(DisplayHandshake, AnnounceWithoutVideoCannotRefreshTheSameClientsDeadline) {
+  auto first = make_session(1, "cert", "192.0.2.1");
+  first->display_lease = prepare();
+  auto video = first->display_lease;
+  ASSERT_EQ(tickets.register_session(first, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+  ASSERT_TRUE(tickets.claim_plaintext("192.0.2.1", now));
+  tickets.mark_started(*first);
+  first->display_lease.reset();
+  ASSERT_TRUE(tickets.release(1, 10s, now + 1s));
+  auto retry = make_session(2, "cert", "192.0.2.1");
+  retry->display_lease = lifecycle.current();
+  ASSERT_EQ(tickets.register_session(retry, 10s, now + 9s), rtsp_stream::launch_ticket_register_e::replaced);
+  EXPECT_EQ(retry->handshake_deadline, now + 60s);
 }
 
 TEST_F(DisplayHandshake, PartialRequestsAndHttpReplacementCannotRenewTheAbsoluteDeadline) {
@@ -637,7 +779,7 @@ TEST_F(DisplayHandshake, ExplicitLongTimeoutAndNewHealthySessionsKeepTheirOwnBud
   joined->display_lease = owner;
   EXPECT_EQ(tickets.register_session(joined, 10s, now + 300s), rtsp_stream::launch_ticket_register_e::accepted);
   EXPECT_EQ(joined->handshake_deadline, now + 360s);
-  owner->video_ended(true, release_e::pause);
+  owner->video_ended(1, release_e::pause);
 }
 
 TEST_F(DisplayHandshake, PendingHandoffCannotRestartTheBudgetAfterTheLastDisconnect) {
@@ -647,7 +789,7 @@ TEST_F(DisplayHandshake, PendingHandoffCannotRestartTheBudgetAfterTheLastDisconn
   auto pending = lifecycle.current();
   const auto before = clock::now();
   EXPECT_EQ(pending->handshake_deadline(before, 60s), before + 60s);
-  video->video_ended(true, release_e::restore);
+  video->video_ended(1, release_e::restore);
   const auto after = clock::now();
   video.reset();
   // A third client arrives near the end of the pending client's budget.
@@ -668,9 +810,12 @@ TEST_F(DisplayHandshake, TrayRemainsExcludedDuringJoinAndUntilCleanupWorkerRetur
   ASSERT_TRUE(lifecycle.begin_prepare());
   EXPECT_TRUE(lifecycle.display_busy());
   auto video = prepare();
+  EXPECT_FALSE(lifecycle.display_stable());
   lifecycle.end_prepare();
+  EXPECT_TRUE(lifecycle.display_stable());
   EXPECT_TRUE(lifecycle.display_busy());  // No longer in the slot table, join has not finished.
   video.reset();
+  EXPECT_FALSE(lifecycle.display_stable());
   EXPECT_TRUE(lifecycle.display_busy());  // Last owner gone, cleanup not yet posted.
   lifecycle.queue_cleanup();
   ASSERT_TRUE(lifecycle.consume_release(releases.back().first));

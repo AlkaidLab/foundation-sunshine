@@ -775,7 +775,6 @@ namespace stream {
     streaming::stream_lifecycle_t::lease_t display_lease;
     std::uint64_t app_run_id {};
     std::chrono::steady_clock::time_point handshake_deadline;
-    bool video_ready {};  // Written by this video thread and read only after join().
     std::shared_ptr<std::atomic_bool> privacy_lease;
     std::shared_ptr<std::atomic_bool> display_request_alive;
 
@@ -4722,7 +4721,7 @@ namespace stream {
     });
 
     if (session->shutdown_event->peek() || std::chrono::steady_clock::now() >= session->handshake_deadline) return;
-    session->video_ready = true;
+    if (!session->lifecycle.mark_video_ready()) return;
     if (session->display_lease) session->display_lease->video_connected();
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
@@ -4923,6 +4922,14 @@ namespace stream {
     }
 
     bool
+    can_toggle_auxiliary_vdd(const session_t &session, std::uint64_t requester) {
+      // A second video or a dynamic mode change can outlive its RTSP slot.
+      const auto snapshot = session.lifecycle.snapshot();
+      return session.launch_session_id == requester && snapshot.state == state_e::RUNNING && snapshot.video_ready &&
+             !session.control_only && !session.use_vdd && video_session_state.load(boost::memory_order_acquire) == 1;
+    }
+
+    bool
     belongs_to_client(const session_t &session, const std::string &uuid) {
       return !uuid.empty() && session.client_cert_uuid == uuid;
     }
@@ -5090,15 +5097,15 @@ namespace stream {
                            << (was_registered ? " released"sv : " was already absent"sv);
         }
 
-        const auto stop_reason = session.lifecycle.snapshot().stop_reason;
+        const auto stopped = session.lifecycle.snapshot();
 
         const bool last_registered = unregister_video_session() == 0;
-        const bool app_running = (last_registered || session.video_ready) && proc::proc.running() > 0;
-        const bool auto_stop = last_video_session_t::automatic(stop_reason, config::stream.stop_on_last_video_session);
-        last_video.video_ended(session.video_ready, auto_stop, config::stream.stop_and_terminate_on_last_video_session, session.app_run_id);
+        const bool app_running = (last_registered || stopped.video_ready) && proc::proc.running() > 0;
+        const bool auto_stop = last_video_session_t::automatic(stopped.stop_reason, config::stream.stop_on_last_video_session);
+        last_video.video_ended(stopped.video_stop_order, auto_stop, config::stream.stop_and_terminate_on_last_video_session, session.app_run_id);
         if (session.display_lease) {
           using release = streaming::display_release_e;
-          session.display_lease->video_ended(session.video_ready, app_running && !auto_stop ? release::pause : release::restore);
+          session.display_lease->video_ended(stopped.video_stop_order, app_running && !auto_stop ? release::pause : release::restore);
         }
 
         // Platform callbacks follow thread registration, independent of channel readiness.

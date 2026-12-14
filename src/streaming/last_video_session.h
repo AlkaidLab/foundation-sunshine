@@ -4,21 +4,11 @@
 #include <optional>
 #include <utility>
 
-namespace stream::session {
-  enum class stop_reason_e : int {
-    none,
-    control_disconnect,
-    control_timeout,
-    protocol_error,
-    video_ended,
-    audio_ended,
-    client_cancel,
-    host_terminate,
-  };
+#include "session_lifecycle.h"
 
-  // Owned by the RTSP executor. Video joins, not display releases, select
-  // the disconnect policy. Registered video threads (including a new one
-  // waiting for its first PING) prevent consumption until they have joined.
+namespace stream::session {
+  // Owned by the RTSP executor. The last accepted stop of a ready video
+  // wins even when join walks the session table in a different order.
   class last_video_session_t {
   public:
     struct stop_t {
@@ -31,10 +21,10 @@ namespace stream::session {
     }
 
     void
-    video_ended(bool ready, bool auto_stop, bool terminate_app, std::uint64_t run_id) {
-      // An unsuccessful attempt cannot create, replace or cancel a decision.
-      // A successful successor always supplies its own decision before idle.
-      if (!ready) return;
+    video_ended(std::uint64_t stop_order, bool auto_stop, bool terminate_app, std::uint64_t run_id) {
+      // An attempt that never delivered video has order zero.
+      if (stop_order <= latest_stop_) return;
+      latest_stop_ = stop_order;
       pending_.reset();
       if (auto_stop) pending_ = stop_t { terminate_app ? run_id : 0 };
     }
@@ -49,6 +39,7 @@ namespace stream::session {
     }
 
   private:
+    std::uint64_t latest_stop_ {};
     std::optional<stop_t> pending_;
   };
 }  // namespace stream::session

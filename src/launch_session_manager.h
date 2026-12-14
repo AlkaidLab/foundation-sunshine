@@ -74,12 +74,10 @@ namespace rtsp_stream {
 
     // A socket may still hold a claimed ticket when a client is revoked or cancelled.
     bool registered(const launch_session_t &session) const;
-    // RTSP executor only, after pruning. Ignore tickets retained just for PLAY.
+    void mark_started(launch_session_t &session);
+    // Ignore tickets retained just for PLAY.
     bool has_unstarted_session() const;
     clock_t::time_point next_expiration() const;
-
-    bool
-    activate(std::uint32_t launch_session_id);
 
     bool
     release(std::uint32_t launch_session_id,

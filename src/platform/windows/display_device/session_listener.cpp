@@ -294,11 +294,6 @@ namespace display_device {
     BOOST_LOG(info) << "[SessionListener] 清理完成";
   }
 
-  bool
-  SessionEventListener::is_event_based() {
-    return event_based_;
-  }
-
   void
   SessionEventListener::add_unlock_task(UnlockCallback task) {
     if (!task) {

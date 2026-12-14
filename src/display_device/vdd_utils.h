@@ -26,8 +26,6 @@ namespace display_device::vdd_utils {
   inline constexpr auto kInitialRetryDelay = 500ms;
   inline constexpr auto kMaxRetryDelay = 3000ms;
 
-  extern const std::chrono::milliseconds kDefaultDebounceInterval;
-
   // HDR亮度范围结构
   struct hdr_brightness_t {
     float max_nits = 1000.0f;
@@ -300,7 +298,10 @@ namespace display_device::vdd_utils {
   disable_enable_vdd();
 
   bool
-  toggle_display_power();
+  confirm_create_vdd();
+
+  void
+  confirm_keep_vdd_async(std::function<void()> rollback);
 
   bool
   is_display_on();

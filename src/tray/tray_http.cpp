@@ -18,6 +18,7 @@
 #include "src/config.h"
 #include "src/display_device/display_device.h"
 #include "src/display_device/session.h"
+#include "src/tray/system_tray_i18n.h"
 #include "src/display_device/vdd_utils.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
@@ -509,9 +510,14 @@ namespace tray_http {
           return action_error("Display device config cannot reset while a VDD action is in progress or cooling down");
         }
         BOOST_LOG(info) << "Resetting display device config from GUI tray"sv;
-        display_device::session_t::get().reset_persistence();
-        update_tray_vdd_state();
-        return action_success("Display device config reset");
+        const auto result = display_device::session_t::get().reset_persistence();
+        const auto message = system_tray_i18n::display_reset_message(result);
+        if (result == display_device::reset_result_e::completed) update_tray_vdd_state();
+        // The tray acknowledges an accepted request and displays its actual state.
+        const bool accepted = result == display_device::reset_result_e::completed || result == display_device::reset_result_e::pending;
+        auto response = accepted ? action_success(message) : action_error(message);
+        response["result"] = display_device::reset_result_name(result);
+        return response;
       }
 
       if (action == "restart") {

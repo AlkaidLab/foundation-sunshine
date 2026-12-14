@@ -221,6 +221,9 @@ namespace rtsp_stream {
   bool
   session_starting_or_active();
 
+  bool
+  can_toggle_auxiliary_vdd(std::uint64_t requester);
+
   // Close admission before any shutdown display restoration.
   void begin_shutdown();
 
