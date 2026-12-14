@@ -313,20 +313,26 @@ namespace display_device {
     /**
      * @brief Remove VDD device entries from a device_id-keyed map.
      *
-     * VDD device IDs are unstable (change on destroy/recreate), so they should not be
-     * persisted. This function removes them before saving to persistent_data.
+     * VDD IDs change on recreation. Only retain modes needed to restore a
+     * physical display sharing a source with a persistent VDD.
      */
     template <typename MapT>
     void
-    filter_vdd_devices(MapT &map) {
-      for (auto it = map.begin(); it != map.end();) {
-        if (get_display_friendly_name(it->first) == ZAKO_NAME) {
-          BOOST_LOG(debug) << "Excluding VDD device from persistence: " << it->first;
-          it = map.erase(it);
+    filter_vdd_devices(MapT &map, const active_topology_t &mode_topology = {}) {
+      std::unordered_set<std::string> excluded;
+      for (const auto &[id, value] : map) {
+        if (get_display_friendly_name(id) == ZAKO_NAME) excluded.insert(id);
+      }
+      if (config::video.vdd_keep_enabled && !excluded.empty()) {
+        for (const auto &group : mode_topology) {
+          if (std::ranges::any_of(group, [&](const auto &id) { return map.contains(id) && !excluded.contains(id); })) {
+            for (const auto &id : group) excluded.erase(id);
+          }
         }
-        else {
-          ++it;
-        }
+      }
+      for (const auto &id : excluded) {
+        BOOST_LOG(debug) << "Excluding VDD device from persistence: " << id;
+        map.erase(id);
       }
     }
 
@@ -743,9 +749,11 @@ namespace display_device {
       if (!devices) {
         return false;
       }
-      const bool keep_privacy_vdd = !data.privacy_primary.empty() && config::video.vdd_keep_enabled;
-      auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_privacy_vdd);
-      const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_privacy_vdd);
+      // With no topology switch, keep_live_settings validates the entire clone group.
+      const bool keep_vdd = config::video.vdd_keep_enabled &&
+                            (!data.privacy_primary.empty() || is_topology_the_same(data.topology.initial, data.topology.modified));
+      auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_vdd);
+      const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_vdd);
       removed_ids.insert(removed_from_modified.begin(), removed_from_modified.end());
 
       if (!removed_ids.empty()) {
@@ -1009,7 +1017,7 @@ namespace display_device {
     if (display_modes_match(original, requested)) return true;
 
     // Preserve the first physical mode across retries and subsequent reconfigurations.
-    filter_vdd_devices(original);
+    filter_vdd_devices(original, topology.modified);
     if (!original.empty()) {
       if (!persistent_data) {
         persistent_data = std::make_unique<persistent_data_t>();
@@ -1189,7 +1197,7 @@ namespace display_device {
         return { apply_result_t::result_e::modes_fail };
       }
       current_settings.original_modes = *original_modes;
-      filter_vdd_devices(current_settings.original_modes);
+      filter_vdd_devices(current_settings.original_modes, current_settings.topology.modified);
 
       // 如果有HDR切换操作，等待其他操作稳定后再进行HDR切换
       if (config.change_hdr_state) {

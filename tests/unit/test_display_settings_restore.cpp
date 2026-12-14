@@ -254,6 +254,19 @@ namespace display_device {
     EXPECT_TRUE(data_modified);
   }
 
+  TEST_F(DisplaySettingsRestore, RestoresBothTargetsOfPersistentCloneWithoutSwitchingTopology) {
+    display_api.current_topology = cloned;
+    const device_display_mode_map_t modes { { "dummy", mode }, { "monitor", { mode.resolution, { 120, 1 } } } };
+    display_restore_state_t saved { { cloned, cloned }, {}, modes, {} };
+    bool data_modified = false;
+
+    EXPECT_TRUE(restore_display_settings(saved, saved.topology, data_modified).success);
+    EXPECT_TRUE(display_api.topology_writes.empty());
+    ASSERT_EQ(display_api.mode_writes.size(), 2u);
+    EXPECT_EQ(display_api.mode_writes.at("dummy").refresh_rate.numerator, 60u);
+    EXPECT_EQ(display_api.mode_writes.at("monitor").refresh_rate.numerator, 120u);
+  }
+
   TEST_F(DisplaySettingsRestore, DoesNotRestoreModeAcrossChangedCloneMembership) {
     display_api.current_topology = cloned;
     display_restore_state_t saved { { extended, extended }, {}, { { "dummy", mode }, { "monitor", mode } }, {} };

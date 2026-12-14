@@ -4661,16 +4661,19 @@ namespace video {
       const int current_height = display->height;
 
       // The lock-screen mode (often 800x600) was temporary. Recompute scaling
-      // from the negotiated stream size instead of magnifying the new desktop.
+      // from the stream size instead of magnifying the new desktop.
       const auto generation = streaming::display_mode_gate.generation();
       const bool first_display = last_display_width == 0 && last_display_height == 0;
       if (first_display || mode_generation != generation) {
         mode_generation = generation;
-        config.width = negotiated_width;
-        config.height = negotiated_height;
         last_display_width = current_width;
         last_display_height = current_height;
         const bool notify_resolution = first_display || config::video.dynamic_resolution_follow_display;
+        // With follow disabled the first orientation adjustment is permanent.
+        if (notify_resolution) {
+          config.width = negotiated_width;
+          config.height = negotiated_height;
+        }
 
         // Check if display orientation matches client request
         const bool display_is_portrait = (current_height > current_width);
@@ -4695,10 +4698,9 @@ namespace video {
                           << ", scale: " << initial_scale_x << "x" << initial_scale_y;
         }
 
-        config.width = compute_aligned_resolution(current_width, initial_scale_x);
-        config.height = compute_aligned_resolution(current_height, initial_scale_y);
-
         if (notify_resolution) {
+          config.width = compute_aligned_resolution(current_width, initial_scale_x);
+          config.height = compute_aligned_resolution(current_height, initial_scale_y);
           resolution_change_event->raise(std::make_pair(
             static_cast<std::uint32_t>(current_width),
             static_cast<std::uint32_t>(current_height)));
