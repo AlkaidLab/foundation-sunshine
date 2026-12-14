@@ -195,7 +195,8 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
 <style scoped>
 .privacy-posters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  /* Keep each trio on one row when it fits, even in wide settings panels. */
+  grid-template-columns: repeat(auto-fit, minmax(max(30%, min(100%, 13rem)), 1fr));
   gap: 8px;
   min-inline-size: 0;
   margin: 0;
@@ -225,7 +226,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
   display: block;
   flex: none;
   width: 4rem;
-  height: 2.5rem;
+  height: auto;
   object-fit: contain;
   background: #151515;
 }
@@ -235,6 +236,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
   gap: 8px;
   min-inline-size: 0;
   overflow-wrap: anywhere;
+  word-break: keep-all;
   padding: 6px 8px;
 }
 .privacy-poster__label input {
