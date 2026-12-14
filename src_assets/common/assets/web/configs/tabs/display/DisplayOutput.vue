@@ -223,11 +223,11 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
   cursor: pointer;
 }
 .privacy-poster:not(.privacy-poster--selected):hover {
-  outline: 2px solid var(--md-sys-color-outline);
+  outline: 1px solid var(--md-sys-color-outline);
   outline-offset: 2px;
 }
 .privacy-poster--selected {
-  outline: 3px solid var(--md-sys-color-primary);
+  outline: 1px solid var(--md-sys-color-primary);
   outline-offset: 2px;
 }
 .privacy-poster:has(:focus-visible) {
