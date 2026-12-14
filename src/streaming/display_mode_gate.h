@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 
 #include "src/utility.h"
 
@@ -49,7 +50,7 @@ namespace streaming {
 
     std::uint64_t
     generation() const {
-      return applied.load(std::memory_order_acquire);
+      return mode_attempts.load(std::memory_order_acquire);
     }
 
     // The display session mutex serializes writers. A timeout must never give
@@ -64,16 +65,18 @@ namespace streaming {
         changed.notify_all();
       });
       if (!changed.wait_for(lock, timeout, [&] { return open == 0; })) return false;
-      if (!apply()) return false;
-      ++applied;
-      return true;
+      // Even a failed write can leave a new desktop size if readback or
+      // rollback fails. An empty result means we never reached the write.
+      const std::optional<bool> result = apply();
+      if (result.has_value()) ++mode_attempts;
+      return result.value_or(false);
     }
 
   private:
     std::mutex mutex;
     std::condition_variable changed;
     std::atomic_bool requested { false };
-    std::atomic_uint64_t applied { 0 };
+    std::atomic_uint64_t mode_attempts { 0 };
     unsigned open = 0;
   };
 

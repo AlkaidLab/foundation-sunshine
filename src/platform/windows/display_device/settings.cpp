@@ -351,7 +351,8 @@ namespace display_device {
       const std::unordered_set<std::string> valid_ids_set(valid_device_ids.begin(), valid_device_ids.end());
 
       if (resolution || refresh_rate) {
-        const auto original_display_modes { previous_display_modes.empty() ? get_current_display_modes(valid_device_ids) : previous_display_modes };
+        auto original_display_modes = previous_display_modes;
+        if (!complete_mode_baseline(original_display_modes, valid_device_ids)) return boost::none;
         auto new_display_modes { determine_new_display_modes(resolution, refresh_rate, original_display_modes, metadata) };
 
         filter_stale_devices(new_display_modes, valid_ids_set, "display modes");
@@ -999,11 +1000,11 @@ namespace display_device {
     return !display_modes_match(mode->original, mode->requested);
   }
 
-  bool
+  std::optional<bool>
   settings_t::apply_active_display_mode(const parsed_config_t &config) {
     // Re-read after capture drains, since Windows may have changed the mode.
     auto mode = read_active_mode(config);
-    if (!mode) return false;
+    if (!mode) return std::nullopt;
     auto &[topology, original, requested] = *mode;
     if (display_modes_match(original, requested)) return true;
 
@@ -1016,7 +1017,7 @@ namespace display_device {
       }
       persistent_data->original_modes.insert(original.begin(), original.end());
       if (!save_settings(filepath, *persistent_data)) {
-        return false;
+        return std::nullopt;
       }
     }
 

@@ -4,6 +4,10 @@
 
 namespace display_device {
 
+  // Deferred writes can leave a baseline for only one clone group.
+  bool
+  complete_mode_baseline(device_display_mode_map_t &baseline, std::unordered_set<std::string> active_ids);
+
   struct display_restore_state_t {
     topology_pair_t topology;  // Original and session topologies, including any virtual displays.
     std::string original_primary_display;

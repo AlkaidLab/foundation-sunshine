@@ -36,6 +36,7 @@ namespace display_device {
       active_topology_t current_topology;
       std::vector<active_topology_t> topology_writes;
       device_display_mode_map_t mode_writes;
+      device_display_mode_map_t live_modes;
       hdr_state_map_t hdr_writes;
       std::vector<std::string> primary_writes;
       std::vector<active_topology_t> primary_write_layouts;
@@ -53,6 +54,31 @@ namespace display_device {
     };
 
   }  // namespace
+
+  device_display_mode_map_t
+  get_current_display_modes(const std::unordered_set<std::string> &ids) {
+    device_display_mode_map_t modes;
+    for (const auto &id : ids) {
+      if (display_api.live_modes.contains(id)) modes.emplace(id, display_api.live_modes.at(id));
+    }
+    return modes;
+  }
+
+  TEST_F(DisplaySettingsRestore, CompletingDeferredBaselinePreservesFirstModeAndAddsSecondDisplay) {
+    device_display_mode_map_t baseline { { "dummy", mode } };
+    display_api.live_modes = { { "dummy", { { 800, 600 }, { 60, 1 } } }, { "monitor", { { 3840, 2160 }, { 120, 1 } } } };
+    ASSERT_TRUE(complete_mode_baseline(baseline, get_device_ids_from_topology(extended)));
+    EXPECT_EQ(baseline.at("dummy").resolution.width, 2560u);
+    EXPECT_EQ(baseline.at("monitor").resolution.width, 3840u);
+    EXPECT_EQ(baseline.at("monitor").refresh_rate.numerator, 120u);
+    EXPECT_EQ(baseline.at("monitor").refresh_rate.denominator, 1u);
+  }
+
+  TEST_F(DisplaySettingsRestore, MissingDisplayModeDoesNotCreateZeroBaseline) {
+    device_display_mode_map_t baseline { { "dummy", mode } };
+    EXPECT_FALSE(complete_mode_baseline(baseline, get_device_ids_from_topology(extended)));
+    EXPECT_FALSE(baseline.contains("monitor"));
+  }
 
   active_topology_t
   get_current_topology() {

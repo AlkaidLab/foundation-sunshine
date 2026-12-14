@@ -179,8 +179,8 @@ namespace display_device {
     std::optional<bool>
     active_mode_change_needed(const parsed_config_t &config) const;
 
-    /** Apply only the requested mode on an already active display, without changing topology. */
-    bool
+    /** Apply only the requested mode. Empty means no write was attempted. */
+    std::optional<bool>
     apply_active_display_mode(const parsed_config_t &config);
 
     /**

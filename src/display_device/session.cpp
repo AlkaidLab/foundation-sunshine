@@ -621,13 +621,9 @@ namespace display_device {
                            pre_vdd_devices = pending_vdd_.pre_vdd_devices,
                            monitor_created = pending_vdd_.monitor_created,
                            should_prepare_vdd,
-                           saw_stream = rtsp_stream::session_starting_or_active(),
-                           mode = deferred_mode_t { get_client_id_from_session(session), should_prepare_vdd ? parsed_config->device_id : "" },
+                           mode = deferred_mode_t { get_client_id_from_session(session), should_prepare_vdd ? parsed_config->device_id : "", session.display_request_alive },
                            vulkan_hdr_bridge_requested]() mutable {
-        const bool streaming_now = rtsp_stream::session_starting_or_active();
-        // Don't fall through to full topology preparation after disconnection.
-        if (!streaming_now && saw_stream) return true;
-        saw_stream = streaming_now;
+        if (!mode.owner_active()) return true;
         if (settings.is_changing_settings_going_to_fail()) {
           BOOST_LOG(warning) << "[Display Deferred Retry] CCD access is still unavailable; retrying later";
           return false;
@@ -647,11 +643,11 @@ namespace display_device {
         // 延迟任务不能在会话准备或采集期间重建显示路径。NVHTTP 准备计数覆盖
         // configure_display 返回到 RTSP ticket 发布之间的窗口；ticket 和活跃
         // 会话计数覆盖后续握手及串流生命周期。之后才进入的请求会阻塞在本锁上。
-        if (streaming_now) {
+        if (rtsp_stream::session_starting_or_active()) {
           // Never run topology preparation or failure cleanup underneath live capture.
           const auto result = mode.apply_when_released(
             streaming::display_mode_gate, current_vdd_client_id, current_vdd_device_id,
-            settings.active_mode_change_needed(config_copy), rtsp_stream::session_starting_or_active,
+            settings.active_mode_change_needed(config_copy),
             [&]() { return settings.apply_active_display_mode(config_copy); });
           using mode_result = deferred_mode_t::result_e;
           switch (result) {
@@ -680,6 +676,7 @@ namespace display_device {
           return true;
         }
 
+        if (!mode.owner_active()) return true;
         if (should_prepare_vdd) {
           const auto vdd_stage_result = apply_vdd_display_stage(config_copy, pre_vdd_devices, monitor_created);
           if (vdd_stage_result == vdd_stage_result_e::modes_failed) {
