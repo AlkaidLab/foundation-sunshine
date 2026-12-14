@@ -655,6 +655,11 @@ namespace platf::dxgi {
 
     display->capture_format =
       select_wgc_capture_format(config.effective_frame_pipeline_policy().capture);
+    // WGC's requested FP16 format is linear scRGB even on a G22 SDR output.
+    // Requesting BGRA8 instead yields sRGB and must not receive a second curve.
+    display->capture_linear_gamma = display->capture_format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    BOOST_LOG(info) << "WGC frame transfer: "sv
+                    << (display->capture_linear_gamma ? "linear scRGB (FP16)" : "sRGB (BGRA8)");
 
     // Use the actual capture item size for frame pool creation
     auto item_size = item.Size();

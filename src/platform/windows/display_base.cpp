@@ -49,6 +49,53 @@ namespace platf::dxgi {
 
   namespace {
     std::atomic<std::uint64_t> next_capture_source_generation { 1 };
+
+    std::optional<bool>
+    query_advanced_color_enabled(const std::wstring &device_name) {
+      UINT32 path_count = 0;
+      UINT32 mode_count = 0;
+      for (int attempt = 0; attempt < 3; ++attempt) {
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS ||
+            path_count == 0) {
+          return std::nullopt;
+        }
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+        const auto status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+          &mode_count, modes.data(), nullptr);
+        if (status == ERROR_INSUFFICIENT_BUFFER) {
+          continue;
+        }
+        if (status != ERROR_SUCCESS) {
+          return std::nullopt;
+        }
+        paths.resize(path_count);
+        for (const auto &path : paths) {
+          DISPLAYCONFIG_SOURCE_DEVICE_NAME source_name {};
+          source_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+          source_name.header.size = sizeof(source_name);
+          source_name.header.adapterId = path.sourceInfo.adapterId;
+          source_name.header.id = path.sourceInfo.id;
+          if (DisplayConfigGetDeviceInfo(&source_name.header) != ERROR_SUCCESS ||
+              _wcsicmp(device_name.c_str(), source_name.viewGdiDeviceName) != 0) {
+            continue;
+          }
+          DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color_info {};
+          color_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+          color_info.header.size = sizeof(color_info);
+          color_info.header.adapterId = path.targetInfo.adapterId;
+          color_info.header.id = path.targetInfo.id;
+          if (DisplayConfigGetDeviceInfo(&color_info.header) == ERROR_SUCCESS) {
+            // This flag intentionally covers both SDR ACM and HDR. Do not use
+            // it as an HDR-only flag: both use linear scRGB FP16 composition.
+            return color_info.advancedColorEnabled != 0;
+          }
+          return std::nullopt;
+        }
+        return std::nullopt;
+      }
+      return std::nullopt;
+    }
   }
 
   /**
@@ -921,22 +968,14 @@ namespace platf::dxgi {
         << ", Bits: "sv << desc1.BitsPerColor
         << ", Luminance: "sv << desc1.MinLuminance << '/' << desc1.MaxLuminance << '/' << desc1.MaxFullFrameLuminance << " nits"sv;
 
-      // Determine if the captured frames are in linear gamma (need shader conversion).
-      //
-      // The DXGI_COLOR_SPACE_TYPE from the output descriptor tells us the gamma:
-      //   - G10 (gamma 1.0, linear):  scRGB / Windows ACM → data is linear light
-      //   - G2084 (PQ):               HDR mode → DWM outputs scRGB linear, shader applies PQ curve
-      //   - G22 (gamma ~2.2, sRGB):   normal SDR → data already has sRGB gamma
-      //
-      // When capture_linear_gamma is true, the pixel shader must apply a transfer function
-      // (sRGB, PQ, or HLG depending on the encoding colorspace) to convert from linear light.
-      // When false, the captured frames already carry sRGB gamma and should be used as-is.
-      capture_linear_gamma = (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 ||
-                              desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+      // The output descriptor describes display signaling, not the captured
+      // framebuffer. SDR ACM still reports G22 while DWM composes linear FP16.
+      const auto advanced_color = query_advanced_color_enabled(display_device_name);
+      capture_linear_gamma = capture_gamma_is_linear(desc1.ColorSpace, advanced_color.value_or(false));
+      BOOST_LOG(info) << "Windows Advanced Color: "sv
+                      << (advanced_color ? (*advanced_color ? "enabled" : "disabled") : "unavailable");
       BOOST_LOG(info) << "Capture gamma: "sv
-                      << (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? "linear (HDR/PQ)" :
-                          capture_linear_gamma ? "linear (G10, scRGB/ACM)" :
-                                                 "sRGB (G22)");
+                      << (capture_linear_gamma ? "linear scRGB (FP16 input)" : "sRGB (G22)");
     }
 
     if (!timer || !*timer) {
