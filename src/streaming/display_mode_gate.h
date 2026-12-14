@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <mutex>
 
+#include "src/utility.h"
+
 namespace streaming {
   // A display can outlive its capture thread through encoder/image references.
   // Count the actual backend lifetimes, including probes and in-flight opens.
@@ -57,13 +59,10 @@ namespace streaming {
     try_change(std::chrono::milliseconds timeout, Apply &&apply) {
       std::unique_lock lock(mutex);
       requested.store(true, std::memory_order_release);
-      struct resume_t {
-        display_mode_gate_t &gate;
-        ~resume_t() {
-          gate.requested.store(false, std::memory_order_release);
-          gate.changed.notify_all();
-        }
-      } resume { *this };
+      auto resume = util::fail_guard([this] {
+        requested.store(false, std::memory_order_release);
+        changed.notify_all();
+      });
       if (!changed.wait_for(lock, timeout, [&] { return open == 0; })) return false;
       if (!apply()) return false;
       ++applied;

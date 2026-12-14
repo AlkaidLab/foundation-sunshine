@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 using physical_screen_mode_e = display_device::physical_screen_mode_e;
@@ -55,6 +56,15 @@ TEST(DisplayRecovery, DisconnectDuringReleaseCancelsModeChange) {
   EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return false; }, [] { ADD_FAILURE(); return true; }), display_device::deferred_mode_t::result_e::stale);
   EXPECT_FALSE(gate.pending());
   EXPECT_EQ(gate.generation(), 0u);
+}
+
+TEST(DisplayRecovery, ModeExceptionReleasesCaptureWithoutAdvancingGeneration) {
+  streaming::display_mode_gate_t gate;
+  auto fail = []() -> bool { throw std::runtime_error("mode change failed"); };
+  EXPECT_THROW(gate.try_change(std::chrono::milliseconds(1), fail), std::runtime_error);
+  ASSERT_FALSE(gate.pending());
+  EXPECT_EQ(gate.generation(), 0u);
+  streaming::display_mode_gate_t::capture_t reopened(gate);
 }
 
 TEST(DisplayRecovery, UnlockRetriesUntilActiveModeIsPublished) {
