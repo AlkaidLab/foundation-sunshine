@@ -13,8 +13,7 @@ namespace display_device {
   struct deferred_mode_t {
     enum class result_e {
       stale,
-      unchanged,
-      applied,
+      done,
       retry,
       failed,
     };
@@ -38,15 +37,13 @@ namespace display_device {
         return result_e::stale;
       }
       // An unreadable mode consumes a retry without interrupting capture.
-      if (needed == false) return result_e::unchanged;
-      bool disconnected = false;
+      if (needed == false) return result_e::done;
       const bool changed = needed.has_value() && gate.try_change(std::chrono::seconds(2), [&]() -> std::optional<bool> {
-        disconnected = !owner_active();
-        if (disconnected) return std::nullopt;
+        if (!owner_active()) return std::nullopt;
         return apply();
       });
-      if (disconnected) return result_e::stale;
-      if (changed) return result_e::applied;
+      if (!owner_active()) return result_e::stale;
+      if (changed) return result_e::done;
       return --attempts_left > 0 ? result_e::retry : result_e::failed;
     }
   };

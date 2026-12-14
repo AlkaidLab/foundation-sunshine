@@ -650,21 +650,13 @@ namespace display_device {
             settings.active_mode_change_needed(config_copy),
             [&]() { return settings.apply_active_display_mode(config_copy); });
           using mode_result = deferred_mode_t::result_e;
-          switch (result) {
-            case mode_result::stale:
-              BOOST_LOG(info) << "[Display Deferred Retry] Discarding request for a disconnected session or replaced VDD";
-              return true;
-            case mode_result::retry:
-              BOOST_LOG(warning) << "[Display Deferred Retry] Active display mode unavailable; retrying later";
-              return false;
-            case mode_result::failed:
-              BOOST_LOG(warning) << "[Display Deferred Retry] Could not apply active display mode; continuing stream";
-              break;
-            case mode_result::applied:
-              BOOST_LOG(info) << "[Display Deferred Retry] Active display mode applied";
-              break;
-            case mode_result::unchanged:
-              break;
+          if (result == mode_result::stale) return true;
+          if (result == mode_result::retry) {
+            BOOST_LOG(warning) << "[Display Deferred Retry] Active display mode unavailable; retrying later";
+            return false;
+          }
+          if (result == mode_result::failed) {
+            BOOST_LOG(warning) << "[Display Deferred Retry] Could not apply active display mode; continuing stream";
           }
 
           if (should_prepare_vdd && client_cert_uuid == current_vdd_identifier && config_copy.device_id == current_vdd_device_id) {

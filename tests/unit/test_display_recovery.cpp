@@ -39,7 +39,7 @@ TEST(DisplayRecovery, IdleCaptureReleasesBeforeModeChangeAndReopensAfterwards) {
   EXPECT_EQ(reopen.wait_for(5ms), std::future_status::timeout);
   EXPECT_EQ(change.wait_for(0ms), std::future_status::timeout);
   encoder.reset();
-  EXPECT_EQ(change.get(), display_device::deferred_mode_t::result_e::applied);
+  EXPECT_EQ(change.get(), display_device::deferred_mode_t::result_e::done);
   EXPECT_EQ(reopen.get(), 1u);
 }
 
@@ -98,7 +98,7 @@ TEST(DisplayRecovery, FailedWriteInvalidatesScaleEvenWhenNextReadMatches) {
   EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return false; }), result::retry);
   EXPECT_FALSE(gate.pending());
   EXPECT_EQ(gate.generation(), 1u);
-  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", false, [] { ADD_FAILURE(); return true; }), result::unchanged);
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", false, [] { ADD_FAILURE(); return true; }), result::done);
   EXPECT_EQ(gate.generation(), 1u);
 }
 
@@ -110,7 +110,7 @@ TEST(DisplayRecovery, UnlockSkipsReplacedClientsDevicesAndUnrequestedModes) {
   auto apply = []() { ADD_FAILURE(); return false; };
   EXPECT_EQ(mode.apply_when_released(gate, "other", "vdd", true, apply), result::stale);
   EXPECT_EQ(mode.apply_when_released(gate, "client", "replacement", true, apply), result::stale);
-  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", false, apply), result::unchanged);
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", false, apply), result::done);
   EXPECT_EQ(gate.generation(), 0u);
 }
 
@@ -126,7 +126,7 @@ TEST(DisplayRecovery, UnreadableModeRetriesWithoutInterruptingCapture) {
   EXPECT_EQ(mode.attempts_left, 2);
   EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return std::nullopt; }), result::retry);
   EXPECT_EQ(gate.generation(), 0u);
-  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return true; }), result::applied);
+  EXPECT_EQ(mode.apply_when_released(gate, "client", "vdd", true, [] { return true; }), result::done);
   EXPECT_EQ(gate.generation(), 1u);
 }
 

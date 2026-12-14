@@ -310,31 +310,9 @@ namespace display_device {
       }
     }
 
-    /**
-     * @brief Remove VDD device entries from a device_id-keyed map.
-     *
-     * VDD IDs change on recreation. Only retain modes needed to restore a
-     * physical display sharing a source with a persistent VDD.
-     */
-    template <typename MapT>
-    void
-    filter_vdd_devices(MapT &map, const active_topology_t &mode_topology = {}) {
-      std::unordered_set<std::string> excluded;
-      for (const auto &[id, value] : map) {
-        if (get_display_friendly_name(id) == ZAKO_NAME) excluded.insert(id);
-      }
-      if (config::video.vdd_keep_enabled && !excluded.empty()) {
-        for (const auto &group : mode_topology) {
-          if (std::ranges::any_of(group, [&](const auto &id) { return map.contains(id) && !excluded.contains(id); })) {
-            for (const auto &id : group) excluded.erase(id);
-          }
-        }
-      }
-      for (const auto &id : excluded) {
-        BOOST_LOG(debug) << "Excluding VDD device from persistence: " << id;
-        map.erase(id);
-      }
-    }
+    constexpr auto is_vdd_entry = [](const auto &entry) {
+      return get_display_friendly_name(entry.first) == ZAKO_NAME;
+    };
 
     /**
      * @brief Modify the display modes based on the configuration and previously configured display modes.
@@ -1017,7 +995,7 @@ namespace display_device {
     if (display_modes_match(original, requested)) return true;
 
     // Preserve the first physical mode across retries and subsequent reconfigurations.
-    filter_vdd_devices(original, topology.modified);
+    filter_deferred_modes(original, config::video.vdd_keep_enabled, is_vdd_entry);
     if (!original.empty()) {
       if (!persistent_data) {
         persistent_data = std::make_unique<persistent_data_t>();
@@ -1191,13 +1169,16 @@ namespace display_device {
       }
       if (current_settings.privacy_primary.empty()) current_settings.original_primary_display = *original_primary_display;
 
-      const auto original_modes { handle_display_mode_configuration(config.resolution, config.refresh_rate, current_settings.original_modes, topology_result->metadata) };
+      auto original_modes { handle_display_mode_configuration(config.resolution, config.refresh_rate, current_settings.original_modes, topology_result->metadata) };
       if (!original_modes) {
         // Error already logged
         return { apply_result_t::result_e::modes_fail };
       }
-      current_settings.original_modes = *original_modes;
-      filter_vdd_devices(current_settings.original_modes, current_settings.topology.modified);
+      // Keep a deferred clone snapshot across reconfiguration, without adding new VDD IDs.
+      std::erase_if(*original_modes, [&](const auto &entry) {
+        return !current_settings.original_modes.contains(entry.first) && is_vdd_entry(entry);
+      });
+      current_settings.original_modes = std::move(*original_modes);
 
       // 如果有HDR切换操作，等待其他操作稳定后再进行HDR切换
       if (config.change_hdr_state) {
@@ -1213,7 +1194,7 @@ namespace display_device {
         return { apply_result_t::result_e::hdr_states_fail };
       }
       current_settings.original_hdr_states = *original_hdr_states;
-      filter_vdd_devices(current_settings.original_hdr_states);
+      std::erase_if(current_settings.original_hdr_states, is_vdd_entry);
 
       // Windows can select a new recommended DPI when the mode changes.
       // Restore the old percentage on the replacement source after mode and HDR setup.

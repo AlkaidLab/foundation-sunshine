@@ -1,8 +1,22 @@
 #pragma once
 
+#include <algorithm>
+
 #include "settings_topology.h"
 
 namespace display_device {
+
+  // Deferred writes target exactly one source. A physical clone can only be
+  // restored with all its persistent targets. Never save a VDD-only source.
+  inline void
+  filter_deferred_modes(device_display_mode_map_t &modes, bool keep_vdd, auto is_vdd) {
+    if (keep_vdd) {
+      if (std::ranges::all_of(modes, is_vdd)) modes.clear();
+    }
+    else {
+      std::erase_if(modes, is_vdd);
+    }
+  }
 
   // Deferred writes can leave a baseline for only one clone group.
   bool

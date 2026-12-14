@@ -4629,9 +4629,6 @@ namespace video {
     auto mode_generation = streaming::display_mode_gate.generation();
     const auto negotiated_width = config.width;
     const auto negotiated_height = config.height;
-    auto compute_aligned_resolution = [](int dimension, float scale) {
-      return std::max(64, (static_cast<int>(dimension * scale) + 1) & ~1);
-    };
 
     float initial_scale_x = 1.0f;
     float initial_scale_y = 1.0f;
@@ -4660,25 +4657,28 @@ namespace video {
       const int current_width = display->width;
       const int current_height = display->height;
 
+      // Helper lambda to compute even-aligned resolution with minimum 64
+      auto compute_aligned_resolution = [](int dimension, float scale) {
+        return std::max(64, (static_cast<int>(dimension * scale) + 1) & ~1);
+      };
+
       // The lock-screen mode (often 800x600) was temporary. Recompute scaling
       // from the stream size instead of magnifying the new desktop.
       const auto generation = streaming::display_mode_gate.generation();
       const bool first_display = last_display_width == 0 && last_display_height == 0;
-      if (first_display || mode_generation != generation) {
-        mode_generation = generation;
+      const bool resized = !is_window_capture && (current_width != last_display_width || current_height != last_display_height);
+      const bool reset_scale = mode_generation != generation && resized && config::video.dynamic_resolution_follow_display;
+      mode_generation = generation;
+      if (first_display || reset_scale) {
         last_display_width = current_width;
         last_display_height = current_height;
-        const bool notify_resolution = first_display || config::video.dynamic_resolution_follow_display;
-        // With follow disabled the first orientation adjustment is permanent.
-        if (notify_resolution) {
-          config.width = negotiated_width;
-          config.height = negotiated_height;
-        }
+        config.width = negotiated_width;
+        config.height = negotiated_height;
 
         // Check if display orientation matches client request
         const bool display_is_portrait = (current_height > current_width);
         const bool client_wants_landscape = (config.width > config.height);
-        const bool orientation_mismatch = notify_resolution && !is_window_capture &&
+        const bool orientation_mismatch = !is_window_capture &&
                                           (display_is_portrait == client_wants_landscape);
 
         if (orientation_mismatch) {
@@ -4698,20 +4698,18 @@ namespace video {
                           << ", scale: " << initial_scale_x << "x" << initial_scale_y;
         }
 
-        if (notify_resolution) {
-          config.width = compute_aligned_resolution(current_width, initial_scale_x);
-          config.height = compute_aligned_resolution(current_height, initial_scale_y);
-          resolution_change_event->raise(std::make_pair(
-            static_cast<std::uint32_t>(current_width),
-            static_cast<std::uint32_t>(current_height)));
-        }
+        config.width = compute_aligned_resolution(current_width, initial_scale_x);
+        config.height = compute_aligned_resolution(current_height, initial_scale_y);
+
+        resolution_change_event->raise(std::make_pair(
+          static_cast<std::uint32_t>(current_width),
+          static_cast<std::uint32_t>(current_height)));
 
         if (orientation_mismatch) {
           idr_events->raise(true);
         }
       }
-      else if (!is_window_capture &&
-               (current_width != last_display_width || current_height != last_display_height)) {
+      else if (resized) {
         const bool is_rotation = (last_display_width == current_height && last_display_height == current_width);
 
         BOOST_LOG(info) << "Display resolution changed: "
