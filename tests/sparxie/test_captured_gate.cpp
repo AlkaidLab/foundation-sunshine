@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 #include <tuple>
 #include <vector>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   using sparxie::json;
@@ -186,7 +187,7 @@ TEST(CapturedGate, HostStartSettlesTheCapturedApplicationsAndIsStableAfterwards)
   const json saves = bodies();
   {
     const std::string variant = "captured";
-    Machine machine(fs::temp_directory_path() / ("sparxie-captured-gate-" + variant));
+    Machine machine(sparxie_test_root() / ("sparxie-captured-gate-" + variant));
     const json before = machine.apps();
     // host start
     const int changed = sparxie::attach_official_covers(machine.env);
@@ -241,7 +242,7 @@ TEST(CapturedGate, HostStartSettlesTheCapturedApplicationsAndIsStableAfterwards)
 
     // the host's answer to the save the editor sends for each application (the Web test records them)
     json after = json::object();
-    const fs::path snapshot = fs::temp_directory_path() / ("sparxie-captured-gate-" + variant + "-snapshot");
+    const fs::path snapshot = sparxie_test_root() / ("sparxie-captured-gate-" + variant + "-snapshot");
     fs::remove_all(snapshot);
     fs::copy(machine.root, snapshot, fs::copy_options::recursive);
     if (saves.contains(variant)) {
@@ -276,7 +277,7 @@ TEST(CapturedGate, HostStartSettlesTheCapturedApplicationsAndIsStableAfterwards)
   }
   if (const char *path = std::getenv("SPARXIE_CAPTURED_GATE_OUT")) {
     json written = out;
-    as_captured(written, fs::temp_directory_path() / "sparxie-captured-gate-captured");
+    as_captured(written, sparxie_test_root() / "sparxie-captured-gate-captured");
     const std::string text = written.dump(2);
     // the dump is committed: nothing of this machine's folders may be left in it
     EXPECT_EQ(text.find("sparxie-captured-gate-"), std::string::npos);
