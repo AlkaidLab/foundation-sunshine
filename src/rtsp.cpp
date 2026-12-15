@@ -80,7 +80,8 @@ namespace rtsp_stream {
   }
 
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
-    if (--launch_preparations == 0) {
+    const auto remaining = --launch_preparations;
+    if (remaining == 0) {
       display_device::session_t::get().restore_state_if_deferred();
     }
   }
