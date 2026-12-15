@@ -70,7 +70,7 @@ test('the test page sends real tests (rumble, light bar, triggers) and says what
 test('a key only a client can finish says which clients do, from which version', async () => {
   const field = await read('../components/dualsense/ControlField.vue')
   assert.match(field, /descriptor\.client_support/)
-  assert.match(field, /:text="disabledReason \|\| supportText \|\| undefined"/)
+  assert.match(field, /:text="disabledReason \|\| supportText \|\| fieldDescription \|\| undefined"/)
   for (const name of ['zh', 'zh_TW', 'en']) {
     const support = (await locale(name)).ds5.client_support
     assert.match(support.needs, /\{clients\}/, name)

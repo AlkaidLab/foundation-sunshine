@@ -1852,7 +1852,8 @@ namespace platf::ds5 {
       ::ds5::button_map::stick_x(input_state.lsX), ::ds5::button_map::stick_y(input_state.lsY),
       ::ds5::button_map::stick_x(input_state.rsX), ::ds5::button_map::stick_y(input_state.rsY), 0 };
     value.hat = ::ds5::button_map::hat(input_state.buttonFlags);
-    value.buttons = ::ds5::button_map::buttons(input_state.buttonFlags, 0, 0) |
+    value.buttons = ::ds5::button_map::buttons(input_state.buttonFlags, 0, 0,
+                      ::ds5::tuning::runtime::state().back_as_touchpad_click.load(std::memory_order_acquire)) |
                     (l2_pressed ? ::ds5::button_map::bit::l2 : 0u) | (r2_pressed ? ::ds5::button_map::bit::r2 : 0u);
     AlkDs5Event event { sizeof(event), ALK_DS5_CORE_ABI_VERSION };
     auto result = alk_ds5_core_submit_state(pad->core, &value, &event);

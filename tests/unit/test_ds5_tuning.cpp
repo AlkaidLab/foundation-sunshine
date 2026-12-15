@@ -129,6 +129,7 @@ namespace {
       state.touchpad_reverse_scroll.store(false);
       state.touchpad_click_action.store(0);
       state.touchpad_two_finger.store(0);
+      state.back_as_touchpad_click.store(false);
       state.identity_mode.store(0);
       state.player_led_mode.store(0);
       state.player_led_index.store(0);
@@ -158,9 +159,9 @@ namespace {
   }
 }  // namespace
 
-TEST(Ds5TuningDescriptors, CoversTheOneHundredSevenKeys) {
+TEST(Ds5TuningDescriptors, CoversTheOneHundredEightKeys) {
   const auto &table = ds5::tuning::descriptors();
-  ASSERT_EQ(table.size(), 107u);
+  ASSERT_EQ(table.size(), 108u);
   std::set<std::uint32_t> ids;
   std::set<std::string> keys;
   std::set<std::uint32_t> common_groups;
@@ -169,7 +170,7 @@ TEST(Ds5TuningDescriptors, CoversTheOneHundredSevenKeys) {
     EXPECT_TRUE(ids.insert(descriptor.id).second) << descriptor.id;
     EXPECT_TRUE(keys.insert(descriptor.key).second) << descriptor.key;
     ASSERT_GE(descriptor.id, 1u);
-    ASSERT_LE(descriptor.id, 107u);
+    ASSERT_LE(descriptor.id, 108u);
     if (descriptor.tier == ds5::tuning::Tier::common) {
       ++common_count;
       common_groups.insert(static_cast<std::uint32_t>(descriptor.group));
@@ -187,10 +188,10 @@ TEST(Ds5TuningDescriptors, CoversTheOneHundredSevenKeys) {
       EXPECT_GT(descriptor.step, 0.0) << descriptor.key;
     }
   }
-  EXPECT_EQ(ids.size(), 107u);
+  EXPECT_EQ(ids.size(), 108u);
   EXPECT_EQ(ids, ([] {
     std::set<std::uint32_t> value;
-    for (std::uint32_t id = 1; id <= 107; ++id) value.insert(id);
+    for (std::uint32_t id = 1; id <= 108; ++id) value.insert(id);
     return value;
   }()));
   EXPECT_EQ(common_count, 14u);
@@ -204,8 +205,8 @@ TEST(Ds5TuningDescriptors, ReportsEveryKeyWithAHostConsumerAsImplemented) {
   // target (105).  The microphone route (96) puts the client microphone on the capture endpoint.  The motion report rate (101) is the rate
   // the host asks clients for, so it has a host consumer.
   const std::set<std::uint32_t> unavailable { 10, 31, 97, 98, 100, 102, 103, 104, 105 };
-  EXPECT_EQ(snapshot.at("implemented_count").get<std::uint32_t>(), 107u - unavailable.size());
-  for (std::uint32_t id = 1; id <= 107; ++id) {
+  EXPECT_EQ(snapshot.at("implemented_count").get<std::uint32_t>(), 108u - unavailable.size());
+  for (std::uint32_t id = 1; id <= 108; ++id) {
     const bool implemented = key_entry(snapshot, id).at("implemented").get<bool>();
     EXPECT_EQ(implemented, unavailable.count(id) == 0) << id;
     if (!implemented) {
@@ -1258,6 +1259,40 @@ TEST_F(Ds5TuningStore, TouchpadKeysPublishThePointerConfiguration) {
   EXPECT_TRUE(control.reverse_scroll);
   EXPECT_EQ(control.click, ds5::tuning::runtime::TouchpadClickAction::right);
   EXPECT_EQ(control.two_finger, ds5::tuning::runtime::TouchpadTwoFingerAction::none);
+}
+
+TEST_F(Ds5TuningStore, BackTouchpadMappingIsOptInAndPersists) {
+  ds5::tuning::store_t store(profile_path);
+  ASSERT_TRUE(store.load());
+  auto &enabled = ds5::tuning::runtime::state().back_as_touchpad_click;
+  EXPECT_FALSE(enabled.load());
+  const auto entry = key_entry(store.snapshot_json(), 108);
+  EXPECT_FALSE(entry.at("default").get<bool>());
+  EXPECT_EQ(entry.at("group"), 7);
+  EXPECT_EQ(entry.at("tier"), "advanced");
+  EXPECT_EQ(entry.at("authority"), "host");
+  EXPECT_EQ(entry.at("stage"), 2);
+
+  const auto result = store.apply_json({
+    { "schema", "ALK-DS5T/1" },
+    { "values", { { "ds5.touchpad.backAsClick", true } } },
+  });
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_TRUE(enabled.load());
+  EXPECT_TRUE(key_entry(result.body, 108).at("stored").get<bool>());
+
+  enabled.store(false);
+  ds5::tuning::store_t reloaded(profile_path);
+  ASSERT_TRUE(reloaded.load());
+  EXPECT_TRUE(enabled.load());
+  EXPECT_TRUE(key_entry(reloaded.snapshot_json(), 108).at("value").get<bool>());
+
+  const auto disabled = reloaded.apply_json({
+    { "schema", "ALK-DS5T/1" },
+    { "values", { { "ds5.touchpad.backAsClick", false } } },
+  });
+  ASSERT_TRUE(disabled.ok) << disabled.error;
+  EXPECT_FALSE(enabled.load());
 }
 
 TEST_F(Ds5TuningStore, LegacyTouchpadModeMapsWhenOutputIsNotExplicit) {

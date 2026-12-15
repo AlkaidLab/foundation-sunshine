@@ -351,6 +351,7 @@ namespace ds5::tuning {
         two_finger == "rightClick" ? 1u : two_finger == "none" ? 2u :
                                                                  0u,
         std::memory_order_release);
+      state.back_as_touchpad_click.store(boolean(108, false), std::memory_order_release);
 
       {
         const auto rate = enum_value(107, "auto");
@@ -798,6 +799,8 @@ namespace ds5::tuning {
         return "Applies to the next touchpad button transition.";
       case 80:
         return "Applies when two contacts are down.";
+      case 108:
+        return "Maps Back/Select to a gamepad touchpad click instead of Create/Share for every native virtual DualSense. Applies on the next input report and does not generate mouse clicks.";
       case 99:
         return "legacyRumble and legacyAll drop the next authored PCM frame. Every legacy preset sends the next adaptive trigger as release 0x05.";
       case 51:
@@ -832,6 +835,7 @@ namespace ds5::tuning {
 
   std::string
   human_label(const descriptor_t &descriptor) {
+    if (descriptor.id == 108) return "Map Back/Select to gamepad touchpad click";
     std::string text(descriptor.key);
     for (const auto prefix : { "ds5."sv, "gamepad."sv }) {
       if (text.starts_with(prefix)) {
