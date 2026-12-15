@@ -59,13 +59,13 @@ namespace nvenc {
   }  // namespace
 
   nvenc_two_pass
-  resolve_two_pass(nvenc_two_pass requested, int video_format, double fps, bool cbr) {
-    if (requested != nvenc_two_pass::automatic) {
-      return requested;
+  resolve_two_pass(const nvenc_config &config, int video_format, double fps) {
+    if (config.two_pass != nvenc_two_pass::automatic) {
+      return config.two_pass;
     }
     // Include 120000/1001 and its decimal representation (119.88 Hz).
     const bool high_refresh = fps >= 119.88;
-    return high_refresh && cbr && (video_format == 1 || video_format == 2) ?
+    return high_refresh && (video_format == 1 || video_format == 2) ?
              nvenc_two_pass::disabled : nvenc_two_pass::quarter_resolution;
   }
 

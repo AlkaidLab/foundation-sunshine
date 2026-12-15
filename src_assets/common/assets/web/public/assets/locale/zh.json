@@ -884,7 +884,7 @@
     "nvenc_temporal_filter_disabled": "禁用（无时域滤波）",
     "nvenc_twopass": "二次编码模式",
     "nvenc_twopass_auto": "自动",
-    "nvenc_twopass_desc": "自动模式在原生 NVENC 的 HEVC 或 AV1 恒定码率串流达到 120 fps（含 119.88）时使用单遍编码，其余情况使用四分之一分辨率双遍编码。单遍可降低延迟，但可能出现码率峰值。",
+    "nvenc_twopass_desc": "自动模式在原生 NVENC 的 HEVC 或 AV1 串流（CBR 或 VBR）达到 120 fps（含 119.88）时使用单遍编码，其余情况使用四分之一分辨率双遍编码。单遍可降低延迟，但可能出现码率峰值。",
     "nvenc_twopass_disabled": "禁用（最快，不推荐）",
     "nvenc_twopass_full_res": "全分辨率（较慢）",
     "nvenc_twopass_quarter_res": "四分之一分辨率（快速）",

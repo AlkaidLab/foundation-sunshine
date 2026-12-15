@@ -900,7 +900,7 @@
     "nvenc_temporal_filter_disabled": "Disabled (no temporal filtering)",
     "nvenc_twopass": "Two-pass mode",
     "nvenc_twopass_auto": "Auto",
-    "nvenc_twopass_desc": "Auto uses one pass for native NVENC HEVC or AV1 streams at constant bitrate and 120 fps or higher (including 119.88 fps). Otherwise it uses a quarter-resolution first pass. One pass reduces latency but may cause bitrate spikes.",
+    "nvenc_twopass_desc": "Auto uses one pass for native NVENC HEVC or AV1 streams using CBR or VBR at 120 fps or higher (including 119.88 fps). Otherwise it uses a quarter-resolution first pass. One pass reduces latency but may cause bitrate spikes.",
     "nvenc_twopass_disabled": "Disabled (fastest, not recommended)",
     "nvenc_twopass_full_res": "Full resolution (slower)",
     "nvenc_twopass_quarter_res": "Quarter resolution (faster)",

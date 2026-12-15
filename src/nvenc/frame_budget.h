@@ -19,9 +19,9 @@ namespace nvenc {
     bool weighted_prediction;
   };
 
-  /// Resolve once per native session, independently of preset clamping.
+  /// Resolve once per native session, for both CBR and VBR, independently of preset clamping.
   nvenc_two_pass
-  resolve_two_pass(nvenc_two_pass requested, int video_format, double fps, bool cbr);
+  resolve_two_pass(const nvenc_config &config, int video_format, double fps);
 
   /**
    * @brief Result of evaluating the configured preset against the frame budget

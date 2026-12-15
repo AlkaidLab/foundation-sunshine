@@ -375,8 +375,7 @@ namespace nvenc {
     
     enc_config.rcParams.zeroReorderDelay = 1;
     enc_config.rcParams.lowDelayKeyFrameScale = 1;
-    const auto pass_mode = nvenc::resolve_two_pass(config.two_pass, video_format, budget_verdict.fps,
-      enc_config.rcParams.rateControlMode == NV_ENC_PARAMS_RC_CBR);
+    const auto pass_mode = nvenc::resolve_two_pass(config, video_format, budget_verdict.fps);
     enc_config.rcParams.multiPass = pass_mode == nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
                                     pass_mode == nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
                                                                                             NV_ENC_MULTI_PASS_DISABLED;
