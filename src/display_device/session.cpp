@@ -595,7 +595,6 @@ namespace display_device {
       BOOST_LOG(info) << "[Display] SYSTEM RDP session: VDD is ready; skipping topology and display-setting changes";
       // 这个分支不应用显示设置，HDR 首次提交还没发生，新建标记留给之后的配置。
       pending_vdd_.clear(false);
-      deferred_restore_ = false;
       timer->setup_timer(nullptr);
       return {
         configure_result_t::result_e::success,
@@ -751,7 +750,6 @@ namespace display_device {
 #endif
     if (apply_result) {
       auto result = make_apply_configure_result(apply_result);
-      deferred_restore_ = false;
       timer->setup_timer(nullptr);
       pending_vdd_.clear(should_prepare_vdd);
 #ifdef _WIN32
@@ -1199,6 +1197,11 @@ namespace display_device {
 #endif
     if (rtsp_stream::session_starting_or_active()) return;
     restore_state_impl();
+  }
+
+  void
+  session_t::cancel_deferred_restore() {
+    deferred_restore_ = false;
   }
 
 #ifdef _WIN32

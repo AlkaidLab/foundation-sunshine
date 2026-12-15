@@ -156,8 +156,10 @@ namespace display_device {
     /**
      * @brief Restore the display state unless a stream is on its way: an NVHTTP launch or resume in
      *        preparation, or a ticket awaiting its RTSP handshake, owns the display from its first
-     *        display step and configures it next, so a restore now would undo its work. The check and
-     *        the restore run under the session mutex, as the configuration does.
+     *        display step and configures it next, so a restore now would undo its work. The request is
+     *        kept until that stream either becomes a session (cancel_deferred_restore) or gives up
+     *        (restore_state_if_deferred). The check and the restore run under the session mutex, as
+     *        the configuration does.
      * @see restore_state for the description.
      */
     void
@@ -169,6 +171,14 @@ namespace display_device {
      */
     void
     restore_state_if_deferred();
+
+    /**
+     * @brief Drop a deferred display restore: a stream session took the display over, and its own end
+     *        decides whether to restore it. This runs on the RTSP loop, so it must not wait for the
+     *        session mutex, which a configuration or a restore can hold for seconds.
+     */
+    void
+    cancel_deferred_restore();
 
     /**
      * @brief Reset the persistence and currently held initial display state.
@@ -353,7 +363,7 @@ namespace display_device {
     boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
-    bool deferred_restore_ = false; /**< Flag indicating if a display restore was deferred because a session was starting. */
+    std::atomic<bool> deferred_restore_ { false }; /**< Restore request kept while a stream is starting; see restore_state_if_no_session_starting. */
 
     /**
      * @brief An instance of StateRetryTimer.

@@ -25,6 +25,7 @@ extern "C" {
 #include <optional>
 #include <set>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -73,7 +74,24 @@ using namespace std::literals;
 namespace rtsp_stream {
   namespace {
     boost::atomic_uint32_t launch_preparations { 0 };
-  }
+
+    // restore_state_impl() holds the session mutex while it waits on the display driver, so the
+    // RTSP loop must not run it. The deferred check and the restore stay under the session mutex.
+    void
+    restore_deferred_display_state_async() {
+      std::thread { []() {
+        try {
+          display_device::session_t::get().restore_state_if_deferred();
+        }
+        catch (const std::exception &e) {
+          BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
+        }
+        catch (...) {
+          BOOST_LOG(error) << "Failed to restore deferred display state"sv;
+        }
+      } }.detach();
+    }
+  }  // namespace
 
   launch_preparation_guard_t::launch_preparation_guard_t() noexcept {
     ++launch_preparations;
@@ -82,7 +100,17 @@ namespace rtsp_stream {
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
     const std::uint32_t remaining = --launch_preparations;
     if (remaining == 0) {
-      display_device::session_t::get().restore_state_if_deferred();
+      // This destructor runs on the NVHTTP handler thread, not on the RTSP loop, so the restore can
+      // stay here. The destructor is noexcept, and the restore can throw.
+      try {
+        display_device::session_t::get().restore_state_if_deferred();
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
+      }
+      catch (...) {
+        BOOST_LOG(error) << "Failed to restore deferred display state"sv;
+      }
     }
   }
 
@@ -886,7 +914,7 @@ namespace rtsp_stream {
             if (pruned != 0) {
               BOOST_LOG(debug) << "Expired "sv << pruned << " pending RTSP launch ticket(s)"sv;
             }
-            display_device::session_t::get().restore_state_if_deferred();
+            restore_deferred_display_state_async();
           }
           else if (ec != boost::asio::error::operation_aborted) {
             BOOST_LOG(debug) << "Timer error: "sv << ec.message();
@@ -1033,6 +1061,9 @@ namespace rtsp_stream {
       auto lg = _session_slots.lock();
       _session_slots->emplace(session);
       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_slots->size() << ']';
+      // The session owns the display from here and its own end decides whether to restore it,
+      // so a restore deferred by an earlier cancel is obsolete.
+      display_device::session_t::get().cancel_deferred_restore();
     }
 
     /**
