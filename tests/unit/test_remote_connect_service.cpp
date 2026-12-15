@@ -15,6 +15,10 @@
 #include <system_error>
 #include <vector>
 
+#ifndef _WIN32
+  #include <unistd.h>
+#endif
+
 #include <gtest/gtest.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -112,10 +116,19 @@ namespace {
   std::filesystem::path appdata_directory;
   std::filesystem::path previous_directory;
 
-  // Every per-test folder lives under this one root, and this run removes
-  // its own folder at exit, so repeated runs leave a single root in the
-  // temp directory instead of one folder per run.
-  const std::filesystem::path test_appdata_root = std::filesystem::temp_directory_path() / "sunshine-remote-connect-test";
+  // Every per-test folder lives under one root, and this run removes its own
+  // folder at exit, so repeated runs leave a single root in the temp
+  // directory instead of one folder per run. On Unix the temp directory is
+  // shared by every user, so the root carries the user id: a root another
+  // user made with the usual umask could not be written to. The root itself
+  // stays: another test process may be creating a folder under it.
+  const std::filesystem::path test_appdata_root = [] {
+    auto root = std::filesystem::temp_directory_path() / "sunshine-remote-connect-test";
+#ifndef _WIN32
+    root += "-" + std::to_string(::geteuid());
+#endif
+    return root;
+  }();
 
   class RemoveTestFolderAtExit {
   public:
@@ -123,8 +136,6 @@ namespace {
       if (!previous_directory.empty()) {
         test_support::remove_tree_quiet(previous_directory);
       }
-      std::error_code ignored;
-      std::filesystem::remove(test_appdata_root, ignored);
     }
   } test_folder_remover;
 
