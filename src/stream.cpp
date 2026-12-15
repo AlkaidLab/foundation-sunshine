@@ -4877,7 +4877,7 @@ namespace stream {
                 // so the status shows ended instead of the paused state the session end
                 // left behind. A client may still resume the running application.
                 // A session that started after the cancel was decided (a resume) keeps its own streaming status.
-                if (proc::proc.running() > 0 && !proc::proc.placebo_running() &&
+                if (proc::proc.running() > 0 &&
                     video_session_count() == 0 && rtsp_stream::pending_session_count() == 0) {
                   tray_state::set_idle(proc::proc.get_last_run_app_name());
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
@@ -5090,9 +5090,7 @@ namespace stream {
         if (unregister_video_session() == 0) {
           launch_splash::end();  // the stream ended: a splash that is still up goes with it
           bool restore_display_state { true };
-          // The Desktop entry keeps no process of its own: a pause would wait for
-          // nothing, so its stream simply ends and the display state goes back at once.
-          if (proc::proc.running() > 0 && !proc::proc.placebo_running()) {
+          if (proc::proc.running()) {
             tray_state::set_paused(proc::proc.get_last_run_app_name());
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
             system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());

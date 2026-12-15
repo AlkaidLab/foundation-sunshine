@@ -403,11 +403,6 @@ namespace proc {
     return 0;
   }
 
-  bool
-  proc_t::placebo_running() {
-    return _app_id > 0 && placebo;
-  }
-
   void
   proc_t::terminate() {
     std::lock_guard lifecycle(_lifecycle_mutex);
@@ -459,10 +454,8 @@ namespace proc {
       system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
 #endif
 
-      // The application ended on its own (the game was closed or crashed) while no stream was
-      // running: nothing holds the streaming layout any more, so the display goes back now
-      // instead of at the next stream. A session that is still starting owns the display and keeps it.
-      display_device::session_t::get().restore_state_if_no_session_starting();
+      // Same applies when restoring display state
+      // display_device::session_t::get().restore_state();
     }
 
     if (has_run) {

@@ -104,14 +104,6 @@ namespace proc {
     int
     running();
 
-    /**
-     * @return `true` when the running application keeps no process of its own
-     *         (the Desktop entry, or an app detached right after its launch):
-     *         there is nothing to keep alive, pause or terminate.
-     */
-    bool
-    placebo_running();
-
     ~proc_t();
 
     const std::vector<ctx_t> &
