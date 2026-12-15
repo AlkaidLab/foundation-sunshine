@@ -1181,7 +1181,21 @@ namespace display_device {
 #ifdef _WIN32
     if (privacy_.acquire()) return;
 #endif
-    if (rtsp_stream::session_starting()) return;
+    if (rtsp_stream::session_starting()) {
+      deferred_restore_ = true;
+      return;
+    }
+    restore_state_impl();
+  }
+
+  void
+  session_t::restore_state_if_deferred() {
+    std::lock_guard lock { mutex };
+    if (!deferred_restore_) return;
+#ifdef _WIN32
+    if (privacy_.acquire()) return;
+#endif
+    if (rtsp_stream::session_starting_or_active()) return;
     restore_state_impl();
   }
 
@@ -1224,6 +1238,7 @@ namespace display_device {
 
   void
   session_t::restore_state_impl(revert_reason_e reason) {
+    deferred_restore_ = false;
 #ifdef _WIN32
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing

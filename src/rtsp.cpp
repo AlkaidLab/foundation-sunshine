@@ -48,6 +48,7 @@ extern "C" {
 #include "nvhttp.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
+#include "display_device/session.h"
 #include "rtsp.h"
 #include "spatial_transport/mat_live_session.h"
 #include "src/log_text.h"
@@ -79,7 +80,9 @@ namespace rtsp_stream {
   }
 
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
-    --launch_preparations;
+    if (--launch_preparations == 0) {
+      display_device::session_t::get().restore_state_if_deferred();
+    }
   }
 
   void
@@ -881,6 +884,7 @@ namespace rtsp_stream {
             const auto pruned = _launch_sessions.prune();
             if (pruned != 0) {
               BOOST_LOG(debug) << "Expired "sv << pruned << " pending RTSP launch ticket(s)"sv;
+              display_device::session_t::get().restore_state_if_deferred();
             }
           }
           else if (ec != boost::asio::error::operation_aborted) {

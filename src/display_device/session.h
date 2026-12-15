@@ -164,6 +164,13 @@ namespace display_device {
     restore_state_if_no_session_starting();
 
     /**
+     * @brief Complete a display restore that was deferred while a session was starting,
+     *        if no session is starting or active anymore.
+     */
+    void
+    restore_state_if_deferred();
+
+    /**
      * @brief Reset the persistence and currently held initial display state.
      *
      * This is normally used to get out of the "broken" state where the algorithm wants
@@ -346,6 +353,7 @@ namespace display_device {
     boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
+    bool deferred_restore_ = false; /**< Flag indicating if a display restore was deferred because a session was starting. */
 
     /**
      * @brief An instance of StateRetryTimer.
