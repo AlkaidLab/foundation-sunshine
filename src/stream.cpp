@@ -5110,6 +5110,11 @@ namespace stream {
             enter(streaming::join_stage_e::display_restore);
             display_device::session_t::get().restore_state_if_no_session_starting();
           }
+          else {
+            // The paused application keeps the streaming layout, so a restore deferred by an earlier
+            // cancel must not undo it once another ticket expires.
+            display_device::session_t::get().cancel_deferred_restore();
+          }
 
           enter(streaming::join_stage_e::platform_stop);
           platf::streaming_will_stop();

@@ -25,7 +25,6 @@ extern "C" {
 #include <optional>
 #include <set>
 #include <system_error>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -76,10 +75,11 @@ namespace rtsp_stream {
     boost::atomic_uint32_t launch_preparations { 0 };
 
     // restore_state_impl() holds the session mutex while it waits on the display driver, so the
-    // RTSP loop must not run it. The deferred check and the restore stay under the session mutex.
+    // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
+    // the display session. The deferred check and the restore stay under the session mutex.
     void
     restore_deferred_display_state_async() {
-      std::thread { []() {
+      task_pool.push([]() {
         try {
           display_device::session_t::get().restore_state_if_deferred();
         }
@@ -89,7 +89,7 @@ namespace rtsp_stream {
         catch (...) {
           BOOST_LOG(error) << "Failed to restore deferred display state"sv;
         }
-      } }.detach();
+      });
     }
   }  // namespace
 
@@ -1061,9 +1061,6 @@ namespace rtsp_stream {
       auto lg = _session_slots.lock();
       _session_slots->emplace(session);
       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_slots->size() << ']';
-      // The session owns the display from here and its own end decides whether to restore it,
-      // so a restore deferred by an earlier cancel is obsolete.
-      display_device::session_t::get().cancel_deferred_restore();
     }
 
     /**

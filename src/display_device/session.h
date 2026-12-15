@@ -157,9 +157,9 @@ namespace display_device {
      * @brief Restore the display state unless a stream is on its way: an NVHTTP launch or resume in
      *        preparation, or a ticket awaiting its RTSP handshake, owns the display from its first
      *        display step and configures it next, so a restore now would undo its work. The request is
-     *        kept until that stream either becomes a session (cancel_deferred_restore) or gives up
-     *        (restore_state_if_deferred). The check and the restore run under the session mutex, as
-     *        the configuration does.
+     *        kept until that stream gives up (restore_state_if_deferred) or ends as a paused
+     *        application (cancel_deferred_restore). The check and the restore run under the session
+     *        mutex, as the configuration does.
      * @see restore_state for the description.
      */
     void
@@ -173,8 +173,8 @@ namespace display_device {
     restore_state_if_deferred();
 
     /**
-     * @brief Drop a deferred display restore: a stream session took the display over, and its own end
-     *        decides whether to restore it. This runs on the RTSP loop, so it must not wait for the
+     * @brief Drop a deferred display restore: the application stays paused on the streaming layout,
+     *        and a restore deferred by an earlier cancel must not undo it later. It does not take the
      *        session mutex, which a configuration or a restore can hold for seconds.
      */
     void
