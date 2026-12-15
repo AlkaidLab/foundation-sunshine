@@ -45,6 +45,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           CMAKE_FILE="cmake/packaging/FetchDriverDeps.cmake"
+          PINS_FILE="$RUNNER_TEMP/driver-pins.txt"
+          : > "$PINS_FILE"
 
           COMPONENT="${{ github.event.inputs.component }}"
           VERSION="${{ github.event.inputs.version }}"
@@ -66,6 +68,7 @@ jobs:
           update_pin() {
             local var_name="$1"
             local new_version="$2"
+            echo "${var_name}=${new_version}" >> "$PINS_FILE"
             if [ -z "$new_version" ]; then
               echo "Warning: empty version for ${var_name}, skipping"
               return
@@ -141,9 +144,65 @@ jobs:
           echo "SUMMARY<<EOF" >> "$GITHUB_ENV"
           echo -e "$SUMMARY" >> "$GITHUB_ENV"
           echo "EOF" >> "$GITHUB_ENV"
+          echo "COMPONENT=$COMPONENT" >> "$GITHUB_ENV"
 
           echo "Updated CMake file:"
           grep -E "^set\((VMOUSE_DRIVER_VERSION|VDD_DRIVER_VERSION|VDD_WIN10_DRIVER_VERSION|NEFCON_VERSION|NEFCON_SHA256)" "$CMAKE_FILE"
+          if [ -s "$PINS_FILE" ]; then
+            python3 - "$PINS_FILE" third_party/licenses/manifest.json NOTICE <<'PY'
+            import json
+            import pathlib
+            import sys
+            pins_path, manifest_path, notice_path = sys.argv[1:]
+            with open(pins_path, encoding="utf-8", newline="") as handle:
+                pins_text = handle.read()
+            pins = []
+            for line in pins_text.splitlines():
+                name, _, value = line.partition("=")
+                name = name.strip()
+                value = value.strip()
+                if not value:
+                    continue
+                if name.endswith("_DRIVER_VERSION") or name == "NEFCON_VERSION":
+                    pins.append((name, value))
+            if not pins:
+                sys.exit(0)
+            manifest_file = pathlib.Path(manifest_path)
+            notice_file = pathlib.Path(notice_path)
+            with open(manifest_path, encoding="utf-8", newline="") as handle:
+                manifest_text = handle.read()
+            with open(notice_path, encoding="utf-8", newline="") as handle:
+                notice_lines = handle.read().splitlines(keepends=True)
+            manifest = json.loads(manifest_text)
+            entries = {}
+            for entry in manifest.get("components", []):
+                for variable in entry.get("cmake_variables", {}):
+                    entries[variable] = entry
+            notice_edits = set()
+            for name, new_value in pins:
+                entry = entries.get(name)
+                if entry is None:
+                    continue
+                old_value = entry["cmake_variables"].get(name, "")
+                if old_value == new_value:
+                    continue
+                entry["cmake_variables"][name] = new_value
+                old_bare = old_value.lstrip("v")
+                new_bare = new_value.lstrip("v")
+                manifest_text = manifest_text.replace(old_value, new_value)
+                manifest_text = manifest_text.replace(old_bare, new_bare)
+                notice_edits.add((entry["name"], old_value, new_value))
+                notice_edits.add((entry["name"], old_bare, new_bare))
+            json.loads(manifest_text)
+            manifest_file.write_text(manifest_text, encoding="utf-8", newline="")
+            for entry_name, old, new in notice_edits:
+                notice_lines = [
+                    line.replace(old, new) if entry_name in line else line
+                    for line in notice_lines
+                ]
+            notice_file.write_text("".join(notice_lines), encoding="utf-8", newline="")
+            PY
+          fi
 
       - name: Create PR
         uses: peter-evans/create-pull-request@v8
@@ -157,5 +216,5 @@ jobs:
             ${{ env.SUMMARY }}
 
             CMake will download the new driver binaries at configure time.
-          branch: update-driver-versions
+          branch: update-driver-versions-${{ env.COMPONENT }}
           delete-branch: true
