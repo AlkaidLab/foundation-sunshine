@@ -6,6 +6,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 
+#include "test_paths.h"
 namespace fs = std::filesystem;
 
 namespace {
@@ -160,7 +161,7 @@ TEST(HoyoSettings, HonkaiGraphicsAndAudioRoundTrip) {
 TEST(HoyoSettings, ZenlessFileFieldsRoundTripAndRefuseUndecodable) {
   std::error_code ec;
   fs::path base = "/scratch/clp-hoyo-tests";
-  if (!fs::is_directory("/scratch", ec)) base = fs::temp_directory_path() / "clp-hoyo-tests";
+  if (!fs::is_directory("/scratch", ec)) base = sparxie_test_root() / "clp-hoyo-tests";
   const fs::path dir = base / "zzz";
   fs::remove_all(dir);
   const fs::path file = dir / "ZenlessZoneZero_Data" / "Persistent" / "LocalStorage" / "GENERAL_DATA.bin";

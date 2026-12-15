@@ -29,6 +29,8 @@
 #include "src/remote_connect/host_key.h"
 #include "src/remote_connect/service.h"
 
+#include "test_temp_paths.h"
+
 boost::log::sources::severity_logger<int> warning;
 boost::log::sources::severity_logger<int> error;
 boost::log::sources::severity_logger<int> info;
@@ -109,6 +111,22 @@ namespace {
   // per test: the service adopts the device record once per location.
   std::filesystem::path appdata_directory;
   std::filesystem::path previous_directory;
+
+  // Every per-test folder lives under this one root, and this run removes
+  // its own folder at exit, so repeated runs leave a single root in the
+  // temp directory instead of one folder per run.
+  const std::filesystem::path test_appdata_root = std::filesystem::temp_directory_path() / "sunshine-remote-connect-test";
+
+  class RemoveTestFolderAtExit {
+  public:
+    ~RemoveTestFolderAtExit() {
+      if (!previous_directory.empty()) {
+        test_support::remove_tree_quiet(previous_directory);
+      }
+      std::error_code ignored;
+      std::filesystem::remove(test_appdata_root, ignored);
+    }
+  } test_folder_remover;
 
   device_t
   device(std::string id, std::uint8_t key_fill, std::uint8_t certificate_fill) {
@@ -203,7 +221,7 @@ namespace {
     std::filesystem::remove_all(previous_directory, ignored);
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     static std::atomic<unsigned long long> sequence = 0;
-    appdata_directory = std::filesystem::temp_directory_path() / ("sunshine-remote-connect-" + std::to_string(stamp) + "-" + std::to_string(++sequence));
+    appdata_directory = test_appdata_root / ("sunshine-remote-connect-" + std::to_string(stamp) + "-" + std::to_string(++sequence));
     previous_directory = appdata_directory;
     appdata_directory /= "remote_connect";
     std::filesystem::create_directories(appdata_directory);
