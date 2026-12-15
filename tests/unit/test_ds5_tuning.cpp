@@ -1579,9 +1579,13 @@ namespace {
   }
 
   int published_count = 0;
+  const ds5::tuning::store_t *published_store = nullptr;
+  nlohmann::json published_snapshot;
   void
   count_published() {
     ++published_count;
+    // The host callback may read the committed profile; notification must be outside its lock.
+    published_snapshot = published_store->snapshot_json();
   }
 }  // namespace
 
@@ -1635,18 +1639,25 @@ TEST(Ds5LightbarPush, FollowGameGoesBackToTheGamesColour) {
 }
 
 TEST_F(Ds5TuningStore, APublishedProfileNotifiesTheHostSoPadsCanFollow) {
-  published_count = 0;
-  ds5::tuning::runtime::published_handler().store(&count_published);
   ds5::tuning::store_t store(profile_path);
-  ASSERT_TRUE(store.load());
+  published_count = 0;
+  published_store = &store;
+  ds5::tuning::runtime::published_handler().store(&count_published);
+  const bool loaded = store.load();
   const auto before = published_count;
   const auto result = store.apply_json({
     { "schema", "ALK-DS5T/1" },
     { "values", { { "ds5.led.lightbar.mode", "fixed" }, { "ds5.led.lightbar.colorR", 200 } } },
   });
-  ASSERT_TRUE(result.ok) << result.error;
-  EXPECT_GT(published_count, before);
+  const auto after_save = published_count;
+  store.publish();
   ds5::tuning::runtime::published_handler().store(nullptr);
+  published_store = nullptr;
+  ASSERT_TRUE(loaded);
+  ASSERT_TRUE(result.ok) << result.error;
+  EXPECT_GT(after_save, before);
+  EXPECT_GT(published_count, after_save);
+  EXPECT_EQ(published_snapshot, store.snapshot_json());
   reset_lightbar_state();
 }
 

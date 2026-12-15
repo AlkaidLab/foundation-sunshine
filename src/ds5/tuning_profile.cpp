@@ -251,6 +251,8 @@ namespace ds5::tuning {
 
     void
     publish_values(const std::map<std::uint32_t, value_t> &values, const std::map<std::uint32_t, value_t> &stored) {
+      // The caller holds the store mutex so runtime updates follow commit order.
+      // Notifications run after releasing that mutex, since handlers may re-enter the store.
       const auto number = [&](std::uint32_t id, float fallback) {
         const auto found = values.find(id);
         if (found == values.end()) return fallback;
@@ -450,7 +452,6 @@ namespace ds5::tuning {
       state.gyro_pitch_offset_deg.store(number(72, 0.0f), std::memory_order_release);
       state.gyro_roll_offset_deg.store(number(73, 0.0f), std::memory_order_release);
       state.motion_report_rate_hz.store(std::clamp<std::uint32_t>(unsigned_value(101, 250), 30u, 1000u), std::memory_order_release);
-      runtime::notify_published();
     }
 
     bool
@@ -948,14 +949,11 @@ namespace ds5::tuning {
 
   void
   store_t::publish() const {
-    std::map<std::uint32_t, value_t> effective;
-    std::map<std::uint32_t, value_t> stored;
     {
       std::lock_guard lock(mutex_);
-      effective = effective_locked();
-      stored = values_;
+      publish_values(effective_locked(), values_);
     }
-    publish_values(effective, stored);
+    runtime::notify_published();
   }
 
   void
@@ -1055,8 +1053,6 @@ namespace ds5::tuning {
 
   bool
   store_t::load(std::string *error) {
-    std::map<std::uint32_t, value_t> effective;
-    std::map<std::uint32_t, value_t> stored;
     {
       std::lock_guard lock(mutex_);
       values_.clear();
@@ -1073,7 +1069,6 @@ namespace ds5::tuning {
       }
       if (!exists) {
         migrate_legacy_locked();
-        effective = effective_locked();
       }
       else {
         std::ifstream input(path_, std::ios::binary);
@@ -1125,11 +1120,10 @@ namespace ds5::tuning {
           if (error) *error = load_error_;
           return false;
         }
-        effective = effective_locked();
-        stored = values_;
       }
+      publish_values(effective_locked(), values_);
     }
-    publish_values(effective, stored);
+    runtime::notify_published();
     return true;
   }
 
@@ -1192,8 +1186,6 @@ namespace ds5::tuning {
   patch_result_t
   store_t::apply_json(const nlohmann::json &body) {
     patch_result_t result;
-    std::map<std::uint32_t, value_t> effective;
-    std::map<std::uint32_t, value_t> stored;
     {
       std::lock_guard lock(mutex_);
       if (!body.is_object()) {
@@ -1335,8 +1327,7 @@ namespace ds5::tuning {
       }
       values_ = std::move(next_values);
       revision_ = next_revision;
-      effective = effective_locked();
-      stored = values_;
+      publish_values(effective_locked(), values_);
       result.body = snapshot_locked();
       result.body["status"] = true;
       result.body["partial"] = !unavailable.empty();
@@ -1347,7 +1338,7 @@ namespace ds5::tuning {
       result.code = unavailable.empty() ? 0 : 1;
       result.http_status = 200;
     }
-    publish_values(effective, stored);
+    runtime::notify_published();
     return result;
   }
 }  // namespace ds5::tuning
