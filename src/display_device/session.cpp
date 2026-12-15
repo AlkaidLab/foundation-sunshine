@@ -1234,6 +1234,7 @@ namespace display_device {
     }
 #endif
     settings.reset_persistence();
+    deferred_restore_ = false;
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
   }
