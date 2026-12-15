@@ -885,8 +885,8 @@ namespace rtsp_stream {
             const auto pruned = _launch_sessions.prune();
             if (pruned != 0) {
               BOOST_LOG(debug) << "Expired "sv << pruned << " pending RTSP launch ticket(s)"sv;
-              display_device::session_t::get().restore_state_if_deferred();
             }
+            display_device::session_t::get().restore_state_if_deferred();
           }
           else if (ec != boost::asio::error::operation_aborted) {
             BOOST_LOG(debug) << "Timer error: "sv << ec.message();
