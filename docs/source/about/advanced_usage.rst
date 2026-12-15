@@ -1344,6 +1344,7 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    =========== ===========
    Value       Description
    =========== ===========
+   auto        Native NVENC uses one pass for HEVC and AV1 at constant bitrate from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.
    disabled    One pass (fastest)
    quarter_res Two passes, first pass at quarter resolution (faster)
    full_res    Two passes, first pass at full resolution (slower)

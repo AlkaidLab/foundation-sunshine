@@ -2344,7 +2344,11 @@ provide the desktop of a separate RDP session.
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="3">Choices</td>
+        <td rowspan="4">Choices</td>
+        <td>auto</td>
+        <td>Native NVENC uses one pass for HEVC and AV1 at constant bitrate from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.</td>
+    </tr>
+    <tr>
         <td>disabled</td>
         <td>One pass (fastest)</td>
     </tr>
