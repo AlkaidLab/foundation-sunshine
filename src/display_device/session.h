@@ -154,6 +154,16 @@ namespace display_device {
 #endif
 
     /**
+     * @brief Restore the display state unless a stream is on its way: an NVHTTP launch or resume in
+     *        preparation, or a ticket awaiting its RTSP handshake, owns the display from its first
+     *        display step and configures it next, so a restore now would undo its work. The check and
+     *        the restore run under the session mutex, as the configuration does.
+     * @see restore_state for the description.
+     */
+    void
+    restore_state_if_no_session_starting();
+
+    /**
      * @brief Reset the persistence and currently held initial display state.
      *
      * This is normally used to get out of the "broken" state where the algorithm wants

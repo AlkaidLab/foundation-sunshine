@@ -211,6 +211,13 @@ namespace rtsp_stream {
   session_starting_or_active();
 
   /**
+   * @brief Check whether an NVHTTP launch or resume is being prepared, or a ticket awaits its RTSP handshake:
+   *        such a stream owns the display from its first display step.
+   */
+  bool
+  session_starting();
+
+  /**
    * @brief Terminates all streaming sessions on the RTSP execution context.
    * @param reason Reason recorded for sessions that are still running.
    * @param completion Called after the termination attempt finishes.

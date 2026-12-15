@@ -1094,9 +1094,12 @@ namespace rtsp_stream {
 
   bool
   session_starting_or_active() {
-    return launch_preparations.load() != 0 ||
-           server.pending_session_count() != 0 ||
-           server.session_count() != 0;
+    return session_starting() || server.session_count() != 0;
+  }
+
+  bool
+  session_starting() {
+    return launch_preparations.load() != 0 || server.pending_session_count() != 0;
   }
 
   void

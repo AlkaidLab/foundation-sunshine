@@ -462,9 +462,7 @@ namespace proc {
       // The application ended on its own (the game was closed or crashed) while no stream was
       // running: nothing holds the streaming layout any more, so the display goes back now
       // instead of at the next stream. A session that is still starting owns the display and keeps it.
-      if (rtsp_stream::pending_session_count() == 0) {
-        display_device::session_t::get().restore_state();
-      }
+      display_device::session_t::get().restore_state_if_no_session_starting();
     }
 
     if (has_run) {

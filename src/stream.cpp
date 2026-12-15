@@ -4894,7 +4894,7 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state();
+              display_device::session_t::get().restore_state_if_no_session_starting();
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -5110,7 +5110,7 @@ namespace stream {
 
           if (restore_display_state) {
             enter(streaming::join_stage_e::display_restore);
-            display_device::session_t::get().restore_state();
+            display_device::session_t::get().restore_state_if_no_session_starting();
           }
 
           enter(streaming::join_stage_e::platform_stop);

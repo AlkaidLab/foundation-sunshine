@@ -1175,6 +1175,16 @@ namespace display_device {
     restore_state_impl();
   }
 
+  void
+  session_t::restore_state_if_no_session_starting() {
+    std::lock_guard lock { mutex };
+#ifdef _WIN32
+    if (privacy_.acquire()) return;
+#endif
+    if (rtsp_stream::session_starting()) return;
+    restore_state_impl();
+  }
+
 #ifdef _WIN32
   void
   session_t::revoke_privacy_tickets() {
