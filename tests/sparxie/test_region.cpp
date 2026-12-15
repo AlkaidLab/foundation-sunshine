@@ -4,6 +4,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <string>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   void
@@ -101,7 +102,7 @@ TEST(Catalog, DescribesTheSettingsAndSparxieItemsOfEachTitle) {
 }
 TEST(Region, EveryRowOfTheTable) {
   Fix fix;
-  fix.root = fs::temp_directory_path() / "sparxie-region-fixtures";
+  fix.root = sparxie_test_root() / "sparxie-region-fixtures";
   fs::remove_all(fix.root);
   auto cn_key = [](const char *biz) { return key("miHoYo", "1_1", biz); };
   auto gl_key = [](const char *biz) { return key("Cognosphere", "1_0", biz); };
@@ -146,7 +147,7 @@ TEST(Region, EveryRowOfTheTable) {
 }
 TEST(Region, AmbiguousUnknownIniAndRegistryOrder) {
   Fix fix;
-  fix.root = fs::temp_directory_path() / "sparxie-region-fixtures-2";
+  fix.root = sparxie_test_root() / "sparxie-region-fixtures-2";
   fs::remove_all(fix.root);
   fs::path open = fix.make("open-ys", "YuanShen.exe", "YuanShen_Data", false);
   auto amb = sparxie::identify_install(open, fix.reg);
@@ -176,7 +177,7 @@ TEST(Region, AmbiguousUnknownIniAndRegistryOrder) {
 
 TEST(Region, GameBizFromConfigIniDecidesTheRegion) {
   Fix fix;
-  fix.root = fs::temp_directory_path() / "sparxie-region-biz";
+  fix.root = sparxie_test_root() / "sparxie-region-biz";
   fs::remove_all(fix.root);
   fs::path ys = fix.make("ys-bili-ini", "YuanShen.exe", "YuanShen_Data", false);
   ini_lines(ys, "game_biz=hk4e_bilibili");
@@ -197,7 +198,7 @@ TEST(Region, GameBizFromConfigIniDecidesTheRegion) {
 
 TEST(Region, ChannelAndCpsAreSourcedSignals) {
   Fix fix;
-  fix.root = fs::temp_directory_path() / "sparxie-region-channel";
+  fix.root = sparxie_test_root() / "sparxie-region-channel";
   fs::remove_all(fix.root);
   fs::path sr = fix.make("sr-bili", "StarRail.exe", "StarRail_Data", false);
   ini_lines(sr, "channel=14\nsub_channel=0");
@@ -225,7 +226,7 @@ TEST(Region, ChannelAndCpsAreSourcedSignals) {
 
 TEST(Region, BilibiliRegistryKeyAndEnumeration) {
   Fix fix;
-  fix.root = fs::temp_directory_path() / "sparxie-region-bili-key";
+  fix.root = sparxie_test_root() / "sparxie-region-bili-key";
   fs::remove_all(fix.root);
   fs::path ys = fix.make("ys-bili", "YuanShen.exe", "YuanShen_Data", false);
   fix.reg.set_text(key("miHoYo", "1_1", "hk4e_bilibili"), "GameInstallPath", ys.string());

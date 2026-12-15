@@ -104,6 +104,11 @@ test('the desktop keeps its groups: at 1280 px the same choices are buttons', as
   const page = await h.mount(Nvenc, { platform: 'windows', config }, {}, { messages: zh })
   const keys = groups(page.root).map((g) => g.key)
   for (const key of ['nvenc_preset', 'nvenc_twopass', 'nvenc_rate_control']) assert.ok(keys.includes(key), `${key} is buttons on the desktop`)
+  const passes = groups(page.root).find((g) => g.key === 'nvenc_twopass')
+  const auto = passes.labels.indexOf(zh.config.nvenc_twopass_auto)
+  assert.ok(auto >= 0)
+  await page.press(passes.radios[auto])
+  assert.equal(config.nvenc_twopass, 'auto')
   page.unmount()
 })
 

@@ -6,6 +6,7 @@
   #include <fstream>
   #include <gtest/gtest.h>
   #include <windows.h>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 using sparxie::json;
 
@@ -28,7 +29,7 @@ namespace {
 TEST(WindowsRegistry, ASessionLaunchesWritesAndPutsBackThroughTheRealRegistry) {
   Cleanup cleanup;
   sparxie::PrefixedRegistry reg(sparxie::host_registry(), kPrefix);
-  const fs::path root = fs::temp_directory_path() / "sparxie-winreg-e2e";
+  const fs::path root = sparxie_test_root() / "sparxie-winreg-e2e";
   fs::remove_all(root);
   fs::create_directories(root / "game");
   std::ofstream(root / "game" / "StarRail.exe") << "x";

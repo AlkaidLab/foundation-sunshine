@@ -38,6 +38,7 @@ namespace nvenc {
     disabled,  ///< Single pass, the fastest and no extra vram
     quarter_resolution,  ///< Larger motion vectors being caught, faster and uses less extra vram
     full_resolution,  ///< Better overall statistics, slower and uses more extra vram
+    automatic,  ///< Single pass for high-refresh native HEVC/AV1 sessions with CBR or VBR.
   };
 
   enum class nvenc_split_frame_encoding {

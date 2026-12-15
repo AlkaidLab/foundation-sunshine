@@ -2,9 +2,10 @@
 #include <filesystem>
 #include <fstream>
 #include "src/sparxie/store.h"
+#include "test_paths.h"
 namespace fs = std::filesystem;
 TEST(Store, AppendPreservesUnknownFieldsAndBackups) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-store-1";
+  const fs::path dir = sparxie_test_root() / "sparxie-store-1";
   fs::remove_all(dir);
   fs::create_directories(dir);
   {
@@ -43,7 +44,7 @@ TEST(Store, AppendPreservesUnknownFieldsAndBackups) {
   EXPECT_LE(backups, 5);
 }
 TEST(Store, RefusesSchemaRunningAndRestoresCorruptWrite) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-store-2";
+  const fs::path dir = sparxie_test_root() / "sparxie-store-2";
   fs::remove_all(dir);
   fs::create_directories(dir);
   const std::string original = R"({"schemaVersion":1,"selectedProfileId":"keep","desktop":{"keep":true},"profiles":[{"id":"keep","displayName":"Old","game":"genshin","executablePath":""}]})";
@@ -84,7 +85,7 @@ TEST(Store, RefusesSchemaRunningAndRestoresCorruptWrite) {
   EXPECT_EQ(body.find("not-json"), std::string::npos);
 }
 TEST(Store, CreatesWhenMissingAndUpdatesWithoutDroppingFields) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-store-3";
+  const fs::path dir = sparxie_test_root() / "sparxie-store-3";
   fs::remove_all(dir);
   sparxie::ProfileDraft draft;
   draft.id = "zzz-1";
@@ -114,7 +115,7 @@ TEST(Store, CreatesWhenMissingAndUpdatesWithoutDroppingFields) {
 }
 // keyboard, mouse and gamepad is a Sparxie session without the touch interface: the profile says so (HoyoSettings.touch_ui_enabled)
 TEST(Store, TheInputChoiceIsWrittenAsTouchUiEnabledAndReadBack) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-store-touchui";
+  const fs::path dir = sparxie_test_root() / "sparxie-store-touchui";
   fs::remove_all(dir);
   fs::create_directories(dir);
   sparxie::StoreHooks hooks;

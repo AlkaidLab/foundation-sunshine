@@ -1002,7 +1002,7 @@ namespace telemetry {
         { "min_threads", {}, 1 },
         { "max_bitrate", {}, 0, { 0, 8000, 15000, 30000, 60000, 100000, 200000 } },
         { "sw_tune", { "hq", "film", "animation", "grain", "stillimage", "psnr", "ssim", "fastdecode", "zerolatency" } },
-        { "nvenc_twopass", { "disabled", "quarter_res", "full_res" } },
+        { "nvenc_twopass", { "disabled", "quarter_res", "full_res", "auto" } },
         { "nvenc_spatial_aq", { "enabled", "disabled", "true", "false" } },
         { "locale", { "en", "zh", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "ru", "it", "pl", "tr", "uk", "vi", "id", "th", "ar", "hi", "cs", "sv", "bg", "hu", "nl", "en_US", "en_GB", "zh_CN", "zh_TW", "pt_BR", "es_MX", "fr_FR" } },
       };

@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <thread>
 
+#include "test_paths.h"
 namespace fs = std::filesystem;
 using sparxie::json;
 
@@ -12,7 +13,7 @@ using sparxie::json;
 namespace {
   fs::path
   fresh(const char *name) {
-    const fs::path root = fs::temp_directory_path() / name;
+    const fs::path root = sparxie_test_root() / name;
     fs::remove_all(root);
     fs::create_directories(root);
     return root;

@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   // What a captured apps.json held after the generic apps writer (boost property_tree) saved it: every scalar of the sparxie block is a string, empty arrays and objects are "".
@@ -18,7 +19,7 @@ namespace {
     ] })";
   fs::path
   scratch(const char *name) {
-    const fs::path root = fs::temp_directory_path() / name;
+    const fs::path root = sparxie_test_root() / name;
     fs::remove_all(root);
     fs::create_directories(root);
     return root;

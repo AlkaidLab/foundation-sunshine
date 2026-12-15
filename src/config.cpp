@@ -145,6 +145,7 @@ namespace config {
 
     nvenc::nvenc_two_pass
     twopass_from_view(const std::string_view &preset) {
+      if (preset == "auto") return nvenc::nvenc_two_pass::automatic;
       if (preset == "disabled") return nvenc::nvenc_two_pass::disabled;
       if (preset == "quarter_res") return nvenc::nvenc_two_pass::quarter_resolution;
       if (preset == "full_res") return nvenc::nvenc_two_pass::full_resolution;
@@ -1356,9 +1357,10 @@ namespace config {
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
     video.nv_legacy.preset = video.nv.quality_preset + 11;
-    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
-                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                                 NV_ENC_MULTI_PASS_DISABLED;
+    // Legacy FFmpeg settings have no negotiated session rate here.
+    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::disabled ? NV_ENC_MULTI_PASS_DISABLED :
+                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                             NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
     video.nv_legacy.h264_coder = video.nv.h264_cavlc ? NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC : NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
     video.nv_legacy.aq = video.nv.adaptive_quantization;
     video.nv_legacy.vbv_percentage_increase = video.nv.vbv_percentage_increase;

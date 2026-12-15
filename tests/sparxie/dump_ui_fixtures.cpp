@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   using sparxie::json;
@@ -70,7 +71,7 @@ main(int argc, char **argv) {
   }
   const fs::path out_file = argv[1];
   const fs::path assets = argc > 2 ? fs::path(argv[2]) : fs::path("src_assets/common/assets");
-  const fs::path root = fs::temp_directory_path() / "sparxie-ui-fixtures";
+  const fs::path root = sparxie_test_root() / "sparxie-ui-fixtures";
   fs::remove_all(root);
 
   const auto magics = sparxie::load_zzz_magics(root / "host", { assets });

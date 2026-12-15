@@ -16,6 +16,7 @@
   #include <windows.h>
 #endif
 
+#include "test_paths.h"
 namespace fs = std::filesystem;
 
 // 提升游戏优先级: the host raises the game process to above normal once it runs, on both launch paths, and Sparxie's own profile priority follows it
@@ -26,7 +27,7 @@ namespace {
     std::string exe;
 
     explicit Fixture(const char *name) {
-      root = fs::temp_directory_path() / name;
+      root = sparxie_test_root() / name;
       fs::remove_all(root);
       fs::create_directories(root / "game" / "YuanShen_Data" / "Plugins");
       std::ofstream(root / "game" / "YuanShen.exe") << "x";
@@ -166,7 +167,7 @@ TEST(GameBoost, TheGameSettingsAnswerCarriesTheStreamedDisplayWhenTheHostCanRead
 #if defined(_WIN32)
 // the real thing: a process whose image is the game's executable is found and raised, and one with another image is left alone
 TEST(GameBoostWindows, ARunningProcessOfThatImageGoesToAboveNormal) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-boost-real";
+  const fs::path dir = sparxie_test_root() / "sparxie-boost-real";
   fs::remove_all(dir);
   fs::create_directories(dir);
   wchar_t system_dir[MAX_PATH] = {};

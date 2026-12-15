@@ -29,6 +29,7 @@ extern "C" {
 #include "src/image_enhancement/config.h"
 #include "display_cursor.h"
 #include "display_vram_internal.h"
+#include "hdr_analysis_input.h"
 #include "misc.h"
 #include "pre_encode_filter.h"
 #include "src/config.h"
@@ -68,7 +69,9 @@ namespace platf::dxgi {
     constexpr DWORD vdd_borrow_encoder_acquire_timeout_ms = 16;
     constexpr auto hdr_readback_submit_delay = std::chrono::milliseconds(40);
     constexpr auto vram_timing_telemetry_interval = std::chrono::seconds(5);
-    constexpr uint64_t vram_gpu_timing_sample_interval = 30;
+    // Keep this coprime with the three ordinary frames per HDR analysis cycle
+    // so timing samples rotate through all three positions.
+    constexpr uint64_t vram_gpu_timing_sample_interval = 31;
     constexpr uint64_t vram_hdr_gpu_timing_sample_interval = 4;
     constexpr size_t vram_gpu_timing_max_pending = 8;
 
@@ -744,8 +747,10 @@ namespace platf::dxgi {
         // output instead of reusing statistics from a different source/resampler.
         HdrAnalysisSource hdr_analysis_source;
         if (hdr_analysis_due) {
+          // Only the PS path consumes the draw input before releasing it.
+          auto *draw_srv = pixel_shader_draw && hdr_analysis_direct_ps ? conversion_input_srv : nullptr;
           hdr_analysis_source = vpe_used ? prepare_vpe_hdr_analysis_source() :
-                                          prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture);
+                                          prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture, draw_srv);
         }
 
         // A pixel-shader frame has to end with its conversion draw. After a compute
@@ -2184,6 +2189,8 @@ namespace platf::dxgi {
     cs_t hdr_pass1_cs;                     // First pass: per-tile analysis
     cs_t hdr_pass2_cs;                     // Second pass: global reduction
     D3D11_TEXTURE2D_DESC hdr_analysis_input_desc {}; // Matches the full-frame analysis constant buffer
+    bool hdr_analysis_direct_ps = false;
+    bool hdr_analysis_direct_logged = false;
     std::chrono::steady_clock::time_point hdr_analysis_input_retry_at {};
     texture2d_t hdr_analysis_input_tex;    // Allocated on the first compatible full-frame fallback
     shader_res_t hdr_analysis_input_srv;   // SRV for the copied HDR frame
@@ -2586,7 +2593,8 @@ namespace platf::dxgi {
     HdrAnalysisSource
     prepare_hdr_analysis_source(
       bool snapshot_written,
-      ID3D11Texture2D *encoder_texture) {
+      ID3D11Texture2D *encoder_texture,
+      ID3D11ShaderResourceView *draw_srv) {
       if (snapshot_written) {
         return {
           hdr_analysis_snapshot_srv.get(),
@@ -2594,8 +2602,6 @@ namespace platf::dxgi {
         };
       }
 
-      // Pixel-shader fallback: preserve the source outside the encoder keyed
-      // mutex, then analyze the same unmodified scRGB signal used for encoding.
       if (!encoder_texture) {
         return {};
       }
@@ -2614,6 +2620,14 @@ namespace platf::dxgi {
         // incompatible resources and reusing stale luminance metadata.
         return {};
       }
+      if (can_reuse_hdr_analysis_srv(encoder_texture, draw_srv)) {
+        if (!hdr_analysis_direct_logged) {
+          BOOST_LOG(info) << "[vram] HDR analysis using pixel shader input directly"sv;
+          hdr_analysis_direct_logged = true;
+        }
+        return { draw_srv, hdr_analysis_cbuf.get() };
+      }
+
       if (!hdr_analysis_input_tex) {
         const auto now = std::chrono::steady_clock::now();
         if (now < hdr_analysis_input_retry_at) return {};
@@ -2897,6 +2911,8 @@ namespace platf::dxgi {
       cs_writes_output_directly = false;
       cs_for_p010 = false;
       cs_is_scaled = false;
+      hdr_analysis_direct_ps = false;
+      hdr_analysis_direct_logged = false;
       cs_p010.reset();
       cs_p010_hdr_analysis.reset();
       cs_nv12_pass.reset();
@@ -2975,6 +2991,7 @@ namespace platf::dxgi {
       const bool nvidia_monitor_capture = nvidia_adapter && display->captures_monitor;
       const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_monitor_capture;
       if (cfg == "auto" && !is_scaled && !fuse_native_hdr_analysis) {
+        hdr_analysis_direct_ps = is_p010 && hdr_analysis_enabled && nvidia_monitor_capture;
         cs_fallback_reason = "not_beneficial";
         return;
       }
