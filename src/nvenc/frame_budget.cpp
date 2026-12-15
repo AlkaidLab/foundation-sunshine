@@ -35,22 +35,21 @@ namespace nvenc {
     // Re-evaluate for each candidate: dropping P5 to P4 can enable implicit split.
     int
     eligible_engines(const split_frame_params &split, int height, int preset, int available) {
-      using enum nvenc_split_frame_encoding;
       if (available < 2 ||
           (split.video_format != 1 && split.video_format != 2) ||
           (split.video_format == 1 && split.weighted_prediction)) {
         return 1;
       }
       switch (split.mode) {
-        case driver_decides:
+        case nvenc_split_frame_encoding::driver_decides:
           return preset <= 4 && height >= (split.video_format == 1 ? 2112 : 2048) ? available : 1;
-        case force_enabled:
+        case nvenc_split_frame_encoding::force_enabled:
           return available;
-        case two_strips:
+        case nvenc_split_frame_encoding::two_strips:
           return 2;
-        case three_strips:
+        case nvenc_split_frame_encoding::three_strips:
           return std::min(3, available);
-        case four_strips:
+        case nvenc_split_frame_encoding::four_strips:
           return std::min(4, available);
         default:
           return 1;
