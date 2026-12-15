@@ -375,10 +375,10 @@ namespace nvenc {
     
     enc_config.rcParams.zeroReorderDelay = 1;
     enc_config.rcParams.lowDelayKeyFrameScale = 1;
-    const auto pass_mode = nvenc::resolve_two_pass(config, video_format, budget_verdict.fps);
+    const auto pass_mode = nvenc::resolve_two_pass(config.two_pass, video_format, budget_verdict.fps);
     enc_config.rcParams.multiPass = pass_mode == nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
                                     pass_mode == nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                            NV_ENC_MULTI_PASS_DISABLED;
+                                                                                      NV_ENC_MULTI_PASS_DISABLED;
 
     // Configure lookahead
     bool lookahead_supported = get_encoder_cap(NV_ENC_CAPS_SUPPORT_LOOKAHEAD) != 0;

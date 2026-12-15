@@ -36,7 +36,7 @@ namespace nvenc {
     int
     eligible_engines(const split_frame_params &split, int height, int preset, int available) {
       using enum nvenc_split_frame_encoding;
-      if (available < 2 || split.mode == disabled ||
+      if (available < 2 ||
           (split.video_format != 1 && split.video_format != 2) ||
           (split.video_format == 1 && split.weighted_prediction)) {
         return 1;
@@ -59,9 +59,9 @@ namespace nvenc {
   }  // namespace
 
   nvenc_two_pass
-  resolve_two_pass(const nvenc_config &config, int video_format, double fps) {
-    if (config.two_pass != nvenc_two_pass::automatic) {
-      return config.two_pass;
+  resolve_two_pass(nvenc_two_pass requested, int video_format, double fps) {
+    if (requested != nvenc_two_pass::automatic) {
+      return requested;
     }
     // Include 120000/1001 and its decimal representation (119.88 Hz).
     const bool high_refresh = fps >= 119.88;
@@ -72,57 +72,42 @@ namespace nvenc {
   frame_budget_verdict
   evaluate_frame_budget(int configured_preset, int width, int height, double fps, int num_engines, bool guard_enabled, const split_frame_params &split) {
     frame_budget_verdict verdict;
-    verdict.configured_preset = configured_preset;
-    verdict.effective_preset = configured_preset;
     verdict.width = width;
     verdict.height = height;
     verdict.fps = fps;
-    verdict.num_engines = eligible_engines(split, height, configured_preset, num_engines);
-
-    if (configured_preset < 1) configured_preset = 1;
-    if (configured_preset > 7) configured_preset = 7;
     if (fps <= 0.0 || width <= 0 || height <= 0) {
-      // Not enough information to reason about; keep the configured preset.
+      verdict.configured_preset = configured_preset;
+      verdict.effective_preset = configured_preset;
+      verdict.num_engines = eligible_engines(split, height, configured_preset, num_engines);
       return verdict;
     }
 
-    verdict.configured_preset = configured_preset;
-    verdict.effective_preset = configured_preset;
-    verdict.budget_ms = 1000.0 / fps * frame_budget_utilization;
-
     const double mpix = static_cast<double>(width) * height / 1e6;
     const auto estimate = [&](int preset) {
-      const auto engines = eligible_engines(split, height, preset, num_engines);
-      return encode_ms_per_mpix[preset] * mpix / (engines > 1 ? multi_engine_speedup : 1.0);
+      struct estimate_t {
+        int engines;
+        double ms;
+      };
+      const int engines = eligible_engines(split, height, preset, num_engines);
+      return estimate_t { engines, encode_ms_per_mpix[preset] * mpix / (engines > 1 ? multi_engine_speedup : 1.0) };
     };
-    verdict.configured_estimated_ms = estimate(configured_preset);
-    verdict.estimated_ms = verdict.configured_estimated_ms;
 
-    int chosen = 1;
-    for (int preset = configured_preset; preset >= 1; --preset) {
-      const double estimated_ms = estimate(preset);
-      if (estimated_ms <= verdict.budget_ms || preset == 1) {
-        chosen = preset;
-        verdict.estimated_ms = estimated_ms;
-        break;
-      }
+    verdict.budget_ms = 1000.0 / fps * frame_budget_utilization;
+    verdict.configured_preset = std::clamp(configured_preset, 1, 7);
+    verdict.effective_preset = verdict.configured_preset;
+    auto current = estimate(verdict.configured_preset);
+    verdict.configured_estimated_ms = current.ms;
+    while (guard_enabled && current.ms > verdict.budget_ms && verdict.effective_preset > 1) {
+      --verdict.effective_preset;
+      current = estimate(verdict.effective_preset);
     }
 
-    if (chosen < configured_preset) {
-      verdict.clamped = true;
-      verdict.effective_preset = chosen;
-    }
-    if (verdict.estimated_ms > verdict.budget_ms) {
-      verdict.budget_exceeded_at_floor = true;
-    }
-    if (!guard_enabled) {
-      // Guard disabled: the configured preset stands; still report the budget
-      // numbers so the config API describes the session truthfully.
-      verdict.clamped = false;
-      verdict.effective_preset = verdict.configured_preset;
-      verdict.estimated_ms = verdict.configured_estimated_ms;
-    }
-    verdict.num_engines = eligible_engines(split, height, verdict.effective_preset, num_engines);
+    verdict.num_engines = current.engines;
+    verdict.estimated_ms = current.ms;
+    verdict.clamped = verdict.effective_preset != verdict.configured_preset;
+    // With the guard off, check P1 directly only if the requested preset is over budget.
+    verdict.budget_exceeded_at_floor = current.ms > verdict.budget_ms &&
+                                        (verdict.effective_preset == 1 || estimate(1).ms > verdict.budget_ms);
     return verdict;
   }
 

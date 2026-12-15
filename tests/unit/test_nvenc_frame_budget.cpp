@@ -49,43 +49,33 @@ namespace {
   }
 
   TEST(NvencFrameBudget, AutoPassUsesNegotiatedRateAndCodec) {
-    nvenc::nvenc_config config;
-    config.two_pass = pass::automatic;
     for (int codec : { 1, 2 }) {
       for (double fps : { 119.88, 120000.0 / 1001, 120.0, 240.0 }) {
-        EXPECT_EQ(nvenc::resolve_two_pass(config, codec, fps), pass::disabled);
+        EXPECT_EQ(nvenc::resolve_two_pass(pass::automatic, codec, fps), pass::disabled);
       }
       for (double fps : { 0.0, 60.0, 119.0 }) {
-        EXPECT_EQ(nvenc::resolve_two_pass(config, codec, fps), pass::quarter_resolution);
+        EXPECT_EQ(nvenc::resolve_two_pass(pass::automatic, codec, fps), pass::quarter_resolution);
       }
     }
-    EXPECT_EQ(nvenc::resolve_two_pass(config, 0, 144), pass::quarter_resolution);
-  }
-
-  TEST(NvencFrameBudget, VbrAutoPassSupportsAutomaticAndExplicitTargetQuality) {
-    nvenc::nvenc_config config;
-    config.two_pass = pass::automatic;
-    config.rate_control_mode = nvenc::nvenc_rate_control_mode::vbr;
-    for (int quality : { 0, 24 }) {
-      config.target_quality = quality;
-      for (int codec : { 1, 2 }) {
-        EXPECT_EQ(nvenc::resolve_two_pass(config, codec, 120000.0 / 1001), pass::disabled);
-        EXPECT_EQ(nvenc::resolve_two_pass(config, codec, 144), pass::disabled);
-        EXPECT_EQ(nvenc::resolve_two_pass(config, codec, 60), pass::quarter_resolution);
-      }
-      EXPECT_EQ(nvenc::resolve_two_pass(config, 0, 144), pass::quarter_resolution);
-    }
+    EXPECT_EQ(nvenc::resolve_two_pass(pass::automatic, 0, 144), pass::quarter_resolution);
   }
 
   TEST(NvencFrameBudget, ExplicitPassModesOverrideAutoPolicy) {
-    nvenc::nvenc_config config;
-    for (auto rc : { nvenc::nvenc_rate_control_mode::cbr, nvenc::nvenc_rate_control_mode::vbr }) {
-      config.rate_control_mode = rc;
-      for (auto mode : { pass::disabled, pass::quarter_resolution, pass::full_resolution }) {
-        config.two_pass = mode;
-        EXPECT_EQ(nvenc::resolve_two_pass(config, 1, 60), mode);
-        EXPECT_EQ(nvenc::resolve_two_pass(config, 2, 240), mode);
-      }
+    for (auto mode : { pass::disabled, pass::quarter_resolution, pass::full_resolution }) {
+      EXPECT_EQ(nvenc::resolve_two_pass(mode, 1, 60), mode);
+      EXPECT_EQ(nvenc::resolve_two_pass(mode, 2, 240), mode);
+    }
+  }
+
+  TEST(NvencFrameBudget, DisabledGuardReportsFloorWithoutChangingPreset) {
+    const nvenc::split_frame_params params { 1, split::driver_decides, false };
+    for (double fps : { 120.0, 240.0 }) {
+      const auto verdict = nvenc::evaluate_frame_budget(7, 3840, 2160, fps, 2, false, params);
+      EXPECT_EQ(verdict.effective_preset, 7);
+      EXPECT_EQ(verdict.num_engines, 1);
+      EXPECT_DOUBLE_EQ(verdict.estimated_ms, verdict.configured_estimated_ms);
+      EXPECT_GT(verdict.estimated_ms, verdict.budget_ms);
+      EXPECT_EQ(verdict.budget_exceeded_at_floor, fps == 240.0);
     }
   }
 }  // namespace
