@@ -73,6 +73,20 @@ using namespace std::literals;
 namespace rtsp_stream {
   namespace {
     boost::atomic_uint32_t launch_preparations { 0 };
+    boost::atomic_uint32_t joining_sessions { 0 };
+
+    // clear() removes the sessions from the table before it joins them, so the table can be empty
+    // while the display decision of their join is still pending. A deferred restore waits for this
+    // count instead of mistaking that window for an idle host.
+    struct joining_sessions_guard_t {
+      joining_sessions_guard_t() {
+        ++joining_sessions;
+      }
+
+      ~joining_sessions_guard_t() {
+        --joining_sessions;
+      }
+    };
 
     // restore_state_impl() holds the session mutex while it waits on the display driver, so the
     // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
@@ -942,6 +956,7 @@ namespace rtsp_stream {
       }
 
       std::vector<std::shared_ptr<stream::session_t>> sessions_to_join;
+      std::optional<joining_sessions_guard_t> joining_guard;
       {
         auto lg = _session_slots.lock();
 
@@ -956,12 +971,23 @@ namespace rtsp_stream {
             i++;
           }
         }
+
+        // Created under the table lock, so nobody can see the sessions gone before the count is up.
+        if (!sessions_to_join.empty()) {
+          joining_guard.emplace();
+        }
       }
 
       // join 可能等待编码和网络线程，等待期间不能持有会话表锁，
       // 否则其他 RTSP/NVHTTP 请求也会被一起堵住。
       for (const auto &session : sessions_to_join) {
         stream::session::join(*session);
+      }
+
+      if (joining_guard) {
+        // Release the count first, so that the re-check sees the joins as finished.
+        joining_guard.reset();
+        restore_deferred_display_state_async();
       }
     }
 
@@ -1133,6 +1159,11 @@ namespace rtsp_stream {
   bool
   session_starting() {
     return launch_preparations.load() != 0 || server.pending_session_count() != 0;
+  }
+
+  bool
+  sessions_being_joined() {
+    return joining_sessions.load() != 0;
   }
 
   void

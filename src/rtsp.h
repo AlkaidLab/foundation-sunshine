@@ -218,6 +218,13 @@ namespace rtsp_stream {
   session_starting();
 
   /**
+   * @brief Check whether a stopped session is still being joined: it has left the session table, but
+   *        the display decision of its join is still pending.
+   */
+  bool
+  sessions_being_joined();
+
+  /**
    * @brief Terminates all streaming sessions on the RTSP execution context.
    * @param reason Reason recorded for sessions that are still running.
    * @param completion Called after the termination attempt finishes.
