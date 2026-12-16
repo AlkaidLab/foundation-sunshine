@@ -234,11 +234,14 @@ TEST(GeneratedCover, TheArtFactChangesWithWhatTheClientWouldSee) {
 
 #ifdef _WIN32
 
+  #pragma GCC diagnostic push
+  #pragma GCC diagnostic ignored "-Wunused-function"  // the static stb implementation carries entry points this test never calls
   #define STBI_ONLY_PNG
   #define STBI_ONLY_JPEG
   #define STB_IMAGE_STATIC
   #define STB_IMAGE_IMPLEMENTATION
   #include "src/stb_image.h"
+  #pragma GCC diagnostic pop
 
 TEST(GeneratedCover, TheCleanUpOnlyRemovesTheFilesTheGeneratorWroteNeverAPictureOfThePerson) {
   const auto root = test_support::unique_temp_path("generated-cover-prune");

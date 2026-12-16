@@ -201,10 +201,12 @@ TEST(VideoFec, FramePlansPreserveDataAndProtocolBounds) {
         const auto &block = frame->blocks[i];
         actual_data += block.data;
         EXPECT_GT(block.data, 0);
-        if (block.parity)
+        if (block.parity) {
           EXPECT_LE(block.data + block.parity, 255);
-        else
+        }
+        else {
           EXPECT_LE(block.data, 1023);
+        }
       }
       EXPECT_EQ(actual_data, data);
     }
@@ -526,7 +528,9 @@ TEST(VideoFec, StartupZeroIsNotARelease) {
   EXPECT_GT(control.percentage(100, 2, 1000), 0);  // arms without any penalty
   for (std::int64_t t = 2000; t <= 10000; t += 1000) {
     ASSERT_TRUE(control.report(static_cast<unsigned>(t / 1000 + 1), 10000, 0, t));
-    if (t == 5000) EXPECT_GT(control.percentage(100, 2, t), 0);  // still protected mid-window
+    if (t == 5000) {
+      EXPECT_GT(control.percentage(100, 2, t), 0);  // still protected mid-window
+    }
   }
   ASSERT_TRUE(control.report(12, 10000, 0, 11000));
   EXPECT_EQ(control.percentage(100, 2, 11000), 0);  // released after the plain window, not 20 s
