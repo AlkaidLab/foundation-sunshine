@@ -87,6 +87,20 @@ test('cancelling preserves the original modes and returning to Auto keeps HDR wi
   assert.deepEqual(config, { hevc_mode: 3, av1_mode: 3 })
 })
 
+test('a background refresh during confirmation redirects codec edits to the current settings', () => {
+  const cached = { hevc_mode: 0, av1_mode: 0 }
+  const props = reactive({ config: cached })
+  const { format, selectFormat, confirmFormat } = useCodecSelection(() => props.config)
+  selectFormat('av1')
+  props.config = { hevc_mode: 3, av1_mode: 1 }
+  assert.equal(format.value, 'hevc')
+  confirmFormat()
+  assert.deepEqual(props.config, { hevc_mode: 1, av1_mode: 3 })
+  selectFormat('auto')
+  assert.deepEqual(props.config, { hevc_mode: 3, av1_mode: 3 })
+  assert.deepEqual(cached, { hevc_mode: 0, av1_mode: 0 })
+})
+
 test('the display mode card: the scaling stops are 100 to 300 in steps of 25 and the GDI name comes from the host data', () => {
   assert.equal(SCALES[0], 100)
   assert.equal(SCALES.at(-1), 300)

@@ -25,7 +25,7 @@ const props = defineProps(['platform', 'config', 'encoders', 'focus'])
 const { t, locale } = useI18n()
 const x = computed(() => displayTreeTexts(locale.value))
 const live = useSettingsLive({ platform: props.platform, want: ['session', 'cpu', 'gpu'] })
-const { format, pendingFormat, selectFormat, confirmFormat } = useCodecSelection(props.config)
+const { format, pendingFormat, selectFormat, confirmFormat } = useCodecSelection(() => props.config)
 const CODEC_NAMES = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1' }
 const formatName = (value) => value === 'auto' ? t('_common.auto') : CODEC_NAMES[value]
 const formatImpact = (value) => value === 'h264'

@@ -1,25 +1,33 @@
-import { computed, ref } from 'vue'
+import { computed, ref, toValue } from 'vue'
 
 import { FORMATS, formatOf, hdrOf, modesFor } from 'foundation-ui/settings/index.js'
 
 // The video format as one choice and "allow HDR" as one flag, over the two codec modes of the host (the pure part is foundation-ui settings/codecFormat.js).
 export { FORMATS, formatOf, hdrOf, modesFor }
 
-export function useCodecFormat(config) {
+export function useCodecFormat(source) {
   const format = computed({
-    get: () => formatOf(config),
-    set: (value) => { Object.assign(config, modesFor(value, hdrOf(config))) },
+    get: () => formatOf(toValue(source)),
+    set: (value) => {
+      const config = toValue(source)
+      Object.assign(config, modesFor(value, hdrOf(config)))
+    },
   })
+  const hdrAvailable = computed(() => format.value !== 'h264')
   const hdr = computed({
-    get: () => hdrOf(config),
-    set: (value) => { if (formatOf(config) !== 'h264') Object.assign(config, modesFor(formatOf(config), value)) },
+    get: () => hdrOf(toValue(source)),
+    set: (value) => {
+      if (hdrAvailable.value) {
+        Object.assign(toValue(source), modesFor(format.value, value))
+      }
+    },
   })
-  return { format, hdr, hdrAvailable: computed(() => formatOf(config) !== 'h264') }
+  return { format, hdr, hdrAvailable }
 }
 
 // A manual choice can disable a codec even when switching between two manual formats.
-export function useCodecSelection(config) {
-  const { format } = useCodecFormat(config)
+export function useCodecSelection(source) {
+  const { format } = useCodecFormat(source)
   const pendingFormat = ref('')
 
   function selectFormat(value) {
