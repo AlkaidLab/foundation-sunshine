@@ -2,7 +2,6 @@ import { useNotify } from 'foundation-ui/notify'
 import { ref, computed, onUnmounted } from 'vue'
 import { requestLogTail } from './useLogs.js'
 import { createLogTail } from 'foundation-ui/diagnostics'
-import { requestDisplayReset } from './displayReset.js'
 import { hostData } from './hostData.js'
 import { apiFetch, apiJson } from '../utils/apiFetch.js'
 
@@ -49,7 +48,6 @@ export function useTroubleshooting({ fetchLogs = requestLogTail } = {}) {
   const boomPressed = ref(false)
   const resetDisplayDevicePressed = ref(false)
   const resetDisplayDeviceStatus = ref(null)
-  let resetDisplayTimer
   const logs = ref('Loading...')
   const logOffset = ref(0)
   const logFilter = ref(null)
@@ -137,9 +135,13 @@ export function useTroubleshooting({ fetchLogs = requestLogTail } = {}) {
 
   const resetDisplayDevicePersistence = () =>
     withPressedState(resetDisplayDevicePressed, async () => {
-      clearTimeout(resetDisplayTimer)
-      resetDisplayDeviceStatus.value = await requestDisplayReset()
-      resetDisplayTimer = createStatusResetter(resetDisplayDeviceStatus)
+      try {
+        const data = await apiJson('/api/reset-display-device-persistence', { method: 'POST' })
+        resetDisplayDeviceStatus.value = data.status.toString() === 'true'
+        createStatusResetter(resetDisplayDeviceStatus)
+      } catch {
+        resetDisplayDeviceStatus.value = false
+      }
     })
 
   const copyLogs = async () => {
@@ -212,7 +214,6 @@ export function useTroubleshooting({ fetchLogs = requestLogTail } = {}) {
   document.addEventListener('visibilitychange', handleVisibilityChange)
 
   onUnmounted(() => {
-    clearTimeout(resetDisplayTimer)
     stopLogRefresh()
     document.removeEventListener('visibilitychange', handleVisibilityChange)
   })

@@ -122,10 +122,6 @@ namespace system_tray_i18n {
     { KEY_RESET_DISPLAY_DEVICE_CONFIG, "Reset Display" },
     { KEY_RESET_DISPLAY_CONFIRM_TITLE, "Reset Display" },
     { KEY_RESET_DISPLAY_CONFIRM_MSG, "Are you sure you want to reset display device memory? This action cannot be undone." },
-    { "reset_display_completed", "Display settings reset." },
-    { "reset_display_pending", "Display restoration is pending. Sunshine will retry automatically." },
-    { "reset_display_busy", "A stream is using this display. Disconnect and try again." },
-    { "reset_display_failed", "Could not reset display settings." },
     { KEY_RESTART, "Restart" },
     { KEY_QUIT, "Quit" },
     { KEY_STREAM_STARTED, "Stream Started" },
@@ -197,10 +193,6 @@ namespace system_tray_i18n {
     { KEY_RESET_DISPLAY_DEVICE_CONFIG, "重置显示器" },
     { KEY_RESET_DISPLAY_CONFIRM_TITLE, "重置显示器" },
     { KEY_RESET_DISPLAY_CONFIRM_MSG, "确定要重置显示器设备记忆吗？此操作无法撤销。" },
-    { "reset_display_completed", "显示器设置已重置。" },
-    { "reset_display_pending", "正在等待恢复显示器设置，Sunshine 会自动重试。" },
-    { "reset_display_busy", "串流正在使用此显示器，请断开后重试。" },
-    { "reset_display_failed", "重置显示器设置失败。" },
     { KEY_RESTART, "重新启动" },
     { KEY_QUIT, "退出" },
     { KEY_STREAM_STARTED, "串流已开始" },
@@ -271,10 +263,6 @@ namespace system_tray_i18n {
     { KEY_RESET_DISPLAY_DEVICE_CONFIG, "ディスプレイをリセット" },
     { KEY_RESET_DISPLAY_CONFIRM_TITLE, "ディスプレイをリセット" },
     { KEY_RESET_DISPLAY_CONFIRM_MSG, "ディスプレイデバイスのメモリをリセットしてもよろしいですか？この操作は元に戻せません。" },
-    { "reset_display_completed", "ディスプレイ設定をリセットしました。" },
-    { "reset_display_pending", "ディスプレイ設定の復元を待っています。自動的に再試行します。" },
-    { "reset_display_busy", "配信中です。接続を切ってから再試行してください。" },
-    { "reset_display_failed", "ディスプレイ設定をリセットできませんでした。" },
     { KEY_RESTART, "再起動" },
     { KEY_QUIT, "終了" },
     { KEY_STREAM_STARTED, "ストリーム開始" },
@@ -358,11 +346,6 @@ namespace system_tray_i18n {
     }
 
     return key;  // Return key if not found
-  }
-
-  std::string
-  display_reset_message(display_device::reset_result_e result) {
-    return get_localized_string(std::string("reset_display_") + display_device::reset_result_name(result));
   }
 
   // Convert UTF-8 string to wide string

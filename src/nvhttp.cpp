@@ -427,12 +427,6 @@ namespace nvhttp {
       return true;
     }
 
-    if (result == rtsp_stream::launch_ticket_register_e::expired) {
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", "Display handshake expired. Retry after cleanup.");
-      tree.put(std::string { "root." } + std::string { result_node }, 0);
-      return false;
-    }
     const auto busy = result == rtsp_stream::launch_ticket_register_e::client_busy;
     tree.put("root.<xmlattr>.status_code", busy ? 409 : 503);
     tree.put("root.<xmlattr>.status_message",
@@ -688,7 +682,7 @@ namespace nvhttp {
   // Both HTTP paths hold stream_start_mutex. Keep the reply shape of the incoming request.
   static void
   start_app_locked(bool &host_audio, const req_https_t &request, const args_t &args, pt::ptree &tree,
-                   const rtsp_stream::launch_preparation_guard_t &preparation, bool idle_resume) {
+                   bool &need_to_restore_display_state, bool idle_resume) {
     const auto launch_begin = std::chrono::steady_clock::now();
     const char *result_node = idle_resume ? "resume" : "gamesession";
     const char *result_path = idle_resume ? "root.resume" : "root.gamesession";
@@ -740,7 +734,7 @@ namespace nvhttp {
     });
 
     if (args.contains("localAudioPlayMode")) host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
-    const bool no_active_sessions = !preparation.has_display();
+    const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
     const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, &*app);
     if (!launch_session) {
       tree.put("root.resume", 0);
@@ -748,6 +742,7 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
       return;
     }
+    const rtsp_stream::launch_preparation_guard_t launch_preparation;
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, result_node)) return;
     launch_session->rtsp_peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
     const auto fingerprint_match = client_fingerprint::match_client(args);
@@ -781,9 +776,13 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
-    // Arm rollback before the first display mutation, including a failed encoder probe.
-    preparation.attach_display(*launch_session);
     if (no_active_sessions) {
+      // We want to prepare display only if there are no active sessions at
+      // the moment. This should to be done before probing encoders as it could
+      // change display device's state.
+      // The display should be restored by the fail guard in case something happens.
+      need_to_restore_display_state = true;
+
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true)) {
         tree.put(result_path, 0);
 
@@ -837,7 +836,9 @@ namespace nvhttp {
     if (!register_launch_ticket(tree, launch_session, result_node)) {
       // The application was started solely for this launch request. Roll it
       // back if the bounded ticket registry cannot publish the handshake.
-      if (appid > 0) proc::proc.terminate_instance(launch_session->app_run_id);
+      if (appid > 0 && proc::proc.running() == appid) {
+        proc::proc.terminate();
+      }
       return;
     }
 
@@ -876,6 +877,9 @@ namespace nvhttp {
     catch (...) {
       BOOST_LOG(error) << "Webhook launch event construction failed"sv;
     }
+
+    // Stream was started successfully, we will restore the state when the app or session terminates
+    need_to_restore_display_state = false;
   }
 
   void
@@ -886,6 +890,7 @@ namespace nvhttp {
     print_request_ip<SunshineHTTPS>(request, "Launch request");
 
     pt::ptree tree;
+    bool need_to_restore_display_state { false };
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -896,6 +901,10 @@ namespace nvhttp {
       pt::write_xml(data, tree);
       response->write(data.str());
       response->close_connection_after_response = true;
+
+      if (need_to_restore_display_state) {
+        display_device::session_t::get().restore_state();
+      }
     });
 
     // a stream needs the encoder probe and the input devices; both finish within seconds of the start
@@ -905,14 +914,7 @@ namespace nvhttp {
       return;
     }
 
-    const rtsp_stream::launch_preparation_guard_t preparation;
-    if (!preparation) {
-      tree.put("root.gamesession", 0);
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", "Stream cleanup in progress. Retry shortly.");
-      return;
-    }
-    start_app_locked(host_audio, request, request->parse_query_string(), tree, preparation, false);
+    start_app_locked(host_audio, request, request->parse_query_string(), tree, need_to_restore_display_state, false);
   }
 
   void
@@ -929,6 +931,7 @@ namespace nvhttp {
     }
 
     pt::ptree tree;
+    bool need_to_restore_display_state { false };
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -939,6 +942,10 @@ namespace nvhttp {
       pt::write_xml(data, tree);
       response->write(data.str());
       response->close_connection_after_response = true;
+
+      if (need_to_restore_display_state) {
+        display_device::session_t::get().restore_state();
+      }
     });
 
     if (!startup::await_stream_ready()) {
@@ -958,14 +965,7 @@ namespace nvhttp {
       return;
     }
 
-    const rtsp_stream::launch_preparation_guard_t preparation;
-    if (!preparation) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", "Stream cleanup in progress. Retry shortly.");
-      return;
-    }
-    const auto [current_appid, app_run_id] = proc::proc.running_instance();
+    const auto current_appid = proc::proc.running();
     if (current_appid == 0) {
       const auto requested = find_arg(args, "appid");
       if (!requested) {
@@ -987,14 +987,14 @@ namespace nvhttp {
         tree.put("root.<xmlattr>.status_message", "Client disabled or unpaired");
         return;
       }
-      if (preparation.has_display() || rtsp_stream::session_count() != 0) {
+      if (rtsp_stream::session_starting_or_active()) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put("root.<xmlattr>.status_message", "Another streaming session is starting or active");
         return;
       }
       args.find("appid")->second = std::to_string(*id);
-      start_app_locked(host_audio, request, args, tree, preparation, true);
+      start_app_locked(host_audio, request, args, tree, need_to_restore_display_state, true);
       return;
     }
 
@@ -1006,7 +1006,7 @@ namespace nvhttp {
     // that client is about to capture (a second client's resume did exactly that on 2026-11-12 15:10).
     const auto physical_screen_mode = read_physical_screen_mode(args, tree, "root.resume");
     if (!physical_screen_mode) return;
-    const bool no_active_sessions = !preparation.has_display();
+    const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
     const bool session_starting = !no_active_sessions && rtsp_stream::session_count() == 0;
     if (session_starting) {
       BOOST_LOG(info) << "Resume while another session is starting: keeping its display and encoder setup"sv;
@@ -1026,7 +1026,7 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
       return;
     }
-    launch_session->app_run_id = app_run_id;
+    const rtsp_stream::launch_preparation_guard_t launch_preparation;
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
       BOOST_LOG(warning) << "Resume request has no usable mode; keeping the current display resolution and refresh rate for compatibility. "sv
@@ -1064,7 +1064,6 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
-    preparation.attach_display(*launch_session);
     if (no_active_sessions) {
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
@@ -1072,6 +1071,7 @@ namespace nvhttp {
         tree.put("root.resume", 0);
         return;
       }
+      need_to_restore_display_state = true;
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
@@ -1115,6 +1115,7 @@ namespace nvhttp {
     reachability::observe_client(
       net::addr_to_normalized_string(request->remote_endpoint().address()),
       reachability::now_epoch_seconds());
+    need_to_restore_display_state = false;
 
     try {
       const auto app_id = proc::proc.running();

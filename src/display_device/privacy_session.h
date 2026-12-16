@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <utility>
 
 #include "physical_screen_mode.h"
 
@@ -13,12 +14,14 @@ namespace display_device {
   public:
     using lease_t = std::shared_ptr<std::atomic_bool>;
 
-    // The shared display lease now owns cleanup for every mode. This token
-    // only guards the protected capture, including revocation during ANNOUNCE.
+    template<class Released>
     lease_t
-    begin(physical_screen_mode_e mode) {
-      ++generation_;
-      auto lease = std::make_shared<std::atomic_bool>(true);
+    begin(physical_screen_mode_e mode, Released released) {
+      const auto generation = ++generation_;
+      auto lease = lease_t(new std::atomic_bool(true), [generation, released = std::move(released)](auto *valid) {
+        delete valid;
+        released(generation);
+      });
       current_ = lease;
       configured_ = true;
       mode_ = mode;
