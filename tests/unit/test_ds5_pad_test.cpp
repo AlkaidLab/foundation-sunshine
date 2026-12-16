@@ -85,7 +85,9 @@ TEST(Ds5PadTest, StopEndsATestThatIsWaitingWithinAFewMillisecondsAndItsEffectIsG
   fixture_t fixture;
   int slices = 0;
   const auto result = run(action_e::trigger_left, [&](std::chrono::milliseconds) {
-    if (++slices == 4) EXPECT_EQ(run(action_e::stop, [](auto) {}).outcome, outcome_e::sent) << "stop does not wait for the test that runs";
+    if (++slices == 4) {
+      EXPECT_EQ(run(action_e::stop, [](auto) {}).outcome, outcome_e::sent) << "stop does not wait for the test that runs";
+    }
   });
   EXPECT_EQ(result.outcome, outcome_e::sent);
   EXPECT_EQ(slices, 4) << "the waiting test heard stop at its next slice";

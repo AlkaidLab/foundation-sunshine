@@ -226,8 +226,12 @@ TEST(ReportSample, AnInstallStaysInOrOutAndOnlyEverJoinsAsTheRateGoesUp) {
   for (int i = 0; i < 2000; ++i) {
     const auto id = "install-" + std::to_string(i);
     EXPECT_EQ(slot::sampled_in(id, 0.1), slot::sampled_in(id, 0.1));
-    if (slot::sampled_in(id, 0.1)) EXPECT_TRUE(slot::sampled_in(id, 0.5));
-    if (slot::sampled_in(id, 0.5)) EXPECT_TRUE(slot::sampled_in(id, 1.0));
+    if (slot::sampled_in(id, 0.1)) {
+      EXPECT_TRUE(slot::sampled_in(id, 0.5));
+    }
+    if (slot::sampled_in(id, 0.5)) {
+      EXPECT_TRUE(slot::sampled_in(id, 1.0));
+    }
   }
 }
 
@@ -1170,5 +1174,7 @@ TEST(ReportDelivery, WhileTheServerAsksForAWaitBatchesOfAnotherWeightAreNotMerge
   h.svc->pump();
   for (const auto &batch : h.posted)
     for (const auto &e : batch["events"])
-      if (e["name"] == "stream_failed") EXPECT_FALSE(batch.contains("sample_weight")) << "a failure counts for itself";
+      if (e["name"] == "stream_failed") {
+        EXPECT_FALSE(batch.contains("sample_weight")) << "a failure counts for itself";
+      }
 }
