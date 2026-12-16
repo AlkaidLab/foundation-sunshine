@@ -4849,8 +4849,10 @@ namespace stream {
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
           [require_no_video_session]() {
+            // A launch or resume in preparation owns the display and may still publish its ticket;
+            // it must not be terminated underneath.
             const bool cancel = !require_no_video_session ||
-                                (video_session_count() == 0 && rtsp_stream::pending_session_count() == 0);
+                                (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
@@ -4868,7 +4870,8 @@ namespace stream {
               // Consume the merged intent: an explicit /cancel that arrived
               // while this cancel was pending upgrades the slot to terminate.
               if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
-                if (proc::proc.running() > 0) {
+                // A launch or resume that began after the cancel was decided keeps its application.
+                if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
                 }
               }
