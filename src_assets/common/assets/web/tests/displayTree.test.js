@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { reactive } from 'vue'
 import { SEARCH_INDEX } from '../config/settingsData/index.js'
 import { DISPLAY_TREE, LEGACY_DISPLAY_KEYS, homeOf } from 'foundation-ui/settings/index.js'
-import { FORMATS, formatOf, hdrOf, modesFor } from '../composables/useCodecFormat.js'
+import { FORMATS, formatOf, hdrOf, modesFor, useCodecSelection } from '../composables/useCodecFormat.js'
 import { gdiNameOf, modeTargetOf, SCALES } from '../composables/useDisplayLive.js'
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -57,15 +58,33 @@ test('the video format is the two codec modes seen as one choice: every pair of 
   assert.equal(formatOf({ hevc_mode: 3, av1_mode: 1 }), 'hevc')
 })
 
-test('leaving 自动 for one fixed video format asks first, and a fixed format in effect says so with the way back', () => {
-  const page = read('configs/tabs/display/DisplayEncoding.vue')
-  assert.match(page, /<MChoiceCards v-model="formatModel"/)
-  assert.match(page, /if \(value === 'auto' \|\| format\.value !== 'auto'\) \{ format\.value = value; return \}/)
-  assert.match(page, /<MDialog v-model="formatAsk"/)
-  assert.match(page, /<MBanner v-if="format !== 'auto'"/)
-  for (const key of ['ask_title', 'ask_h264', 'codec_unavailable', 'ask_hint', 'keep', 'use_auto', 'banner_h264']) {
-    for (const code of ['en', 'zh']) assert.ok(JSON.parse(read(`public/assets/locale/${code}.json`)).config[`codec_fixed_${key}`], `config.codec_fixed_${key} in ${code}`)
+test('manual codec changes wait for confirmation, including switches between HEVC and AV1', () => {
+  for (const from of FORMATS) {
+    for (const to of ['h264', 'hevc', 'av1']) {
+      const before = modesFor(from, true)
+      const config = reactive({ ...before })
+      const { pendingFormat, selectFormat, confirmFormat } = useCodecSelection(config)
+      selectFormat(to)
+      assert.deepEqual(config, before)
+      assert.equal(pendingFormat.value, from === to ? '' : to)
+      confirmFormat()
+      assert.equal(pendingFormat.value, '')
+      assert.deepEqual(config, modesFor(to, hdrOf(before)))
+    }
   }
+})
+
+test('cancelling preserves the original modes and returning to Auto keeps HDR without another prompt', () => {
+  const config = reactive({ hevc_mode: 3, av1_mode: 1 })
+  const { pendingFormat, selectFormat, confirmFormat } = useCodecSelection(config)
+  selectFormat('h264')
+  pendingFormat.value = ''
+  confirmFormat()
+  assert.deepEqual(config, { hevc_mode: 3, av1_mode: 1 })
+  selectFormat('av1')
+  selectFormat('auto')
+  assert.equal(pendingFormat.value, '')
+  assert.deepEqual(config, { hevc_mode: 3, av1_mode: 3 })
 })
 
 test('the display mode card: the scaling stops are 100 to 300 in steps of 25 and the GDI name comes from the host data', () => {

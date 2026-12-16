@@ -7,7 +7,7 @@ import BitrateControl from '../audiovideo/BitrateControl.vue'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
 import EncoderMatrix from '../encoders/EncoderMatrix.vue'
 import { useSettingsLive } from '../../../composables/useSettingsLive.js'
-import { useCodecFormat } from '../../../composables/useCodecFormat.js'
+import { FORMATS, useCodecSelection } from '../../../composables/useCodecFormat.js'
 import { getPreferredEncoderTab } from '../../../config/encoderTabs.js'
 import { encoderLabel } from '../../../utils/shellLive.js'
 
@@ -25,33 +25,12 @@ const props = defineProps(['platform', 'config', 'encoders', 'focus'])
 const { t, locale } = useI18n()
 const x = computed(() => displayTreeTexts(locale.value))
 const live = useSettingsLive({ platform: props.platform, want: ['session', 'cpu', 'gpu'] })
-const { format } = useCodecFormat(props.config)
-
-// Confirm before leaving Auto, where clients have the widest choice of codecs.
-const formatAsk = ref(false)
-const formatWanted = ref('')
-const formatModel = computed({
-  get: () => format.value,
-  set: (value) => {
-    if (value === 'auto' || format.value !== 'auto') { format.value = value; return }
-    formatWanted.value = value
-    formatAsk.value = true
-  },
-})
+const { format, pendingFormat, selectFormat, confirmFormat } = useCodecSelection(props.config)
 const CODEC_NAMES = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1' }
 const formatName = (value) => value === 'auto' ? t('_common.auto') : CODEC_NAMES[value]
-// H.264 is the fixed format that costs a client the most (no HEVC, no AV1, no HDR): it is the one warned about
-const costsMost = (value) => value === 'h264'
-const formatImpact = (value, h264Key) => value === 'h264'
-  ? t(h264Key)
+const formatImpact = (value) => value === 'h264'
+  ? t('config.codec_fixed_banner_h264')
   : t('config.codec_fixed_codec_unavailable', { codec: value === 'hevc' ? 'AV1' : 'HEVC' })
-const keepFormat = () => { format.value = formatWanted.value; formatAsk.value = false }
-const useAuto = () => {
-  if (format.value !== 'auto') {
-    format.value = 'auto'
-  }
-  formatAsk.value = false
-}
 
 const COMPONENTS = { nv: NvidiaNvencEncoder, qsv: IntelQuickSyncEncoder, amd: AmdAmfEncoder, vt: VideotoolboxEncoder, sw: SoftwareEncoder }
 const VALUE = { nv: 'nvenc', qsv: 'quicksync', amd: 'amdvce', vt: 'videotoolbox', sw: 'software' }
@@ -62,7 +41,7 @@ const CARD = { nv: /nvidia|geforce|rtx|gtx|quadro/i, qsv: /intel/i, amd: /amd|ra
 const ids = computed(() => (props.encoders || []).map((e) => e.id))
 
 // the video format
-const formatCards = computed(() => ['auto', 'h264', 'hevc', 'av1'].map((value) => ({
+const formatCards = computed(() => FORMATS.map((value) => ({
   value,
   label: formatName(value),
   text: t(`config.codec_format_${value}_hint`),
@@ -102,15 +81,15 @@ const vendorName = computed(() => (shown.value ? NAME[shown.value] || encoderLab
 
   <MSection :title="$t('config.codec_format_title')">
     <template #action><MInfo :text="$t('config.codec_strategy_desc')" /></template>
-    <MChoiceCards v-model="formatModel" class="cfg-format-cards" data-cfg="codec_strategy" :label="$t('config.codec_strategy')" :options="formatCards">
+    <MChoiceCards :model-value="format" class="cfg-format-cards" data-cfg="codec_strategy" :label="$t('config.codec_strategy')" :options="formatCards" @update:model-value="selectFormat">
       <template #art="{ option }">
         <MIcon v-if="option.value === 'auto'" name="bolt" fill />
         <span v-else class="cfg-format-art" :class="`is-${option.value}`">{{ option.label }}</span>
       </template>
     </MChoiceCards>
-    <MBanner v-if="format !== 'auto'" :tone="costsMost(format) ? 'warn' : 'info'" :icon="costsMost(format) ? 'warning' : 'info'">
-      {{ formatImpact(format, 'config.codec_fixed_banner_h264') }}
-      <template #actions><MButton variant="text" size="sm" @click="useAuto">{{ $t('config.codec_fixed_use_auto') }}</MButton></template>
+    <MBanner v-if="format !== 'auto'">
+      {{ formatImpact(format) }}
+      <template #actions><MButton variant="text" size="sm" @click="selectFormat('auto')">{{ $t('config.codec_fixed_use_auto') }}</MButton></template>
     </MBanner>
     <span class="cfg-anchor" data-cfg="hevc_mode" :label="$t('config.hevc_mode')" />
     <span class="cfg-anchor" data-cfg="av1_mode" :label="$t('config.av1_mode')" />
@@ -140,12 +119,19 @@ const vendorName = computed(() => (shown.value ? NAME[shown.value] || encoderLab
     </MGroup>
   </MSection>
 
-  <MDialog v-model="formatAsk" v-if="formatWanted" :title="$t('config.codec_fixed_ask_title', { format: formatName(formatWanted) })" :icon="costsMost(formatWanted) ? 'warning' : 'info'" :tone="costsMost(formatWanted) ? 'warning' : 'info'">
-    <p class="m-dialog__message">{{ formatImpact(formatWanted, 'config.codec_fixed_ask_h264') }}</p>
+  <MDialog
+    v-if="pendingFormat"
+    :model-value="true"
+    :title="$t('config.codec_fixed_ask_title', { format: formatName(pendingFormat) })"
+    icon="warning"
+    @update:model-value="pendingFormat = ''"
+  >
+    <p class="m-dialog__message">{{ formatImpact(pendingFormat) }}</p>
     <p class="m-dialog__message">{{ $t('config.codec_fixed_ask_hint') }}</p>
     <template #actions>
-      <MButton variant="text" @click="keepFormat">{{ $t('config.codec_fixed_keep', { format: formatName(formatWanted) }) }}</MButton>
-      <MButton @click="useAuto">{{ $t('config.codec_fixed_use_auto') }}</MButton>
+      <MButton v-if="format !== 'auto'" variant="text" @click="pendingFormat = ''">{{ $t('_common.cancel') }}</MButton>
+      <MButton variant="text" @click="confirmFormat">{{ $t('config.codec_fixed_keep', { format: formatName(pendingFormat) }) }}</MButton>
+      <MButton autofocus @click="selectFormat('auto')">{{ $t('config.codec_fixed_use_auto') }}</MButton>
     </template>
   </MDialog>
 </template>
