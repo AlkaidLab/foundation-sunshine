@@ -415,7 +415,7 @@ namespace input {
    * @return 0 if no shortcut applied, > 0 if shortcut applied.
    */
   inline int
-  apply_shortcut(short keyCode, std::uint64_t session_id) {
+  apply_shortcut(short keyCode) {
     constexpr auto SUNSHINE_VK_F1 = 0x70;
     constexpr auto SUNSHINE_VK_F13 = 0x7C;
 
@@ -439,8 +439,7 @@ namespace input {
             "open_vdd_settings");
           return 1;
         }
-        // Never forward a reserved chord into the game, even on cancellation.
-        display_device::session_t::get().toggle_display_power(session_id);
+        display_device::session_t::get().toggle_display_power();
         return 1;
     }
 
@@ -1160,7 +1159,7 @@ namespace input {
       if (!release) {
         // A new key has been pressed down, we need to check for key combo's
         // If a key-combo has been pressed down, don't pass it through
-        if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode, input->session_id) > 0) {
+        if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
           return;
         }
 

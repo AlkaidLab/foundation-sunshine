@@ -1,18 +1,14 @@
 #pragma once
 
 // standard includes
-#include <atomic>
-#include <chrono>
-#include <cstdint>
 #include <mutex>
+#include <atomic>
 #include <optional>
 #include <string>
 // local includes
 #include "settings.h"
-#include "reset_result.h"
 #include "privacy_session.h"
 #include "vdd_utils.h"
-#include "vdd_ownership.h"
 
 namespace display_device {
 
@@ -153,17 +149,40 @@ namespace display_device {
      */
     void
     restore_state(bool shutting_down = false);
-
-    // Called with stream admission reserved, including after a forced cancel.
-    void
-    restore_after_stream();
 #ifdef _WIN32
     void revoke_privacy_tickets();
 #endif
 
-    // Ordinary resets discard the snapshot. An exclusive desktop must be
-    // restored first, which can require asynchronous teardown or an unlock.
-    reset_result_e
+    /**
+     * @brief Reset the persistence and currently held initial display state.
+     *
+     * This is normally used to get out of the "broken" state where the algorithm wants
+     * to restore the initial display state and refuses start the stream in most cases.
+     *
+     * This could happen if the display is no longer available or the hardware was changed
+     * and the device ids no longer match.
+     *
+     * The user then accepts that Sunshine is not able to restore the state and "agrees" to
+     * do it manually.
+     *
+     * @note This also stops the retry timer.
+     *
+     * EXAMPLES:
+     * ```cpp
+     * const std::shared_ptr<rtsp_stream::launch_session_t> launch_session; // Assuming ptr is properly initialized
+     * const config::video_t &video_config { config::video };
+     *
+     * const auto result = session_t::get().configure_display(video_config, *launch_session);
+     * if (!result) {
+     *   // Wait for user to decide what to do
+     *   const bool user_wants_reset { true };
+     *   if (user_wants_reset) {
+     *     session_t::get().reset_persistence();
+     *   }
+     * }
+     * ```
+     */
+    void
     reset_persistence();
 
     /**
@@ -173,20 +192,23 @@ namespace display_device {
     bool
     create_vdd_monitor(const std::string &client_name = "");
 
-    // Both tray providers must present the creation token for timed rollbacks.
-    // An explicit close has no token and is refused while the display is busy.
-    std::uint64_t create_tray_vdd();
-    vdd_close_e close_tray_vdd(std::optional<std::uint64_t> token = std::nullopt);
+    /**
+     * Create a VDD without displaying Core UI. Intended for tray providers.
+     */
+    bool
+    create_vdd_monitor_noninteractive();
 
-    // Internal display configuration and restore paths already hold mutex.
+    /**
+     * @brief Destroy VDD monitor
+     */
     bool
     destroy_vdd_monitor();
 
     /**
-     * @brief Create from the tray, or toggle an auxiliary VDD from the requesting stream.
+     * @brief Toggle display power
      */
     bool
-    toggle_display_power(std::optional<std::uint64_t> requester = std::nullopt);
+    toggle_display_power();
 
     /**
      * @brief Check if display is on
@@ -267,12 +289,6 @@ namespace display_device {
      */
     explicit session_t();
 
-    // Called with mutex held. Never keep it across an interactive dialog.
-    bool manual_vdd_allowed(std::optional<std::uint64_t> requester, bool closing);
-    std::uint64_t create_manual_vdd(std::optional<std::uint64_t> requester);
-    vdd_close_e close_manual_vdd(std::optional<std::uint64_t> requester, std::optional<std::uint64_t> token);
-    std::chrono::steady_clock::time_point next_toggle_ {};
-
 #ifdef _WIN32
     privacy_session_t privacy_;
     std::string privacy_display_id_; /**< Display captured by the current privacy session. */
@@ -295,8 +311,12 @@ namespace display_device {
     void
     restore_state_impl(revert_reason_e reason = revert_reason_e::stream_ended);
 
-    bool
-    try_restore_state(revert_reason_e reason);
+    /**
+     * @brief Start polling mechanism as fallback when CCD API is temporarily unavailable.
+     * @param reason The reason for reverting settings.
+     */
+    void
+    start_polling_restore(revert_reason_e reason);
 
     /**
      * @brief 执行依赖可访问交互式 Windows 会话的 VDD 显示操作。
@@ -306,13 +326,14 @@ namespace display_device {
 
     settings_t settings; /**< A class for managing display device settings. */
     std::mutex mutex; /**< A mutex for ensuring thread-safety. */
-    manual_vdd_owner_t manual_vdd_;
     std::string current_vdd_client_id; /**< Current client ID associated with VDD monitor. */
     std::string current_vdd_identifier; /**< Identity passed to the driver when creating this monitor. */
     std::string current_vdd_device_id;
     std::optional<vdd_utils::hdr_brightness_t> current_vdd_hdr_brightness; /**< HDR capabilities currently programmed into VDD. */
     std::optional<std::string> original_output_name; /**< Original output_name, including Auto (empty), before selecting a VDD. */
-    bool display_configured_ { false }; /**< A display configuration began and still needs cleanup. */
+    boost::optional<parsed_config_t::device_prep_e> current_device_prep; /**< Current device preparation mode, respecting client overrides. */
+    boost::optional<parsed_config_t::vdd_prep_e> current_vdd_prep; /**< Current VDD preparation mode for VDD mode sessions. */
+    boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
 

@@ -3,12 +3,12 @@
  * @brief Declarations for the streaming protocols.
  */
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
-#include <optional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,7 +19,6 @@
 #include "audio.h"
 #include "crypto.h"
 #include "session_info.h"
-#include "streaming/last_video_session.h"
 #include "video.h"
 
 namespace rtsp_stream {
@@ -81,9 +80,77 @@ namespace stream {
   };
 
   namespace session {
+    enum class stop_reason_e : int {
+      none,
+      control_disconnect,
+      control_timeout,
+      protocol_error,
+      video_ended,
+      audio_ended,
+      client_cancel,
+      host_terminate,
+    };
+
     const char *
     stop_reason_name(stop_reason_e reason);
 
+    enum class state_e : int {
+      STOPPED,  ///< The session is stopped
+      STOPPING,  ///< The session is stopping
+      STARTING,  ///< The session is starting
+      RUNNING,  ///< The session is running
+    };
+
+    struct lifecycle_snapshot_t {
+      state_e state;
+      stop_reason_e stop_reason;
+    };
+
+    class lifecycle_t {
+    public:
+      explicit lifecycle_t(state_e initial_state = state_e::STOPPED) noexcept:
+          _state(initial_state) {}
+
+      state_e
+      state() const noexcept {
+        return _state.load(std::memory_order_acquire);
+      }
+
+      void
+      set_state(state_e state) {
+        std::lock_guard lock(_mutex);
+        _state.store(state, std::memory_order_release);
+      }
+
+      bool
+      request_stop(stop_reason_e reason) {
+        std::lock_guard lock(_mutex);
+        if (_state.load(std::memory_order_relaxed) != state_e::RUNNING) {
+          return false;
+        }
+
+        _stop_reason = reason;
+        _state.store(state_e::STOPPING, std::memory_order_release);
+        return true;
+      }
+
+      lifecycle_snapshot_t
+      snapshot() const {
+        std::lock_guard lock(_mutex);
+        return {
+          _state.load(std::memory_order_relaxed),
+          _stop_reason,
+        };
+      }
+
+    private:
+      mutable std::mutex _mutex;
+      std::atomic<state_e> _state;
+      stop_reason_e _stop_reason { stop_reason_e::none };
+    };
+  }  // namespace session
+
+  namespace session {
     std::shared_ptr<session_t>
     alloc(config_t &config, rtsp_stream::launch_session_t &launch_session);
     int
@@ -91,12 +158,10 @@ namespace stream {
     void
     stop(session_t &session, stop_reason_e reason = stop_reason_e::none);
     void
-    join(session_t &session, last_video_session_t &last_video);
+    join(session_t &session);
     state_e
     state(session_t &session);
 
-    std::optional<std::string>
-    auxiliary_vdd_capture(const session_t &session, std::uint64_t requester);
     bool
     belongs_to_client(const session_t &session, const std::string &uuid);
 
@@ -107,20 +172,18 @@ namespace stream {
     bool
     has_active_video_sessions();
 
-    bool
-    global_cancel_pending();
-
     /**
-     * @brief Stop streaming asynchronously, optionally terminating the application.
+     * @brief 请求统一的异步应用取消流程。
+     *
+     * 手动 /cancel 和“所有客户端断开后结束串流”都通过此函数进入同一条清理链路。
+     * 函数只负责提交异步任务，不在调用线程中直接终止应用或恢复显示；任务会在 RTSP
+     * 执行上下文中重新检查条件，并由完成回调释放去重标记、终止应用和恢复显示状态。
+     *
+     * @param source 用于本地日志的触发原因，不会作为外部协议数据发送。
+     * @param require_no_video_session 是否要求任务执行时仍没有视频会话和待处理的 RTSP 票据。
      */
     void
-    request_global_cancel(std::string_view source, bool close_app = true);
-
-    // The display worker has no authority to stop a session or an app.
-    void
-    restore_stream_display();
-
-    void watch_display_restore(const std::function<void()> &restore);
+    request_global_cancel(std::string_view source, bool require_no_video_session = false, bool terminate_app = true);
 
     /**
      * @brief Send dynamic parameter change event to a specific client session.

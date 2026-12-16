@@ -111,9 +111,9 @@ namespace display_device {
     return true;
   }
 
-  bool
+  void
   settings_t::reset_persistence() {
-    return true;  // No display persistence on this platform.
+    // Not implemented
   }
 
 }  // namespace display_device

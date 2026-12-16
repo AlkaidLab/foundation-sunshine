@@ -85,7 +85,6 @@ import { MDiagnostics, MButton, MRemoteWindow, coachTexts, guideTexts, homeTexts
 import { useGuide } from '../composables/useGuide.js'
 import HelpPromos from '../components/common/HelpPromos.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
-import { displayResetNote } from '../composables/displayReset.js'
 import { useTroubleshooting } from '../composables/useTroubleshooting.js'
 import { useLogout } from '../composables/useLogout.js'
 import { useAiDiagnosis } from '../composables/useAiDiagnosis.js'
@@ -191,7 +190,7 @@ const noteText = (ok, yes, no) => (ok === true ? yes : ok === false ? { text: no
 const notes = computed(() => ({
   downloadLogs: downloadError.value || '',
   restart: restartPressed.value ? t('troubleshooting.restart_sunshine_success') : '',
-  resetDisplay: displayResetNote(resetDisplayDeviceStatus.value, t),
+  resetDisplay: noteText(resetDisplayDeviceStatus.value, t('troubleshooting.reset_display_device_success_windows'), t('troubleshooting.reset_display_device_error_windows')),
   forceClose: noteText(closeAppStatus.value, t('troubleshooting.force_close_success'), t('troubleshooting.force_close_error')),
   boom: boomPressed.value ? t('troubleshooting.boom_sunshine_success') : '',
 }))

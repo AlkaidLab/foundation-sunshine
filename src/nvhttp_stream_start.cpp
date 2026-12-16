@@ -730,7 +730,7 @@ namespace nvhttp::stream_start {
     auto outcome = classify_configure_result(display_result.result);
 
 #ifdef _WIN32
-    if (display_result.privacy_lease || launch_session.physical_screen_mode == display_device::physical_screen_mode_e::off || intent.privacy_artwork) {
+    if (launch_session.physical_screen_mode == display_device::physical_screen_mode_e::off || intent.privacy_artwork) {
       if (outcome != configure_outcome_e::ok || !display_result.privacy_lease) {
         if (display_result.cleanup_on_failure) display_device::session_t::get().restore_state();
         set_display_config_error(tree, display_result);

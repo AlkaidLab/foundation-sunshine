@@ -48,7 +48,7 @@ namespace rtsp_stream {
     void
     prune_locked(clock_t::time_point now) {
       tickets.erase(std::remove_if(tickets.begin(), tickets.end(), [now](const auto &ticket) {
-                      return !ticket.session || now >= ticket.session->handshake_deadline ||
+                      return !ticket.session ||
                              (ticket.state == launch_ticket_state_e::pending && now >= ticket.expires_at);
                     }),
                     tickets.end());
@@ -77,12 +77,6 @@ namespace rtsp_stream {
     std::lock_guard lock { _impl->mutex };
     _impl->prune_locked(now);
 
-    // Keep the configured idle timeout. A slow host explicitly configured
-    // for longer than a minute still gets one full timeout.
-    const auto budget = std::max(timeout, std::chrono::milliseconds { 60000 });
-    const auto deadline = session->display_lease ? session->display_lease->handshake_deadline(now, budget) : now + budget;
-    if (now >= deadline) return launch_ticket_register_e::expired;
-
     if (!session->client_cert_uuid.empty() || (!session->unique_id.empty() && session->unique_id != "unknown")) {
       auto same_client = std::find_if(_impl->tickets.begin(), _impl->tickets.end(), [&session](const auto &ticket) {
         return same_authenticated_client(ticket, *session) || same_legacy_client(ticket, *session);
@@ -92,10 +86,6 @@ namespace rtsp_stream {
           return launch_ticket_register_e::client_busy;
         }
 
-        // After ANNOUNCE the old ticket only serves PLAY. The display lease
-        // still caps retries if no video channel has actually connected.
-        const auto &previous = *same_client->session;
-        session->handshake_deadline = previous.stream_session_started ? deadline : std::min(deadline, previous.handshake_deadline);
         same_client->session = std::move(session);
         same_client->state = launch_ticket_state_e::pending;
         same_client->claim_count = 0;
@@ -118,7 +108,6 @@ namespace rtsp_stream {
       return launch_ticket_register_e::global_limit;
     }
 
-    session->handshake_deadline = deadline;
     _impl->tickets.push_back({
       .session = std::move(session),
       .state = launch_ticket_state_e::pending,
@@ -212,36 +201,8 @@ namespace rtsp_stream {
   }
 
   bool
-  launch_session_manager_t::registered(const launch_session_t &session) const {
-    std::lock_guard lock { _impl->mutex };
-    return std::any_of(_impl->tickets.begin(), _impl->tickets.end(), [&](const auto &ticket) {
-      return ticket.session.get() == &session;
-    });
-  }
-
-  void
-  launch_session_manager_t::mark_started(launch_session_t &session) {
-    std::lock_guard lock { _impl->mutex };
-    session.stream_session_started = true;
-  }
-
-  bool
-  launch_session_manager_t::has_unstarted_session() const {
-    std::lock_guard lock { _impl->mutex };
-    return std::any_of(_impl->tickets.begin(), _impl->tickets.end(), [](const auto &ticket) {
-      return !ticket.session->stream_session_started;
-    });
-  }
-
-  launch_session_manager_t::clock_t::time_point
-  launch_session_manager_t::next_expiration() const {
-    std::lock_guard lock { _impl->mutex };
-    auto next = clock_t::time_point::max();
-    for (const auto &ticket : _impl->tickets) {
-      next = std::min(next, ticket.session->handshake_deadline);
-      if (ticket.state == launch_ticket_state_e::pending) next = std::min(next, ticket.expires_at);
-    }
-    return next;
+  launch_session_manager_t::activate(std::uint32_t launch_session_id) {
+    return erase(launch_session_id);
   }
 
   bool

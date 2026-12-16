@@ -1,8 +1,6 @@
 #include "src/display_device/deferred_mode.h"
 #include "src/display_device/privacy_session.h"
-#include "src/display_device/vdd_ownership.h"
 #include "src/streaming/display_recovery.h"
-#include "src/streaming/stream_lifecycle.h"
 
 #include <future>
 #include <gtest/gtest.h>
@@ -189,7 +187,7 @@ TEST(PhysicalScreenMode, ConcurrentClientsMayFollowOrShareTheVerifiedModeWithout
   display_device::privacy_session_t session;
   for (auto mode : { physical_screen_mode_e::off, physical_screen_mode_e::artwork }) {
     ASSERT_FALSE(session.allows(mode));
-    auto ticket = session.begin(mode);
+    auto ticket = session.begin(mode, [](auto) {});
     EXPECT_TRUE(session.allows(physical_screen_mode_e::follow_host));
     EXPECT_EQ(session.allows(physical_screen_mode_e::off), mode == physical_screen_mode_e::off);
     EXPECT_EQ(session.allows(physical_screen_mode_e::artwork), mode == physical_screen_mode_e::artwork);
@@ -198,29 +196,36 @@ TEST(PhysicalScreenMode, ConcurrentClientsMayFollowOrShareTheVerifiedModeWithout
   }
 }
 
-TEST(PrivacySession, DisplayLeaseKeepsPrivacyUntilTheLastOwnerAndRestoresEvenOnPause) {
-  display_device::privacy_session_t privacy;
-  streaming::stream_lifecycle_t lifecycle;
-  std::vector<streaming::display_release_e> actions;
-  auto ticket = lifecycle.begin_display([&](auto, auto action) { actions.push_back(action); });
-  ticket->privacy = privacy.begin(physical_screen_mode_e::artwork);
-  auto stream = lifecycle.current();
+TEST(PrivacySession, ExpiredHandshakeReleasesDisplayAndMediaHoldsItThroughHandoff) {
+  display_device::privacy_session_t session;
+  std::vector<std::uint64_t> released;
+  auto record = [&](auto generation) { released.push_back(generation); };
+  auto ticket = session.begin(physical_screen_mode_e::artwork, record);
+  const auto abandoned = session.generation();
   ticket.reset();
-  ASSERT_TRUE(privacy.acquire());
-  stream->video_connected();
-  stream->video_ended(1, streaming::display_release_e::pause);
-  EXPECT_TRUE(actions.empty());
+  ASSERT_EQ(released, (std::vector<std::uint64_t> { abandoned }));
+  EXPECT_TRUE(session.owns(abandoned));
+  EXPECT_FALSE(session.acquire());
+
+  session.revoke();
+  ticket = session.begin(physical_screen_mode_e::artwork, record);
+  const auto active = session.generation();
+  EXPECT_FALSE(session.owns(abandoned)); // A queued timeout must not restore the new client's display.
+  auto stream = session.acquire();
+  auto second_stream = session.acquire();
+  ticket.reset();
   stream.reset();
-  EXPECT_FALSE(privacy.acquire());
-  EXPECT_EQ(actions, (std::vector { streaming::display_release_e::restore }));
+  EXPECT_EQ(released.size(), 1u);
+  second_stream.reset();
+  EXPECT_EQ(released, (std::vector<std::uint64_t> { abandoned, active }));
 }
 
 TEST(PrivacySession, ARevokedHandshakeCannotStartEvenAfterAnotherGenerationOpens) {
   display_device::privacy_session_t session;
-  auto ticket = session.begin(physical_screen_mode_e::artwork);
+  auto ticket = session.begin(physical_screen_mode_e::artwork, [](auto) {});
   auto queued_announce = ticket;
   session.revoke();
-  auto next_ticket = session.begin(physical_screen_mode_e::off);
+  auto next_ticket = session.begin(physical_screen_mode_e::off, [](auto) {});
   EXPECT_FALSE(queued_announce->load());
   EXPECT_TRUE(next_ticket->load());
 }
@@ -295,78 +300,4 @@ TEST(DisplayRecovery, NewSessionInheritsOnlyFromActiveSession) {
   EXPECT_EQ(choose(), "active");
   sessions.clear();
   EXPECT_EQ(choose(), "physical");
-}
-
-TEST(DisplayRecovery, TrayTimeoutCannotCloseAReusedOrRebuiltVdd) {
-  display_device::manual_vdd_owner_t owner;
-  const auto initial = owner.created();
-  using result = display_device::vdd_close_e;
-  EXPECT_EQ(owner.close_blocker(initial, false, true, true), result::retry);
-  EXPECT_FALSE(owner.close_blocker(initial, false, false, true));
-  EXPECT_EQ(owner.close_blocker(initial, false, true, false), result::rejected);
-  owner.invalidate();
-  EXPECT_EQ(owner.close_blocker(initial, false, true, true), result::rejected);
-  const auto next = owner.created();
-  EXPECT_EQ(owner.close_blocker(initial, false, false, true), result::rejected);
-  EXPECT_EQ(owner.close_blocker(next, true, true, true), result::rejected);
-  EXPECT_EQ(owner.close_blocker(0, false, false, true), result::rejected);
-  EXPECT_EQ(owner.close_blocker(std::nullopt, false, true, true), result::rejected);
-  EXPECT_FALSE(owner.close_blocker(std::nullopt, false, false, true));
-}
-
-TEST(DisplayRecovery, FailedEnumerationNeitherConfirmsRemovalNorCreatesAHeadlessDisplay) {
-  using action = display_device::vdd_recovery_e;
-  struct device { std::string friendly_name; };
-  using devices_t = std::map<std::string, device>;
-  std::optional<devices_t> devices;
-  auto recover = [&](bool keep, bool headless, bool cold_start) {
-    return display_device::vdd_recovery(devices, "Zako", keep, headless, cold_start);
-  };
-  EXPECT_EQ(recover(false, false, false), action::retry);
-  EXPECT_EQ(recover(true, true, true), action::retry);
-  devices.emplace();
-  EXPECT_EQ(recover(false, true, true), action::create);
-  EXPECT_EQ(recover(false, true, false), action::keep);
-  devices->emplace("id", device { "Zako" });
-  EXPECT_EQ(recover(false, true, false), action::keep);
-  EXPECT_EQ(recover(false, false, false), action::remove);
-  devices->emplace("panel", device { "panel" });
-  EXPECT_EQ(recover(false, true, false), action::remove);
-  EXPECT_EQ(recover(true, false, false), action::keep);
-}
-
-TEST(DisplayRecovery, RemoteCloseRequiresAnUnambiguousNonVirtualCapture) {
-  struct device { std::string display_name, friendly_name; };
-  using devices_t = std::map<std::string, device>;
-  std::optional<devices_t> devices;
-  auto allowed = [&](const std::string &active) {
-    return display_device::captures_other_display(devices, active, "Zako");
-  };
-  EXPECT_FALSE(allowed("panel"));
-  devices = devices_t { { "id1", { "DISPLAY1", "panel" } }, { "id2", { "DISPLAY2", "Zako" } } };
-  EXPECT_TRUE(allowed("id1"));
-  EXPECT_TRUE(allowed("DISPLAY1"));
-  EXPECT_TRUE(allowed("panel"));
-  EXPECT_FALSE(allowed(""));
-  EXPECT_FALSE(allowed("missing"));
-  EXPECT_FALSE(allowed("id2"));
-  EXPECT_FALSE(allowed("DISPLAY2"));
-  EXPECT_FALSE(allowed("Zako"));
-  devices->emplace("id3", device { "DISPLAY3", "panel" });
-  EXPECT_FALSE(allowed("panel"));
-}
-
-TEST(DisplayRecovery, PendingRecoveryCanOnlyReuseTheVerifiedSoleVirtualDisplay) {
-  struct device { std::string friendly_name; };
-  using devices_t = std::map<std::string, device>;
-  using layout_t = std::vector<std::vector<std::string>>;
-  std::optional<devices_t> devices;
-  const layout_t active { { "vdd" } };
-  EXPECT_FALSE(display_device::is_isolated_vdd(devices, active, "Zako"));
-  devices = devices_t { { "vdd", { "Zako" } } };
-  EXPECT_TRUE(display_device::is_isolated_vdd(devices, active, "Zako"));
-  EXPECT_FALSE(display_device::is_isolated_vdd(devices, layout_t {}, "Zako"));
-  EXPECT_FALSE(display_device::is_isolated_vdd(devices, layout_t { { "other" } }, "Zako"));
-  devices->emplace("monitor", device { "physical" });
-  EXPECT_FALSE(display_device::is_isolated_vdd(devices, active, "Zako"));
 }
