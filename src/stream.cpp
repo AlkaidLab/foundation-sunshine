@@ -5122,8 +5122,11 @@ namespace stream {
           if (config::stream.stop_on_last_video_session &&
               stop_reason != stop_reason_e::client_cancel &&
               stop_reason != stop_reason_e::host_terminate) {
+            // The Desktop entry has no application to keep, so ending its stream ends it as well.
+            const int running_app = proc::proc.running();
+            const bool desktop_stream = running_app > 0 && proc::proc.get_app_cmd(running_app).empty();
             request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session);
+              config::stream.stop_and_terminate_on_last_video_session || desktop_stream);
           }
         }
       }
