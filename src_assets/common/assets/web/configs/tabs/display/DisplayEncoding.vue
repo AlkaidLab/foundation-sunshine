@@ -1,7 +1,7 @@
 <script setup>
 import { computed, h, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MBanner, MButton, MChoiceCards, MExpander, MFooter, MGroup, MIcon, MInfo, MPageLoading, MSection, displayTreeTexts } from 'foundation-ui/vue'
+import { MBanner, MButton, MChoiceCards, MDialog, MExpander, MFooter, MGroup, MIcon, MInfo, MPageLoading, MSection, displayTreeTexts } from 'foundation-ui/vue'
 import { lazyPane } from '../../../utils/lazyPane.js'
 import BitrateControl from '../audiovideo/BitrateControl.vue'
 import CfgExpert from '../../../components/cfg/CfgExpert.vue'
@@ -25,7 +25,33 @@ const props = defineProps(['platform', 'config', 'encoders', 'focus'])
 const { t, locale } = useI18n()
 const x = computed(() => displayTreeTexts(locale.value))
 const live = useSettingsLive({ platform: props.platform, want: ['session', 'cpu', 'gpu'] })
-const { format, hdr } = useCodecFormat(props.config)
+const { format } = useCodecFormat(props.config)
+
+// Confirm before leaving Auto, where clients have the widest choice of codecs.
+const formatAsk = ref(false)
+const formatWanted = ref('')
+const formatModel = computed({
+  get: () => format.value,
+  set: (value) => {
+    if (value === 'auto' || format.value !== 'auto') { format.value = value; return }
+    formatWanted.value = value
+    formatAsk.value = true
+  },
+})
+const CODEC_NAMES = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1' }
+const formatName = (value) => value === 'auto' ? t('_common.auto') : CODEC_NAMES[value]
+// H.264 is the fixed format that costs a client the most (no HEVC, no AV1, no HDR): it is the one warned about
+const costsMost = (value) => value === 'h264'
+const formatImpact = (value, h264Key) => value === 'h264'
+  ? t(h264Key)
+  : t('config.codec_fixed_codec_unavailable', { codec: value === 'hevc' ? 'AV1' : 'HEVC' })
+const keepFormat = () => { format.value = formatWanted.value; formatAsk.value = false }
+const useAuto = () => {
+  if (format.value !== 'auto') {
+    format.value = 'auto'
+  }
+  formatAsk.value = false
+}
 
 const COMPONENTS = { nv: NvidiaNvencEncoder, qsv: IntelQuickSyncEncoder, amd: AmdAmfEncoder, vt: VideotoolboxEncoder, sw: SoftwareEncoder }
 const VALUE = { nv: 'nvenc', qsv: 'quicksync', amd: 'amdvce', vt: 'videotoolbox', sw: 'software' }
@@ -36,7 +62,11 @@ const CARD = { nv: /nvidia|geforce|rtx|gtx|quadro/i, qsv: /intel/i, amd: /amd|ra
 const ids = computed(() => (props.encoders || []).map((e) => e.id))
 
 // the video format
-const formatCards = computed(() => ['auto', 'h264', 'hevc', 'av1'].map((value) => ({ value, label: x.value.encoding.formats[value], text: x.value.encoding.formatText[value] })))
+const formatCards = computed(() => ['auto', 'h264', 'hevc', 'av1'].map((value) => ({
+  value,
+  label: formatName(value),
+  text: t(`config.codec_format_${value}_hint`),
+})))
 
 // the encoder
 const adapters = computed(() => (Array.isArray(props.config.adapters) ? props.config.adapters.map((a) => String(a?.name || '')) : []))
@@ -70,10 +100,18 @@ const vendorName = computed(() => (shown.value ? NAME[shown.value] || encoderLab
     <MGroup><BitrateControl :config="config" /></MGroup>
   </MSection>
 
-  <MSection :title="x.sections.encoders.format">
-    <MChoiceCards v-model="format" class="cfg-format-cards" data-cfg="codec_strategy" :label="$t('config.codec_strategy')" :options="formatCards">
-      <template #art="{ option }"><span class="cfg-format-art" :class="`is-${option.value}`">{{ option.value === 'auto' ? 'AUTO' : option.label }}</span></template>
+  <MSection :title="$t('config.codec_format_title')">
+    <template #action><MInfo :text="$t('config.codec_strategy_desc')" /></template>
+    <MChoiceCards v-model="formatModel" class="cfg-format-cards" data-cfg="codec_strategy" :label="$t('config.codec_strategy')" :options="formatCards">
+      <template #art="{ option }">
+        <MIcon v-if="option.value === 'auto'" name="bolt" fill />
+        <span v-else class="cfg-format-art" :class="`is-${option.value}`">{{ option.label }}</span>
+      </template>
     </MChoiceCards>
+    <MBanner v-if="format !== 'auto'" :tone="costsMost(format) ? 'warn' : 'info'" :icon="costsMost(format) ? 'warning' : 'info'">
+      {{ formatImpact(format, 'config.codec_fixed_banner_h264') }}
+      <template #actions><MButton variant="text" size="sm" @click="useAuto">{{ $t('config.codec_fixed_use_auto') }}</MButton></template>
+    </MBanner>
     <span class="cfg-anchor" data-cfg="hevc_mode" :label="$t('config.hevc_mode')" />
     <span class="cfg-anchor" data-cfg="av1_mode" :label="$t('config.av1_mode')" />
   </MSection>
@@ -101,12 +139,22 @@ const vendorName = computed(() => (shown.value ? NAME[shown.value] || encoderLab
       <CfgExpert control="switch" :config="config" k="vaapi_strict_rc_buffer" :on="true" :off="false" def="false" help="config.vaapi_strict_rc_buffer_desc" />
     </MGroup>
   </MSection>
+
+  <MDialog v-model="formatAsk" v-if="formatWanted" :title="$t('config.codec_fixed_ask_title', { format: formatName(formatWanted) })" :icon="costsMost(formatWanted) ? 'warning' : 'info'" :tone="costsMost(formatWanted) ? 'warning' : 'info'">
+    <p class="m-dialog__message">{{ formatImpact(formatWanted, 'config.codec_fixed_ask_h264') }}</p>
+    <p class="m-dialog__message">{{ $t('config.codec_fixed_ask_hint') }}</p>
+    <template #actions>
+      <MButton variant="text" @click="keepFormat">{{ $t('config.codec_fixed_keep', { format: formatName(formatWanted) }) }}</MButton>
+      <MButton @click="useAuto">{{ $t('config.codec_fixed_use_auto') }}</MButton>
+    </template>
+  </MDialog>
 </template>
 
 <style>
 .cfg-format-art { font: 700 18px/1 var(--md-ref-typeface-brand, sans-serif); letter-spacing: .02em; color: color-mix(in srgb, var(--md-sys-color-primary) 62%, var(--md-sys-color-on-surface)); }
 .cfg-encoder-cards.m-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
 .cfg-format-cards.m-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
-.cfg-encoder-cards .m-cards__text, .cfg-format-cards .m-cards__text, .cfg-encoder-cards .m-cards__label, .cfg-format-cards .m-cards__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cfg-encoder-cards .m-cards__text, .cfg-encoder-cards .m-cards__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cfg-format-cards .m-cards__label, .cfg-format-cards .m-cards__text { overflow-wrap: anywhere; }
 .cfg-anchor { display: block; height: 0; overflow: hidden; }
 </style>

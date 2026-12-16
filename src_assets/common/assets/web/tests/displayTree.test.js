@@ -57,6 +57,17 @@ test('the video format is the two codec modes seen as one choice: every pair of 
   assert.equal(formatOf({ hevc_mode: 3, av1_mode: 1 }), 'hevc')
 })
 
+test('leaving 自动 for one fixed video format asks first, and a fixed format in effect says so with the way back', () => {
+  const page = read('configs/tabs/display/DisplayEncoding.vue')
+  assert.match(page, /<MChoiceCards v-model="formatModel"/)
+  assert.match(page, /if \(value === 'auto' \|\| format\.value !== 'auto'\) \{ format\.value = value; return \}/)
+  assert.match(page, /<MDialog v-model="formatAsk"/)
+  assert.match(page, /<MBanner v-if="format !== 'auto'"/)
+  for (const key of ['ask_title', 'ask_h264', 'codec_unavailable', 'ask_hint', 'keep', 'use_auto', 'banner_h264']) {
+    for (const code of ['en', 'zh']) assert.ok(JSON.parse(read(`public/assets/locale/${code}.json`)).config[`codec_fixed_${key}`], `config.codec_fixed_${key} in ${code}`)
+  }
+})
+
 test('the display mode card: the scaling stops are 100 to 300 in steps of 25 and the GDI name comes from the host data', () => {
   assert.equal(SCALES[0], 100)
   assert.equal(SCALES.at(-1), 300)
