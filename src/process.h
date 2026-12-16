@@ -104,6 +104,13 @@ namespace proc {
     int
     running();
 
+    /**
+     * @brief Whether the current app runs no process of its own, like the Desktop entry or a detached
+     *        command. Ending its stream is what ends it.
+     */
+    bool
+    placebo_running() const;
+
     ~proc_t();
 
     const std::vector<ctx_t> &

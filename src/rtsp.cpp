@@ -48,6 +48,7 @@ extern "C" {
 #include "nvhttp.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
+#include "display_device/session.h"
 #include "rtsp.h"
 #include "spatial_transport/mat_live_session.h"
 #include "src/log_text.h"
@@ -72,14 +73,63 @@ using namespace std::literals;
 namespace rtsp_stream {
   namespace {
     boost::atomic_uint32_t launch_preparations { 0 };
-  }
+    boost::atomic_uint32_t joining_sessions { 0 };
+
+    // clear() removes the sessions from the table before it joins them, so the table can be empty
+    // while the display decision of their join is still pending. A deferred restore waits for this
+    // count instead of mistaking that window for an idle host.
+    struct joining_sessions_guard_t {
+      joining_sessions_guard_t() {
+        ++joining_sessions;
+      }
+
+      ~joining_sessions_guard_t() {
+        --joining_sessions;
+      }
+
+      joining_sessions_guard_t(const joining_sessions_guard_t &) = delete;
+      joining_sessions_guard_t &
+      operator=(const joining_sessions_guard_t &) = delete;
+    };
+
+    // restore_state_impl() holds the session mutex while it waits on the display driver, so the
+    // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
+    // the display session. The deferred check and the restore stay under the session mutex.
+    void
+    restore_deferred_display_state_async() {
+      task_pool.push([]() {
+        try {
+          display_device::session_t::get().restore_state_if_deferred();
+        }
+        catch (const std::exception &e) {
+          BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
+        }
+        catch (...) {
+          BOOST_LOG(error) << "Failed to restore deferred display state"sv;
+        }
+      });
+    }
+  }  // namespace
 
   launch_preparation_guard_t::launch_preparation_guard_t() noexcept {
     ++launch_preparations;
   }
 
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
-    --launch_preparations;
+    const std::uint32_t remaining = --launch_preparations;
+    if (remaining == 0) {
+      // This destructor runs on the NVHTTP handler thread, not on the RTSP loop, so the restore can
+      // stay here. The destructor is noexcept, and the restore can throw.
+      try {
+        display_device::session_t::get().restore_state_if_deferred();
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
+      }
+      catch (...) {
+        BOOST_LOG(error) << "Failed to restore deferred display state"sv;
+      }
+    }
   }
 
   void
@@ -882,6 +932,7 @@ namespace rtsp_stream {
             if (pruned != 0) {
               BOOST_LOG(debug) << "Expired "sv << pruned << " pending RTSP launch ticket(s)"sv;
             }
+            restore_deferred_display_state_async();
           }
           else if (ec != boost::asio::error::operation_aborted) {
             BOOST_LOG(debug) << "Timer error: "sv << ec.message();
@@ -909,6 +960,7 @@ namespace rtsp_stream {
       }
 
       std::vector<std::shared_ptr<stream::session_t>> sessions_to_join;
+      std::optional<joining_sessions_guard_t> joining_guard;
       {
         auto lg = _session_slots.lock();
 
@@ -923,12 +975,23 @@ namespace rtsp_stream {
             i++;
           }
         }
+
+        // Created under the table lock, so nobody can see the sessions gone before the count is up.
+        if (!sessions_to_join.empty()) {
+          joining_guard.emplace();
+        }
       }
 
       // join 可能等待编码和网络线程，等待期间不能持有会话表锁，
       // 否则其他 RTSP/NVHTTP 请求也会被一起堵住。
       for (const auto &session : sessions_to_join) {
         stream::session::join(*session);
+      }
+
+      if (joining_guard) {
+        // Release the count first, so that the re-check sees the joins as finished.
+        joining_guard.reset();
+        restore_deferred_display_state_async();
       }
     }
 
@@ -1094,9 +1157,17 @@ namespace rtsp_stream {
 
   bool
   session_starting_or_active() {
-    return launch_preparations.load() != 0 ||
-           server.pending_session_count() != 0 ||
-           server.session_count() != 0;
+    return session_starting() || server.session_count() != 0;
+  }
+
+  bool
+  session_starting() {
+    return launch_preparations.load() != 0 || server.pending_session_count() != 0;
+  }
+
+  bool
+  sessions_being_joined() {
+    return joining_sessions.load() != 0;
   }
 
   void

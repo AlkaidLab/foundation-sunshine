@@ -4849,8 +4849,10 @@ namespace stream {
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
           [require_no_video_session]() {
+            // A launch or resume in preparation owns the display and may still publish its ticket;
+            // it must not be terminated underneath.
             const bool cancel = !require_no_video_session ||
-                                (video_session_count() == 0 && rtsp_stream::pending_session_count() == 0);
+                                (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
@@ -4868,8 +4870,22 @@ namespace stream {
               // Consume the merged intent: an explicit /cancel that arrived
               // while this cancel was pending upgrades the slot to terminate.
               if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
-                if (proc::proc.running() > 0) {
+                // A launch or resume that began after the cancel was decided keeps its application.
+                if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
+                }
+              }
+              else {
+                // The auto-end keeps the application running: the stream itself is over,
+                // so the status shows ended instead of the paused state the session end
+                // left behind. A client may still resume the running application.
+                // A session that started after the cancel was decided (a resume) keeps its own streaming status.
+                if (proc::proc.running() > 0 &&
+                    video_session_count() == 0 && rtsp_stream::pending_session_count() == 0) {
+                  tray_state::set_idle(proc::proc.get_last_run_app_name());
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+                  system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
+#endif
                 }
               }
             }
@@ -4881,7 +4897,7 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state();
+              display_device::session_t::get().restore_state_if_no_session_starting();
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -5095,7 +5111,12 @@ namespace stream {
 
           if (restore_display_state) {
             enter(streaming::join_stage_e::display_restore);
-            display_device::session_t::get().restore_state();
+            display_device::session_t::get().restore_state_if_no_session_starting();
+          }
+          else {
+            // The paused application keeps the streaming layout, so a restore deferred by an earlier
+            // cancel must not undo it once another ticket expires.
+            display_device::session_t::get().cancel_deferred_restore();
           }
 
           enter(streaming::join_stage_e::platform_stop);
@@ -5104,8 +5125,10 @@ namespace stream {
           if (config::stream.stop_on_last_video_session &&
               stop_reason != stop_reason_e::client_cancel &&
               stop_reason != stop_reason_e::host_terminate) {
+            // An app without a process of its own, like the Desktop entry, has nothing to keep,
+            // so ending its stream ends it as well.
             request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session);
+              config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running());
           }
         }
       }
