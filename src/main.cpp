@@ -863,6 +863,7 @@ main(int argc, char *argv[]) {
   mainThreadLoop(shutdown_event);
   // Every way out of the loop is an exit: the service must not adopt this process from here on, whichever path raised the event.
   lifetime::core_state_stopping();
+  rtsp_stream::begin_shutdown();
   // The run ended because it was asked to: it is not a failed start, whatever the clean-up below meets.
   startup_guard.note_clean_exit();
   // A probe still inside the graphics driver does not hold the exit; one that is finishing gets a moment so the tear-down does not run under it.
@@ -889,16 +890,20 @@ main(int argc, char *argv[]) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   system_tray::end_tray();
 #endif
+  // Drain launch handlers and media before the final desktop restoration.
+  // The display mutex serializes any in-flight restore. Application undo
+  // commands can outlast the shutdown watchdog, so wait for them afterwards.
+  httpThread.join();
+  configThread.join();
+  rtspThread.join();
+
   try {
     display_device::session_t::get().restore_state(true);
   }
   catch (...) {
   }
+  rtsp_stream::join_cleanup();
   display_device_deinit_guard = nullptr;
-
-  httpThread.join();
-  configThread.join();
-  rtspThread.join();
 
   // the sessions have ended: the last events go to the disk queue (no wait for the network) and the sender stops
   telemetry::stop();

@@ -18,6 +18,7 @@
 #include "src/config.h"
 #include "src/display_device/display_device.h"
 #include "src/display_device/session.h"
+#include "src/tray/system_tray_i18n.h"
 #include "src/display_device/vdd_utils.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
@@ -39,6 +40,7 @@ namespace tray_http {
     std::atomic<bool> tray_vdd_action_cooldown { false };
     std::atomic<bool> tray_vdd_action_running { false };
     std::atomic<std::uint64_t> tray_vdd_confirmation_operation_id { 0 };
+    std::uint64_t tray_vdd_confirmation_token {};  // Protected by tray_action_mutex.
     std::atomic<bool> tray_app_termination_running { false };
     enum class tray_lifecycle_action_e : std::uint8_t {
       none,
@@ -248,26 +250,42 @@ namespace tray_http {
     schedule_vdd_confirmation_timeout(std::uint64_t operation_id);
 
     bool
-    dispatch_tray_vdd_action(bool create, const std::uint64_t operation_id) {
+    dispatch_tray_vdd_action(bool create, const std::uint64_t operation_id,
+      std::optional<std::uint64_t> token = std::nullopt) {
       try {
-        tray_action_executor().push([create, operation_id]() {
+        tray_action_executor().push([create, operation_id, token]() {
           const auto action_name = create ? "create"sv : "close"sv;
           BOOST_LOG(info) << (create ? "Creating"sv : "Closing"sv) << " VDD from GUI tray"sv;
 
           try {
-            const bool success = create ?
-                                   display_device::session_t::get().create_vdd_monitor_noninteractive() :
-                                   display_device::session_t::get().destroy_vdd_monitor();
-            if (create && success) {
-              tray_vdd_action_running = false;
-              tray_vdd_confirmation_operation_id = operation_id;
-              tray_state::set_vdd_confirmation(true, operation_id);
+            auto &display = display_device::session_t::get();
+            const auto created = create ? display.create_tray_vdd() : 0;
+            if (!create) {
+              const auto result = display.close_tray_vdd(token);
+              if (result == display_device::vdd_close_e::retry) {
+                task_pool.pushDelayed([operation_id, token] {
+                  if (!dispatch_tray_vdd_action(false, operation_id, token)) {
+                    finish_tray_vdd_action(operation_id, false, "Failed to retry virtual display rollback"sv);
+                  }
+                }, 1s);
+                return;
+              }
+              finish_tray_vdd_action(operation_id, result == display_device::vdd_close_e::closed, "Failed to close virtual display"sv);
+            }
+            else if (created) {
+              {
+                std::lock_guard lock { tray_action_mutex };
+                tray_vdd_confirmation_token = created;
+                tray_vdd_confirmation_operation_id = operation_id;
+                tray_state::set_vdd_confirmation(true, operation_id);
+                tray_vdd_action_running = false;
+              }
               update_tray_vdd_state();
               tray_state::complete_operation(operation_id, true, "Virtual display created; awaiting confirmation");
               schedule_vdd_confirmation_timeout(operation_id);
             }
             else {
-              finish_tray_vdd_action(operation_id, success, create ? "Failed to create virtual display"sv : "Failed to close virtual display"sv);
+              finish_tray_vdd_action(operation_id, false, "Failed to create virtual display"sv);
             }
           }
           catch (const std::exception &e) {
@@ -293,11 +311,11 @@ namespace tray_http {
         }
 
         tray_state::set_vdd_confirmation(false);
+        const auto token = tray_vdd_confirmation_token;
         tray_vdd_action_running = true;
         lock.unlock();
         update_tray_vdd_state();
-        tray_state::set_notification("Virtual display", "Virtual display was not confirmed and was closed", "default");
-        if (!dispatch_tray_vdd_action(false, operation_id)) {
+        if (!dispatch_tray_vdd_action(false, operation_id, token)) {
           tray_vdd_action_running = false;
           update_tray_vdd_state();
         }
@@ -393,10 +411,11 @@ namespace tray_http {
           update_tray_vdd_state();
           return action_success("Virtual display is already closed");
         }
+        const auto token = tray_vdd_confirmation_token;
         tray_vdd_action_running = true;
         lock.unlock();
         update_tray_vdd_state();
-        if (!dispatch_tray_vdd_action(false, *operation_id)) {
+        if (!dispatch_tray_vdd_action(false, *operation_id, token)) {
           tray_vdd_action_running = false;
           update_tray_vdd_state();
           return action_error("Failed to start virtual display rollback");
@@ -502,9 +521,14 @@ namespace tray_http {
           return action_error("Display device config cannot reset while a VDD action is in progress or cooling down");
         }
         BOOST_LOG(info) << "Resetting display device config from GUI tray"sv;
-        display_device::session_t::get().reset_persistence();
-        update_tray_vdd_state();
-        return action_success("Display device config reset");
+        const auto result = display_device::session_t::get().reset_persistence();
+        const auto message = system_tray_i18n::display_reset_message(result);
+        if (result == display_device::reset_result_e::completed) update_tray_vdd_state();
+        // The tray acknowledges an accepted request and displays its actual state.
+        const bool accepted = result == display_device::reset_result_e::completed || result == display_device::reset_result_e::pending;
+        auto response = accepted ? action_success(message) : action_error(message);
+        response["result"] = display_device::reset_result_name(result);
+        return response;
       }
 
       if (action == "restart") {

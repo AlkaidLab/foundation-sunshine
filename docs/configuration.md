@@ -316,10 +316,17 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            When enabled, Sunshine ends the application and restores the display when all clients disconnect.
-            Internally, the action is triggered when the last video session ends; any remaining control-only
-            sessions are closed as part of the same cleanup. Save and apply the setting for it to take effect.
-            When disabled, the existing Resume behavior is kept.
+            When the last video client disconnects, close any remaining control-only sessions and restore
+            the display. The application stays available for Resume unless
+            <code>stop_and_terminate_on_last_video_session</code> is also enabled.
+            With auto-end disabled, an ordinary stream can stay paused while the application runs.
+            If no client has reached the video channel since display preparation, a handshake timeout
+            restores the display and leaves the application running regardless of either setting.
+            If a video client disconnected while another was connecting, a failed reconnect
+            completes the earlier disconnect action. A successful reconnect keeps the app running.
+            Display restoration never requests application termination. An automatic stop only affects
+            the original app instance.
+            A new application launch that fails to publish its ticket is still rolled back.
         </td>
     </tr>
     <tr>
@@ -335,6 +342,15 @@ provide the desktop of a separate RDP session.
             @endcode</td>
     </tr>
 </table>
+
+### [stop_and_terminate_on_last_video_session](https://localhost:47990/config/#stop_and_terminate_on_last_video_session)
+
+When <code>stop_on_last_video_session</code> is enabled, also terminate the application after
+the last video client disconnects. This setting defaults to <code>disabled</code>.
+
+@code{}
+stop_and_terminate_on_last_video_session = disabled
+@endcode
 
 ### widget_token
 
@@ -1836,6 +1852,9 @@ provide the desktop of a separate RDP session.
         <td>Description</td>
         <td colspan="2">
             How long to wait, in milliseconds, for data from Moonlight before shutting down the stream.
+            Each RTSP request must finish within the timeout from connection. Receiving part of a
+            request does not restart its timer. The entire handshake is limited to 60000 ms or
+            the configured ping timeout, whichever is longer, even if the pending ticket is replaced.
         </td>
     </tr>
     <tr>

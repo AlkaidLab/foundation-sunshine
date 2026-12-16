@@ -707,8 +707,8 @@ namespace display_device {
         }
       }
 
-      if (skip_vdd_destroy) {
-        BOOST_LOG(debug) << "VDD已由调用方销毁，跳过try_revert_settings中的VDD销毁逻辑";
+      if (skip_vdd_destroy || !data.privacy_primary.empty()) {
+        BOOST_LOG(debug) << "Leaving VDD removal to the session after desktop restoration";
       }
       else if (config::video.vdd_keep_enabled) {
         BOOST_LOG(debug) << "VDD保持启用模式已开启，保留VDD";
@@ -747,7 +747,20 @@ namespace display_device {
         }
       }
 
-      auto result = restore_display_settings(data, restore_topology, data_modified);
+      // A resident VDD can survive filtering even if every physical output
+      // from the exclusive baseline is temporarily absent.
+      if (!data.privacy_primary.empty() && keep_vdd && !vdd_in_initial.empty()) {
+        const auto original = get_device_ids_from_topology(data.topology.initial);
+        const auto available = get_device_ids_from_topology(restore_topology.initial);
+        if (original.size() > vdd_in_initial.size() &&
+            std::ranges::all_of(available, [&](const auto &id) { return vdd_in_initial.contains(id); })) {
+          BOOST_LOG(warning) << "Only the resident VDD is available; retaining the original desktop";
+          return false;
+        }
+      }
+
+      const bool retiring_primary_vdd = !keep_vdd && vdd_in_initial.contains(data.privacy_primary);
+      auto result = restore_display_settings(data, restore_topology, data_modified, retiring_primary_vdd);
       // Fix HDR states for newly enabled devices
       if (!result.newly_enabled_devices.empty()) {
         const auto current_hdr_states = get_current_hdr_states(get_device_ids_from_topology(result.active_topology));
@@ -849,7 +862,7 @@ namespace display_device {
      * remove_file("/foo/bar.json");
      * ```
      */
-    void
+    bool
     remove_file(const std::filesystem::path &filepath) {
       try {
         if (!filepath.empty()) {
@@ -858,7 +871,9 @@ namespace display_device {
       }
       catch (const std::exception &err) {
         BOOST_LOG(error) << "Failed to remove " << filepath << ". Error: " << err.what();
+        return false;
       }
+      return true;
     }
 
   }  // namespace
@@ -868,7 +883,7 @@ namespace display_device {
   settings_t::~settings_t() = default;
 
   bool
-  settings_t::save_privacy_baseline() {
+  settings_t::save_exclusive_baseline() {
     if (filepath.empty()) return false;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
@@ -884,6 +899,10 @@ namespace display_device {
       return entry.second.device_state == device_state_e::primary;
     });
     if (primary == devices->end()) return false;
+
+    // A previously created headless VDD has no physical desktop to save.
+    if (!persistent_data && primary->second.friendly_name == ZAKO_NAME &&
+        is_vdd_only_topology(topology, primary->first)) return true;
 
     persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
     if (snapshot.topology.initial.empty()) snapshot.topology.initial = topology;
@@ -902,12 +921,14 @@ namespace display_device {
   }
 
   bool
+  settings_t::load_persistent_data() {
+    if (!persistent_data) persistent_data = load_settings(filepath);
+    return persistent_data != nullptr;
+  }
+
+  bool
   settings_t::load_privacy_baseline() {
-    if (persistent_data) return !persistent_data->privacy_primary.empty();
-    auto saved = load_settings(filepath);
-    if (!saved || saved->privacy_primary.empty()) return false;
-    persistent_data = std::move(saved);
-    return true;
+    return load_persistent_data() && !persistent_data->privacy_primary.empty();
   }
 
   void
@@ -1312,7 +1333,7 @@ namespace display_device {
       }
 
       // 清理持久化数据
-      remove_file(filepath);
+      if (!remove_file(filepath)) return false;
       persistent_data = nullptr;
 
       // 释放音频数据
@@ -1325,39 +1346,22 @@ namespace display_device {
     return true;
   }
 
-  void
+  bool
   settings_t::reset_persistence() {
     BOOST_LOG(info) << "Purging persistent display device data (trying to reset settings one last time).";
     if (persistent_data && !revert_settings(revert_reason_e::persistence_reset)) {
       BOOST_LOG(info) << "Failed to revert settings - proceeding to reset persistence.";
     }
 
-    remove_file(filepath);
+    if (!remove_file(filepath)) return false;
     persistent_data = nullptr;
-
     release_audio_sink();
+    return true;
   }
 
   bool
   settings_t::has_persistent_data() const {
     return persistent_data != nullptr;
-  }
-
-  bool
-  settings_t::is_vdd_in_initial_topology() const {
-    if (!persistent_data) {
-      return false;
-    }
-
-    for (const auto &group : persistent_data->topology.initial) {
-      for (const auto &device_id : group) {
-        const auto friendly_name = get_display_friendly_name(device_id);
-        if (friendly_name == ZAKO_NAME) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   void

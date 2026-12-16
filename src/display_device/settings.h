@@ -205,30 +205,8 @@ namespace display_device {
     bool
     revert_settings(revert_reason_e reason = revert_reason_e::stream_ended, bool skip_vdd_destroy = false);
 
-    /**
-     * @brief Reset the persistence and currently held initial display state.
-     * @see session_t::reset_persistence for more details.
-     *
-     * EXAMPLES:
-     * ```cpp
-     * const std::shared_ptr<rtsp_stream::launch_session_t> launch_session; // Assuming ptr is properly initialized
-     * const config::video_t &video_config { config::video };
-     *
-     * settings_t settings;
-     * const auto result = settings.apply_config(video_config, *launch_session);
-     * if (result) {
-     *   // Wait for some time
-     *   if (settings.revert_settings()) {
-     *     // Wait for user input
-     *     const bool user_wants_reset { true };
-     *     if (user_wants_reset) {
-     *       settings.reset_persistence();
-     *     }
-     *   }
-     * }
-     * ```
-     */
-   void
+    // Return false if the saved file could not be removed.
+    bool
     reset_persistence();
 
     /**
@@ -240,16 +218,10 @@ namespace display_device {
 
 #ifdef _WIN32
     // Persist before Windows can move the primary or reassign outputs during VDD creation.
-    bool save_privacy_baseline();
+    bool save_exclusive_baseline();
+    bool load_persistent_data();
     bool load_privacy_baseline();
 #endif
-
-    /**
-     * @brief Check if VDD is in the initial topology.
-     * @returns True if VDD is in the initial topology, false otherwise.
-     */
-    bool
-    is_vdd_in_initial_topology() const;
 
     /**
      * @brief Remove VDD from initial and modified topology.

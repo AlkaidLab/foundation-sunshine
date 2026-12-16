@@ -104,6 +104,11 @@ namespace proc {
     int
     running();
 
+    // An application ID can be launched again while a previous display cleanup
+    // is waiting for the last RTSP ticket. Only the original run may be ended.
+    std::pair<int, std::uint64_t> running_instance();
+    void terminate_instance(std::uint64_t expected);
+
     ~proc_t();
 
     const std::vector<ctx_t> &
@@ -155,6 +160,7 @@ namespace proc {
     lifecycle_mutex_t _lifecycle_mutex;
 
     int _app_id;
+    std::uint64_t _run_id {};
 
     std::string _apps_etag;
 

@@ -2,6 +2,8 @@
 
 #include <string>
 
+#include "src/display_device/reset_result.h"
+
 namespace system_tray_i18n {
   // String key constants
   extern const std::string KEY_QUIT_TITLE;
@@ -43,6 +45,7 @@ namespace system_tray_i18n {
   extern const std::string KEY_RESET_DISPLAY_DEVICE_CONFIG;
   extern const std::string KEY_RESET_DISPLAY_CONFIRM_TITLE;
   extern const std::string KEY_RESET_DISPLAY_CONFIRM_MSG;
+  std::string display_reset_message(display_device::reset_result_e result);
   extern const std::string KEY_RESTART;
   extern const std::string KEY_QUIT;
   

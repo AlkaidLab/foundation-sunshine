@@ -20,7 +20,6 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <limits>
 #include <locale>
 #include <mutex>
@@ -28,6 +27,7 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "src/globals.h"
@@ -46,12 +46,6 @@ namespace pt = boost::property_tree;
 namespace display_device {
   namespace vdd_utils {
 
-    const std::chrono::milliseconds kDefaultDebounceInterval { 2000 };
-
-    // 上次切换显示器的时间点
-    static std::chrono::steady_clock::time_point last_toggle_time { std::chrono::steady_clock::now() };
-    // 防抖间隔
-    static std::chrono::milliseconds debounce_interval { kDefaultDebounceInterval };
     // 上一次使用的客户端UUID，用于在没有提供UUID时使用
     static std::string last_used_client_uuid;
 
@@ -681,95 +675,48 @@ namespace display_device {
     }
 
     bool
-    toggle_display_power() {
-      auto now = std::chrono::steady_clock::now();
-
-      if (now - last_toggle_time < debounce_interval) {
-        BOOST_LOG(debug) << "忽略快速重复的显示器开关请求，请等待"
-                         << std::chrono::duration_cast<std::chrono::seconds>(
-                              debounce_interval - (now - last_toggle_time))
-                              .count()
-                         << "秒";
-        return false;
-      }
-
-      last_toggle_time = now;
-
-      if (is_display_on()) {
-        destroy_vdd_monitor();
-        return true;
-      }
-
+    confirm_create_vdd() {
       // 创建前先确认
       std::wstring confirm_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_CREATE_TITLE));
       std::wstring confirm_message = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_CREATE_MSG));
 
-      if (MessageBoxW(NULL, confirm_message.c_str(), confirm_title.c_str(), MB_OKCANCEL | MB_ICONQUESTION) == IDCANCEL) {
+      if (MessageBoxW(NULL, confirm_message.c_str(), confirm_title.c_str(), MB_OKCANCEL | MB_ICONQUESTION) != IDOK) {
         BOOST_LOG(info) << system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CANCEL_CREATE_LOG);
         return false;
       }
 
-      if (!create_vdd_monitor("", vdd_utils::hdr_brightness_t {}, vdd_utils::physical_size_t {})) {
-        return false;
-      }
-
-      // 保存创建虚拟显示器前的物理设备列表
-      // 同时从所有可用设备中查找物理显示器（包括可能被禁用的）
-      const auto physical_devices_before = collect_physical_devices_for_preservation();
-
-      // 后台线程确保VDD处于扩展模式，并进行二次确认
-      std::thread([vdd_device_id = find_device_by_friendlyname(ZAKO_NAME), physical_devices_before]() mutable {
-        if (vdd_device_id.empty()) {
-          std::this_thread::sleep_for(std::chrono::seconds(2));
-          vdd_device_id = find_device_by_friendlyname(ZAKO_NAME);
-        }
-
-        if (vdd_device_id.empty()) {
-          BOOST_LOG(warning) << "无法找到基地显示器设备，跳过配置";
-        }
-        else {
-          BOOST_LOG(info) << "找到基地显示器设备: " << vdd_device_id;
-
-          if (ensure_vdd_extended_mode(vdd_device_id, physical_devices_before)) {
-            BOOST_LOG(info) << "已确保基地显示器处于扩展模式";
-          }
-        }
-
-        // 创建后二次确认，20秒超时
-        constexpr auto timeout = std::chrono::seconds(20);
-        std::wstring dialog_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
-        std::wstring confirm_message = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_MSG));
-
-        auto future = std::async(std::launch::async, [&]() {
-          return MessageBoxW(nullptr, confirm_message.c_str(), dialog_title.c_str(), MB_YESNO | MB_ICONQUESTION) == IDYES;
-        });
-
-        if (future.wait_for(timeout) == std::future_status::ready && future.get()) {
-          BOOST_LOG(info) << "用户确认保留基地显示器";
-          return;
-        }
-
-        BOOST_LOG(info) << "用户未确认或超时，自动销毁基地显示器";
-
-        std::wstring w_dialog_title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
-        if (HWND hwnd = FindWindowW(L"#32770", w_dialog_title.c_str()); hwnd && IsWindow(hwnd)) {
-          PostMessage(hwnd, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), 0);
-          PostMessage(hwnd, WM_CLOSE, 0, 0);
-
-          for (int i = 0; i < 5 && IsWindow(hwnd); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-          }
-
-          if (IsWindow(hwnd)) {
-            BOOST_LOG(warning) << "无法正常关闭确认窗口，尝试终止窗口进程";
-            EndDialog(hwnd, IDNO);
-          }
-        }
-
-        destroy_vdd_monitor();
-      }).detach();
-
       return true;
+    }
+
+    namespace {
+      // MessageBox pumps this thread's timers. Limit dismissal to this
+      // dialog thread so a late timeout cannot reject a newer confirmation.
+      void CALLBACK
+      expire_keep_dialog(HWND, UINT, UINT_PTR, DWORD) {
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM) -> BOOL {
+          wchar_t type[32] {};
+          if (GetClassNameW(window, type, 32) && std::wstring_view(type) == L"#32770") {
+            PostMessageW(window, WM_COMMAND, MAKEWPARAM(IDNO, BN_CLICKED), 0);
+            return FALSE;
+          }
+          return TRUE;
+        }, 0);
+      }
+    }  // namespace
+
+    void
+    confirm_keep_vdd_async(std::function<void()> rollback) {
+      std::thread([rollback = std::move(rollback)] {
+        const auto title = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_TITLE));
+        const auto message = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(system_tray_i18n::KEY_VDD_CONFIRM_KEEP_MSG));
+        const auto timer = SetTimer(nullptr, 0, 20000, expire_keep_dialog);
+        if (timer) {
+          const auto result = MessageBoxW(nullptr, message.c_str(), title.c_str(), MB_YESNO | MB_ICONQUESTION);
+          KillTimer(nullptr, timer);
+          if (result == IDYES) return;
+        }
+        rollback();
+      }).detach();
     }
 
     VddSettings

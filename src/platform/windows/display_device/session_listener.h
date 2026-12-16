@@ -38,12 +38,6 @@ namespace display_device {
     deinit();
 
     /**
-     * @brief Check if event-based listening is active.
-     */
-    static bool
-    is_event_based();
-
-    /**
      * @brief Add a task to be executed on unlock (or immediately if already unlocked).
      * @param task Function to execute.
      * @note New task replaces existing pending task to avoid duplicates.
@@ -56,6 +50,10 @@ namespace display_device {
      */
     static void
     clear_unlock_task();
+
+    // Register the rescue shortcut only while an exclusive VDD owns the console.
+    static void
+    set_recovery_hotkey(bool enabled);
 
   private:
     // 单一mutex管理所有共享状态

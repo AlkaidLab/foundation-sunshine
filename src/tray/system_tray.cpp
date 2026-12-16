@@ -286,8 +286,7 @@ namespace system_tray {
     if (s_vdd_in_cooldown || !is_vdd_active() || config::video.vdd_keep_enabled) return;
 
     BOOST_LOG(info) << "Closing VDD from system tray (Separate Item)"sv;
-    display_device::session_t::get().destroy_vdd_monitor();
-    start_vdd_cooldown();
+    if (display_device::session_t::get().close_tray_vdd() == display_device::vdd_close_e::closed) start_vdd_cooldown();
   };
 
   // 保持启用回调
@@ -386,7 +385,12 @@ namespace system_tray {
 
     if (msgboxID == IDYES) {
       BOOST_LOG(info) << "Resetting display device config from system tray"sv;
-      display_device::session_t::get().reset_persistence();
+      const auto result = display_device::session_t::get().reset_persistence();
+      if (result != display_device::reset_result_e::completed) {
+        const auto text = system_tray_i18n::utf8_to_wstring(system_tray_i18n::display_reset_message(result));
+        const auto icon = result == display_device::reset_result_e::pending ? MB_ICONINFORMATION : MB_ICONWARNING;
+        MessageBoxW(nullptr, text.c_str(), title.c_str(), MB_OK | icon);
+      }
     }
     else {
       BOOST_LOG(info) << "User cancelled resetting display device config"sv;

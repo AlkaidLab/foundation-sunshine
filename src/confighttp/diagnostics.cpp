@@ -12,6 +12,7 @@
 #include "src/confighttp/common.h"
 #include "src/confighttp/usbip_root_helper.h"
 #include "src/display_device/session.h"
+#include "src/tray/system_tray_i18n.h"
 #include "src/entry_handler.h"
 #include "src/file_handler.h"
 #include "src/log_generation.h"
@@ -334,15 +335,23 @@ namespace confighttp::diagnostics {
 
       print_req(request);
 
-      pt::ptree outputTree;
-      auto g = util::fail_guard([&]() {
-        std::ostringstream data;
-        pt::write_json(data, outputTree);
-        response->write(data.str());
-      });
-
-      display_device::session_t::get().reset_persistence();
-      outputTree.put("status", true);
+      using result_e = display_device::reset_result_e;
+      const auto result = display_device::session_t::get().reset_persistence();
+      // Older panel clients only check the HTTP status. New clients also
+      // distinguish an accepted asynchronous restore from a completed reset.
+      auto status = web::StatusCode::ok;
+      switch (result) {
+        case result_e::completed: break;
+        case result_e::pending: status = web::StatusCode::accepted; break;
+        case result_e::busy: status = web::StatusCode::conflict; break;
+        case result_e::failed: status = web::StatusCode::internal_server_error; break;
+      }
+      const nlohmann::json body {
+        { "status", result == result_e::completed },
+        { "result", display_device::reset_result_name(result) },
+        { "message", system_tray_i18n::display_reset_message(result) },
+      };
+      response->write(status, body.dump(), { { "Content-Type", "application/json" } });
     }
 
     void
