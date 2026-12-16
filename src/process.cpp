@@ -403,6 +403,11 @@ namespace proc {
     return 0;
   }
 
+  bool
+  proc_t::placebo_running() const {
+    return placebo;
+  }
+
   void
   proc_t::terminate() {
     std::lock_guard lifecycle(_lifecycle_mutex);

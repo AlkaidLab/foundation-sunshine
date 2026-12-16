@@ -167,7 +167,7 @@ namespace display_device {
 
     /**
      * @brief Complete a display restore that was deferred while a session was starting,
-     *        if no session is starting or active anymore.
+     *        if no session is starting, active or still being joined anymore.
      */
     void
     restore_state_if_deferred();

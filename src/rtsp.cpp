@@ -86,6 +86,10 @@ namespace rtsp_stream {
       ~joining_sessions_guard_t() {
         --joining_sessions;
       }
+
+      joining_sessions_guard_t(const joining_sessions_guard_t &) = delete;
+      joining_sessions_guard_t &
+      operator=(const joining_sessions_guard_t &) = delete;
     };
 
     // restore_state_impl() holds the session mutex while it waits on the display driver, so the
