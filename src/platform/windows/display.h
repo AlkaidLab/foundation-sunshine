@@ -201,6 +201,9 @@ namespace platf::dxgi {
     std::string
     captured_display_name() const override;
 
+    // Takes back the capture registration of the output this instance captured (display_base.cpp).
+    ~display_base_t() override;
+
     bool captures_monitor = true;
 
     // Size of the image capture delivers. WGC window capture returns the window
@@ -322,6 +325,7 @@ namespace platf::dxgi {
 
   private:
     std::wstring display_device_name;
+    bool capture_registered { false };
 
     // Cached HDR metadata for change detection
     std::optional<SS_HDR_METADATA> cached_hdr_metadata;

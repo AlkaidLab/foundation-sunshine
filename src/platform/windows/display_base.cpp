@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <initguid.h>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -51,21 +52,33 @@ namespace platf::dxgi {
   namespace {
     std::atomic<std::uint64_t> next_capture_source_generation { 1 };
 
-    // The output the capture backend currently has open. display_names() uses it to keep
-    // that output in the enumeration when a second DuplicateOutput() test on it fails.
+    // The outputs the live capture instances have open, counted by device name: a session and a probe can hold
+    // the same output at once, and a probe instance registers on its own, so it never touches the registration of a
+    // running capture. display_names() uses this to keep an output in the enumeration when a second
+    // DuplicateOutput() test on it fails.
     std::mutex captured_display_mutex;
-    std::wstring captured_display_device_name;
+    std::map<std::wstring, std::size_t> captured_display_counts;
 
     void
-    set_captured_display_device_name(std::wstring name) {
+    note_capture_started(const std::wstring &name) {
+      if (name.empty()) return;
       std::lock_guard lock { captured_display_mutex };
-      captured_display_device_name = std::move(name);
+      ++captured_display_counts[name];
+    }
+
+    void
+    note_capture_ended(const std::wstring &name) {
+      if (name.empty()) return;
+      std::lock_guard lock { captured_display_mutex };
+      if (auto it = captured_display_counts.find(name); it != captured_display_counts.end() && --it->second == 0) {
+        captured_display_counts.erase(it);
+      }
     }
 
     bool
     is_captured_display_device_name(const std::wstring &name) {
       std::lock_guard lock { captured_display_mutex };
-      return !name.empty() && captured_display_device_name == name;
+      return !name.empty() && captured_display_counts.contains(name);
     }
 
     std::optional<bool>
@@ -712,7 +725,6 @@ namespace platf::dxgi {
     const bool is_rdp_session = display_device::w_utils::is_current_session_rdp();
     auto output_name = is_rdp_session && !is_running_as_system_user ? std::wstring {} : from_utf8(display_name);
     display_device_name.clear();
-    set_captured_display_device_name({});
 
     if (is_rdp_session && output_name.empty()) {
       BOOST_LOG(info) << "[Display Init] RDP session detected - using first available RDP virtual display";
@@ -780,7 +792,6 @@ namespace platf::dxgi {
 
             output = std::move(output_tmp);
             display_device_name = desc.DeviceName;
-            set_captured_display_device_name(display_device_name);
             global_offset_x = desc.DesktopCoordinates.left;
             global_offset_y = desc.DesktopCoordinates.top;
             offset_x = desc.DesktopCoordinates.left;
@@ -1007,6 +1018,11 @@ namespace platf::dxgi {
     cached_hdr_metadata.reset();
     last_hdr_check_time = std::chrono::steady_clock::now();
 
+    // The output is being captured from now on (a backend whose own init fails after this is destroyed, and the
+    // destructor takes the registration back).
+    note_capture_started(display_device_name);
+    capture_registered = true;
+
     return 0;
   }
 
@@ -1023,6 +1039,12 @@ namespace platf::dxgi {
   std::string
   display_base_t::captured_display_name() const {
     return captures_monitor ? to_utf8(display_device_name) : std::string {};
+  }
+
+  display_base_t::~display_base_t() {
+    if (capture_registered) {
+      note_capture_ended(display_device_name);
+    }
   }
 
   bool
