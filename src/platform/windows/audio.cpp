@@ -612,10 +612,14 @@ namespace platf::audio {
           // of real time while the host is silent. The loop refills again until
           // a full frame of silence has accumulated.
           const auto elapsed = std::chrono::steady_clock::now() - wait_started;
-          const auto silent_samples = static_cast<std::size_t>(
-            std::chrono::duration<double>(elapsed).count() * sample_rate * channels);
-          const auto room = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos);
-          const auto n = std::min(silent_samples, room);
+          // Whole channel frames only: a stray sample left at the front of the
+          // buffer would shift every later stereo pair. Carry the fractional
+          // frame across timeouts so long silences still track real time.
+          silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
+          const auto silent_frames = static_cast<std::size_t>(silence_frames_rem);
+          silence_frames_rem -= static_cast<double>(silent_frames);
+          const auto room = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos) / channels * channels;
+          const auto n = std::min(silent_frames * channels, room);
           std::fill_n(sample_buf_pos, n, 0.0f);
           sample_buf_pos += n;
         }
@@ -709,6 +713,7 @@ namespace platf::audio {
       default_latency_ms = std::max<REFERENCE_TIME>(default_latency / 10000, 1);
       continuous_audio = continuous;
       this->sample_rate = sample_rate ? sample_rate : SAMPLE_RATE;
+      silence_frames_rem = 0.0;
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -880,6 +885,7 @@ namespace platf::audio {
     float *sample_buf_pos;
     int channels;
     std::uint32_t sample_rate;
+    double silence_frames_rem;
     bool continuous_audio;
 
     HANDLE mmcss_task_handle = NULL;
