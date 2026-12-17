@@ -74,3 +74,20 @@ TEST(EncoderProbeGuard, TheMarkerIsReadBeforeTheNextProbeWritesItsOwn) {
   EXPECT_EQ(encoder_probe_guard::take_interrupted(dir), "");
   std::filesystem::remove_all(dir);
 }
+
+TEST(EncoderProbeGuard, AnAskedForEndLeavesNoMarkerForAProbeTheProcessLetsGoOf) {
+  encoder_probe_guard::reset_for_tests();
+  const auto dir = fresh_dir("exit");
+  encoder_probe_guard::enter(dir, "quicksync");  // the start's probe, still inside the driver when the exit comes
+  encoder_probe_guard::note_exit_requested(dir);
+  EXPECT_FALSE(std::filesystem::exists(encoder_probe_guard::marker_path(dir)));
+  // the probe thread moves on to the next encoder before the process ends: nothing is written for it
+  encoder_probe_guard::enter(dir, "amdvce");
+  {
+    encoder_probe_guard::scope_t scope { dir, "software" };
+    EXPECT_FALSE(std::filesystem::exists(encoder_probe_guard::marker_path(dir)));
+  }
+  EXPECT_EQ(encoder_probe_guard::take_interrupted(dir), "");
+  encoder_probe_guard::reset_for_tests();
+  std::filesystem::remove_all(dir);
+}

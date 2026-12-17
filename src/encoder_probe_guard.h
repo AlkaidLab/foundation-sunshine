@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -50,20 +51,43 @@ namespace encoder_probe_guard {
     return !user_check && !interrupted.empty() && interrupted == encoder && configured != encoder;
   }
 
-  /** The probe of @p name starts: write the marker (best effort, a probe never fails because of it). */
-  inline void
-  enter(const std::filesystem::path &dir, const std::string &name) {
-    std::error_code ignored;
-    std::filesystem::create_directories(dir, ignored);
-    std::ofstream out { marker_path(dir), std::ios::trunc };
-    if (out) out << name << '\n';
-  }
+  /// Set once an exit was asked for. The start's probe runs on a thread of its own, and at the end of the process a probe still inside the graphics driver does not hold the exit: it is let go of.
+  /// That is not a crash, and the marker must not say it was: the service starts the core again at the logoff of a restart, the shutdown ends that start inside its probe, and the start after
+  /// the reboot would skip the encoder for its whole run.
+  inline std::atomic<bool> exit_asked { false };
 
   /** The probe ended: remove the marker. */
   inline void
   leave(const std::filesystem::path &dir) {
     std::error_code ignored;
     std::filesystem::remove(marker_path(dir), ignored);
+  }
+
+  /** The probe of @p name starts: write the marker (best effort, a probe never fails because of it). A probe that starts after the exit was asked for writes none. */
+  inline void
+  enter(const std::filesystem::path &dir, const std::string &name) {
+    if (exit_asked.load(std::memory_order_acquire)) return;
+    std::error_code ignored;
+    std::filesystem::create_directories(dir, ignored);
+    {
+      std::ofstream out { marker_path(dir), std::ios::trunc };
+      if (out) out << name << '\n';
+    }
+    // The exit was asked for while the marker was written: note_exit_requested() has removed what was there, and this one must not outlive the process either
+    if (exit_asked.load(std::memory_order_acquire)) leave(dir);
+  }
+
+  /** The exit was asked for: forget the marker of a probe that is running now, and write none for a probe that starts from here on. */
+  inline void
+  note_exit_requested(const std::filesystem::path &dir) {
+    exit_asked.store(true, std::memory_order_release);
+    leave(dir);
+  }
+
+  /** The exit of a process happens once; a test binary that checked it starts the next test from the state of a fresh process. */
+  inline void
+  reset_for_tests() {
+    exit_asked.store(false, std::memory_order_release);
   }
 
   /** Marks a probe for the length of the scope. */

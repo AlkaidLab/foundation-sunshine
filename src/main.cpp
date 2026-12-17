@@ -27,6 +27,7 @@
 #include "crash/crash_env.h"
 #include "default_apps.h"
 #include "display_device/session.h"
+#include "encoder_probe_guard.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -865,6 +866,9 @@ main(int argc, char *argv[]) {
   lifetime::core_state_stopping();
   // The run ended because it was asked to: it is not a failed start, whatever the clean-up below meets.
   startup_guard.note_clean_exit();
+  // The probe marker is for a process that died inside a probe (src/encoder_probe_guard.h). This end was asked for: a probe that is running now (the start's may still be inside the
+  // driver) must not leave a marker, or the next start skips that encoder as if the driver had crashed in it.
+  encoder_probe_guard::note_exit_requested(platf::appdata());
   // A probe still inside the graphics driver does not hold the exit; one that is finishing gets a moment so the tear-down does not run under it.
   probe_task.finish(3s);
 
