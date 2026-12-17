@@ -1018,11 +1018,6 @@ namespace platf::dxgi {
     cached_hdr_metadata.reset();
     last_hdr_check_time = std::chrono::steady_clock::now();
 
-    // The output is being captured from now on (a backend whose own init fails after this is destroyed, and the
-    // destructor takes the registration back).
-    note_capture_started(display_device_name);
-    capture_registered = true;
-
     return 0;
   }
 
@@ -1045,6 +1040,15 @@ namespace platf::dxgi {
     if (capture_registered) {
       note_capture_ended(display_device_name);
     }
+  }
+
+  void
+  display_base_t::register_captured_output() {
+    if (capture_registered) {
+      return;
+    }
+    note_capture_started(display_device_name);
+    capture_registered = true;
   }
 
   bool
@@ -1388,6 +1392,12 @@ namespace platf {
 
     auto try_init = [&](auto disp) -> std::shared_ptr<display_t> {
       if (!disp->init(config, display_name)) {
+        // The backend's own init has succeeded, so the output is being captured from now on (a capture that
+        // ends later is destroyed, and the destructor takes the registration back). A window capture keeps no
+        // monitor and is not registered.
+        if (disp->captures_monitor) {
+          disp->register_captured_output();
+        }
         return disp;
       }
       return nullptr;
