@@ -600,8 +600,28 @@ namespace platf::audio {
     sample(std::vector<float> &sample_out) override {
       auto sample_size = sample_out.size();
 
+      // Whole channel frames only: a stray sample left at the front of the
+      // buffer would shift every later stereo pair. The fractional frame is
+      // kept until the next timeout adds more time to it.
+      const auto write_owed_silence = [this]() {
+        const auto room_frames = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos) / channels;
+        const auto owed_frames = static_cast<std::size_t>(silence_frames_rem);
+        const auto written_frames = std::min(owed_frames, room_frames);
+        const auto n = written_frames * channels;
+        std::fill_n(sample_buf_pos, n, 0.0f);
+        sample_buf_pos += n;
+        silence_frames_rem -= static_cast<double>(written_frames);
+      };
+
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
+        if (continuous_audio && silence_frames_rem >= 1.0) {
+          // Silence still owed from an earlier timeout that did not fit into
+          // the buffer goes out before anything captured afterwards, so newer
+          // audio never overtakes it.
+          write_owed_silence();
+          continue;
+        }
         const auto wait_started = std::chrono::steady_clock::now();
         auto capture_result = _fill_buffer();
         if (capture_result == capture_e::timeout && continuous_audio) {
@@ -612,17 +632,8 @@ namespace platf::audio {
           // of real time while the host is silent. The loop refills again until
           // a full frame of silence has accumulated.
           const auto elapsed = std::chrono::steady_clock::now() - wait_started;
-          // Whole channel frames only: a stray sample left at the front of the
-          // buffer would shift every later stereo pair. Carry the fractional
-          // frame across timeouts so long silences still track real time.
           silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
-          const auto room = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos) / channels * channels;
-          const auto silent_frames = static_cast<std::size_t>(silence_frames_rem);
-          const auto written_frames = std::min(silent_frames, room / channels);
-          silence_frames_rem -= static_cast<double>(written_frames);
-          const auto n = written_frames * channels;
-          std::fill_n(sample_buf_pos, n, 0.0f);
-          sample_buf_pos += n;
+          write_owed_silence();
         }
         else if (capture_result != capture_e::ok) {
           return capture_result;
