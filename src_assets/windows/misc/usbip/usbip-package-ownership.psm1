@@ -115,6 +115,16 @@ function Get-UsbipFsInstallProof($Entries, $Receipt, [string]$Root, [bool]$Bundl
   }
 }
 
+# What Windows leaves of a driver service after its device is uninstalled: the key with ImagePath and its Enum/State
+# subkeys, without Type and Start. A service marked for deletion (DeleteFlag) is gone after the next restart. Neither can
+# load a driver, so neither is an installed transport.
+function Test-UsbipDriverService([string]$Name) {
+  $path = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $Name
+  if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return $false }
+  $values = @(Get-ItemProperty -LiteralPath $path -ErrorAction Stop | ForEach-Object { $_.PSObject.Properties.Name })
+  return ($values -contains 'Type' -and $values -contains 'Start' -and $values -notcontains 'DeleteFlag')
+}
+
 # usbip-policy-reg-20261117, ARP values: version/location are facts, not ownership.
 # usbip-policy-read-20261117, LiteralPath: reads only; errors default to external.
 function Get-UsbipInventory([string]$Root, [string]$HostRoot) {
@@ -134,15 +144,12 @@ function Get-UsbipInventory([string]$Root, [string]$HostRoot) {
   $present = $entries.Count -gt 0 -or $null -ne $receipt
   foreach ($location in $locations | Select-Object -Unique) {
     if (-not $location) { continue }
-    foreach ($member in 'usbip.exe', 'payload.json', 'devnode.exe') {
-      if (Test-Path -LiteralPath (Join-Path $location $member) -ErrorAction Stop) { $present = $true }
-    }
     foreach ($member in 'wusbip.exe', 'include', 'lib') {
-      if (Test-Path -LiteralPath (Join-Path $location $member) -ErrorAction Stop) { $extras = $true; $present = $true }
+      if (Test-Path -LiteralPath (Join-Path $location $member) -ErrorAction Stop) { $extras = $true }
     }
   }
   foreach ($name in 'usbip2_ude', 'usbip2_filter', 'usbip2_vhci') {
-    if (Test-Path -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -ErrorAction Stop) { $present = $true }
+    if (Test-UsbipDriverService $name) { $present = $true }
   }
   # usbip-policy-files-20261117, -LiteralPath/-Filter. A generic success journal
   # cannot prove ownership: reuse of an external install also succeeds.
@@ -183,9 +190,10 @@ function Resolve-UsbipOwnership($Inventory, [switch]$ConfirmedReplace) {
   $owner = 'external'
   $reason = 'unproven-origin'
   if (-not $Inventory.Present) { $owner = 'absent'; $reason = 'not-installed' }
-  elseif ($Inventory.Extras -and -not $proven) { $reason = 'gui-or-sdk' }
-  # No uninstall entry and no receipt, yet driver services, tools or controllers remain: what another tool's own usbip-win2
-  # leaves behind after it was removed. Installed apps has nothing to uninstall here, and the panel's instruction says so.
+  elseif ($Inventory.Extras -and -not $proven -and $null -eq $Inventory.Receipt) { $reason = 'gui-or-sdk' }
+  # No uninstall entry and no receipt, yet a driver service that can still load remains: the other installation left an
+  # active system component.
+  # Loose files by themselves are not an installed transport and may be overwritten by a normal install.
   elseif (-not $compatible) { $reason = if ($versions.Count -eq 0) { 'no-registration' } else { 'unsupported-version' } }
   elseif ($null -ne $Inventory.Receipt -and
       (Get-UsbipValue $Inventory.Receipt 'InstallLayout') -eq 'usbip-slim-v1' -and
