@@ -127,6 +127,9 @@ try {
   foreach ($service in 'remnant', 'remnant-marked-for-deletion', 'loadable') {
     & $module {
       param($Service)
+      # Module functions resolve variables through the module and global scopes only, never the scope that runs this
+      # suite, so the case travels in a module variable like the fixture values above.
+      $script:ServiceKeyCase = $Service
       function script:Test-Path {
         param($LiteralPath, $PathType, $ErrorAction)
         if ($LiteralPath -eq 'HKLM:\SYSTEM\CurrentControlSet\Services\usbip2_ude') { return $true }
@@ -137,11 +140,11 @@ try {
       function script:Get-ItemProperty {
         param($LiteralPath, $ErrorAction)
         $record = [pscustomobject]@{ ImagePath = 'C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.sys' }
-        if ($Service -ne 'remnant') {
+        if ($script:ServiceKeyCase -ne 'remnant') {
           $record | Add-Member -NotePropertyName Type -NotePropertyValue 1
           $record | Add-Member -NotePropertyName Start -NotePropertyValue 3
         }
-        if ($Service -eq 'remnant-marked-for-deletion') { $record | Add-Member -NotePropertyName DeleteFlag -NotePropertyValue 1 }
+        if ($script:ServiceKeyCase -eq 'remnant-marked-for-deletion') { $record | Add-Member -NotePropertyName DeleteFlag -NotePropertyValue 1 }
         $record
       }
     } $service
