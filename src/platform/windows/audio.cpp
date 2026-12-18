@@ -616,10 +616,11 @@ namespace platf::audio {
           // buffer would shift every later stereo pair. Carry the fractional
           // frame across timeouts so long silences still track real time.
           silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
-          const auto silent_frames = static_cast<std::size_t>(silence_frames_rem);
-          silence_frames_rem -= static_cast<double>(silent_frames);
           const auto room = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos) / channels * channels;
-          const auto n = std::min(silent_frames * channels, room);
+          const auto silent_frames = static_cast<std::size_t>(silence_frames_rem);
+          const auto written_frames = std::min(silent_frames, room / channels);
+          silence_frames_rem -= static_cast<double>(written_frames);
+          const auto n = written_frames * channels;
           std::fill_n(sample_buf_pos, n, 0.0f);
           sample_buf_pos += n;
         }
@@ -706,8 +707,14 @@ namespace platf::audio {
         return -1;
       }
 
-      REFERENCE_TIME default_latency;
-      audio_client->GetDevicePeriod(&default_latency, nullptr);
+      // Ten milliseconds is the usual shared-mode device period and keeps a
+      // failed period query from turning silent capture into a 1 ms poll loop.
+      REFERENCE_TIME default_latency = 100000;
+      status = audio_client->GetDevicePeriod(&default_latency, nullptr);
+      if (FAILED(status)) {
+        BOOST_LOG(warning) << "Couldn't acquire the audio device period [0x"sv << util::hex(status).to_string_view() << ']';
+        default_latency = 100000;
+      }
       // REFERENCE_TIME is in 100-nanosecond units, so this is the device period
       // in milliseconds. Keep at least 1 ms so a timeout always covers some time.
       default_latency_ms = std::max<REFERENCE_TIME>(default_latency / 10000, 1);
@@ -804,8 +811,24 @@ namespace platf::audio {
       switch (status) {
         case WAIT_OBJECT_0:
           break;
-        case WAIT_TIMEOUT:
-          return capture_e::timeout;
+        case WAIT_TIMEOUT: {
+          // The event can be signalled just after the wait expires. Check for
+          // a packet before treating the timeout as endpoint silence.
+          std::uint32_t packet_size {};
+          status = audio_capture->GetNextPacketSize(&packet_size);
+          if (status == AUDCLNT_E_DEVICE_INVALIDATED) {
+            return capture_e::reinit;
+          }
+          if (FAILED(status)) {
+            BOOST_LOG(error) << "Couldn't query captured audio after wait timeout [0x"sv
+                             << util::hex(status).to_string_view() << ']';
+            return capture_e::error;
+          }
+          if (packet_size == 0) {
+            return capture_e::timeout;
+          }
+          break;
+        }
         default:
           BOOST_LOG(error) << "Couldn't wait for audio event: [0x"sv << util::hex(status).to_string_view() << ']';
           return capture_e::error;
