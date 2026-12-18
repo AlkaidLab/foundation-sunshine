@@ -1947,6 +1947,39 @@ namespace video {
     return encoder ? std::string { encoder->name } : std::string {};
   }
 
+  // Capture can only open an active output. On Windows get_display_name() also answers for an inactive path: a virtual display
+  // that was created but could not join the topology keeps a GDI name that DXGI cannot open. A capture target is therefore
+  // accepted only while its path is active; other callers keep the broader lookup.
+  std::string
+  active_capture_display_name(const std::string &selector) {
+#ifdef _WIN32
+    // Resolve activity by the selected device ID, not its GDI name. An inactive
+    // device can retain a GDI name that Windows has since assigned to another output.
+    const auto devices = display_device::enum_available_devices_checked();
+    if (devices) {
+      auto device = devices->end();
+      if (selector == VDD_NAME) {
+        device = std::find_if(devices->begin(), devices->end(), [](const auto &entry) {
+          return entry.second.friendly_name == ZAKO_NAME;
+        });
+      }
+      else {
+        device = devices->find(selector);
+      }
+
+      if (device != devices->end()) {
+        if (device->second.device_state == display_device::device_state_e::inactive) {
+          return {};
+        }
+        return device->second.display_name;
+      }
+    }
+#endif
+    // The checked enumeration can fail or omit a path transiently. Preserve the
+    // existing resolution in that case instead of treating unknown as inactive.
+    return display_device::get_display_name(selector);
+  }
+
   std::string
   resolve_capture_display(const config_t &config) {
 #ifdef _WIN32
@@ -1958,7 +1991,7 @@ namespace video {
       return path ? display_device::w_utils::get_display_name(*path) : std::string {};
     }
 #endif
-    return display_device::get_display_name(config.display_name);
+    return active_capture_display_name(config.display_name);
   }
 
   void
@@ -5580,7 +5613,7 @@ namespace video {
 
     const auto configured_output_name = target ? target->output_name : config::video.output_name;
     const bool target_requires_exact_resolution = target && target->policy == probe_target_policy_e::exact;
-    const auto configured_display_name = display_device::get_display_name(configured_output_name);
+    const auto configured_display_name = active_capture_display_name(configured_output_name);
     if (target_requires_exact_resolution && configured_display_name.empty()) {
       last_encoder_probe_result = {
         probe_error_e::no_active_display,
