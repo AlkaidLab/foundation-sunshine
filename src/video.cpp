@@ -1952,20 +1952,32 @@ namespace video {
   // accepted only while its path is active; other callers keep the broader lookup.
   std::string
   active_capture_display_name(const std::string &selector) {
-    auto display_name = display_device::get_display_name(selector);
 #ifdef _WIN32
-    const auto devices = display_device::enum_available_devices();
-    if (display_name.empty() || devices.empty()) return display_name;
-    for (const auto &entry : devices) {
-      const auto &device = entry.second;
-      if (device.display_name == display_name) {
-        return device.device_state == display_device::device_state_e::inactive ? std::string {} : display_name;
+    // Resolve activity by the selected device ID, not its GDI name. An inactive
+    // device can retain a GDI name that Windows has since assigned to another output.
+    const auto devices = display_device::enum_available_devices_checked();
+    if (devices) {
+      auto device = devices->end();
+      if (selector == VDD_NAME) {
+        device = std::find_if(devices->begin(), devices->end(), [](const auto &entry) {
+          return entry.second.friendly_name == ZAKO_NAME;
+        });
+      }
+      else {
+        device = devices->find(selector);
+      }
+
+      if (device != devices->end()) {
+        if (device->second.device_state == display_device::device_state_e::inactive) {
+          return {};
+        }
+        return device->second.display_name;
       }
     }
-    return {};
-#else
-    return display_name;
 #endif
+    // The checked enumeration can fail or omit a path transiently. Preserve the
+    // existing resolution in that case instead of treating unknown as inactive.
+    return display_device::get_display_name(selector);
   }
 
   std::string
