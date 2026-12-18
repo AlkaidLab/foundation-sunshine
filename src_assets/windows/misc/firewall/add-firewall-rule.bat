@@ -7,18 +7,20 @@ rem Get sunshine root directory
 for %%I in ("%~dp0\..") do set "ROOT_DIR=%%~fI"
 
 set "PROGRAM_BIN=%ROOT_DIR%\sunshine.exe"
-set "PROGRAM_FILES_ROOT=%ProgramW6432%"
-if not defined PROGRAM_FILES_ROOT set "PROGRAM_FILES_ROOT=%ProgramFiles%"
+rem Only the programs this installation installed. Sunshine runs no runtime
+rem from Program Files, so a rule for one there is not added here.
 set "EASYTIER_PROGRAM_BIN=%ROOT_DIR%\tools\foundation-easytier\easytier-core.exe"
-if not exist "%EASYTIER_PROGRAM_BIN%" set "EASYTIER_PROGRAM_BIN=%PROGRAM_FILES_ROOT%\foundation-easytier\easytier-core.exe"
 set "RULE_NAME=Sunshine"
 
+rem Each program is handed over in PROGRAM_BIN. As a call argument the path
+rem would be expanded a second time, and a % in it would name another program.
 set "FAILED=0"
-call :AddProgramRules "%PROGRAM_BIN%"
+call :AddProgramRules
 if errorlevel 1 set "FAILED=1"
 
 if exist "%EASYTIER_PROGRAM_BIN%" (
-    call :AddProgramRules "%EASYTIER_PROGRAM_BIN%"
+    set "PROGRAM_BIN=%EASYTIER_PROGRAM_BIN%"
+    call :AddProgramRules
     if errorlevel 1 set "FAILED=1"
 ) else (
     echo EasyTier runtime not found. Skipping its firewall rule.
@@ -28,8 +30,6 @@ if exist "%EASYTIER_PROGRAM_BIN%" (
 exit /b %FAILED%
 
 :AddProgramRules
-set "PROGRAM_BIN=%~1"
-
 rem Reuse only equivalent rules for this program. If inspection fails,
 rem add rules so the firewall component does not leave the program blocked.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0firewall-rules.ps1" -Program "%PROGRAM_BIN%" -Action inspect
