@@ -6,11 +6,32 @@ set "PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
 rem Get sunshine root directory
 for %%I in ("%~dp0\..") do set "ROOT_DIR=%%~fI"
 
-set "RULE_NAME=Sunshine"
 set "PROGRAM_BIN=%ROOT_DIR%\sunshine.exe"
+set "PROGRAM_FILES_ROOT=%ProgramW6432%"
+if not defined PROGRAM_FILES_ROOT set "PROGRAM_FILES_ROOT=%ProgramFiles%"
+set "EASYTIER_PROGRAM_BIN=%ROOT_DIR%\tools\foundation-easytier\easytier-core.exe"
+if not exist "%EASYTIER_PROGRAM_BIN%" set "EASYTIER_PROGRAM_BIN=%PROGRAM_FILES_ROOT%\foundation-easytier\easytier-core.exe"
+set "RULE_NAME=Sunshine"
 
-rem Reuse only equivalent rules for this installation. If inspection fails,
-rem retain the old behaviour of adding rules rather than leaving access blocked.
+set "FAILED=0"
+call :AddProgramRules "%PROGRAM_BIN%"
+if errorlevel 1 set "FAILED=1"
+
+if exist "%EASYTIER_PROGRAM_BIN%" (
+    call :AddProgramRules "%EASYTIER_PROGRAM_BIN%"
+    if errorlevel 1 set "FAILED=1"
+) else (
+    echo EasyTier runtime not found. Skipping its firewall rule.
+)
+
+> "%~dp0result-firewall.txt" echo %FAILED%
+exit /b %FAILED%
+
+:AddProgramRules
+set "PROGRAM_BIN=%~1"
+
+rem Reuse only equivalent rules for this program. If inspection fails,
+rem add rules so the firewall component does not leave the program blocked.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0firewall-rules.ps1" -Program "%PROGRAM_BIN%" -Action inspect
 set "FOUND=%ERRORLEVEL%"
 if not "%FOUND%"=="10" if not "%FOUND%"=="11" if not "%FOUND%"=="12" if not "%FOUND%"=="13" (
@@ -18,21 +39,20 @@ if not "%FOUND%"=="10" if not "%FOUND%"=="11" if not "%FOUND%"=="12" if not "%FO
     set "FOUND=10"
 )
 
-set "FAILED=0"
+set "RULE_FAILED=0"
 if not "%FOUND%"=="11" if not "%FOUND%"=="13" (
     "%SystemRoot%\System32\netsh.exe" advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=tcp program="%PROGRAM_BIN%" enable=yes
-    if errorlevel 1 set "FAILED=1"
+    if errorlevel 1 set "RULE_FAILED=1"
 )
 if not "%FOUND%"=="12" if not "%FOUND%"=="13" (
     "%SystemRoot%\System32\netsh.exe" advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=udp program="%PROGRAM_BIN%" enable=yes
-    if errorlevel 1 set "FAILED=1"
+    if errorlevel 1 set "RULE_FAILED=1"
 )
-if "%FAILED%"=="0" (
+if "%RULE_FAILED%"=="0" (
     "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0firewall-rules.ps1" -Program "%PROGRAM_BIN%" -Action deduplicate
     if errorlevel 1 (
         echo WARNING: Could not remove duplicate firewall rules.
-        set "FAILED=1"
+        set "RULE_FAILED=1"
     )
 )
-> "%~dp0result-firewall.txt" echo %FAILED%
-exit /b %FAILED%
+exit /b %RULE_FAILED%

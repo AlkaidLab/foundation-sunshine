@@ -257,6 +257,9 @@ class ShardTest(unittest.TestCase):
             self.assertIn('"-DSUNSHINE_STRICT_EASYTIER_DIR=$SUNSHINE_STRICT_EASYTIER_DIR"', configure)
             self.assertIn('"-DSUNSHINE_STRICT_EASYTIER_DIGESTS=$SUNSHINE_STRICT_EASYTIER_DIGESTS"', configure)
             self.assertIn('"${strict_easytier_options[@]}"', configure)
+        package = step(build, "Package Windows")["run"]
+        self.assertIn(r"tools[/\\]foundation-easytier[/\\]easytier-core\.exe", package)
+        self.assertIn(r"tools[/\\]foundation-easytier[/\\]wintun\.dll", package)
 
     def test_the_write_token_is_in_the_claim_step_and_nowhere_else_of_the_shard_job(self):
         import json

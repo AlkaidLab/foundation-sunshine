@@ -84,14 +84,14 @@ namespace remote_connect::easytier {
     fs::path
     core_directory() {
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
-      return platf::appdata().parent_path() / L"tools" / L"EasyTier-Strict";
+      return platf::appdata().parent_path() / L"tools" / L"foundation-easytier";
   #else
       PWSTR program_files = nullptr;
       const auto result = SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &program_files);
       std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(program_files, CoTaskMemFree);
       if (FAILED(result) || !folder) return {};
 
-      return fs::path(folder.get()) / L"EasyTier-Strict";
+      return fs::path(folder.get()) / L"foundation-easytier";
   #endif
     }
 
