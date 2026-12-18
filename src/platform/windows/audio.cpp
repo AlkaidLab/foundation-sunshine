@@ -600,17 +600,40 @@ namespace platf::audio {
     sample(std::vector<float> &sample_out) override {
       auto sample_size = sample_out.size();
 
+      // Whole channel frames only: a stray sample left at the front of the
+      // buffer would shift every later stereo pair. The fractional frame is
+      // kept until the next timeout adds more time to it.
+      const auto write_owed_silence = [this]() {
+        const auto room_frames = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos) / channels;
+        const auto owed_frames = static_cast<std::size_t>(silence_frames_rem);
+        const auto written_frames = std::min(owed_frames, room_frames);
+        const auto n = written_frames * channels;
+        std::fill_n(sample_buf_pos, n, 0.0f);
+        sample_buf_pos += n;
+        silence_frames_rem -= static_cast<double>(written_frames);
+      };
+
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
+        if (continuous_audio && silence_frames_rem >= 1.0) {
+          // Silence still owed from an earlier timeout that did not fit into
+          // the buffer goes out before anything captured afterwards, so newer
+          // audio never overtakes it.
+          write_owed_silence();
+          continue;
+        }
+        const auto wait_started = std::chrono::steady_clock::now();
         auto capture_result = _fill_buffer();
         if (capture_result == capture_e::timeout && continuous_audio) {
-          // Pad with silence only up to the requested frame boundary so any
-          // partial samples that _fill_buffer() managed to write before the
-          // timeout are preserved instead of being shifted into the next
-          // frame, which would cause a cumulative timing drift.
-          const auto remaining = sample_size - (sample_buf_pos - std::begin(sample_buf));
-          std::fill_n(sample_buf_pos, remaining, 0.0f);
-          sample_buf_pos += remaining;
+          // A silent endpoint signals its event only when it has audio to hand
+          // over, so a timeout is all the time information available. Pad with
+          // the silence the wait actually covered instead of a single frame:
+          // one frame per device period advances the stream at only a fraction
+          // of real time while the host is silent. The loop refills again until
+          // a full frame of silence has accumulated.
+          const auto elapsed = std::chrono::steady_clock::now() - wait_started;
+          silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
+          write_owed_silence();
         }
         else if (capture_result != capture_e::ok) {
           return capture_result;
@@ -695,10 +718,20 @@ namespace platf::audio {
         return -1;
       }
 
-      REFERENCE_TIME default_latency;
-      audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      // Ten milliseconds is the usual shared-mode device period and keeps a
+      // failed period query from turning silent capture into a 1 ms poll loop.
+      REFERENCE_TIME default_latency = 100000;
+      status = audio_client->GetDevicePeriod(&default_latency, nullptr);
+      if (FAILED(status)) {
+        BOOST_LOG(warning) << "Couldn't acquire the audio device period [0x"sv << util::hex(status).to_string_view() << ']';
+        default_latency = 100000;
+      }
+      // REFERENCE_TIME is in 100-nanosecond units, so this is the device period
+      // in milliseconds. Keep at least 1 ms so a timeout always covers some time.
+      default_latency_ms = std::max<REFERENCE_TIME>(default_latency / 10000, 1);
       continuous_audio = continuous;
+      this->sample_rate = sample_rate ? sample_rate : SAMPLE_RATE;
+      silence_frames_rem = 0.0;
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -789,8 +822,24 @@ namespace platf::audio {
       switch (status) {
         case WAIT_OBJECT_0:
           break;
-        case WAIT_TIMEOUT:
-          return capture_e::timeout;
+        case WAIT_TIMEOUT: {
+          // The event can be signalled just after the wait expires. Check for
+          // a packet before treating the timeout as endpoint silence.
+          std::uint32_t packet_size {};
+          status = audio_capture->GetNextPacketSize(&packet_size);
+          if (status == AUDCLNT_E_DEVICE_INVALIDATED) {
+            return capture_e::reinit;
+          }
+          if (FAILED(status)) {
+            BOOST_LOG(error) << "Couldn't query captured audio after wait timeout [0x"sv
+                             << util::hex(status).to_string_view() << ']';
+            return capture_e::error;
+          }
+          if (packet_size == 0) {
+            return capture_e::timeout;
+          }
+          break;
+        }
         default:
           BOOST_LOG(error) << "Couldn't wait for audio event: [0x"sv << util::hex(status).to_string_view() << ']';
           return capture_e::error;
@@ -869,6 +918,8 @@ namespace platf::audio {
     util::buffer_t<float> sample_buf;
     float *sample_buf_pos;
     int channels;
+    std::uint32_t sample_rate;
+    double silence_frames_rem;
     bool continuous_audio;
 
     HANDLE mmcss_task_handle = NULL;
