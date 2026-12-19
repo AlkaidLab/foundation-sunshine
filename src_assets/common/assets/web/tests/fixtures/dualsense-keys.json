@@ -961,5 +961,14 @@
 "label": "Input report rate",
 "implemented": true,
 "authority": "host"
+},
+{
+"id": 108,
+"key": "ds5.touchpad.backAsClick",
+"group": 7,
+"tier": "advanced",
+"label": "Map Back/Select to gamepad touchpad click",
+"implemented": true,
+"authority": "host"
 }
 ]

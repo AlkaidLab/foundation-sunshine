@@ -57,14 +57,19 @@ test('the gamepad page holds the DualSense block under the type cards, and the c
   assert.ok(!/MPage|backFromPage/.test(block), 'the block has no page frame and no back target of its own: the sub-page bubble returns to the gamepad page')
 })
 
-test('every one of the 107 keys is reachable from the gamepad page', async () => {
+test('every one of the 108 keys is reachable from the gamepad page', async () => {
   const keys = JSON.parse(await readFile(new URL('./fixtures/dualsense-keys.json', import.meta.url), 'utf8'))
   if (!keys.length) return
-  assert.equal(keys.length, 107)
+  assert.equal(keys.length, 108)
   for (const key of keys) {
     const place = ds5PlaceOf(key)
     assert.ok(place.sub || key.id === 1, `${key.key} has a place`)
   }
+  const backAsClick = keys.find((key) => key.key === 'ds5.touchpad.backAsClick')
+  assert.deepEqual(ds5PlaceOf(backAsClick), { sub: 'ds5-g7', titleKey: 'ds5.groups.7' })
+  assert.equal(ds5PlaceOf({ ...backAsClick, implemented: false }).sub, 'ds5-pending')
+  const rows = dualsenseEntries({ keys: [backAsClick], label: zh, locale: 'zh', altLocale: 'en' })
+  assert.equal(searchEntries(rows, 'Back/Select', 1)[0]?.keyName, backAsClick.key)
 })
 
 test('search shows 输入 › 手柄 › card and opens the sub-page of the gamepad page', () => {
