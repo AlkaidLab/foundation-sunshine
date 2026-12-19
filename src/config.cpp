@@ -704,6 +704,7 @@ namespace config {
     "ipv4",  // Address family
     {},  // Bind address
     config_session_binding::default_mode,  // Capture session binding
+    service_token_uiaccess::default_enabled,  // UIAccess for the service-launched core token
     file_handler::path_to_utf8(platf::appdata() / "sunshine.log"),  // log file
     false,  // restore_log - 默认不恢复日志文件
     50,  // max_log_size_mb - 默认50MB，超过自动轮转
@@ -1800,6 +1801,7 @@ namespace config {
       sunshine.session_binding = config_session_binding::parse_or_default(binding->second);
       vars.erase(binding);
     }
+    bool_f(vars, std::string { service_token_uiaccess::key }, sunshine.service_token_uiaccess);
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);
@@ -2257,6 +2259,7 @@ namespace config {
       static const auto protectedFields = [] {
         std::set<std::string> fields {
           "session_binding",
+          "service_token_uiaccess",
           "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
           "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
           "tray_locale",  // 由系统托盘控制，不通过Web UI修改

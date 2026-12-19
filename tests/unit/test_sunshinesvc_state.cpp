@@ -3,11 +3,24 @@
  * @brief Tests for the GUI agent lifecycle policy used by sunshinesvc.
  */
 #include "src/config_session_binding.h"
+#include "src/config_service_token_uiaccess.h"
 #include <tools/sunshinesvc_state.h>
 
 #include <array>
 #include <gtest/gtest.h>
 #include <vector>
+
+TEST(ServiceTokenUIAccess, ParsesBooleanSettings) {
+  using namespace service_token_uiaccess;
+  EXPECT_TRUE(default_enabled);
+  EXPECT_TRUE(parse("true"));
+  EXPECT_TRUE(parse("YES"));
+  EXPECT_TRUE(parse("enabled"));
+  EXPECT_TRUE(parse("1"));
+  EXPECT_FALSE(parse("false"));
+  EXPECT_FALSE(parse("off"));
+  EXPECT_FALSE(parse("0"));
+}
 
 TEST(SessionBinding, MissingOrInvalidSettingUsesConsoleCapture) {
   using namespace config_session_binding;

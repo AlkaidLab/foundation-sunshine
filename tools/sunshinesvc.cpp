@@ -24,6 +24,7 @@
 
 #include "src/crash/crash.h"
 #include "src/config_session_binding.h"
+#include "src/config_service_token_uiaccess.h"
 #include "src/remote_connect/windows_service_job.h"
 #include "sunshinesvc_lifecycle.h"
 #include "sunshinesvc_log.h"
@@ -137,8 +138,11 @@ AllocateProcThreadAttributeList(DWORD attribute_count) {
   return list;
 }
 
+void
+WriteServiceLog(HANDLE log_file, const std::string &message);
+
 HANDLE
-DuplicateTokenForSession(DWORD session_id) {
+DuplicateTokenForSession(DWORD session_id, bool enable_uiaccess, HANDLE log_file) {
   HANDLE current_token;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &current_token)) {
     return NULL;
@@ -157,6 +161,14 @@ DuplicateTokenForSession(DWORD session_id) {
   if (!SetTokenInformation(new_token, TokenSessionId, &session_id, sizeof(session_id))) {
     CloseHandle(new_token);
     return NULL;
+  }
+
+  if (enable_uiaccess) {
+    DWORD ui_access = 1;
+    if (!SetTokenInformation(new_token, TokenUIAccess, &ui_access, sizeof(ui_access))) {
+      const auto error = GetLastError();
+      WriteServiceLog(log_file, "Warning: failed to enable TokenUIAccess, Windows error " + std::to_string(error));
+    }
   }
 
   return new_token;
@@ -277,6 +289,40 @@ session_binding_mode() {
     }
   }
   return config_session_binding::default_mode;
+}
+
+bool
+service_token_uiaccess_enabled() {
+  const std::filesystem::path config_path = std::filesystem::path(InstallDirectory()) / L"config" / L"sunshine.conf";
+  std::ifstream conf_file(config_path);
+  if (!conf_file.is_open()) {
+    return service_token_uiaccess::default_enabled;
+  }
+
+  std::string line;
+  while (std::getline(conf_file, line)) {
+    const auto comment = line.find('#');
+    if (comment != std::string::npos) {
+      line.resize(comment);
+    }
+    const auto separator = line.find('=');
+    if (separator == std::string::npos) {
+      continue;
+    }
+    const auto trim = [](std::string &text) {
+      const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
+      text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), is_space));
+      text.erase(std::find_if_not(text.rbegin(), text.rend(), is_space).base(), text.end());
+    };
+    std::string key = line.substr(0, separator);
+    std::string value = line.substr(separator + 1);
+    trim(key);
+    trim(value);
+    if (key == service_token_uiaccess::key) {
+      return value.empty() ? service_token_uiaccess::default_enabled : service_token_uiaccess::parse(value);
+    }
+  }
+  return service_token_uiaccess::default_enabled;
 }
 
 struct GuiAgentProcess {
@@ -1127,7 +1173,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     }
     const DWORD session_id = targets.capture;
 
-    auto console_token = DuplicateTokenForSession(session_id);
+    auto console_token = DuplicateTokenForSession(session_id, service_token_uiaccess_enabled(), log_file_handle);
     if (console_token == NULL) {
       continue;
     }
