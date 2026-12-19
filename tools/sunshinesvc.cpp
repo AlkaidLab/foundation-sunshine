@@ -138,11 +138,8 @@ AllocateProcThreadAttributeList(DWORD attribute_count) {
   return list;
 }
 
-void
-WriteServiceLog(HANDLE log_file, const std::string &message);
-
 HANDLE
-DuplicateTokenForSession(DWORD session_id, bool enable_uiaccess, HANDLE log_file) {
+DuplicateTokenForSession(DWORD session_id, bool enable_uiaccess) {
   HANDLE current_token;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &current_token)) {
     return NULL;
@@ -165,10 +162,7 @@ DuplicateTokenForSession(DWORD session_id, bool enable_uiaccess, HANDLE log_file
 
   if (enable_uiaccess) {
     DWORD ui_access = 1;
-    if (!SetTokenInformation(new_token, TokenUIAccess, &ui_access, sizeof(ui_access))) {
-      const auto error = GetLastError();
-      WriteServiceLog(log_file, "Warning: failed to enable TokenUIAccess, Windows error " + std::to_string(error));
-    }
+    SetTokenInformation(new_token, TokenUIAccess, &ui_access, sizeof(ui_access));
   }
 
   return new_token;
@@ -1173,7 +1167,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     }
     const DWORD session_id = targets.capture;
 
-    auto console_token = DuplicateTokenForSession(session_id, service_token_uiaccess_enabled(), log_file_handle);
+    auto console_token = DuplicateTokenForSession(session_id, service_token_uiaccess_enabled());
     if (console_token == NULL) {
       continue;
     }
