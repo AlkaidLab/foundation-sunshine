@@ -19,6 +19,8 @@ TEST(ServiceTokenUIAccess, ParsesNumericSettings) {
   EXPECT_TRUE(parse("0x1"));
   EXPECT_FALSE(parse("2"));
   EXPECT_FALSE(parse("true"));
+  EXPECT_FALSE(parse("1 "));
+  EXPECT_FALSE(parse("1 # note"));
 }
 
 TEST(SessionBinding, MissingOrInvalidSettingUsesConsoleCapture) {

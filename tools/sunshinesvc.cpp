@@ -291,18 +291,22 @@ read_service_config() {
   };
   std::string line;
   while (std::getline(conf_file, line)) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) {
-      line.resize(comment);
+    // Match the core parser: CR is part of a CRLF line ending, while spaces
+    // and inline-comment text after the value remain part of the parsed value.
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
     }
+    const auto comment = line.find('#');
     const auto separator = line.find('=');
-    if (separator == std::string::npos) {
+    if (separator == std::string::npos || (comment != std::string::npos && comment < separator)) {
       continue;
     }
     std::string key = line.substr(0, separator);
     std::string value = line.substr(separator + 1);
     trim(key);
-    trim(value);
+    value.erase(value.begin(), std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
+      return std::isspace(ch) != 0;
+    }));
     if (key == config_session_binding::key && !config.has_session_binding) {
       config.session_binding = std::move(value);
       config.has_session_binding = true;
@@ -533,6 +537,27 @@ RetryWaitTimeout(ULONGLONG retry_at_ms) {
 
 bool
 RunTerminationHelper(HANDLE console_token, DWORD pid) {
+  // The helper only sends the Core a Ctrl-C event and does not need UIAccess.
+  DWORD ui_access = 0;
+  DWORD returned_length = 0;
+  if (!GetTokenInformation(console_token, TokenUIAccess, &ui_access, sizeof(ui_access), &returned_length)) {
+    return false;
+  }
+
+  HANDLE helper_token = console_token;
+  HANDLE token_without_uiaccess = NULL;
+  if (ui_access != 0) {
+    if (!DuplicateTokenEx(console_token, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenPrimary, &token_without_uiaccess)) {
+      return false;
+    }
+    ui_access = 0;
+    if (!SetTokenInformation(token_without_uiaccess, TokenUIAccess, &ui_access, sizeof(ui_access))) {
+      CloseHandle(token_without_uiaccess);
+      return false;
+    }
+    helper_token = token_without_uiaccess;
+  }
+
   WCHAR module_path[MAX_PATH];
   GetModuleFileNameW(NULL, module_path, _countof(module_path));
   std::wstring command;
@@ -549,7 +574,7 @@ RunTerminationHelper(HANDLE console_token, DWORD pid) {
   // Execute ourselves as a detached process in the user session with the --terminate argument.
   // This will allow us to attach to Sunshine's console and send it a Ctrl-C event.
   PROCESS_INFORMATION process_info;
-  if (!CreateProcessAsUserW(console_token,
+  const bool created = CreateProcessAsUserW(helper_token,
         module_path,
         (LPWSTR) command.c_str(),
         NULL,
@@ -559,7 +584,13 @@ RunTerminationHelper(HANDLE console_token, DWORD pid) {
         NULL,
         NULL,
         &startup_info,
-        &process_info)) {
+        &process_info) != FALSE;
+  const auto create_error = GetLastError();
+  if (token_without_uiaccess != NULL) {
+    CloseHandle(token_without_uiaccess);
+  }
+  if (!created) {
+    SetLastError(create_error);
     return false;
   }
 
