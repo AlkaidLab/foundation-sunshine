@@ -291,14 +291,31 @@ read_service_config() {
   };
   std::string line;
   while (std::getline(conf_file, line)) {
-    // Match the core parser: CR is part of a CRLF line ending, while spaces
-    // and inline-comment text after the value remain part of the parsed value.
+    // Match the core parser: CR is part of a CRLF line ending, and a value ends
+    // at the first unquoted '#' while keeping the whitespace before it.
     if (!line.empty() && line.back() == '\r') {
       line.pop_back();
     }
-    const auto comment = line.find('#');
+    bool quoted = false;
+    bool escaped = false;
+    for (std::size_t pos = 0; pos < line.size(); ++pos) {
+      const char ch = line[pos];
+      if (escaped) {
+        escaped = false;
+      }
+      else if (quoted && ch == '\\') {
+        escaped = true;
+      }
+      else if (ch == '"') {
+        quoted = !quoted;
+      }
+      else if (ch == '#' && !quoted) {
+        line.resize(pos);
+        break;
+      }
+    }
     const auto separator = line.find('=');
-    if (separator == std::string::npos || (comment != std::string::npos && comment < separator)) {
+    if (separator == std::string::npos) {
       continue;
     }
     std::string key = line.substr(0, separator);
