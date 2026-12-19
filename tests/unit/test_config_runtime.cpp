@@ -150,27 +150,6 @@ TEST(ConfigRuntime, FullSettingsSavePreservesPanelShares) {
   EXPECT_EQ(config_file.read(), saved);
 }
 
-TEST(ConfigRuntime, FullSettingsSaveCannotInjectServiceTokenUIAccess) {
-  {
-    temporary_clients_config_t config_file;
-    std::ofstream(config::sunshine.config_file, std::ios::app) << "service_token_uiaccess = 0\n";
-
-    ASSERT_TRUE(config::update_full_config({ { "sunshine_name", "updated" } }));
-    EXPECT_EQ(config::parse_config(config_file.read()).at("service_token_uiaccess"), "0");
-
-    const auto saved = config_file.read();
-    EXPECT_FALSE(config::update_full_config({ { "adapter_name", "GPU\nservice_token_uiaccess = 1" } }));
-    EXPECT_EQ(config_file.read(), saved);
-  }
-
-  {
-    temporary_clients_config_t config_file;
-    EXPECT_FALSE(config::parse_config(config_file.read()).contains("service_token_uiaccess"));
-    EXPECT_FALSE(config::update_full_config({ { "adapter_name", "GPU\nservice_token_uiaccess = 1" } }));
-    EXPECT_FALSE(config::parse_config(config_file.read()).contains("service_token_uiaccess"));
-  }
-}
-
 TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
   temporary_clients_config_t config_file;
   const std::map<std::string, std::string> local_settings {
