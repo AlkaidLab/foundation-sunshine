@@ -1328,13 +1328,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
           break;
 
         case WAIT_OBJECT_0 + 1: {
-          // Sunshine terminated itself.
-
-          DWORD exit_code;
-          if (GetExitCodeProcess(process_info.hProcess, &exit_code) && exit_code == ERROR_SHUTDOWN_IN_PROGRESS) {
-            // Sunshine is asking for us to shut down, so gracefully stop ourselves.
-            SetEvent(stop_event);
-          }
+          // Sunshine terminated itself. Inspect its exit code before deciding whether to start it again.
           still_running = false;
           break;
         }
@@ -1366,13 +1360,25 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
         NoteLifecycle(sunshinesvc::lifecycle::core_exit_line(exit_ms, ended_with, ProcessLifeMs(process_info.hProcess),
           core_adopted ? static_cast<long long>(GetTickCount64() - adopted_at_tick) : -1,
           exit_requested || ended_with == ERROR_SHUTDOWN_IN_PROGRESS, core_restart, core_restart ? restart_word : std::string {}));  // ERROR_SHUTDOWN_IN_PROGRESS: the core asked the service to stop (quit from the tray, the Panel)
-        const bool asked_for_exit = exit_requested || exit_for_session_change || ended_with == ERROR_SHUTDOWN_IN_PROGRESS || core_restart;
-        const auto restart_wait = sunshinesvc::core_restart_wait(core_restart_backoff, static_cast<std::uint64_t>(ProcessLifeMs(process_info.hProcess)), asked_for_exit, GetTickCount64());
-        // the deadline moves for every end of a core, a zero wait included: the deadline of earlier failures never holds back the start that follows an adopted or asked-for end
-        core_restart_not_before_tick = restart_wait.not_before_tick;
-        if (restart_wait.delay_ms > 0) {
+        if (sunshinesvc::is_core_port_bind_failure(ended_with)) {
           WriteServiceLog(log_file_handle,
-            "Sunshine.exe ended with code " + std::to_string(ended_with) + " shortly after it started; starting it again in " + std::to_string(restart_wait.delay_ms) + " ms");
+            "Sunshine.exe could not bind a required port (Winsock " + std::to_string(ended_with) + "); stopping the service until the next explicit start");
+          // Report a clean stop to SCM so recovery actions cannot start the same failed configuration again.
+          // The Core saved the port and the Winsock error for the Panel.
+          SetEvent(stop_event);
+        }
+        else if (ended_with == ERROR_SHUTDOWN_IN_PROGRESS) {
+          SetEvent(stop_event);
+        }
+        else {
+          const bool asked_for_exit = exit_requested || exit_for_session_change || core_restart;
+          const auto restart_wait = sunshinesvc::core_restart_wait(core_restart_backoff, static_cast<std::uint64_t>(ProcessLifeMs(process_info.hProcess)), asked_for_exit, GetTickCount64());
+          // the deadline moves for every end of a core, a zero wait included: the deadline of earlier failures never holds back the start that follows an adopted or asked-for end
+          core_restart_not_before_tick = restart_wait.not_before_tick;
+          if (restart_wait.delay_ms > 0) {
+            WriteServiceLog(log_file_handle,
+              "Sunshine.exe ended with code " + std::to_string(ended_with) + " shortly after it started; starting it again in " + std::to_string(restart_wait.delay_ms) + " ms");
+          }
         }
       }
       next_core_cause = exit_for_session_change ? "session_change" : "core_exit";

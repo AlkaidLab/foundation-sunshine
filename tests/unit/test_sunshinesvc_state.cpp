@@ -9,6 +9,14 @@
 #include <gtest/gtest.h>
 #include <vector>
 
+TEST(CoreStartup, PortBindFailureRequiresAnExplicitServiceStart) {
+  EXPECT_TRUE(sunshinesvc::is_core_port_bind_failure(10013));  // WSAEACCES, including a reserved port
+  EXPECT_TRUE(sunshinesvc::is_core_port_bind_failure(10048));  // WSAEADDRINUSE
+  EXPECT_FALSE(sunshinesvc::is_core_port_bind_failure(10049));  // WSAEADDRNOTAVAIL
+  EXPECT_FALSE(sunshinesvc::is_core_port_bind_failure(0));
+  EXPECT_FALSE(sunshinesvc::is_core_port_bind_failure(0xc0000005));  // Access violation, normal crash recovery
+}
+
 TEST(SessionBinding, MissingOrInvalidSettingUsesConsoleCapture) {
   using namespace config_session_binding;
   EXPECT_EQ(default_mode, mode_e::console);

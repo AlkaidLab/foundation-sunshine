@@ -5,6 +5,7 @@
 // standard includes
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <thread>
 
@@ -89,6 +90,7 @@ namespace lifetime {
 
   namespace {
 #ifdef _WIN32
+    constexpr auto startup_port_error_file = "startup-port-error";
     // Held for the life of the process: the events are the state the service reads, and they vanish with the process.
     std::atomic<HANDLE> ready_event { nullptr };
     std::atomic<HANDLE> stopping_event { nullptr };
@@ -98,6 +100,9 @@ namespace lifetime {
   void
   core_state_open() {
 #ifdef _WIN32
+    // This runs only after the instance claim. Shortcuts and duplicates leave the last attempt's result available to the Panel.
+    std::error_code ignored;
+    std::filesystem::remove(platf::appdata() / startup_port_error_file, ignored);
     const auto create = [](sunshinesvc::core_event_e kind) {
       return CreateEventW(nullptr, TRUE, FALSE, sunshinesvc::core_event_name(kind, GetCurrentProcessId()).c_str());
     };
@@ -140,6 +145,41 @@ namespace lifetime {
     while (!async) {
       std::this_thread::sleep_for(1s);
     }
+  }
+
+  void
+  required_listener_failed([[maybe_unused]] unsigned short port, [[maybe_unused]] const boost::system::error_code &error) {
+#ifdef _WIN32
+    if (error.category() == boost::system::system_category() && sunshinesvc::is_core_port_bind_failure(error.value())) {
+      int no_exit = 0;
+      if (!desired_exit_code.compare_exchange_strong(no_exit, error.value())) {
+        return;  // another listener or an explicit shutdown already chose the exit
+      }
+      core_state_stopping();
+      start_shutdown_watchdog();
+      try {
+        const auto path = platf::appdata() / startup_port_error_file;
+        const auto detail = std::to_string(port) + ' ' + std::to_string(error.value()) + '\n';
+        const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        bool saved = false;
+        if (file != INVALID_HANDLE_VALUE) {
+          DWORD written = 0;
+          saved = WriteFile(file, detail.data(), static_cast<DWORD>(detail.size()), &written, nullptr) && written == detail.size();
+          CloseHandle(file);
+          if (!saved) DeleteFileW(path.c_str());
+        }
+        if (!saved) {
+          BOOST_LOG(warning) << "Could not save the port binding error for the Panel"sv;
+        }
+      }
+      catch (...) {
+        BOOST_LOG(warning) << "Could not save the port binding error for the Panel"sv;
+      }
+      exit_sunshine(error.value(), true);
+      return;
+    }
+#endif
+    mail::man->event<bool>(mail::shutdown)->raise(true);
   }
 
   void
@@ -313,7 +353,7 @@ namespace service_ctrl {
       return false;
     }
 
-    SERVICE_STATUS status;
+    SERVICE_STATUS status {};
     do {
       Sleep(1000);
       std::cout << '.';
@@ -332,8 +372,15 @@ namespace service_ctrl {
   wait_for_ui_ready() {
     std::cout << "Waiting for Web UI to be ready...";
 
-    // Wait up to 30 seconds for the web UI to start
+    // Wait up to 30 seconds for the web UI while the service can still start it.
+    service_controller sc { SERVICE_QUERY_STATUS };
     for (int i = 0; i < 30; i++) {
+      SERVICE_STATUS status {};
+      if (sc.query_service_status(status) && status.dwCurrentState == SERVICE_STOPPED) {
+        std::cout << "Sunshine service stopped before the Web UI became ready"sv << std::endl;
+        return false;
+      }
+
       PMIB_TCPTABLE tcp_table = nullptr;
       ULONG table_size = 0;
       ULONG err;

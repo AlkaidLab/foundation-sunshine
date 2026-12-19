@@ -8,6 +8,8 @@
 #include <atomic>
 #include <string_view>
 
+#include <boost/system/error_code.hpp>
+
 // local includes
 #include "thread_pool.h"
 #include "thread_safe.h"
@@ -94,6 +96,10 @@ namespace lifetime {
    */
   void
   exit_sunshine(int exit_code, bool async);
+
+  /// Reports a required TCP listener failure and requests shutdown.
+  void
+  required_listener_failed(unsigned short port, const boost::system::error_code &error);
 
   /**
    * @brief Breaks into the debugger or terminates Sunshine if no debugger is attached.

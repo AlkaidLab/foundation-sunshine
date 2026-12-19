@@ -87,6 +87,14 @@ Otherwise it starts `--hidden` again with bounded backoff. Exit code 0 while
 a replacement is already running is the elevated-restart handoff and the
 single-instance duplicate, not a second launch.
 
+On Windows, Core stops when a required startup TCP listener returns
+`WSAEACCES` or `WSAEADDRINUSE`. Before exiting it writes the decimal port and
+Winsock code, separated by a space, to `config/startup-port-error`. The next
+Core startup clears this file after claiming the instance. The service wrapper
+stops cleanly on either exit code so Windows service recovery does not relaunch
+Core repeatedly. After the service stops, the Panel can read the diagnostic
+from disk and report it while the API is unavailable.
+
 The GUI keeps its tray while Core is unavailable. It switches to a distinct
 disconnected presentation, disables Core-dependent commands, and keeps local
 recovery and diagnostic commands available. On Windows, the disconnected menu
