@@ -137,8 +137,11 @@ AllocateProcThreadAttributeList(DWORD attribute_count) {
   return list;
 }
 
+void
+WriteServiceLog(HANDLE log_file, const std::string &message);
+
 HANDLE
-DuplicateTokenForSession(DWORD session_id) {
+DuplicateTokenForSession(DWORD session_id, HANDLE log_file) {
   HANDLE current_token;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &current_token)) {
     return NULL;
@@ -157,6 +160,15 @@ DuplicateTokenForSession(DWORD session_id) {
   if (!SetTokenInformation(new_token, TokenSessionId, &session_id, sizeof(session_id))) {
     CloseHandle(new_token);
     return NULL;
+  }
+
+  // Enable UIAccess on the duplicated LocalSystem token so injected Alt+Tab
+  // and other Windows shell shortcuts are honored. Keep launching Sunshine
+  // even if Windows rejects the request.
+  DWORD ui_access = 1;
+  if (!SetTokenInformation(new_token, TokenUIAccess, &ui_access, sizeof(ui_access))) {
+    const auto error = GetLastError();
+    WriteServiceLog(log_file, "Warning: failed to enable TokenUIAccess, Windows error " + std::to_string(error));
   }
 
   return new_token;
@@ -1127,7 +1139,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     }
     const DWORD session_id = targets.capture;
 
-    auto console_token = DuplicateTokenForSession(session_id);
+    auto console_token = DuplicateTokenForSession(session_id, log_file_handle);
     if (console_token == NULL) {
       continue;
     }
