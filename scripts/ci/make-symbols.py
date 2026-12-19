@@ -185,7 +185,7 @@ def build(args):
     staging = pathlib.Path(args.staging)
     # The approved upstream runtime images have their own CodeView IDs. They ship
     # byte-for-byte and do not have Sunshine DWARF or PDBs in this build.
-    bundled_runtime = {staging / "tools" / "EasyTier-Strict" / name
+    bundled_runtime = {staging / "tools" / "foundation-easytier" / name
                        for name in ("easytier-core.exe", "wintun.dll")}
     modules, skipped = [], []
     staged_all = []  # processed PEs: (path, debug id or None, has DWARF, signed)

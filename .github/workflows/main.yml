@@ -1641,8 +1641,8 @@ jobs:
           grep -E 'licenses[/\\]zako-virtual-mouse[/\\]LICENSE' inno-build.log
           if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then
             # The staging verifier checked the pins, and the Inno compiler must have consumed those bytes.
-            grep -E 'tools[/\\]EasyTier-Strict[/\\]easytier-core\.exe' inno-build.log
-            grep -E 'tools[/\\]EasyTier-Strict[/\\]wintun\.dll' inno-build.log
+            grep -E 'tools[/\\]foundation-easytier[/\\]easytier-core\.exe' inno-build.log
+            grep -E 'tools[/\\]foundation-easytier[/\\]wintun\.dll' inno-build.log
             echo 'verified_strict_easytier=true' >> "$GITHUB_OUTPUT"
           fi
           

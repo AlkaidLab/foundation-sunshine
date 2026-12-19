@@ -119,7 +119,7 @@ class BundledRuntime(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             staging = root / "staging"
-            runtime = staging / "tools" / "EasyTier-Strict"
+            runtime = staging / "tools" / "foundation-easytier"
             runtime.mkdir(parents=True)
             image = fake_pe(dwarf="short", symbols=2)
             for name in ("easytier-core.exe", "wintun.dll"):
