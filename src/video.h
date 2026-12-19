@@ -659,6 +659,14 @@ namespace video {
   extern bool last_encoder_probe_supported_ref_frames_invalidation;
   extern std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1
 
+  /// The backend the encoder setting names: the encoder itself ("nvenc") or one of
+  /// the codec names the control panel writes ("h264_nvenc", "hevc_nvenc",
+  /// "av1_nvenc"). Empty when the setting is empty or names no encoder of this build.
+  std::string_view configured_encoder_backend();
+
+  /// True when the encoder setting names the NVENC backend, directly or through a codec name.
+  bool configured_encoder_is_nvenc();
+
   enum class probe_error_e {
     none,
     no_active_display,
