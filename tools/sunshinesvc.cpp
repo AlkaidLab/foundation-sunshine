@@ -554,27 +554,6 @@ RetryWaitTimeout(ULONGLONG retry_at_ms) {
 
 bool
 RunTerminationHelper(HANDLE console_token, DWORD pid) {
-  // The helper only sends the Core a Ctrl-C event and does not need UIAccess.
-  DWORD ui_access = 0;
-  DWORD returned_length = 0;
-  if (!GetTokenInformation(console_token, TokenUIAccess, &ui_access, sizeof(ui_access), &returned_length)) {
-    return false;
-  }
-
-  HANDLE helper_token = console_token;
-  HANDLE token_without_uiaccess = NULL;
-  if (ui_access != 0) {
-    if (!DuplicateTokenEx(console_token, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenPrimary, &token_without_uiaccess)) {
-      return false;
-    }
-    ui_access = 0;
-    if (!SetTokenInformation(token_without_uiaccess, TokenUIAccess, &ui_access, sizeof(ui_access))) {
-      CloseHandle(token_without_uiaccess);
-      return false;
-    }
-    helper_token = token_without_uiaccess;
-  }
-
   WCHAR module_path[MAX_PATH];
   GetModuleFileNameW(NULL, module_path, _countof(module_path));
   std::wstring command;
@@ -591,7 +570,7 @@ RunTerminationHelper(HANDLE console_token, DWORD pid) {
   // Execute ourselves as a detached process in the user session with the --terminate argument.
   // This will allow us to attach to Sunshine's console and send it a Ctrl-C event.
   PROCESS_INFORMATION process_info;
-  const bool created = CreateProcessAsUserW(helper_token,
+  if (!CreateProcessAsUserW(console_token,
         module_path,
         (LPWSTR) command.c_str(),
         NULL,
@@ -601,13 +580,7 @@ RunTerminationHelper(HANDLE console_token, DWORD pid) {
         NULL,
         NULL,
         &startup_info,
-        &process_info) != FALSE;
-  const auto create_error = GetLastError();
-  if (token_without_uiaccess != NULL) {
-    CloseHandle(token_without_uiaccess);
-  }
-  if (!created) {
-    SetLastError(create_error);
+        &process_info)) {
     return false;
   }
 
