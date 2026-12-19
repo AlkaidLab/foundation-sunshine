@@ -65,6 +65,26 @@ TEST(VddCapability, ExposesStableStateNames) {
   EXPECT_EQ(capability_version, 1);
 }
 
+TEST(VddCapability, WaitsOnlyForAControlInterfaceThatDidNotAnswer) {
+  using namespace display_device::vdd_capability;
+
+  detail_t detail;
+  detail.state = state_e::driver_unreachable;
+  detail.unreachable = { unreachable_cause_e::control_interface, 0 };
+  EXPECT_TRUE(control_interface_may_answer_later(detail));
+
+  detail.unreachable = { unreachable_cause_e::reboot_required, 14 };
+  EXPECT_FALSE(control_interface_may_answer_later(detail));
+  detail.unreachable = { unreachable_cause_e::not_running, 22 };
+  EXPECT_FALSE(control_interface_may_answer_later(detail));
+  detail.unreachable = { unreachable_cause_e::status_unknown, 0 };
+  EXPECT_FALSE(control_interface_may_answer_later(detail));
+
+  detail.state = state_e::ready;
+  detail.unreachable = { unreachable_cause_e::control_interface, 0 };
+  EXPECT_FALSE(control_interface_may_answer_later(detail));
+}
+
 TEST(VddBaselineSafety, DetectsVddOnlyTopology) {
   using namespace display_device;
 
