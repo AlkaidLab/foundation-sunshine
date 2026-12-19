@@ -42,10 +42,19 @@ namespace nvhttp::dynamic_params {
     }
 
     void
-    set_error(pt::ptree &tree, int code, const std::string &message) {
-      tree.put("root.success", 0);
+    set_error(pt::ptree &tree, int code, const std::string &message, const char *result_field = "root.success") {
+      tree.put(result_field, 0);
       tree.put("root.<xmlattr>.status_code", code);
       tree.put("root.<xmlattr>.status_message", message);
+    }
+
+    void
+    set_session_error(pt::ptree &tree, streaming::dynamic_param_session_status_e status, const char *result_field) {
+      const auto message = status == streaming::dynamic_param_session_status_e::ambiguous ?
+                             "Multiple active streaming sessions for the authenticated client" :
+                             "No active streaming session for the authenticated client";
+      set_error(tree, static_cast<int>(status), message, result_field);
+      BOOST_LOG(warning) << "NVHTTP dynamic parameter request: " << message;
     }
 
   }  // namespace
@@ -93,9 +102,10 @@ namespace nvhttp::dynamic_params {
       param.value.int_value = bitrate;
       param.valid = true;
 
-      bool success = stream::session::change_dynamic_param_for_client(client_name, param);
+      const auto status = stream::session::change_dynamic_param_for_authenticated_client(
+        get_client_cert_uuid_from_request(request), client_name, param);
 
-      if (success) {
+      if (status == streaming::dynamic_param_session_status_e::matched) {
         tree.put("root.bitrate", 1);
         tree.put("root.<xmlattr>.status_code", 200);
         tree.put("root.<xmlattr>.bitrate", bitrate);
@@ -105,9 +115,7 @@ namespace nvhttp::dynamic_params {
                         << logging::quoted_name(client_name) << ": " << bitrate << " Kbps";
       }
       else {
-        tree.put("root.bitrate", 0);
-        tree.put("root.<xmlattr>.status_code", 404);
-        tree.put("root.<xmlattr>.status_message", "No active streaming session found for client: " + client_name);
+        set_session_error(tree, status, "root.bitrate");
       }
     }
     catch (const std::invalid_argument &) {
@@ -260,9 +268,10 @@ namespace nvhttp::dynamic_params {
           return;
       }
 
-      bool success = stream::session::change_dynamic_param_for_client(client_name, param);
+      const auto status = stream::session::change_dynamic_param_for_authenticated_client(
+        get_client_cert_uuid_from_request(request), client_name, param);
 
-      if (success) {
+      if (status == streaming::dynamic_param_session_status_e::matched) {
         tree.put("root.success", 1);
         tree.put("root.<xmlattr>.status_code", 200);
         tree.put("root.<xmlattr>.param_type", param_type);
@@ -273,8 +282,7 @@ namespace nvhttp::dynamic_params {
                         << logging::quoted_name(client_name) << ": type=" << param_type << ", value=" << logging::quoted_name(param_value);
       }
       else {
-        BOOST_LOG(warning) << "Change dynamic param error: no active streaming session found for client";
-        set_error(tree, 404, "No active streaming session found for client: " + client_name);
+        set_session_error(tree, status, "root.success");
       }
     }
     catch (const std::invalid_argument &) {
