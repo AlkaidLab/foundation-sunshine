@@ -148,7 +148,8 @@ try {
     & $module {
       $script:RemovedNodes = [Collections.Generic.List[string]]::new()
       function script:Get-PnpDevice {
-        param([switch]$PresentOnly, $ErrorAction)
+        param([switch]$PresentOnly, $InstanceId, $ErrorAction)
+        if ($InstanceId) { return }
         [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
         if (-not $PresentOnly) {
           [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
@@ -312,6 +313,151 @@ try {
     Require $rejected 'a tampered payload was installed'
     $order = @(& $module { $script:Order.ToArray() })
     Require ($order.Count -eq 0) "nothing may be removed before the payload verified: $($order -join ' | ')"
+  }
+  # usbip-slim-ms-pnp-property-20261208: a ROOT\* device may expose a property
+  # object that carries no Data member, or vanish between the enumeration and the
+  # query. Both used to throw out of Get-UsbipNodes and fail the entire install or
+  # uninstall with "USB/IP cleanup incomplete".
+  & $module {
+    function script:Get-PnpDevice {
+      param([switch]$PresentOnly, $ErrorAction)
+      [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+      [pscustomobject]@{ InstanceId = 'ROOT\USB\0002' }
+      [pscustomobject]@{ InstanceId = 'ROOT\USB\0003' }
+    }
+    function script:Get-PnpDeviceProperty {
+      param($InstanceId, $KeyName, $ErrorAction)
+      if ($InstanceId -eq 'ROOT\USB\0000') { return [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') } }
+      if ($InstanceId -eq 'ROOT\USB\0002') { return [pscustomobject]@{ KeyName = $KeyName } }
+      throw 'CmdletizationQuery_NotFound_DeviceID: no Win32_PnPEntity with that DeviceID'
+    }
+  }
+  Check 'a node without a Data member is skipped instead of aborting the scan' {
+    $nodes = @(Get-UsbipNodes)
+    Require ($nodes.Count -eq 1 -and $nodes[0].InstanceId -eq 'ROOT\USB\0000') 'a property object without Data aborted the whole node scan'
+  }
+  Check 'a node that vanishes mid-scan is skipped instead of aborting the scan' {
+    $nodes = @(Get-UsbipNodes -IncludeAbsent)
+    Require ($nodes.Count -eq 1 -and $nodes[0].InstanceId -eq 'ROOT\USB\0000') 'a vanished device aborted the whole node scan'
+  }
+  Check 'cleanup names the failing stage together with its message' {
+    & $module {
+      function script:Get-UsbipOwnership { param([string]$Root, [string]$HostRoot, [switch]$ConfirmedReplace); [pscustomobject]@{ ownership = 'managed' } }
+      function script:Set-UsbipDetachTask { param([string]$Root, [switch]$Remove); throw 'simulated detach failure' }
+      function script:Get-UsbipNodes { param([switch]$IncludeAbsent, [switch]$RequireReadable) }
+      function script:Get-UsbipOemPackages { }
+      function script:Remove-UsbipFiles { param([string]$Root); throw 'files must not be removed after a failed cleanup stage' }
+    }
+    $message = $null
+    try { Remove-UsbipPackage (Join-Path $scratch 'never-created') } catch { $message = $_.Exception.Message }
+    Require ($message -like '*detach task: simulated detach failure*') "cleanup did not name the failing stage: $message"
+  }
+  # That check replaces script:Get-UsbipNodes with an empty stub and leaves it in
+  # the module, which would let the checks below pass without ever scanning.
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  Check 'a cleanup asks for an explicit failure when the node scan is unreadable' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $ErrorAction)
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0004' }
+      }
+      function script:Get-PnpDeviceProperty { param($InstanceId, $KeyName, $ErrorAction); throw 'transient CIM failure' }
+    }
+    $failure = $null
+    try { $null = @(Get-UsbipNodes -IncludeAbsent -RequireReadable) } catch { $failure = $_.Exception.Message }
+    Require ($failure -like '*cannot read the hardware IDs of ROOT\USB\0004*') "an unreadable scan was reported as an empty node list: $failure"
+  }
+  Check 'a transient read failure never makes a live controller look absent' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $ErrorAction)
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+      }
+      function script:Get-PnpDeviceProperty {
+        param($InstanceId, $KeyName, $ErrorAction)
+        if ($KeyName -ne 'DEVPKEY_Device_HardwareIds') { return [pscustomobject]@{ Data = 0 } }
+        $script:HardwareIdCalls++
+        # The first lookup fails, the next one succeeds, and the recheck fails too.
+        if ($script:HardwareIdCalls -ne 2) { throw 'transient CIM failure' }
+        return [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') }
+      }
+      $script:HardwareIdCalls = 0
+      $script:Removed = [Collections.Generic.List[string]]::new()
+      function script:Remove-UsbipAbsentNode { param([string]$InstanceId); $script:Removed.Add($InstanceId); $false }
+    }
+    Remove-UsbipAbsentLegacyNodes (Join-Path $scratch 'unreadable-host')
+    $removed = @(& $module { $script:Removed.ToArray() })
+    Require ($removed.Count -eq 0) "a transient read failure handed a live controller to removal: $($removed -join ', ')"
+  }
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  Check 'an incomplete scan never reports ready' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $ErrorAction)
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
+      }
+      function script:Get-PnpDeviceProperty {
+        param($InstanceId, $KeyName, $ErrorAction)
+        if ($InstanceId -eq 'ROOT\USB\0001') { throw 'transient CIM failure' }
+        if ($KeyName -eq 'DEVPKEY_Device_HardwareIds') { return [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') } }
+        return [pscustomobject]@{ Data = 0 }
+      }
+      function script:Get-ItemProperty { param($LiteralPath, $ErrorAction); [pscustomobject]@{ ImagePath = '\SystemRoot\System32\drivers\usbip2_ude.sys' } }
+      function script:Get-FileHash { param($LiteralPath, $Algorithm); [pscustomobject]@{ Hash = 'fixture-hash' } }
+    }
+    $manifest = [pscustomobject]@{ files = [pscustomobject]@{
+      'driver/usbip2_ude.sys'    = [pscustomobject]@{ sha256 = 'fixture-hash' }
+      'driver/usbip2_filter.sys' = [pscustomobject]@{ sha256 = 'fixture-hash' }
+    } }
+    # Both nodes are present, so skipping the unreadable one leaves exactly one
+    # visible node: the shape Test-UsbipReady used to accept as healthy.
+    $ready = Test-UsbipReady (Join-Path $scratch 'never-created') $manifest -External
+    Require (-not $ready) 'a scan that skipped an unreadable node reported the package ready'
+  }
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  $module = Import-Module (Join-Path $PSScriptRoot 'usbip-package-functions.psm1') -Force -PassThru -DisableNameChecking
+  Check 'a controller that comes online before removal is left alone' {
+    & $module {
+      function script:Get-PnpDevice {
+        param([switch]$PresentOnly, $InstanceId, $ErrorAction)
+        if ($InstanceId) { $script:Rechecked.Add($InstanceId); return [pscustomobject]@{ InstanceId = $InstanceId } }
+        if ($PresentOnly) { return [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' } }
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
+        [pscustomobject]@{ InstanceId = 'ROOT\USB\0001' }
+      }
+      function script:Get-PnpDeviceProperty {
+        param($InstanceId, $KeyName, $ErrorAction)
+        [pscustomobject]@{ Data = @('ROOT\USBIP_WIN2\UDE') }
+      }
+      $script:Removed = [Collections.Generic.List[string]]::new()
+      $script:Rechecked = [Collections.Generic.List[string]]::new()
+      function script:Remove-UsbipAbsentNode { param([string]$InstanceId); $script:Removed.Add($InstanceId); $false }
+    }
+    Remove-UsbipAbsentLegacyNodes (Join-Path $scratch 'late-arrival-host')
+    $removed = @(& $module { $script:Removed.ToArray() })
+    $rechecked = @(& $module { $script:Rechecked.ToArray() })
+    Require ($removed.Count -eq 0) "a controller that came online before removal was still handed to removal: $($removed -join ', ')"
+    Require ($rechecked -contains 'ROOT\USB\0001') 'the recheck never ran, so the assertion above proves nothing'
+  }
+  Check 'cleanup keeps the recovery files when the node scan is unreadable' {
+    $root = Join-Path $scratch 'unreadable-cleanup'
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    foreach ($name in @('devnode.exe', 'notepad.exe', 'payload.json', 'usbip-package.ps1')) {
+      Set-Content -LiteralPath (Join-Path $root $name) -Value 'fixture' -Encoding Ascii
+    }
+    & $module {
+      function script:Get-UsbipOwnership { param([string]$Root, [string]$HostRoot, [switch]$ConfirmedReplace); [pscustomobject]@{ ownership = 'managed' } }
+      function script:Set-UsbipDetachTask { param([string]$Root, [switch]$Remove) }
+      function script:Get-UsbipOemPackages { }
+      function script:Get-PnpDevice { param([switch]$PresentOnly, $ErrorAction); [pscustomobject]@{ InstanceId = 'ROOT\USB\0005' } }
+      function script:Get-PnpDeviceProperty { param($InstanceId, $KeyName, $ErrorAction); throw 'transient CIM failure' }
+    }
+    $message = $null
+    try { & $module { param($Target) Remove-UsbipPackage $Target } $root } catch { $message = $_.Exception.Message }
+    Require ($message -like '*root node removal: cannot read the hardware IDs of ROOT\USB\0005*') "the summary never named the root node stage: $message"
+    Require (Test-Path -LiteralPath (Join-Path $root 'devnode.exe')) 'the recovery tools were removed while the root node was still installed'
+    Require (Test-Path -LiteralPath (Join-Path $root 'payload.json')) 'the receipt was removed while the root node was still installed'
   }
   Write-Host "USB/IP package regressions: $passed passed, $skipped skipped, 0 failed"
 } finally {
