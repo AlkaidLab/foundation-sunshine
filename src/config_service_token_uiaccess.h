@@ -1,21 +1,18 @@
 #pragma once
 
-#include <algorithm>
-#include <cctype>
-#include <string>
+#include "config_session_binding.h"
+
 #include <string_view>
 
 namespace service_token_uiaccess {
   inline constexpr std::string_view key { "service_token_uiaccess" };
   inline constexpr bool default_enabled = false;
 
-  inline bool
+  // Use the same numeric 0/1 syntax as session_binding. Invalid values leave
+  // UIAccess disabled.
+  inline constexpr bool
   parse(std::string_view value) {
-    std::string normalized { value };
-    std::transform(normalized.begin(), normalized.end(), normalized.begin(), [](unsigned char ch) {
-      return static_cast<char>(std::tolower(ch));
-    });
-    return normalized == "true" || normalized == "yes" || normalized == "enable" ||
-           normalized == "enabled" || normalized == "on" || normalized == "1";
+    return config_session_binding::parse(value).value_or(config_session_binding::mode_e::automatic) ==
+           config_session_binding::mode_e::console;
   }
 }  // namespace service_token_uiaccess

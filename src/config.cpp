@@ -1801,7 +1801,10 @@ namespace config {
       sunshine.session_binding = config_session_binding::parse_or_default(binding->second);
       vars.erase(binding);
     }
-    bool_f(vars, std::string { service_token_uiaccess::key }, sunshine.service_token_uiaccess);
+    if (const auto uiaccess = vars.find(std::string { service_token_uiaccess::key }); uiaccess != vars.end()) {
+      sunshine.service_token_uiaccess = service_token_uiaccess::parse(uiaccess->second);
+      vars.erase(uiaccess);
+    }
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);

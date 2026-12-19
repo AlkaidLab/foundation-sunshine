@@ -252,47 +252,43 @@ FindActiveUserSessionId() {
 std::wstring
 InstallDirectory();
 
+struct service_config_t {
+  bool opened = false;
+  bool has_session_binding = false;
+  std::string session_binding;
+  bool has_service_token_uiaccess = false;
+  std::string service_token_uiaccess;
+};
+
 config_session_binding::mode_e
-session_binding_mode() {
-  const std::filesystem::path config_path = std::filesystem::path(InstallDirectory()) / L"config" / L"sunshine.conf";
-  std::ifstream conf_file(config_path);
-  if (!conf_file.is_open()) {
+session_binding_mode(const service_config_t &config) {
+  if (!config.opened || !config.has_session_binding) {
     return config_session_binding::default_mode;
   }
-  std::string line;
-  while (std::getline(conf_file, line)) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) {
-      line.resize(comment);
-    }
-    const auto separator = line.find('=');
-    if (separator == std::string::npos) {
-      continue;
-    }
-    const auto trim = [](std::string &text) {
-      const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-      text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), is_space));
-      text.erase(std::find_if_not(text.rbegin(), text.rend(), is_space).base(), text.end());
-    };
-    std::string key = line.substr(0, separator);
-    std::string value = line.substr(separator + 1);
-    trim(key);
-    trim(value);
-    if (key == config_session_binding::key) {
-      return config_session_binding::parse_or_default(value);
-    }
-  }
-  return config_session_binding::default_mode;
+  return config_session_binding::parse_or_default(config.session_binding);
 }
 
 bool
-service_token_uiaccess_enabled() {
+service_token_uiaccess_enabled(const service_config_t &config) {
+  return config.has_service_token_uiaccess && !config.service_token_uiaccess.empty() &&
+         service_token_uiaccess::parse(config.service_token_uiaccess);
+}
+
+service_config_t
+read_service_config() {
+  service_config_t config;
   const std::filesystem::path config_path = std::filesystem::path(InstallDirectory()) / L"config" / L"sunshine.conf";
   std::ifstream conf_file(config_path);
   if (!conf_file.is_open()) {
-    return service_token_uiaccess::default_enabled;
+    return config;
   }
+  config.opened = true;
 
+  const auto trim = [](std::string &text) {
+    const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
+    text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), is_space));
+    text.erase(std::find_if_not(text.rbegin(), text.rend(), is_space).base(), text.end());
+  };
   std::string line;
   while (std::getline(conf_file, line)) {
     const auto comment = line.find('#');
@@ -303,20 +299,20 @@ service_token_uiaccess_enabled() {
     if (separator == std::string::npos) {
       continue;
     }
-    const auto trim = [](std::string &text) {
-      const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-      text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), is_space));
-      text.erase(std::find_if_not(text.rbegin(), text.rend(), is_space).base(), text.end());
-    };
     std::string key = line.substr(0, separator);
     std::string value = line.substr(separator + 1);
     trim(key);
     trim(value);
-    if (key == service_token_uiaccess::key) {
-      return value.empty() ? service_token_uiaccess::default_enabled : service_token_uiaccess::parse(value);
+    if (key == config_session_binding::key && !config.has_session_binding) {
+      config.session_binding = std::move(value);
+      config.has_session_binding = true;
+    }
+    else if (key == service_token_uiaccess::key && !config.has_service_token_uiaccess) {
+      config.service_token_uiaccess = std::move(value);
+      config.has_service_token_uiaccess = true;
     }
   }
-  return service_token_uiaccess::default_enabled;
+  return config;
 }
 
 struct GuiAgentProcess {
@@ -1133,7 +1129,8 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   // not before this tick (GetTickCount64): only the start of the core waits; the pass interval, the GUI agent's supervision and the stop event go on as before
   ULONGLONG core_restart_not_before_tick = 0;
   while (WaitForSingleObject(stop_event, std::exchange(loop_wait_ms, 3000)) != WAIT_OBJECT_0) {
-    const auto binding_mode = session_binding_mode();
+    const auto service_config = read_service_config();
+    const auto binding_mode = session_binding_mode(service_config);
     const auto selection = FindActiveUserSessionId();
     auto interactive_session_id = selection.session_id;
     if (selection.query_failed) {
@@ -1167,7 +1164,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     }
     const DWORD session_id = targets.capture;
 
-    auto console_token = DuplicateTokenForSession(session_id, service_token_uiaccess_enabled());
+    auto console_token = DuplicateTokenForSession(session_id, service_token_uiaccess_enabled(service_config));
     if (console_token == NULL) {
       continue;
     }

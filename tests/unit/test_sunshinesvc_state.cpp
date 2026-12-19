@@ -10,16 +10,15 @@
 #include <gtest/gtest.h>
 #include <vector>
 
-TEST(ServiceTokenUIAccess, ParsesBooleanSettings) {
+TEST(ServiceTokenUIAccess, ParsesNumericSettings) {
   using namespace service_token_uiaccess;
   EXPECT_FALSE(default_enabled);
-  EXPECT_TRUE(parse("true"));
-  EXPECT_TRUE(parse("YES"));
-  EXPECT_TRUE(parse("enabled"));
-  EXPECT_TRUE(parse("1"));
-  EXPECT_FALSE(parse("false"));
-  EXPECT_FALSE(parse("off"));
   EXPECT_FALSE(parse("0"));
+  EXPECT_TRUE(parse("1"));
+  EXPECT_TRUE(parse("\"1\""));
+  EXPECT_TRUE(parse("0x1"));
+  EXPECT_FALSE(parse("2"));
+  EXPECT_FALSE(parse("true"));
 }
 
 TEST(SessionBinding, MissingOrInvalidSettingUsesConsoleCapture) {
