@@ -12,7 +12,7 @@
 
 TEST(ServiceTokenUIAccess, ParsesBooleanSettings) {
   using namespace service_token_uiaccess;
-  EXPECT_TRUE(default_enabled);
+  EXPECT_FALSE(default_enabled);
   EXPECT_TRUE(parse("true"));
   EXPECT_TRUE(parse("YES"));
   EXPECT_TRUE(parse("enabled"));

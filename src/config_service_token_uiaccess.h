@@ -7,7 +7,7 @@
 
 namespace service_token_uiaccess {
   inline constexpr std::string_view key { "service_token_uiaccess" };
-  inline constexpr bool default_enabled = true;
+  inline constexpr bool default_enabled = false;
 
   inline bool
   parse(std::string_view value) {
