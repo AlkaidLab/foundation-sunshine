@@ -625,17 +625,25 @@ namespace platf::audio {
         const auto wait_started = std::chrono::steady_clock::now();
         auto capture_result = _fill_buffer();
         if (capture_result == capture_e::timeout && continuous_audio) {
-          // A silent endpoint signals its event only when it has audio to hand
-          // over, so a timeout is all the time information available. Pad with
-          // the silence the wait actually covered instead of a single frame:
-          // one frame per device period advances the stream at only a fraction
-          // of real time while the host is silent. The loop refills again until
-          // a full frame of silence has accumulated.
-          const auto elapsed = std::chrono::steady_clock::now() - wait_started;
-          silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
-          write_owed_silence();
+          // A single device-period timeout is ambiguous. The event may be late
+          // while the packet is still being published by the audio engine. Give
+          // it one more period before generating silence, otherwise the same
+          // interval can be represented by both synthetic silence and a packet
+          // that arrives just after the first timeout.
+          capture_result = _fill_buffer();
+          if (capture_result == capture_e::timeout) {
+            // A silent endpoint signals its event only when it has audio to hand
+            // over, so two consecutive timeouts are the time information
+            // available here. Pad with the silence the waits actually covered
+            // instead of a single frame. The loop refills again until a full
+            // frame of silence has accumulated.
+            const auto elapsed = std::chrono::steady_clock::now() - wait_started;
+            silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
+            write_owed_silence();
+            capture_result = capture_e::ok;
+          }
         }
-        else if (capture_result != capture_e::ok) {
+        if (capture_result != capture_e::ok) {
           return capture_result;
         }
       }
