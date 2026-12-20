@@ -14,6 +14,7 @@
  */
 
 #include "display.h"
+#include "display_cursor.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device/vdd_ioctl.h"
@@ -1019,10 +1020,18 @@ namespace platf::dxgi {
   }
 
   bool
-  vdd_capture_t::poll_cursor(cursor_snapshot &out) {
+  vdd_capture_t::poll_cursor(cursor_snapshot &out,
+    DXGI_MODE_ROTATION display_rotation,
+    UINT32 display_width,
+    UINT32 display_height) {
     out = {};
     if (!m_pCursorMeta && !ensure_cursor_channel_attached()) {
       return false;
+    }
+
+    if (display_rotation != m_lastCursorDisplayRotation) {
+      m_lastSeenCursorShapeId = 0xFFFFFFFFu;
+      m_lastCursorDisplayRotation = display_rotation;
     }
 
     auto *meta = static_cast<const CursorSharedMetadata *>(m_pCursorMeta);
@@ -1125,6 +1134,10 @@ namespace platf::dxgi {
       out.position_updated = header.PositionId != m_lastSeenCursorPositionId;
       out.shape_updated = shape_updated;
       out.shape_buffer = std::move(shape_buffer);
+
+      if (!unrotate_vdd_cursor(out, display_rotation, display_width, display_height)) {
+        return false;
+      }
 
       if (out.position_updated) {
         m_lastSeenCursorPositionId = header.PositionId;

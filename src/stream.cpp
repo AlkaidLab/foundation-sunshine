@@ -745,10 +745,12 @@ namespace stream {
       std::uint64_t cursor_revision = 0;
       bool cursor_shape_sent = false;
       std::uint32_t cursor_shape_id = 0;
+      std::uint64_t cursor_shape_revision = 0;
       bool cursor_visibility_sent = false;
       bool cursor_visible = false;
       std::uint64_t cursor_failed_revision = 0;
       std::uint32_t cursor_send_failures = 0;
+      std::chrono::steady_clock::time_point cursor_retry_after {};
 
       // Last lock state delivered to a client that negotiated ML_FF_HOST_SESSION_STATE.
       std::optional<bool> host_session_locked_sent;
@@ -2537,9 +2539,11 @@ namespace stream {
       session->control.local_cursor_mode = enable;
       session->control.cursor_revision = 0;
       session->control.cursor_shape_sent = false;
+      session->control.cursor_shape_revision = 0;
       session->control.cursor_visibility_sent = false;
       session->control.cursor_failed_revision = 0;
       session->control.cursor_send_failures = 0;
+      session->control.cursor_retry_after = {};
       cursor_channel::set_session_enabled(session->launch_session_id, enable);
       BOOST_LOG(info) << "Local cursor mode "sv << (enable ? "enabled"sv : "disabled"sv)
                       << " for session "sv << session->launch_session_id;
@@ -2769,7 +2773,8 @@ namespace stream {
                 const bool include_shape =
                   cursor.has_shape &&
                   (!session->control.cursor_shape_sent ||
-                    session->control.cursor_shape_id != cursor.shape_id);
+                    session->control.cursor_shape_id != cursor.shape_id ||
+                    session->control.cursor_shape_revision != cursor.shape_revision);
                 const bool visibility_changed =
                   !session->control.cursor_visibility_sent ||
                   session->control.cursor_visible != cursor.visible;
@@ -2777,17 +2782,25 @@ namespace stream {
                   !cursor.has_shape &&
                   session->control.cursor_shape_sent &&
                   session->control.cursor_shape_id != cursor.shape_id;
+                const bool update_required = include_shape || visibility_changed;
+                if (update_required && session->control.cursor_failed_revision != cursor.revision) {
+                  session->control.cursor_failed_revision = cursor.revision;
+                  session->control.cursor_send_failures = 0;
+                  session->control.cursor_retry_after = {};
+                }
 
-                if ((include_shape || visibility_changed) &&
+                if (update_required && now >= session->control.cursor_retry_after &&
                     send_cursor_update(session, cursor, include_shape) == 0) {
                   session->control.cursor_revision = cursor.revision;
                   session->control.cursor_failed_revision = 0;
                   session->control.cursor_send_failures = 0;
+                  session->control.cursor_retry_after = {};
                   session->control.cursor_visibility_sent = true;
                   session->control.cursor_visible = cursor.visible;
                   if (include_shape) {
                     session->control.cursor_shape_sent = true;
                     session->control.cursor_shape_id = cursor.shape_id;
+                    session->control.cursor_shape_revision = cursor.shape_revision;
                   }
                 }
                 else if (!include_shape && !visibility_changed) {
@@ -2795,22 +2808,19 @@ namespace stream {
                     session->control.cursor_revision = cursor.revision;
                     session->control.cursor_failed_revision = 0;
                     session->control.cursor_send_failures = 0;
+                    session->control.cursor_retry_after = {};
                   }
                 }
-                else {
-                  if (session->control.cursor_failed_revision != cursor.revision) {
-                    session->control.cursor_failed_revision = cursor.revision;
-                    session->control.cursor_send_failures = 0;
+                else if (now >= session->control.cursor_retry_after) {
+                  if (session->control.cursor_send_failures == 2) {
+                    BOOST_LOG(warning) << "Local cursor revision "sv << cursor.revision
+                                       << " is still pending after repeated send failures"sv;
                   }
-
-                  if (++session->control.cursor_send_failures >= 3) {
-                    BOOST_LOG(warning) << "Dropping local cursor revision "sv
-                                       << cursor.revision
-                                       << " after repeated send failures"sv;
-                    session->control.cursor_revision = cursor.revision;
-                    session->control.cursor_failed_revision = 0;
-                    session->control.cursor_send_failures = 0;
-                  }
+                  const auto retry_exponent = std::min(session->control.cursor_send_failures, 4u);
+                  session->control.cursor_retry_after =
+                    now + std::chrono::milliseconds { 25u << retry_exponent };
+                  session->control.cursor_send_failures =
+                    std::min(session->control.cursor_send_failures + 1u, 4u);
                 }
               }
             }
