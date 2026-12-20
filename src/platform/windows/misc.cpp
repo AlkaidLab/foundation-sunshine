@@ -519,7 +519,8 @@ namespace platf {
 
       // For the PATH variable, we will merge the values together
       if (boost::iequals(env_name, "PATH")) {
-        env[env_name] = env_val + ";" + env[env_name].to_string();
+        // Normalize the UTF-8 user PATH and legacy narrow inherited PATH before joining.
+        env[env_name] = merge_path_environment_utf8(env_val, env[env_name].to_string(), GetOEMCP());
       }
       else {
         // Other variables will be superseded by those in the user's environment block
@@ -673,39 +674,77 @@ namespace platf {
 
   // Note: This does NOT append a null terminator
   void
-  append_string_to_environment_block(wchar_t *env_block, int &offset, const std::wstring &wstr) {
+  append_string_to_environment_block(wchar_t *env_block, std::size_t &offset, const std::wstring &wstr) {
     std::memcpy(&env_block[offset], wstr.data(), wstr.length() * sizeof(wchar_t));
     offset += wstr.length();
   }
 
+  bool
+  is_drive_environment_entry(const std::wstring &name, const std::wstring &value) {
+    const auto is_drive_letter = [](wchar_t c) {
+      return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
+    };
+
+    // CreateEnvironmentBlock can expose current-directory variables as =C:=... .
+    // Boost's narrow environment represents this either as an empty name with a
+    // value beginning with C:=, or as =C: with the path as the value.
+    if (name.empty()) {
+      return value.size() >= 3 && is_drive_letter(value[0]) && value[1] == L':' && value[2] == L'=';
+    }
+    return name.size() == 3 && name[0] == L'=' && is_drive_letter(name[1]) && name[2] == L':';
+  }
+
   std::wstring
-  create_environment_block(bp::environment &env) {
-    int size = 0;
+  create_environment_block(const bp::environment &env) {
+    struct environment_entry_t {
+      std::wstring name;
+      std::wstring value;
+    };
+
+    // Application and session values are stored as UTF-8, while inherited values from
+    // Boost's native narrow environment use the Windows OEM code page. Prefer UTF-8
+    // and fall back to the OEM code page for each entry independently.
+    const auto code_page = GetOEMCP();
+    std::vector<environment_entry_t> entries;
+    std::size_t size = 1 /* L'\0' */;
     for (const auto &entry : env) {
-      auto name = entry.get_name();
-      auto value = entry.to_string();
-      size += from_utf8(name).length() + 1 /* L'=' */ + from_utf8(value).length() + 1 /* L'\0' */;
+      const auto name = entry.get_name();
+      const auto value = entry.to_string();
+      const auto wide_name = from_utf8_best_effort(name, code_page);
+      const auto wide_value = from_utf8_best_effort(value, code_page);
+
+      if ((!name.empty() && wide_name.empty()) || (!value.empty() && wide_value.empty())) {
+        BOOST_LOG(warning) << "Skipping environment entry that cannot be converted to UTF-16"sv;
+        continue;
+      }
+
+      const bool drive_entry = is_drive_environment_entry(wide_name, wide_value);
+      if ((!drive_entry && wide_name.empty()) ||
+          (!drive_entry && wide_name.find(L'=') != std::wstring::npos) ||
+          wide_name.find(L'\0') != std::wstring::npos ||
+          wide_value.find(L'\0') != std::wstring::npos) {
+        BOOST_LOG(warning) << "Skipping malformed environment entry"sv;
+        continue;
+      }
+
+      size += wide_name.length() + 1 /* L'=' */ + wide_value.length() + 1 /* L'\0' */;
+      entries.push_back(environment_entry_t { wide_name, wide_value });
     }
 
-    size += 1 /* L'\0' */;
-
-    std::vector<wchar_t> env_block(size);
-    int offset = 0;
-    for (const auto &entry : env) {
-      auto name = entry.get_name();
-      auto value = entry.to_string();
-
+    std::wstring env_block(size, L'\0');
+    std::size_t offset = 0;
+    for (const auto &entry : entries) {
       // Construct the NAME=VAL\0 string
-      append_string_to_environment_block(env_block.data(), offset, from_utf8(name));
+      append_string_to_environment_block(env_block.data(), offset, entry.name);
       env_block[offset++] = L'=';
-      append_string_to_environment_block(env_block.data(), offset, from_utf8(value));
+      append_string_to_environment_block(env_block.data(), offset, entry.value);
       env_block[offset++] = L'\0';
     }
 
     // Append a final null terminator
     env_block[offset++] = L'\0';
 
-    return std::wstring(env_block.data(), offset);
+    return env_block;
   }
 
   LPPROC_THREAD_ATTRIBUTE_LIST

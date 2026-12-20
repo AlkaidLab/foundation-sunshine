@@ -58,6 +58,15 @@ namespace platf {
   from_utf8(const std::string &string);
 
   /**
+   * @brief Convert UTF-8 text into UTF-16, accepting bytes from a Windows narrow API.
+   * @param text The source text. Valid UTF-8 is preferred.
+   * @param fallback_code_page The code page to use for non-UTF-8 bytes.
+   * @return The converted UTF-16 text, or an empty string when conversion fails.
+   */
+  std::wstring
+  from_utf8_best_effort(std::string_view text, UINT fallback_code_page = CP_ACP);
+
+  /**
    * @brief Convert a UTF-16 wide string into a UTF-8 string.
    * @param string The UTF-16 wide string.
    * @return The converted UTF-8 string.
@@ -82,6 +91,16 @@ namespace platf {
    */
   std::string
   to_utf8_best_effort(std::string_view text, UINT fallback_code_page = CP_ACP);
+
+  /**
+   * @brief Normalize each PATH source independently before joining it.
+   * @param prefix_utf8 The user-session PATH prefix in UTF-8.
+   * @param inherited_path The inherited PATH, which may use a Windows narrow code page.
+   * @param fallback_code_page The code page used for legacy inherited bytes.
+   * @return A UTF-8 PATH with the prefix before the inherited value.
+   */
+  std::string
+  merge_path_environment_utf8(std::string_view prefix_utf8, std::string_view inherited_path, UINT fallback_code_page);
 
   /** True when the bytes are a valid UTF-8 sequence. */
   bool
