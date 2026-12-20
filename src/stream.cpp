@@ -745,6 +745,7 @@ namespace stream {
       std::uint64_t cursor_revision = 0;
       bool cursor_shape_sent = false;
       std::uint32_t cursor_shape_id = 0;
+      std::uint64_t cursor_shape_revision = 0;
       bool cursor_visibility_sent = false;
       bool cursor_visible = false;
       std::uint64_t cursor_failed_revision = 0;
@@ -2537,6 +2538,7 @@ namespace stream {
       session->control.local_cursor_mode = enable;
       session->control.cursor_revision = 0;
       session->control.cursor_shape_sent = false;
+      session->control.cursor_shape_revision = 0;
       session->control.cursor_visibility_sent = false;
       session->control.cursor_failed_revision = 0;
       session->control.cursor_send_failures = 0;
@@ -2769,7 +2771,8 @@ namespace stream {
                 const bool include_shape =
                   cursor.has_shape &&
                   (!session->control.cursor_shape_sent ||
-                    session->control.cursor_shape_id != cursor.shape_id);
+                    session->control.cursor_shape_id != cursor.shape_id ||
+                    session->control.cursor_shape_revision != cursor.shape_revision);
                 const bool visibility_changed =
                   !session->control.cursor_visibility_sent ||
                   session->control.cursor_visible != cursor.visible;
@@ -2788,6 +2791,7 @@ namespace stream {
                   if (include_shape) {
                     session->control.cursor_shape_sent = true;
                     session->control.cursor_shape_id = cursor.shape_id;
+                    session->control.cursor_shape_revision = cursor.shape_revision;
                   }
                 }
                 else if (!include_shape && !visibility_changed) {
