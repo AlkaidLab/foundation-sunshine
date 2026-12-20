@@ -447,6 +447,205 @@ namespace platf::dxgi {
     );
   }
 
+  bool
+  unrotate_vdd_cursor(vdd_capture_t::cursor_snapshot &cursor,
+    DXGI_MODE_ROTATION display_rotation,
+    UINT32 display_width,
+    UINT32 display_height) {
+    if (display_rotation == DXGI_MODE_ROTATION_UNSPECIFIED ||
+        display_rotation == DXGI_MODE_ROTATION_IDENTITY) {
+      return true;
+    }
+    if (display_rotation != DXGI_MODE_ROTATION_ROTATE90 &&
+        display_rotation != DXGI_MODE_ROTATION_ROTATE180 &&
+        display_rotation != DXGI_MODE_ROTATION_ROTATE270) {
+      return false;
+    }
+
+    constexpr UINT32 monochrome_shape_type = 0;
+    constexpr UINT32 color_shape_type = 1;
+    constexpr UINT32 masked_color_shape_type = 2;
+    const bool monochrome = cursor.shape_type == monochrome_shape_type;
+    if (!monochrome && cursor.shape_type != color_shape_type &&
+        cursor.shape_type != masked_color_shape_type) {
+      return false;
+    }
+    if (monochrome && (cursor.height & 1u) != 0u) {
+      return false;
+    }
+
+    const UINT32 source_width = cursor.width;
+    const UINT32 source_height = monochrome ? cursor.height / 2u : cursor.height;
+    const bool quarter_turn =
+      display_rotation == DXGI_MODE_ROTATION_ROTATE90 ||
+      display_rotation == DXGI_MODE_ROTATION_ROTATE270;
+    const UINT32 destination_width = quarter_turn ? source_height : source_width;
+    const UINT32 destination_height = quarter_turn ? source_width : source_height;
+    const UINT32 destination_shape_height = monochrome ? destination_height * 2u : destination_height;
+    const UINT32 destination_pitch = monochrome ?
+                                       (destination_width + 7u) / 8u :
+                                       destination_width * 4u;
+
+    const auto to_int32 = [](std::int64_t value, INT32 &result) {
+      if (value < std::numeric_limits<INT32>::min() ||
+          value > std::numeric_limits<INT32>::max()) {
+        return false;
+      }
+      result = static_cast<INT32>(value);
+      return true;
+    };
+
+    std::int64_t destination_x = cursor.x;
+    std::int64_t destination_y = cursor.y;
+    std::int64_t destination_hot_x = cursor.xhot;
+    std::int64_t destination_hot_y = cursor.yhot;
+    // Invert the desktop-to-output mappings used by gpu_cursor_t::update_viewport.
+    switch (display_rotation) {
+      case DXGI_MODE_ROTATION_ROTATE90:
+        destination_x = static_cast<std::int64_t>(display_width) - source_height - cursor.y;
+        destination_y = cursor.x;
+        if (source_width != 0 && source_height != 0) {
+          destination_hot_x = static_cast<std::int64_t>(source_height) - 1 - cursor.yhot;
+          destination_hot_y = cursor.xhot;
+        }
+        break;
+      case DXGI_MODE_ROTATION_ROTATE180:
+        destination_x = static_cast<std::int64_t>(display_width) - source_width - cursor.x;
+        destination_y = static_cast<std::int64_t>(display_height) - source_height - cursor.y;
+        if (source_width != 0 && source_height != 0) {
+          destination_hot_x = static_cast<std::int64_t>(source_width) - 1 - cursor.xhot;
+          destination_hot_y = static_cast<std::int64_t>(source_height) - 1 - cursor.yhot;
+        }
+        break;
+      case DXGI_MODE_ROTATION_ROTATE270:
+        destination_x = cursor.y;
+        destination_y = static_cast<std::int64_t>(display_height) - source_width - cursor.x;
+        if (source_width != 0 && source_height != 0) {
+          destination_hot_x = cursor.yhot;
+          destination_hot_y = static_cast<std::int64_t>(source_width) - 1 - cursor.xhot;
+        }
+        break;
+      default:
+        return false;
+    }
+
+    INT32 converted_x = 0;
+    INT32 converted_y = 0;
+    INT32 converted_hot_x = 0;
+    INT32 converted_hot_y = 0;
+    if (!to_int32(destination_x, converted_x) ||
+        !to_int32(destination_y, converted_y) ||
+        !to_int32(destination_hot_x, converted_hot_x) ||
+        !to_int32(destination_hot_y, converted_hot_y)) {
+      return false;
+    }
+
+    std::vector<std::uint8_t> destination_buffer;
+    if (!cursor.shape_buffer.empty()) {
+      if (source_width == 0 || source_height == 0 || cursor.pitch == 0) {
+        return false;
+      }
+
+      const std::uint64_t source_pitch = cursor.pitch;
+      const std::uint64_t required_pitch = monochrome ?
+                                             (static_cast<std::uint64_t>(source_width) + 7u) / 8u :
+                                             static_cast<std::uint64_t>(source_width) * 4u;
+      const std::uint64_t source_bytes = source_pitch * cursor.height;
+      if (source_pitch < required_pitch || source_bytes > cursor.shape_buffer.size()) {
+        return false;
+      }
+
+      const std::uint64_t destination_bytes =
+        static_cast<std::uint64_t>(destination_pitch) * destination_shape_height;
+      if (destination_bytes > std::numeric_limits<std::size_t>::max()) {
+        return false;
+      }
+      destination_buffer.resize(static_cast<std::size_t>(destination_bytes));
+
+      const auto map_pixel = [&](UINT32 source_x, UINT32 source_y,
+                               UINT32 &destination_pixel_x,
+                               UINT32 &destination_pixel_y) {
+        // Hotspot and pixels use point coordinates. Cursor position above uses its full bounds.
+        switch (display_rotation) {
+          case DXGI_MODE_ROTATION_ROTATE90:
+            destination_pixel_x = source_height - 1u - source_y;
+            destination_pixel_y = source_x;
+            return;
+          case DXGI_MODE_ROTATION_ROTATE180:
+            destination_pixel_x = source_width - 1u - source_x;
+            destination_pixel_y = source_height - 1u - source_y;
+            return;
+          case DXGI_MODE_ROTATION_ROTATE270:
+            destination_pixel_x = source_y;
+            destination_pixel_y = source_width - 1u - source_x;
+            return;
+          default:
+            return;
+        }
+      };
+
+      if (monochrome) {
+        // DXGI monochrome shapes store their AND and XOR masks as two stacked planes.
+        const std::size_t source_plane_bytes =
+          static_cast<std::size_t>(cursor.pitch) * source_height;
+        const std::size_t destination_plane_bytes =
+          static_cast<std::size_t>(destination_pitch) * destination_height;
+        for (UINT32 plane = 0; plane < 2; ++plane) {
+          for (UINT32 source_y = 0; source_y < source_height; ++source_y) {
+            const std::size_t source_row =
+              static_cast<std::size_t>(plane) * source_plane_bytes +
+              static_cast<std::size_t>(source_y) * cursor.pitch;
+            for (UINT32 source_x = 0; source_x < source_width; ++source_x) {
+              const auto source_byte = cursor.shape_buffer[source_row + source_x / 8u];
+              const auto source_bit = static_cast<std::uint8_t>(1u << (7u - source_x % 8u));
+              if ((source_byte & source_bit) == 0u) {
+                continue;
+              }
+
+              UINT32 destination_pixel_x = 0;
+              UINT32 destination_pixel_y = 0;
+              map_pixel(source_x, source_y, destination_pixel_x, destination_pixel_y);
+              const std::size_t destination_row =
+                static_cast<std::size_t>(plane) * destination_plane_bytes +
+                static_cast<std::size_t>(destination_pixel_y) * destination_pitch;
+              destination_buffer[destination_row + destination_pixel_x / 8u] |=
+                static_cast<std::uint8_t>(1u << (7u - destination_pixel_x % 8u));
+            }
+          }
+        }
+      }
+      else {
+        for (UINT32 source_y = 0; source_y < source_height; ++source_y) {
+          for (UINT32 source_x = 0; source_x < source_width; ++source_x) {
+            UINT32 destination_pixel_x = 0;
+            UINT32 destination_pixel_y = 0;
+            map_pixel(source_x, source_y, destination_pixel_x, destination_pixel_y);
+            const std::size_t source_offset =
+              static_cast<std::size_t>(source_y) * cursor.pitch + source_x * 4u;
+            const std::size_t destination_offset =
+              (static_cast<std::size_t>(destination_pixel_y) * destination_width +
+                destination_pixel_x) *
+              4u;
+            std::memcpy(
+              destination_buffer.data() + destination_offset,
+              cursor.shape_buffer.data() + source_offset,
+              4u);
+          }
+        }
+      }
+    }
+
+    cursor.x = converted_x;
+    cursor.y = converted_y;
+    cursor.xhot = converted_hot_x;
+    cursor.yhot = converted_hot_y;
+    cursor.width = destination_width;
+    cursor.height = destination_shape_height;
+    cursor.pitch = destination_pitch;
+    cursor.shape_buffer = std::move(destination_buffer);
+    return true;
+  }
+
   namespace {
     bool
     publish_local_cursor(bool visible,

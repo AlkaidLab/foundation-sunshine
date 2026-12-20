@@ -740,11 +740,16 @@ namespace platf::dxgi {
 
     /**
      * @brief Non-blocking poll of the latest cursor state published by the
-     *        driver-side CursorExporter. Returns false if cursor SHM is not
-     *        attached or nothing has been published yet.
+     *        driver-side CursorExporter. Cursor geometry is converted from
+     *        the display's oriented panel space to desktop space before it is
+     *        returned. Returns false if cursor SHM is not attached or nothing
+     *        has been published yet.
      */
     bool
-    poll_cursor(cursor_snapshot &out);
+    poll_cursor(cursor_snapshot &out,
+      DXGI_MODE_ROTATION display_rotation,
+      UINT32 display_width,
+      UINT32 display_height);
 
     /**
      * @brief Mark a cursor shape as consumed only after both GPU texture
@@ -846,6 +851,8 @@ namespace platf::dxgi {
     bool m_idleFrameLogged = false;
     UINT32 m_lastSeenCursorShapeId = 0xFFFFFFFFu;
     UINT32 m_lastSeenCursorPositionId = 0xFFFFFFFFu;
+    // A mode rotation can change the panel-oriented cursor without changing its shape ID.
+    DXGI_MODE_ROTATION m_lastCursorDisplayRotation = DXGI_MODE_ROTATION_UNSPECIFIED;
 
     UINT m_width = 0;
     UINT m_height = 0;
