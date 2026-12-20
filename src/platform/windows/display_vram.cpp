@@ -828,14 +828,12 @@ namespace platf::dxgi {
       HdrEncodingParams params {};
       if (::video::colorspace_is_hlg(colorspace)) {
         SS_HDR_METADATA metadata {};
-        // Use the effective capture-display metadata as the single source of
-        // truth. VDD reports the client-mapped capabilities here; a physical
-        // output reports the values after Windows applies its HDR color profile.
-        const bool has_display_peak =
-          display->get_hdr_metadata(metadata) && metadata.maxDisplayLuminance > 0;
-        // HLG needs the nominal display peak for its inverse OOTF.
-        const float peak_nits = has_display_peak ?
-                                  static_cast<float>(metadata.maxDisplayLuminance) : 1000.0f;
+        const std::uint16_t capture_peak = display->get_hdr_metadata(metadata) ?
+                                             metadata.maxDisplayLuminance : 0;
+        const float peak_nits = ::hdr::resolve_hlg_peak(capture_peak, hlg_target);
+        if (!is_probe) {
+          display->record_hlg_capture_peak(capture_peak);
+        }
         hdr_nominal_peak_nits = peak_nits;
         const float system_gamma = ::video::hlg_system_gamma(peak_nits);
         params.nominalPeakNits = peak_nits;
@@ -846,9 +844,8 @@ namespace platf::dxgi {
         BOOST_LOG(is_probe ? debug : info)
           << "HLG conversion: BT.2100 inverse OOTF, nominal display peak "
           << peak_nits << " nits, system gamma " << system_gamma
-          << (has_display_peak
-                ? " (capture display metadata)"
-                : " (1000-nit fallback)");
+          << " (capture=" << capture_peak
+          << ", target=" << (hlg_target.reported ? hlg_target.max_nits : 0.0f) << " nits)";
       }
       else if (!::video::colorspace_is_hdr(colorspace) && display->is_hdr()) {
         // The Method B input is absolute scRGB. Windows has already applied
@@ -1306,6 +1303,7 @@ namespace platf::dxgi {
       ::video::hdr_metadata::formats_t supported_formats,
       const ::video::config_t &config,
       bool supports_dolby_vision = false) {
+      hlg_target = config.hdr_capabilities;
       encoder_metadata_formats = supported_formats;
       encoder_supports_dolby_vision = supports_dolby_vision;
       negotiated_dynamic_hdr_format = config.dynamic_hdr_format;
@@ -2137,6 +2135,7 @@ namespace platf::dxgi {
     std::uint64_t filter_handoff_generation = 0;
 
     std::shared_ptr<display_base_t> display;
+    ::hdr::client_display_capabilities_t hlg_target;
 
     vs_t convert_Y_or_YUV_vs;
     ps_t convert_Y_or_YUV_ps;

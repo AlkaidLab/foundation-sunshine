@@ -410,6 +410,11 @@ namespace platf::dxgi {
         if (is_hdr()) {
           SS_HDR_METADATA current_metadata;
           if (get_hdr_metadata(current_metadata)) {
+            if (hlg_baseline.changed(current_metadata.maxDisplayLuminance)) {
+              BOOST_LOG(info) << "HLG capture peak changed since encoder setup, reinitializing capture at "
+                              << current_metadata.maxDisplayLuminance << " nits";
+              return capture_e::reinit;
+            }
             if (!cached_hdr_metadata) {
               // First check, cache the metadata
               cached_hdr_metadata = current_metadata;
@@ -984,6 +989,7 @@ namespace platf::dxgi {
     }
 
     // Initialize HDR metadata cache for change detection
+    hlg_baseline.reset();
     cached_hdr_metadata.reset();
     last_hdr_check_time = std::chrono::steady_clock::now();
 

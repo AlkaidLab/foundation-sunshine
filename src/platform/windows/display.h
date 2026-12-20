@@ -24,6 +24,7 @@
 #include <AMF/core/Factory.h>
 #include <AMF/core/CurrentTime.h>
 
+#include "src/hdr/hlg_capture_peak.h"
 #include "src/platform/common.h"
 #include "src/streaming/frame_rate_tracker.h"
 #include "src/streaming/display_mode_gate.h"
@@ -307,6 +308,10 @@ namespace platf::dxgi {
     virtual bool
     get_hdr_metadata(SS_HDR_METADATA &metadata) override;
 
+    void record_hlg_capture_peak(std::uint16_t peak) {
+      hlg_baseline.record(peak);
+    }
+
     /**
      * @brief Current Windows SDR reference white for this DXGI output.
      */
@@ -323,6 +328,7 @@ namespace platf::dxgi {
   private:
     std::wstring display_device_name;
 
+    ::hdr::hlg_capture_baseline_t hlg_baseline;
     // Cached HDR metadata for change detection
     std::optional<SS_HDR_METADATA> cached_hdr_metadata;
     std::chrono::steady_clock::time_point last_hdr_check_time;
