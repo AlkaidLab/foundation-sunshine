@@ -2283,23 +2283,33 @@ namespace stream {
     server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
       if (!session->video.ccfb) return;
       const auto now = std::chrono::steady_clock::now();
-      const bool debug_enabled = config::sunshine.min_log_level <= debug.default_severity();
-      const auto log_interval = debug_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
-      const auto stats = session->video.ccfb->feedback(payload, now, log_interval);
-      if (!stats) return;
-      BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
-                       << " covered=" << stats->covered << " received=" << stats->received
-                       << " parity_received=" << stats->parity_received << " CE=" << stats->ce
-                       << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
-      const auto log_span = [&](const char *kind, const auto &span) {
-        if (span) BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
-                                   << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
-                                   << " spread_ms=" << span->rx_ms - span->tx_ms;
-      };
-      log_span("peak_regular_frame", stats->peak_regular);
-      log_span("peak_IDR", stats->peak_idr);
-      if (!debug_enabled) return;
-      const auto observation = session->video.ccfb->observe(now);
+      const bool verbose_enabled = config::sunshine.min_log_level <= verbose.default_severity();
+      // Keep routine debug summaries sparse; verbose restores the detailed cadence.
+      const auto stats_interval = verbose_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
+      bool matched_feedback = false;
+      const auto stats = session->video.ccfb->feedback(payload, now, stats_interval, &matched_feedback);
+      if (stats) {
+        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
+                         << " covered=" << stats->covered << " received=" << stats->received
+                         << " parity_received=" << stats->parity_received << " CE=" << stats->ce
+                         << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
+        const auto log_span = [&](const char *kind, const auto &span) {
+          if (span) {
+            BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
+                             << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
+                             << " spread_ms=" << span->rx_ms - span->tx_ms;
+          }
+        };
+        log_span("peak_regular_frame", stats->peak_regular);
+        log_span("peak_IDR", stats->peak_idr);
+      }
+      if (!verbose_enabled || !matched_feedback) {
+        return;
+      }
+      const auto observation = session->video.ccfb->observe_if_due(now);
+      if (!observation) {
+        return;
+      }
       const auto sample_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
       const auto log_cohort = [&](const char *kind, const auto &cohort) {
         const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
@@ -2310,13 +2320,13 @@ namespace stream {
                          << " submitted_kbps=" << (cohort.retained ? cohort.submitted_bytes * 8.0 / interval_ms : -1.0)
                          << " confirmed_kbps=" << (cohort.retained ? cohort.confirmed_bytes * 8.0 / interval_ms : -1.0);
       };
-      log_cohort("earlier", observation.earlier);
-      log_cohort("recent", observation.recent);
+      log_cohort("earlier", observation->earlier);
+      log_cohort("recent", observation->recent);
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id
                        << " sample_ms=" << sample_ms
-                       << " newest_covered_submit_age_ms=" << observation.newest_covered_submit_age_ms.value_or(-1.0)
-                       << " relative_delay_change_available=" << observation.relative_delay_change_ms.has_value()
-                       << " relative_delay_change_ms=" << observation.relative_delay_change_ms.value_or(0.0);
+                       << " newest_covered_submit_age_ms=" << observation->newest_covered_submit_age_ms.value_or(-1.0)
+                       << " relative_delay_change_available=" << observation->relative_delay_change_ms.has_value()
+                       << " relative_delay_change_ms=" << observation->relative_delay_change_ms.value_or(0.0);
     });
 
     server->map(0x5510, [](session_t *session, const std::string_view &payload) {
