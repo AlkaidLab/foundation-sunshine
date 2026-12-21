@@ -95,9 +95,9 @@ namespace ds5::button_map {
     return static_cast<std::uint8_t>(scaled > 255 ? 255 : scaled);
   }
 
-  /** @brief The core button word for Moonlight button flags and the analog trigger values. */
+  /** @brief The core button word; Back optionally replaces Create with a touchpad click. */
   constexpr std::uint64_t
-  buttons(std::uint32_t flags, std::uint8_t left_trigger, std::uint8_t right_trigger) {
+  buttons(std::uint32_t flags, std::uint8_t left_trigger, std::uint8_t right_trigger, bool back_as_touchpad_click = false) {
     std::uint64_t word = 0;
     if (flags & flag::x) word |= bit::square;
     if (flags & flag::a) word |= bit::cross;
@@ -107,7 +107,7 @@ namespace ds5::button_map {
     if (flags & flag::right_shoulder) word |= bit::r1;
     if (left_trigger >= trigger_digital_threshold) word |= bit::l2;
     if (right_trigger >= trigger_digital_threshold) word |= bit::r2;
-    if (flags & flag::back) word |= bit::create;
+    if (flags & flag::back) word |= back_as_touchpad_click ? bit::touchpad_click : bit::create;
     if (flags & flag::start) word |= bit::options;
     if (flags & flag::left_stick) word |= bit::l3;
     if (flags & flag::right_stick) word |= bit::r3;
