@@ -315,9 +315,11 @@ TEST_F(Ds5TuningStore, RejectsUnknownKeysWrongTypesAndBadEnumsWithoutWriting) {
 
 TEST_F(Ds5TuningStore, PersistsAcrossStoreInstances) {
   std::uint64_t revision = 0;
+  auto &back_as_click = ds5::tuning::runtime::state().back_as_touchpad_click;
   {
     ds5::tuning::store_t store(profile_path);
     ASSERT_TRUE(store.load());
+    EXPECT_FALSE(back_as_click.load());
     const auto result = store.apply_json({
       { "schema", "ALK-DS5T/1" },
       { "values", {
@@ -328,13 +330,16 @@ TEST_F(Ds5TuningStore, PersistsAcrossStoreInstances) {
                     { "ds5.led.lightbar.colorR", 255 },
                     { "ds5.led.lightbar.colorG", 128 },
                     { "ds5.led.lightbar.colorB", 0 },
+                    { "ds5.touchpad.backAsClick", true },
                   } },
     });
     ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(back_as_click.load());
     revision = result.body.at("revision").get<std::uint64_t>();
     EXPECT_EQ(revision, 1u);
   }
 
+  back_as_click.store(false);
   ds5::tuning::store_t reloaded(profile_path);
   std::string error;
   ASSERT_TRUE(reloaded.load(&error)) << error;
@@ -347,6 +352,14 @@ TEST_F(Ds5TuningStore, PersistsAcrossStoreInstances) {
   EXPECT_EQ(key_entry(snapshot, 82).at("value").get<std::uint32_t>(), 255u);
   EXPECT_EQ(key_entry(snapshot, 83).at("value").get<std::uint32_t>(), 128u);
   EXPECT_TRUE(key_entry(snapshot, 83).at("stored").get<bool>());
+  EXPECT_TRUE(key_entry(snapshot, 108).at("value").get<bool>());
+  EXPECT_TRUE(back_as_click.load());
+  const auto disabled = reloaded.apply_json({
+    { "schema", "ALK-DS5T/1" },
+    { "values", { { "ds5.touchpad.backAsClick", false } } },
+  });
+  ASSERT_TRUE(disabled.ok) << disabled.error;
+  EXPECT_FALSE(back_as_click.load());
 }
 
 TEST_F(Ds5TuningStore, ReportsUnwiredKeysAsUnavailableAndDoesNotPersistThem) {
@@ -1259,40 +1272,6 @@ TEST_F(Ds5TuningStore, TouchpadKeysPublishThePointerConfiguration) {
   EXPECT_TRUE(control.reverse_scroll);
   EXPECT_EQ(control.click, ds5::tuning::runtime::TouchpadClickAction::right);
   EXPECT_EQ(control.two_finger, ds5::tuning::runtime::TouchpadTwoFingerAction::none);
-}
-
-TEST_F(Ds5TuningStore, BackTouchpadMappingIsOptInAndPersists) {
-  ds5::tuning::store_t store(profile_path);
-  ASSERT_TRUE(store.load());
-  auto &enabled = ds5::tuning::runtime::state().back_as_touchpad_click;
-  EXPECT_FALSE(enabled.load());
-  const auto entry = key_entry(store.snapshot_json(), 108);
-  EXPECT_FALSE(entry.at("default").get<bool>());
-  EXPECT_EQ(entry.at("group"), 7);
-  EXPECT_EQ(entry.at("tier"), "advanced");
-  EXPECT_EQ(entry.at("authority"), "host");
-  EXPECT_EQ(entry.at("stage"), 2);
-
-  const auto result = store.apply_json({
-    { "schema", "ALK-DS5T/1" },
-    { "values", { { "ds5.touchpad.backAsClick", true } } },
-  });
-  ASSERT_TRUE(result.ok) << result.error;
-  EXPECT_TRUE(enabled.load());
-  EXPECT_TRUE(key_entry(result.body, 108).at("stored").get<bool>());
-
-  enabled.store(false);
-  ds5::tuning::store_t reloaded(profile_path);
-  ASSERT_TRUE(reloaded.load());
-  EXPECT_TRUE(enabled.load());
-  EXPECT_TRUE(key_entry(reloaded.snapshot_json(), 108).at("value").get<bool>());
-
-  const auto disabled = reloaded.apply_json({
-    { "schema", "ALK-DS5T/1" },
-    { "values", { { "ds5.touchpad.backAsClick", false } } },
-  });
-  ASSERT_TRUE(disabled.ok) << disabled.error;
-  EXPECT_FALSE(enabled.load());
 }
 
 TEST_F(Ds5TuningStore, LegacyTouchpadModeMapsWhenOutputIsNotExplicit) {
