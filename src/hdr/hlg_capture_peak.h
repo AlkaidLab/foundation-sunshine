@@ -4,8 +4,9 @@
  */
 #pragma once
 
-#include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <optional>
 
 #include "client_display_capabilities.h"
 
@@ -24,38 +25,44 @@ namespace hdr {
              target.max_nits : client_display_capabilities_t::default_max_nits;
   }
 
-  // Polling and encoder setup may run on different threads. If two encoders
-  // observed different peaks, at least one needs rebuilding at the next poll.
+  // A shared display can have multiple encoders starting between polls.
+  // Only successful first frames and the capture thread touch this state.
   class hlg_capture_baseline_t {
   public:
     void record(std::uint16_t peak) {
-      const int sample = normalize(peak);
-      int previous = pending.load();
-      while (previous != sample && previous != conflicting) {
-        const int next = previous == unset ? sample : conflicting;
-        if (pending.compare_exchange_weak(previous, next)) {
-          return;
-        }
+      std::lock_guard lock(mutex);
+      const auto sample = normalize(peak);
+      if (initial && *initial != sample) {
+        conflicting = true;
       }
+      initial = sample;
     }
 
     bool changed(std::uint16_t current) {
-      const int initial = pending.exchange(unset);
-      return initial != unset && initial != normalize(current);
+      std::lock_guard lock(mutex);
+      const bool reinit = conflicting || (initial && *initial != normalize(current));
+      clear();
+      return reinit;
     }
 
     void reset() {
-      pending.store(unset);
+      std::lock_guard lock(mutex);
+      clear();
     }
 
   private:
+    void clear() {
+      initial.reset();
+      conflicting = false;
+    }
+
     // All unusable readings select the same fallback for a given encoder.
-    static int normalize(std::uint16_t peak) {
+    static std::uint16_t normalize(std::uint16_t peak) {
       return valid_hlg_peak(peak) ? peak : 0;
     }
 
-    static constexpr int unset = -1;
-    static constexpr int conflicting = -2;
-    std::atomic<int> pending { unset };
+    std::mutex mutex;
+    std::optional<std::uint16_t> initial;
+    bool conflicting = false;
   };
 }  // namespace hdr
