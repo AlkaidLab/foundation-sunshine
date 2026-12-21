@@ -42,6 +42,7 @@ extern "C" {
 #include "globals.h"
 #include "hdr/dynamic_hdr_selection.h"
 #include "input.h"
+#include "src/launch_watch.h"
 #include "logging.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
@@ -5556,6 +5557,7 @@ namespace video {
 
   int
   probe_encoders(std::optional<probe_target_t> target) {
+    launch_watch::stage_t watch_stage("encoder_probe");
     std::lock_guard probe_lock { probe_mutex() };
     last_encoder_probe_result = {
       probe_error_e::none,

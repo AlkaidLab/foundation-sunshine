@@ -1211,6 +1211,19 @@ if (WIN32)
     set_target_properties(network_overview_sample PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
 
+add_executable(launch_watch_unit_tests
+        ${CMAKE_SOURCE_DIR}/src/launch_watch.cpp
+        ${CMAKE_SOURCE_DIR}/src/system_load.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_launch_watch.cpp)
+target_include_directories(launch_watch_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(launch_watch_unit_tests PRIVATE gtest_main nlohmann_json::nlohmann_json
+        sunshine_project_options sunshine_coverage)
+if (WIN32)
+    target_link_libraries(launch_watch_unit_tests PRIVATE pdh)
+endif ()
+set_target_properties(launch_watch_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME launch_watch_unit_tests COMMAND launch_watch_unit_tests)
+
 add_executable(system_load_unit_tests
         ${CMAKE_SOURCE_DIR}/src/system_load.cpp
         ${CMAKE_SOURCE_DIR}/src/system_load_stub.cpp

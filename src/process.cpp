@@ -40,6 +40,7 @@
 #include "tray/tray_state.h"
 #include "launch_splash/launch_splash.h"
 #include "utility.h"
+#include "src/launch_watch.h"
 #include "src/sparxie/runtime.h"
 #include "webhook/webhook.h"
 
@@ -253,11 +254,13 @@ namespace proc {
     const bool splash_launcher_reports = launch_splash::command_reports_stages(_app.cmd);
     _env.erase("SUNSHINE_LAUNCH_ID");
     _env.erase("SUNSHINE_LAUNCH_STATUS_FILE");
+    launch_watch::mark("app_splash");
     const auto splash = launch_splash::begin(_app, launch_splash::kind_e::launch);
     if (splash) {
       _env["SUNSHINE_LAUNCH_ID"] = splash->id;
       _env["SUNSHINE_LAUNCH_STATUS_FILE"] = splash->status_file.string();
     }
+    launch_watch::mark("app_prep");
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
       // fopen() interprets the filename as an ANSI string on Windows, so we must convert it
@@ -321,9 +324,11 @@ namespace proc {
     }
 
     for (auto &cmd : _app.detached) {
+      launch_watch::mark("app_detached_path");
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd, _env) :
                                               boost_path_from_utf8(_app.working_dir);
+      launch_watch::mark("app_spawn");
       BOOST_LOG(info) << "Spawning ["sv << cmd << "] in ["sv << boost_path_to_utf8(working_dir) << ']';
       auto child = platf::run_command(_app.elevated, true, cmd, working_dir, _env, _pipe.get(), ec, nullptr);
       if (ec) {
@@ -334,6 +339,7 @@ namespace proc {
       }
     }
 
+    launch_watch::mark("app_start");
     if (_app.cmd.empty()) {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
       placebo = true;

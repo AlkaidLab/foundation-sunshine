@@ -11,6 +11,7 @@
 #include "deferred_mode.h"
 #include "parsed_config.h"
 #include "session.h"
+#include "src/launch_watch.h"
 #include "src/globals.h"
 #include "src/hdr/session_target.h"
 #include "src/platform/common.h"
@@ -425,6 +426,7 @@ namespace display_device {
   session_t::configure_display(const config::video_t &config,
     const rtsp_stream::launch_session_t &session,
     bool is_reconfigure, const display_intent_t *resolved_intent) {
+    launch_watch::stage_t watch_stage("display_config");
     std::lock_guard lock { mutex };
 #ifdef _WIN32
     if (privacy_.configured()) {

@@ -51,6 +51,7 @@ set(SUNSHINE_HOST_SOURCES
     src/file_handler.cpp src/file_handler.h
     src/globals.cpp src/globals.h
     src/logging.cpp src/logging.h
+    src/launch_watch.cpp src/launch_watch.h
     src/nvhttp.cpp src/nvhttp.h
     src/nvhttp_stream_start.cpp src/nvhttp_stream_start.h
     src/httpcommon.cpp src/httpcommon.h
