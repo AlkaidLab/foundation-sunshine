@@ -108,7 +108,7 @@ The server does not store IP addresses, only the country code Cloudflare supplie
 
 ## Slow stream startup
 
-When stream startup is slow, `Launch watch` logs a process-local request number, operation, stage and timing. On Windows it can also log request thread CPU time, host CPU and memory use, and average disk latency to help diagnose delays. It omits thread IDs. These records stay in a separate local file. They are excluded from the main log, warning counts and automatic log attachments. The file resets before the next record would exceed 1 MiB.
+When stream startup is slow, `Launch watch` logs a process-local request number, operation, stage and timing. On Windows it can also log request thread CPU time, host CPU and memory use, and average disk latency to help diagnose delays. It omits thread IDs. These records stay in a separate local file. They are excluded from the main log, warning counts and automatic log attachments. A new file replaces the old one before the next record would exceed 1 MiB. An interruption can leave a local temporary file.
 
 ## Never sent
 

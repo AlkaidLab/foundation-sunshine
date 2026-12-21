@@ -80,5 +80,6 @@ namespace launch_watch {
   };
   // Independent of the host logger, including its synchronous rotation lock.
   monitor_t::sink_t
-  local_log(std::filesystem::path main_log, int min_level, std::filesystem::path state_file = {});
+  local_log(std::filesystem::path main_log, int min_level, std::filesystem::path state_file = {},
+            std::filesystem::path credentials_file = {});
 }  // namespace launch_watch

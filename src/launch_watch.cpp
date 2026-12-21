@@ -25,58 +25,8 @@
 
 namespace launch_watch {
   namespace {
-    // Never truncate through a link or open a pipe as a log. Check the opened
-    // file itself so a path replacement cannot redirect the size reset.
-    void
-    append_line(const std::filesystem::path &path, const std::string &line) {
-      constexpr std::size_t limit = 1024 * 1024;
-      constexpr std::string_view header = "# Sunshine Launch Watch v1\n";
-      if (line.size() > limit - header.size()) return;
-      char prefix[header.size()] {};
-#ifdef _WIN32
-      const auto file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-      if (file == INVALID_HANDLE_VALUE) return;
-      const bool created = GetLastError() != ERROR_ALREADY_EXISTS;
-      BY_HANDLE_FILE_INFORMATION info {};
-      LARGE_INTEGER size {};
-      DWORD count = 0;
-      if (GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
-          !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
-          info.nNumberOfLinks == 1 && GetFileSizeEx(file, &size) &&
-          (created || (ReadFile(file, prefix, sizeof(prefix), &count, nullptr) &&
-                       count == sizeof(prefix) && std::string_view(prefix, sizeof(prefix)) == header))) {
-        const bool reset = created || size.QuadPart > static_cast<LONGLONG>(limit - line.size());
-        if (SetFilePointerEx(file, {}, nullptr, reset ? FILE_BEGIN : FILE_END) &&
-            (!reset || (SetEndOfFile(file) && WriteFile(file, header.data(), sizeof(prefix), &count, nullptr) &&
-                        count == sizeof(prefix)))) {
-          WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &count, nullptr);
-        }
-      }
-      CloseHandle(file);
-#else
-      constexpr int flags = O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-      int file = ::open(path.c_str(), flags | O_CREAT | O_EXCL, 0600);
-      const bool created = file >= 0;
-      if (!created && errno == EEXIST) file = ::open(path.c_str(), flags);
-      if (file < 0) return;
-      struct stat info {};
-      constexpr auto length = static_cast<ssize_t>(header.size());
-      if (::fstat(file, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 &&
-          (created || (::pread(file, prefix, sizeof(prefix), 0) == length &&
-                       std::string_view(prefix, sizeof(prefix)) == header))) {
-        const bool reset = created || info.st_size > static_cast<off_t>(limit - line.size());
-        if (!reset || (::ftruncate(file, 0) == 0 && ::write(file, header.data(), header.size()) == length)) {
-          const auto written = ::write(file, line.data(), line.size());
-          (void) written;
-        }
-      }
-      ::close(file);
-#endif
-    }
-
     bool
-    conflicts_with_state(const std::filesystem::path &path, const std::filesystem::path &state) {
+    same_path(const std::filesystem::path &path, const std::filesystem::path &state) {
       if (state.empty()) return false;
       namespace fs = std::filesystem;
       std::error_code ec;
@@ -90,6 +40,133 @@ namespace launch_watch {
 #else
       return candidate == reserved;
 #endif
+    }
+
+    constexpr std::string_view header = "# Sunshine Launch Watch v1\n";
+    constexpr std::size_t limit = 1024 * 1024;
+
+    // A flush can take long enough for another file to take the old name.
+    // Recheck the original file identity immediately before replacement.
+#ifdef _WIN32
+    using identity_t = BY_HANDLE_FILE_INFORMATION;
+    bool
+    still_current(const std::filesystem::path &path, const identity_t &old) {
+      const auto file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (file == INVALID_HANDLE_VALUE) return false;
+      identity_t now {};
+      const bool same = GetFileInformationByHandle(file, &now) && now.nNumberOfLinks == 1 &&
+                        old.dwVolumeSerialNumber == now.dwVolumeSerialNumber &&
+                        old.nFileIndexHigh == now.nFileIndexHigh && old.nFileIndexLow == now.nFileIndexLow;
+      CloseHandle(file);
+      return same;
+    }
+#else
+    using identity_t = struct stat;
+    bool
+    still_current(const std::filesystem::path &path, const identity_t &old) {
+      identity_t now {};
+      return ::lstat(path.c_str(), &now) == 0 && now.st_nlink == 1 &&
+             old.st_dev == now.st_dev && old.st_ino == now.st_ino;
+    }
+#endif
+
+    // Publish a complete header and first entry together. Never create a
+    // placeholder at the final path or truncate an existing file in place.
+    void
+    publish(const std::filesystem::path &path, const std::filesystem::path &temp,
+            const std::string &data, const identity_t *replace) {
+#ifdef _WIN32
+      const auto file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (file == INVALID_HANDLE_VALUE) return;
+      DWORD count = 0;
+      const bool ready = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &count, nullptr) &&
+                         count == data.size() && FlushFileBuffers(file);
+      const bool closed = CloseHandle(file);
+      if (!ready || !closed || (replace && !still_current(path, *replace)) ||
+          !MoveFileExW(temp.c_str(), path.c_str(), replace ? MOVEFILE_REPLACE_EXISTING : 0)) {
+        DeleteFileW(temp.c_str());
+      }
+#else
+      const int file = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      if (file < 0) return;
+      const bool ready = ::write(file, data.data(), data.size()) == static_cast<ssize_t>(data.size()) &&
+                         ::fsync(file) == 0;
+      if (::close(file) == 0 && ready) {
+        if (replace) {
+          if (still_current(path, *replace) && ::rename(temp.c_str(), path.c_str()) == 0) return;
+        } else {
+          // First publication cannot replace a file created by another writer.
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+          if (::renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(), RENAME_NOREPLACE) == 0) return;
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+          if (::renamex_np(temp.c_str(), path.c_str(), RENAME_EXCL) == 0) return;
+#else
+          const auto linked = ::link(temp.c_str(), path.c_str());
+          (void) linked;
+#endif
+        }
+      }
+      ::unlink(temp.c_str());
+#endif
+    }
+
+    void
+    append_line(const std::filesystem::path &path, const std::string &line,
+                const std::filesystem::path &state, const std::filesystem::path &credentials) {
+      if (line.size() > limit - header.size()) return;
+      const auto reserved = [&](const auto &candidate) {
+        return same_path(candidate, state) || same_path(candidate, credentials);
+      };
+      if (reserved(path)) return;
+      const auto reset = [&](const identity_t *replace) {
+        auto temp = path;
+        temp += ".tmp-" + std::to_string(clock_t::now().time_since_epoch().count());
+        if (!reserved(temp)) publish(path, temp, std::string(header) + line, replace);
+      };
+      char prefix[header.size()] {};
+#ifdef _WIN32
+      const auto file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (file == INVALID_HANDLE_VALUE) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) reset(nullptr);
+        return;
+      }
+      BY_HANDLE_FILE_INFORMATION info {};
+      LARGE_INTEGER size {};
+      DWORD count = 0;
+      bool rotate = false;
+      if (GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+          !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+          info.nNumberOfLinks == 1 && GetFileSizeEx(file, &size) &&
+          ReadFile(file, prefix, sizeof(prefix), &count, nullptr) &&
+          count == sizeof(prefix) && std::string_view(prefix, sizeof(prefix)) == header) {
+        rotate = size.QuadPart > static_cast<LONGLONG>(limit - line.size());
+        if (!rotate && SetFilePointerEx(file, {}, nullptr, FILE_END)) {
+          WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &count, nullptr);
+        }
+      }
+      CloseHandle(file);
+#else
+      const int file = ::open(path.c_str(), O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      if (file < 0) {
+        if (errno == ENOENT) reset(nullptr);
+        return;
+      }
+      struct stat info {};
+      bool rotate = false;
+      if (::fstat(file, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 &&
+          ::pread(file, prefix, sizeof(prefix), 0) == static_cast<ssize_t>(header.size()) &&
+          std::string_view(prefix, sizeof(prefix)) == header) {
+        rotate = info.st_size > static_cast<off_t>(limit - line.size());
+        if (!rotate) {
+          const auto written = ::write(file, line.data(), line.size());
+          (void) written;
+        }
+      }
+      ::close(file);
+#endif
+      if (rotate) reset(&info);
     }
 
     auto
@@ -177,9 +254,11 @@ namespace launch_watch {
   }  // namespace
 
   monitor_t::sink_t
-  local_log(std::filesystem::path main_log, int min_level, std::filesystem::path state_file) {
+  local_log(std::filesystem::path main_log, int min_level, std::filesystem::path state_file,
+            std::filesystem::path credentials_file) {
     main_log += ".launch-watch";
-    return [path = std::move(main_log), state = std::move(state_file), min_level](bool warning, const std::string &message) {
+    return [path = std::move(main_log), state = std::move(state_file),
+            credentials = std::move(credentials_file), min_level](bool warning, const std::string &message) {
       if ((warning ? 3 : 2) < min_level) return;
       const auto now = std::chrono::system_clock::now();
       const auto seconds = std::chrono::floor<std::chrono::seconds>(now);
@@ -194,8 +273,7 @@ namespace launch_watch {
       std::snprintf(prefix, sizeof(prefix), "[%04d-%02d-%02d %02d:%02d:%02d.%03d] %s: ",
         local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min,
         local.tm_sec, static_cast<int>(ms(now - seconds)), warning ? "Warning" : "Info");
-      if (conflicts_with_state(path, state)) return;
-      append_line(path, prefix + message + "\n");
+      append_line(path, prefix + message + "\n", state, credentials);
     };
   }
 

@@ -7,6 +7,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
   using namespace std::chrono_literals;
   using launch_watch::monitor_t;
@@ -76,6 +80,56 @@ namespace {
       EXPECT_EQ(contents(log), original);
     }
   }
+
+  TEST_F(LaunchWatchLog, ReservesSeparateCredentialsBeforeAndAfterInitialization) {
+    const auto state = dir / "state.json";
+    const auto sink = launch_watch::local_log(main, 2, state, dir / "." / log.filename());
+    sink(true, "before setup");
+    EXPECT_FALSE(std::filesystem::exists(log));
+#ifdef _WIN32
+    launch_watch::local_log(main, 2, state, dir / "SUNSHINE.LOG.LAUNCH-WATCH")(false, "case alias");
+    EXPECT_FALSE(std::filesystem::exists(log));
+#endif
+    std::ofstream(log) << "{}";
+    sink(true, "after setup");
+    EXPECT_EQ(contents(log), "{}");
+  }
+
+  TEST_F(LaunchWatchLog, FailedCreationRetriesWithoutAdoptingPartialFiles) {
+    const auto nested = dir / "nested";
+    const auto sink = launch_watch::local_log(nested / main.filename(), 2);
+    sink(false, "missing directory");
+    EXPECT_FALSE(std::filesystem::exists(nested));
+    std::filesystem::create_directory(nested);
+    const auto target = nested / log.filename();
+    sink(true, "retry");
+    EXPECT_TRUE(contents(target).starts_with("# Sunshine Launch Watch v1\n"));
+    EXPECT_NE(contents(target).find("Warning: retry"), std::string::npos);
+    std::filesystem::remove(target);
+    std::filesystem::remove(nested);
+  }
+
+#ifdef _WIN32
+  TEST_F(LaunchWatchLog, FailedAtomicReplacementPreservesOldLogAndRetries) {
+    const auto sink = launch_watch::local_log(main, 2);
+    sink(false, "keep");
+    std::filesystem::resize_file(log, 1024 * 1024);
+    const auto original = contents(log);
+    // Allow read/write but prevent replacing the existing directory entry.
+    const auto reader = CreateFileW(log.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, 0, nullptr);
+    ASSERT_NE(reader, INVALID_HANDLE_VALUE);
+    sink(true, "blocked");
+    CloseHandle(reader);
+    EXPECT_TRUE(contents(log) == original);
+    for (const auto &entry : std::filesystem::directory_iterator(dir)) EXPECT_EQ(entry.path(), log);
+    sink(true, "retry");
+    const auto text = contents(log);
+    EXPECT_TRUE(text.starts_with("# Sunshine Launch Watch v1\n"));
+    EXPECT_NE(text.find("Warning: retry"), std::string::npos);
+    EXPECT_EQ(text.find("keep"), std::string::npos);
+  }
+#endif
 
   TEST_F(LaunchWatchLog, DoesNotWriteThroughHardLinkToMainLog) {
     std::ofstream(main) << "original";
