@@ -16,6 +16,7 @@ const TEXTS = {
     phone: 'Phones', tablet: 'Tablets', computer: 'PCs', mac: 'Macs', handheld: 'Handhelds', tv: 'TVs' },
   zh: { pinPair: 'PIN 配对', pinPairText: '输入客户端显示的 4 位数字', qrPair: '二维码配对', qrPairText: '用客户端扫描', all: '全部', other: '其他', filter: '设备类型', search: '筛选客户端', noMatch: '没有匹配的客户端',
     phone: '手机', tablet: '平板', computer: 'PC', mac: 'Mac', handheld: '掌机', tv: '电视' },
+  ko: { pinPair: 'PIN으로 페어링', pinPairText: '기기에 표시된 네 자리 PIN 입력', qrPair: 'QR 코드로 페어링', qrPairText: '연결할 기기로 QR 코드 스캔' },
 }
 const KINDS = {
   zh_TW: { phone: '手機', tablet: '平板', computer: 'PC', mac: 'Mac', handheld: '掌機', tv: '電視' },
@@ -43,6 +44,7 @@ export function clientTexts(locale = 'en') {
   }
   const primary = tag.split('_')[0]
   const kinds = KINDS[tag] || KINDS[primary]
+  if (primary === 'ko') return { ...TEXTS.en, ...kinds, ...TEXTS.ko }
   return kinds ? { ...TEXTS.en, ...kinds } : TEXTS.en
 }
 
