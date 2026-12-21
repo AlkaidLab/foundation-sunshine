@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -77,4 +78,7 @@ namespace launch_watch {
     struct worker_t;
     std::unique_ptr<worker_t> worker;
   };
+  // Independent of the host logger, including its synchronous rotation lock.
+  monitor_t::sink_t
+  local_log(std::filesystem::path main_log, int min_level);
 }  // namespace launch_watch

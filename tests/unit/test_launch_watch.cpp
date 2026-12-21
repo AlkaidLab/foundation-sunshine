@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
 #include <future>
 #include <thread>
 #include <vector>
@@ -9,6 +10,69 @@
 namespace {
   using namespace std::chrono_literals;
   using launch_watch::monitor_t;
+
+  class LaunchWatchLog: public testing::Test {
+  protected:
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+      ("launch-watch-" + std::to_string(launch_watch::clock_t::now().time_since_epoch().count()));
+    const std::filesystem::path main = dir / "sunshine.log";
+    const std::filesystem::path log = dir / "sunshine.log.launch-watch";
+    bool owned = false;
+
+    void SetUp() override {
+      owned = std::filesystem::create_directory(dir);
+      ASSERT_TRUE(owned);
+    }
+
+    void TearDown() override {
+      if (owned) {
+        std::filesystem::remove(log);
+        std::filesystem::remove(main);
+        std::filesystem::remove(dir);
+      }
+    }
+
+    static std::string contents(const std::filesystem::path &path) {
+      std::ifstream in(path);
+      return { std::istreambuf_iterator<char>(in), {} };
+    }
+  };
+
+  TEST_F(LaunchWatchLog, FiltersBeforeOpeningAndLeavesMainLogAlone) {
+    std::ofstream(main) << "unchanged";
+    const auto warnings = launch_watch::local_log(main, 3);
+    warnings(false, "filtered");
+    launch_watch::local_log(main, 4)(true, "filtered");
+    EXPECT_FALSE(std::filesystem::exists(log));
+    warnings(true, "slow");
+    launch_watch::local_log(main, 2)(false, "pending");
+    const auto text = contents(log);
+    EXPECT_NE(text.find("Warning: slow\n"), std::string::npos);
+    EXPECT_NE(text.find("Info: pending\n"), std::string::npos);
+    EXPECT_EQ(text.find("filtered"), std::string::npos);
+    EXPECT_EQ(contents(main), "unchanged");
+  }
+
+  TEST_F(LaunchWatchLog, LimitsSizeAndNeverFallsBackToMainLog) {
+    std::ofstream(log) << std::string(1024 * 1024, 'x');
+    const auto sink = launch_watch::local_log(main, 2);
+    sink(true, "newest");
+    EXPECT_LT(std::filesystem::file_size(log), 128u);
+    EXPECT_NE(contents(log).find("newest"), std::string::npos);
+    std::filesystem::remove(log);
+    std::filesystem::create_directory(log);
+    sink(true, "unwritable");
+    EXPECT_FALSE(std::filesystem::exists(main));
+  }
+
+  TEST_F(LaunchWatchLog, DoesNotWriteThroughHardLinkToMainLog) {
+    std::ofstream(main) << "original";
+    std::error_code ec;
+    std::filesystem::create_hard_link(main, log, ec);
+    if (ec) GTEST_SKIP() << ec.message();
+    launch_watch::local_log(main, 2)(true, "ignored");
+    EXPECT_EQ(contents(main), "original");
+  }
 
   TEST(LaunchWatch, RejectsReusedThreadAndRestartedStage) {
     const auto now = launch_watch::clock_t::now();

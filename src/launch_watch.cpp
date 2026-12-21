@@ -5,6 +5,8 @@
 #include "launch_watch.h"
 #include "background_probe.h"
 
+#include <cstdio>
+#include <ctime>
 #include <sstream>
 #include <utility>
 
@@ -13,10 +15,49 @@
 #include <windows.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace launch_watch {
   namespace {
+    // Never truncate through a link or open a pipe as a log. Check the opened
+    // file itself so a path replacement cannot redirect the size reset.
+    void
+    append_line(const std::filesystem::path &path, const std::string &line) {
+      constexpr std::size_t limit = 1024 * 1024;
+      if (line.size() > limit) return;
+#ifdef _WIN32
+      const auto file = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (file == INVALID_HANDLE_VALUE) return;
+      BY_HANDLE_FILE_INFORMATION info {};
+      LARGE_INTEGER size {};
+      if (GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+          !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+          info.nNumberOfLinks == 1 && GetFileSizeEx(file, &size)) {
+        const bool reset = size.QuadPart > static_cast<LONGLONG>(limit - line.size());
+        if (SetFilePointerEx(file, {}, nullptr, reset ? FILE_BEGIN : FILE_END) && (!reset || SetEndOfFile(file))) {
+          DWORD written;
+          WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+        }
+      }
+      CloseHandle(file);
+#else
+      const int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+      if (file < 0) return;
+      struct stat info {};
+      if (::fstat(file, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 &&
+          (info.st_size <= static_cast<off_t>(limit - line.size()) || ::ftruncate(file, 0) == 0)) {
+        const auto written = ::write(file, line.data(), line.size());
+        (void) written;
+      }
+      ::close(file);
+#endif
+    }
+
     auto
     ms(clock_t::duration duration) {
       return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
@@ -101,6 +142,28 @@ namespace launch_watch {
 #endif
   }  // namespace
 
+  monitor_t::sink_t
+  local_log(std::filesystem::path main_log, int min_level) {
+    main_log += ".launch-watch";
+    return [path = std::move(main_log), min_level](bool warning, const std::string &message) {
+      if ((warning ? 3 : 2) < min_level) return;
+      const auto now = std::chrono::system_clock::now();
+      const auto seconds = std::chrono::floor<std::chrono::seconds>(now);
+      const auto time = std::chrono::system_clock::to_time_t(seconds);
+      std::tm local {};
+#ifdef _WIN32
+      if (localtime_s(&local, &time) != 0) return;
+#else
+      if (!localtime_r(&time, &local)) return;
+#endif
+      char prefix[64];
+      std::snprintf(prefix, sizeof(prefix), "[%04d-%02d-%02d %02d:%02d:%02d.%03d] %s: ",
+        local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min,
+        local.tm_sec, static_cast<int>(ms(now - seconds)), warning ? "Warning" : "Info");
+      append_line(path, prefix + message + "\n");
+    };
+  }
+
   // Only this state and the owned sink may survive a blocked provider call.
   struct state_t final: observer_t {
     monitor_t::sink_t sink;
@@ -132,7 +195,7 @@ namespace launch_watch {
     try {
       worker->thread.start([state = worker->state] { state->run(); });
     } catch (const std::system_error &) {
-      worker->state->sink(true, "Launch watch unavailable: could not start worker");
+      // The server thread must never perform diagnostic I/O, even on failure.
     }
   }
 

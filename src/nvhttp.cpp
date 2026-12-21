@@ -1359,11 +1359,8 @@ namespace nvhttp {
     }
 
     network_probe::service_t network_probe_service;
-    // Own the logger even if a synchronous file write outlasts server shutdown.
-    launch_watch::monitor_t watch([logger = std::make_shared<boost::log::sources::severity_logger<int>>()]
-                                 (bool warn, const std::string &message) {
-      BOOST_LOG_SEV(*logger, warn ? 3 : 2) << message;
-    });
+    launch_watch::monitor_t watch(launch_watch::local_log(
+      file_handler::path_from_utf8(config::sunshine.log_file), config::sunshine.min_log_level));
     https_server_t https_server { config::nvhttp.cert, config::nvhttp.pkey };
     http_server_t http_server;
 
