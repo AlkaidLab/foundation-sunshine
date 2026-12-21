@@ -1360,7 +1360,8 @@ namespace nvhttp {
 
     network_probe::service_t network_probe_service;
     launch_watch::monitor_t watch(launch_watch::local_log(
-      file_handler::path_from_utf8(config::sunshine.log_file), config::sunshine.min_log_level));
+      file_handler::path_from_utf8(config::sunshine.log_file), config::sunshine.min_log_level,
+      file_handler::path_from_utf8(config::nvhttp.file_state)));
     https_server_t https_server { config::nvhttp.cert, config::nvhttp.pkey };
     http_server_t http_server;
 

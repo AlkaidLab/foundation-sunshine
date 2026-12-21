@@ -54,7 +54,8 @@ namespace {
   }
 
   TEST_F(LaunchWatchLog, LimitsSizeAndNeverFallsBackToMainLog) {
-    std::ofstream(log) << std::string(1024 * 1024, 'x');
+    launch_watch::local_log(main, 2)(false, "old");
+    std::filesystem::resize_file(log, 1024 * 1024);
     const auto sink = launch_watch::local_log(main, 2);
     sink(true, "newest");
     EXPECT_LT(std::filesystem::file_size(log), 128u);
@@ -63,6 +64,17 @@ namespace {
     std::filesystem::create_directory(log);
     sink(true, "unwritable");
     EXPECT_FALSE(std::filesystem::exists(main));
+  }
+
+  TEST_F(LaunchWatchLog, PreservesReservedAndUnrecognizedFiles) {
+    launch_watch::local_log(main, 2, dir / "." / log.filename())(true, "reserved");
+    EXPECT_FALSE(std::filesystem::exists(log));
+    const auto sink = launch_watch::local_log(main, 2, dir / "state.json");
+    for (const auto &original : { std::string(), std::string("{}"), std::string(1024 * 1024, 'x') }) {
+      std::ofstream(log) << original;
+      sink(true, "ignored");
+      EXPECT_EQ(contents(log), original);
+    }
   }
 
   TEST_F(LaunchWatchLog, DoesNotWriteThroughHardLinkToMainLog) {

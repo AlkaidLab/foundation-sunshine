@@ -5,7 +5,9 @@
 #include "launch_watch.h"
 #include "background_probe.h"
 
+#include <cerrno>
 #include <cstdio>
+#include <string_view>
 #include <ctime>
 #include <sstream>
 #include <utility>
@@ -28,33 +30,65 @@ namespace launch_watch {
     void
     append_line(const std::filesystem::path &path, const std::string &line) {
       constexpr std::size_t limit = 1024 * 1024;
-      if (line.size() > limit) return;
+      constexpr std::string_view header = "# Sunshine Launch Watch v1\n";
+      if (line.size() > limit - header.size()) return;
+      char prefix[header.size()] {};
 #ifdef _WIN32
-      const auto file = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+      const auto file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
       if (file == INVALID_HANDLE_VALUE) return;
+      const bool created = GetLastError() != ERROR_ALREADY_EXISTS;
       BY_HANDLE_FILE_INFORMATION info {};
       LARGE_INTEGER size {};
+      DWORD count = 0;
       if (GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
           !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
-          info.nNumberOfLinks == 1 && GetFileSizeEx(file, &size)) {
-        const bool reset = size.QuadPart > static_cast<LONGLONG>(limit - line.size());
-        if (SetFilePointerEx(file, {}, nullptr, reset ? FILE_BEGIN : FILE_END) && (!reset || SetEndOfFile(file))) {
-          DWORD written;
-          WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
+          info.nNumberOfLinks == 1 && GetFileSizeEx(file, &size) &&
+          (created || (ReadFile(file, prefix, sizeof(prefix), &count, nullptr) &&
+                       count == sizeof(prefix) && std::string_view(prefix, sizeof(prefix)) == header))) {
+        const bool reset = created || size.QuadPart > static_cast<LONGLONG>(limit - line.size());
+        if (SetFilePointerEx(file, {}, nullptr, reset ? FILE_BEGIN : FILE_END) &&
+            (!reset || (SetEndOfFile(file) && WriteFile(file, header.data(), sizeof(prefix), &count, nullptr) &&
+                        count == sizeof(prefix)))) {
+          WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &count, nullptr);
         }
       }
       CloseHandle(file);
 #else
-      const int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+      constexpr int flags = O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+      int file = ::open(path.c_str(), flags | O_CREAT | O_EXCL, 0600);
+      const bool created = file >= 0;
+      if (!created && errno == EEXIST) file = ::open(path.c_str(), flags);
       if (file < 0) return;
       struct stat info {};
+      constexpr auto length = static_cast<ssize_t>(header.size());
       if (::fstat(file, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 &&
-          (info.st_size <= static_cast<off_t>(limit - line.size()) || ::ftruncate(file, 0) == 0)) {
-        const auto written = ::write(file, line.data(), line.size());
-        (void) written;
+          (created || (::pread(file, prefix, sizeof(prefix), 0) == length &&
+                       std::string_view(prefix, sizeof(prefix)) == header))) {
+        const bool reset = created || info.st_size > static_cast<off_t>(limit - line.size());
+        if (!reset || (::ftruncate(file, 0) == 0 && ::write(file, header.data(), header.size()) == length)) {
+          const auto written = ::write(file, line.data(), line.size());
+          (void) written;
+        }
       }
       ::close(file);
+#endif
+    }
+
+    bool
+    conflicts_with_state(const std::filesystem::path &path, const std::filesystem::path &state) {
+      if (state.empty()) return false;
+      namespace fs = std::filesystem;
+      std::error_code ec;
+      const auto candidate = fs::weakly_canonical(fs::absolute(path), ec);
+      if (ec) return true;
+      const auto reserved = fs::weakly_canonical(fs::absolute(state), ec);
+      if (ec) return true;
+#ifdef _WIN32
+      const auto result = CompareStringOrdinal(candidate.c_str(), -1, reserved.c_str(), -1, TRUE);
+      return result == 0 || result == CSTR_EQUAL;
+#else
+      return candidate == reserved;
 #endif
     }
 
@@ -143,9 +177,9 @@ namespace launch_watch {
   }  // namespace
 
   monitor_t::sink_t
-  local_log(std::filesystem::path main_log, int min_level) {
+  local_log(std::filesystem::path main_log, int min_level, std::filesystem::path state_file) {
     main_log += ".launch-watch";
-    return [path = std::move(main_log), min_level](bool warning, const std::string &message) {
+    return [path = std::move(main_log), state = std::move(state_file), min_level](bool warning, const std::string &message) {
       if ((warning ? 3 : 2) < min_level) return;
       const auto now = std::chrono::system_clock::now();
       const auto seconds = std::chrono::floor<std::chrono::seconds>(now);
@@ -160,6 +194,7 @@ namespace launch_watch {
       std::snprintf(prefix, sizeof(prefix), "[%04d-%02d-%02d %02d:%02d:%02d.%03d] %s: ",
         local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min,
         local.tm_sec, static_cast<int>(ms(now - seconds)), warning ? "Warning" : "Info");
+      if (conflicts_with_state(path, state)) return;
       append_line(path, prefix + message + "\n");
     };
   }
