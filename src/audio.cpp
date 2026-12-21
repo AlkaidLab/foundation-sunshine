@@ -21,6 +21,7 @@ extern "C" {
 
 // local includes
 #include "audio.h"
+#include "launch_watch.h"
 #include "audio_default_wait.h"
 #include "audio_sink_plan.h"
 #include "audio_sink_switch.h"
@@ -849,6 +850,7 @@ namespace audio {
 
   int
   start_audio_control(audio_ctx_t &ctx) {
+    launch_watch::stage_t watch_stage("audio_init");
     auto fg = util::fail_guard([]() {
       BOOST_LOG(warning) << "There will be no audio"sv;
     });

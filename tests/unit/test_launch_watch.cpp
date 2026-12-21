@@ -3,16 +3,32 @@
 #include <gtest/gtest.h>
 
 #include <future>
+#include <thread>
 #include <vector>
 
 namespace {
   using namespace std::chrono_literals;
   using launch_watch::monitor_t;
 
+  TEST(LaunchWatch, RejectsReusedThreadAndRestartedStage) {
+    const auto now = launch_watch::clock_t::now();
+    const launch_watch::snapshot_t sample { 1, "launch", "audio_init", now, now, now + 2s, 42 };
+    auto active = sample;
+    EXPECT_TRUE(sample.matches(active));
+    ++active.id;
+    EXPECT_FALSE(sample.matches(active));
+    active = sample;
+    active.since += 1ms;
+    EXPECT_FALSE(sample.matches(active));
+    active = sample;
+    active.stage = "encoder_probe";
+    EXPECT_FALSE(sample.matches(active));
+  }
+
   TEST(LaunchWatch, FastRequestsAndUnrelatedThreadsStaySilent) {
     std::vector<std::string> lines;
     {
-      monitor_t monitor([&](const auto &line) { lines.push_back(line); }, 1min);
+      monitor_t monitor([&](bool, const auto &line) { lines.push_back(line); }, 1min);
       for (auto op : { "launch", "resume" }) {
         monitor_t::request_t request(monitor, op);
         launch_watch::mark("display_config");
@@ -29,56 +45,87 @@ namespace {
     EXPECT_TRUE(lines.empty());
   }
 
-  TEST(LaunchWatch, ReportsPendingStageAndRepeatsWithoutRequestProgress) {
+  TEST(LaunchWatch, ReportsInfoThenWarningWithoutThreadIdentifiers) {
     std::promise<void> repeated;
     std::vector<std::string> lines;
+    std::vector<bool> warnings;
     {
-      monitor_t monitor([&](const auto &line) {
+      monitor_t monitor([&](bool warn, const auto &line) {
         lines.push_back(line);
+        warnings.push_back(warn);
         if (lines.size() == 2) repeated.set_value();
-      }, 50ms, 100ms);
+      }, 100ms, 2s);
       monitor_t::request_t request(monitor, "resume");
       launch_watch::mark("encoder_probe");
       EXPECT_EQ(repeated.get_future().wait_for(10s), std::future_status::ready);
     }
     ASSERT_GE(lines.size(), 2u);
+    EXPECT_FALSE(warnings.front());
+    EXPECT_TRUE(warnings[1]);
     for (auto &line : lines) {
       EXPECT_NE(line.find("op=resume stage=encoder_probe"), std::string::npos);
       EXPECT_NE(line.find("late_ms="), std::string::npos);
+      EXPECT_EQ(line.find("tid="), std::string::npos);
     }
-    EXPECT_NE(lines[1].find("state=pending"), std::string::npos);
 #ifdef _WIN32
     EXPECT_NE(lines[1].find("request_cpu_ms="), std::string::npos);
     EXPECT_NE(lines[1].find("memory_pct="), std::string::npos);
 #endif
   }
 
-  TEST(LaunchWatch, SlowSinkDoesNotBlockRequestsOrLoseAMissedDeadline) {
+  struct gate_t {
     std::promise<void> entered;
     std::promise<void> release;
-    auto resume = release.get_future();
-    std::vector<std::string> lines;
+    std::promise<void> done;
+    std::promise<std::string> missed;
+  };
+
+  auto
+  stalled_sink(std::shared_ptr<gate_t> gate) {
+    return [gate, first = true](bool, const std::string &line) mutable {
+      if (first) {
+        first = false;
+        gate->entered.set_value();
+        gate->release.get_future().wait_for(10s);
+        gate->done.set_value();
+      } else {
+        gate->missed.set_value(line);
+      }
+    };
+  }
+
+  TEST(LaunchWatch, SlowSinkDoesNotBlockRequestsOrLoseAMissedDeadline) {
+    auto gate = std::make_shared<gate_t>();
+    monitor_t monitor(stalled_sink(gate), 50ms, 1min);
     {
-      monitor_t monitor([&](const auto &line) {
-        lines.push_back(line);
-        if (lines.size() == 1) {
-          entered.set_value();
-          resume.wait_for(10s);
-        }
-      }, 50ms, 1min);
-      {
-        monitor_t::request_t request(monitor, "launch");
-        ASSERT_EQ(entered.get_future().wait_for(10s), std::future_status::ready);
-      }
-      {
-        monitor_t::request_t request(monitor, "resume");
-        launch_watch::mark("app_spawn");
-        std::this_thread::sleep_for(100ms);
-      }
-      release.set_value();
+      monitor_t::request_t request(monitor, "launch");
+      ASSERT_EQ(gate->entered.get_future().wait_for(10s), std::future_status::ready);
     }
-    ASSERT_EQ(lines.size(), 2u);
-    EXPECT_NE(lines.back().find("id=2 op=resume stage=app_spawn"), std::string::npos);
-    EXPECT_NE(lines.back().find("state=ended_before_sample"), std::string::npos);
+    {
+      monitor_t::request_t request(monitor, "resume");
+      launch_watch::mark("app_spawn");
+      std::this_thread::sleep_for(100ms);
+    }
+    gate->release.set_value();
+    auto missed = gate->missed.get_future();
+    ASSERT_EQ(missed.wait_for(5s), std::future_status::ready);
+    auto line = missed.get();
+    EXPECT_NE(line.find("id=2 op=resume stage=app_spawn"), std::string::npos);
+    EXPECT_NE(line.find("state=ended_before_sample"), std::string::npos);
+    EXPECT_EQ(line.find("request_cpu_ms"), std::string::npos);
+  }
+
+  TEST(LaunchWatch, ShutdownReleasesBlockedWorkerWithOwnedState) {
+    auto gate = std::make_shared<gate_t>();
+    auto monitor = std::make_unique<monitor_t>(stalled_sink(gate), 50ms, 1min);
+    {
+      monitor_t::request_t request(*monitor, "launch");
+      ASSERT_EQ(gate->entered.get_future().wait_for(10s), std::future_status::ready);
+    }
+    const auto start = std::chrono::steady_clock::now();
+    monitor.reset();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
+    gate->release.set_value();
+    EXPECT_EQ(gate->done.get_future().wait_for(5s), std::future_status::ready);
   }
 }  // namespace

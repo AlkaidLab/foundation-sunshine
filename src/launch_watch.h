@@ -11,7 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
+#include <memory>
 
 namespace launch_watch {
   using clock_t = std::chrono::steady_clock;
@@ -47,14 +47,20 @@ namespace launch_watch {
     clock_t::time_point since;
     clock_t::time_point deadline;
     unsigned long tid;
+
+    bool
+    matches(const snapshot_t &other) const {
+      return id == other.id && since == other.since && stage == other.stage;
+    }
   };
 
   // One worker per server. No sampling, disk queries, logging or joins on the request path.
-  class monitor_t final: public observer_t {
+  class monitor_t final {
   public:
-    using sink_t = std::function<void(const std::string &)>;
+    // The worker can outlive shutdown. Sinks must own all dependencies.
+    using sink_t = std::function<void(bool warning, const std::string &)>;
     explicit monitor_t(sink_t sink, std::chrono::milliseconds threshold = 2s,
-                       std::chrono::milliseconds repeat = 5s);
+                       std::chrono::milliseconds warning_after = 5s);
     ~monitor_t();
 
     class request_t {
@@ -68,20 +74,7 @@ namespace launch_watch {
     };
 
   private:
-    const char *change(const char *stage) override;
-    void run();
-
-    sink_t sink;
-    const std::chrono::milliseconds threshold;
-    const std::chrono::milliseconds repeat;
-    std::mutex mutex;
-    std::condition_variable wake;
-    bool stopping = false;
-    std::uint64_t sequence = 0;
-    std::optional<snapshot_t> active;
-    // Preserve the longest missed deadline if the request resumes before the worker.
-    std::optional<snapshot_t> missed;
-    clock_t::time_point finished;
-    std::thread worker;
+    struct worker_t;
+    std::unique_ptr<worker_t> worker;
   };
 }  // namespace launch_watch

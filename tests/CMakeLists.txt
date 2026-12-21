@@ -1724,6 +1724,7 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/usbip/external_readonly_
         ${CMAKE_SOURCE_DIR}/tests/unit/test_log_retention.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_settings_reset.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_launch_splash.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_launch_watch.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_display_scale_steps.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_endpoint_refresh.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_frame_contract.cpp

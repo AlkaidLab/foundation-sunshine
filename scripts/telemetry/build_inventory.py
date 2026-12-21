@@ -344,6 +344,8 @@ def render(lang):
         cells = [name, cols, src, STORE_ZH[i] if zh else purpose, STORE_KEEP_ZH[i] if zh else keep]
         w("| " + " | ".join(fill(c).replace("|", "\\|") for c in cells) + " |")
     w("")
+    w("## " + ("串流启动卡顿诊断" if zh else "Slow stream startup") + "\n")
+    w(("串流启动缓慢时，`Launch watch` 日志记录本次进程内的请求序号、操作类型、阶段和耗时。Windows 还可能记录请求线程的 CPU 用时、主机 CPU 和内存使用情况以及磁盘平均延迟，用于排查等待和系统负载。日志不写入线程 ID。这些数据没有单独的上报事件，可能随开启错误报告后的脱敏日志或用户主动发送的反馈日志一同传出。" if zh else "When stream startup is slow, `Launch watch` logs a process-local request number, operation, stage and timing. On Windows it can also log request thread CPU time, host CPU and memory use, and average disk latency to help diagnose delays. It omits thread IDs. These measurements have no separate upload event. They may appear in cleaned logs when error reports are enabled or when you send feedback with logs.") + "\n")
     w("## " + ("从不发送" if zh else "Never sent") + "\n")
     for line in (NEVER_ZH if zh else NEVER_EN):
         w("- " + line)

@@ -2021,7 +2021,6 @@ namespace platf {
 
   std::unique_ptr<audio_control_t>
   audio_control() {
-    launch_watch::stage_t watch_stage("audio_init");
     audio::default_device_notice.reset();
     auto control = std::make_unique<audio::audio_control_t>();
 

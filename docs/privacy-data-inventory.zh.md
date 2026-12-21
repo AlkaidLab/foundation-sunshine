@@ -13,13 +13,13 @@
 | 字段 | 示例 | 代码位置 | 用途（回答什么问题） | 能否识别个人或泄露私密内容 | 已做的清洗 | 保留时间 |
 | --- | --- | --- | --- | --- | --- | --- |
 | install_id | `3f2b8a52-1c3e-4d0e-9d57-0a7c1f6b9e11` | `src/crash/crash_core.cpp:609` `src/crash/crash_core.cpp:593` | 统计日/周/月活跃安装数；把同一台安装的错误归在一起。 | 否：安装时随机生成的 UUID v4，与硬件、名称、账号无关。 | 服务器只存 install_hash（SHA-256 的前 32 位十六进制）`worker:src/crypto.ts:19`，不存原值。 | activity、sessions 400 天；events 180 天。 |
-| session_id | `9a1c6b0e-52d4-4f1a-8e3b-7c2d5e9f0a13` | `src/telemetry/events.cpp:1138` | 区分程序的每一次运行（计算无崩溃会话比例）。 | 否：每次启动重新随机生成。 | 随会话摘要保存。 | sessions 400 天。 |
-| product, channel, os, arch | `host`, `stable`, `windows`, `x64` | `src/telemetry/events.cpp:1139` `src/telemetry/telemetry.cpp:96` | 按产品、发布通道、系统和 CPU 架构拆分所有数字。 | 否：固定词。 | 发送端和 Worker 都用固定词表 `worker:src/schema.ts:165`。 | 随所在记录。 |
-| version | `2026.1112.0.杂鱼` | `src/telemetry/events.cpp:1140` | 知道哪个版本出了问题。 | 否：程序自己的版本号。 | 只允许字母、数字和 `. _ + -` 空格，其余置空 `src/telemetry/events.cpp:1140`；Worker 用同一规则 `worker:src/schema.ts:165`。 | 随所在记录。 |
-| os_version | `10.0.26100` | `src/telemetry/telemetry.cpp:211` `src/telemetry/events.cpp:1143` | 发现只在某个 Windows 版本上出现的问题。 | 否：系统版本号，数百万人相同。 | 主机先把值截成前 48 个字节，再检查是否只含字母、数字和 `. _ + -` 空格，不符合就发送空值 `src/telemetry/events.cpp:1143`；Worker 用同样的字符规则 `worker:src/schema.ts:165`。这个值取自操作系统，不是用户输入；一段只由这些字符组成的短文本也能通过检查，所以这是字符过滤，不保证到达的一定是版本号。 | sessions 400 天。 |
+| session_id | `9a1c6b0e-52d4-4f1a-8e3b-7c2d5e9f0a13` | `src/telemetry/events.cpp:1139` | 区分程序的每一次运行（计算无崩溃会话比例）。 | 否：每次启动重新随机生成。 | 随会话摘要保存。 | sessions 400 天。 |
+| product, channel, os, arch | `host`, `stable`, `windows`, `x64` | `src/telemetry/events.cpp:1140` `src/telemetry/telemetry.cpp:96` | 按产品、发布通道、系统和 CPU 架构拆分所有数字。 | 否：固定词。 | 发送端和 Worker 都用固定词表 `worker:src/schema.ts:165`。 | 随所在记录。 |
+| version | `2026.1112.0.杂鱼` | `src/telemetry/events.cpp:1141` | 知道哪个版本出了问题。 | 否：程序自己的版本号。 | 只允许字母、数字和 `. _ + -` 空格，其余置空 `src/telemetry/events.cpp:1141`；Worker 用同一规则 `worker:src/schema.ts:165`。 | 随所在记录。 |
+| os_version | `10.0.26100` | `src/telemetry/telemetry.cpp:211` `src/telemetry/events.cpp:1144` | 发现只在某个 Windows 版本上出现的问题。 | 否：系统版本号，数百万人相同。 | 主机先把值截成前 48 个字节，再检查是否只含字母、数字和 `. _ + -` 空格，不符合就发送空值 `src/telemetry/events.cpp:1144`；Worker 用同样的字符规则 `worker:src/schema.ts:165`。这个值取自操作系统，不是用户输入；一段只由这些字符组成的短文本也能通过检查，所以这是字符过滤，不保证到达的一定是版本号。 | sessions 400 天。 |
 | gpu_vendor | `nvidia` | `src/telemetry/telemetry.cpp:125` | 发现只在某个显卡厂商上出现的问题。 | 否：四个词之一（nvidia、amd、intel、apple）或 `other`；不含显卡型号和驱动字符串。 | 厂商先被归为一个词 `src/telemetry/telemetry.cpp:125`；Worker 只接受短的小写标记。 | sessions 400 天。 |
-| locale | `zh-CN` | `src/telemetry/events.cpp:1146` | 知道哪些语言需要优先照顾。 | 否：语言标签。 | 必须符合语言标签格式，否则置空 `src/telemetry/events.cpp:1146` `worker:src/schema.ts:165`。 | sessions 400 天。 |
-| sample_weight | `10` | `src/telemetry/events.cpp:1151` | 还原没有进入抽样的安装数：十分之一抽样中被选上的安装，其抽样记录的批次带权重 10。 | 否：一个数字，抽样内所有安装相同，由服务端决定。 | 只出现在进入抽样的安装发送的抽样记录批次里；1 到 100 的整数或两位小数，否则不发送。 | 随所在记录。 |
+| locale | `zh-CN` | `src/telemetry/events.cpp:1147` | 知道哪些语言需要优先照顾。 | 否：语言标签。 | 必须符合语言标签格式，否则置空 `src/telemetry/events.cpp:1147` `worker:src/schema.ts:165`。 | sessions 400 天。 |
+| sample_weight | `10` | `src/telemetry/events.cpp:1152` | 还原没有进入抽样的安装数：十分之一抽样中被选上的安装，其抽样记录的批次带权重 10。 | 否：一个数字，抽样内所有安装相同，由服务端决定。 | 只出现在进入抽样的安装发送的抽样记录批次里；1 到 100 的整数或两位小数，否则不发送。 | 随所在记录。 |
 | country（服务器添加） | `CN` | `worker:src/http.ts:67` | 了解用户所在地区，用于语言和网络方面的决策。 | 弱：只到国家，不到城市和地址。 | 只保留 Cloudflare 给出的国家代码；Worker 不读取、不保存、不记录 IP 地址；Workers 日志已关闭 `worker:wrangler.toml:12`。 | sessions、activity、crash_reports 400 天。 |
 
 ## 使用事件（使用统计）
@@ -105,6 +105,10 @@
 | D1 svc_total, ready_hist, hostanom_daily, hostanom_installs | day, product, version, counts of what the service did with the core, time-to-ready buckets by kind, anomaly counts by code, the install hashes that met an anomaly (35 days) | `worker:src/svclife.ts:34` | 按版本看核心是否自己结束、启动是否变慢，哪些安装遇到了异常。 | 400 天（安装哈希 35 天） |
 | Analytics Engine | index1 = product; blobs: kind, name, version, channel, os, country, gpu_vendor, arch, install_hash and the string props; doubles: the numeric props | `worker:src/schema.ts:183` | 高频数据点的快速汇总。 | Cloudflare 的保留期 |
 | GitHub issues (private repo) | daily report (totals and top lists), crash alerts (signature, product, version, exception, module, frames), user reports (category, product, version, channel, os, os_version, country, where, install hash prefix of 8 characters, time, message in a code fence) | `worker:src/report.ts:35` `worker:src/crash.ts:133` `worker:src/userreports.ts:17` | 负责人阅读报告和提醒。 | 直到关闭 |
+
+## 串流启动卡顿诊断
+
+串流启动缓慢时，`Launch watch` 日志记录本次进程内的请求序号、操作类型、阶段和耗时。Windows 还可能记录请求线程的 CPU 用时、主机 CPU 和内存使用情况以及磁盘平均延迟，用于排查等待和系统负载。日志不写入线程 ID。这些数据没有单独的上报事件，可能随开启错误报告后的脱敏日志或用户主动发送的反馈日志一同传出。
 
 ## 从不发送
 

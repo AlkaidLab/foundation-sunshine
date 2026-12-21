@@ -3,6 +3,7 @@
  * @brief Report stalled startup stages without holding up the request.
  */
 #include "launch_watch.h"
+#include "background_probe.h"
 
 #include <sstream>
 #include <utility>
@@ -59,7 +60,6 @@ namespace launch_watch {
         const auto now = clock_t::now();
         counters_t next(tid);
         if (out) {
-          *out << " tid=" << tid;
           if (previous) {
             *out << " sample_ms=" << ms(now - sampled);
             if (previous->cpu && next.cpu) {
@@ -101,43 +101,71 @@ namespace launch_watch {
 #endif
   }  // namespace
 
-  monitor_t::monitor_t(sink_t sink, std::chrono::milliseconds threshold, std::chrono::milliseconds repeat):
-      sink(std::move(sink)), threshold(threshold), repeat(repeat) {
+  // Only this state and the owned sink may survive a blocked provider call.
+  struct state_t final: observer_t {
+    monitor_t::sink_t sink;
+    const std::chrono::milliseconds threshold;
+    const std::chrono::milliseconds warning_after;
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stopping = false;
+    std::uint64_t sequence = 0;
+    std::optional<snapshot_t> active;
+    std::optional<snapshot_t> missed;
+    clock_t::time_point finished;
+
+    state_t(monitor_t::sink_t output, std::chrono::milliseconds first, std::chrono::milliseconds warning):
+        sink(std::move(output)), threshold(first), warning_after(warning) {}
+
+    const char *change(const char *stage) override;
+    void run();
+  };
+
+  struct monitor_t::worker_t {
+    std::shared_ptr<state_t> state;
+    startup::bounded_thread_t thread { 100ms };
+  };
+
+  monitor_t::monitor_t(sink_t sink, std::chrono::milliseconds threshold, std::chrono::milliseconds warning_after):
+      worker(std::make_unique<worker_t>()) {
+    worker->state = std::make_shared<state_t>(std::move(sink), threshold, warning_after);
     try {
-      worker = std::thread([this] { run(); });
+      worker->thread.start([state = worker->state] { state->run(); });
     } catch (const std::system_error &) {
-      this->sink("Launch watch unavailable: could not start worker");
+      worker->state->sink(true, "Launch watch unavailable: could not start worker");
     }
   }
 
   monitor_t::~monitor_t() {
+    auto &state = *worker->state;
     {
-      std::lock_guard lock(mutex);
-      stopping = true;
+      std::lock_guard lock(state.mutex);
+      state.stopping = true;
     }
-    wake.notify_one();
-    if (worker.joinable()) worker.join();
+    state.wake.notify_one();
+    // bounded_thread_t gives a stalled provider or sink 100 ms, then releases it.
   }
 
   monitor_t::request_t::request_t(monitor_t &owner, const char *operation): owner(owner) {
-    std::lock_guard lock(owner.mutex);
+    auto &state = *owner.worker->state;
+    std::lock_guard lock(state.mutex);
     const auto now = clock_t::now();
     unsigned long tid = 0;
 #ifdef _WIN32
     tid = GetCurrentThreadId();
 #endif
-    owner.active = snapshot_t { ++owner.sequence, operation, "request", now, now, now + owner.threshold, tid };
-    current = &owner;
-    owner.wake.notify_one();
+    state.active = snapshot_t { ++state.sequence, operation, "request", now, now, now + state.threshold, tid };
+    current = &state;
+    state.wake.notify_one();
   }
 
   monitor_t::request_t::~request_t() {
     current = nullptr;
-    owner.change(nullptr);
+    owner.worker->state->change(nullptr);
   }
 
   const char *
-  monitor_t::change(const char *stage) {
+  state_t::change(const char *stage) {
     std::lock_guard lock(mutex);
     const auto now = clock_t::now();
     auto &s = *active;
@@ -158,12 +186,12 @@ namespace launch_watch {
   }
 
   void
-  monitor_t::run() {
+  state_t::run() {
     std::optional<sampler_t> sampler;
     std::uint64_t sampled_id = 0;
     clock_t::duration baseline_time {};
     std::unique_lock lock(mutex);
-    while (!stopping || missed) {
+    while (!stopping) {
       if (!missed && !active) {
         wake.wait(lock);
         continue;
@@ -191,8 +219,6 @@ namespace launch_watch {
       }
       if (ended) {
         missed.reset();
-      } else {
-        active->deadline = now + repeat;
       }
       lock.unlock();
       try {
@@ -210,7 +236,22 @@ namespace launch_watch {
           sampler->sample(s.tid, &out);
           out << " probe_ms=" << ms(clock_t::now() - now);
         }
-        sink(out.str());
+        // Keep the deadline armed while sampling. A stage that finishes during
+        // the probe records its own end time and must not inherit later CPU use.
+        const bool warning = now - s.since >= warning_after;
+        bool valid = true;
+        {
+          std::lock_guard guard(mutex);
+          if (stopping) return;
+          if (!ended) {
+            if (!active || !s.matches(*active)) {
+              valid = false;
+            } else {
+              active->deadline = warning ? now + 5s : s.since + warning_after;
+            }
+          }
+        }
+        if (valid) sink(warning, out.str());
       } catch (...) {
         // Diagnostics must not terminate the host.
       }
