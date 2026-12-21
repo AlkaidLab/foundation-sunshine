@@ -308,8 +308,8 @@ namespace platf::dxgi {
     virtual bool
     get_hdr_metadata(SS_HDR_METADATA &metadata) override;
 
-    void record_hlg_capture_peak(std::uint16_t peak) {
-      hlg_baseline.record(peak);
+    [[nodiscard]] auto record_hlg_capture_peak(std::uint16_t peak) {
+      return hlg_baseline.record(peak);
     }
 
     /**

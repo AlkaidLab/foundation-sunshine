@@ -7,6 +7,7 @@
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
 
 #include "hdr/dynamic_hdr_selection.h"
+#include "hdr/hlg_capture_peak.h"
 #include "platform/common.h"
 #include "video_colorspace.h"
 
@@ -416,7 +417,16 @@ namespace video::hdr_metadata {
   resolve_target_display_luminance(
     bool client_reported,
     float client_max_nits,
-    uint16_t mastering_peak_nits) {
+    uint16_t mastering_peak_nits,
+    bool is_hlg = false) {
+    if (is_hlg) {
+      // Unlike the inverse OOTF, the receiver's target takes precedence here.
+      if (client_reported && ::hdr::valid_hlg_peak(client_max_nits)) {
+        return static_cast<uint16_t>(std::lround(client_max_nits));
+      }
+      return ::hdr::valid_hlg_peak(mastering_peak_nits) ?
+               mastering_peak_nits : static_cast<uint16_t>(::hdr::client_display_capabilities_t::default_max_nits);
+    }
     const float fallback = mastering_peak_nits > 0 ?
                              static_cast<float>(mastering_peak_nits) :
                              1000.0f;

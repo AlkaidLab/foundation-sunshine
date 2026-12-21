@@ -28,7 +28,7 @@ TEST(HlgCapturePeak, RejectsTransientReadingsAndInvalidTargets) {
 TEST(HlgCapturePeak, DetectsRecoveryBeforeFirstPoll) {
   hdr::hlg_capture_baseline_t baseline;
   for (const auto initial : { 0, 80, 600 }) {
-    baseline.record(initial);
+    const auto sample = baseline.record(initial);
     EXPECT_TRUE(baseline.changed(1200));
     EXPECT_FALSE(baseline.changed(1200));
   }
@@ -37,23 +37,35 @@ TEST(HlgCapturePeak, DetectsRecoveryBeforeFirstPoll) {
 TEST(HlgCapturePeak, StableAndUnavailableReadingsDoNotLoop) {
   hdr::hlg_capture_baseline_t baseline;
   EXPECT_FALSE(baseline.changed(1200));
-  baseline.record(1200);
+  auto sample = baseline.record(1200);
   EXPECT_FALSE(baseline.changed(1200));
-  baseline.record(80);
+  sample = baseline.record(80);
   EXPECT_FALSE(baseline.changed(80));
-  baseline.record(0);
+  sample = baseline.record(0);
   EXPECT_FALSE(baseline.changed(80));
-  baseline.record(80);
+  sample = baseline.record(80);
   baseline.reset();
   EXPECT_FALSE(baseline.changed(1000));
 }
 
 TEST(HlgCapturePeak, SharedEncodersWithDifferentReadingsRequireReinit) {
   hdr::hlg_capture_baseline_t baseline;
-  baseline.record(1200);
-  baseline.record(80);
+  auto first = baseline.record(1200);
+  auto second = baseline.record(80);
   EXPECT_TRUE(baseline.changed(1200));
-  baseline.record(1200);
-  baseline.record(1200);
+  first = baseline.record(1200);
+  second = baseline.record(1200);
   EXPECT_FALSE(baseline.changed(1200));
+}
+
+TEST(HlgCapturePeak, FailedEncoderDoesNotRestartSurvivingSession) {
+  hdr::hlg_capture_baseline_t baseline;
+  const auto active = baseline.record(1200);
+  auto failed = baseline.record(80);
+  failed.reset();
+  EXPECT_FALSE(baseline.changed(1200));
+  auto surviving = baseline.record(80);
+  auto failedAgain = baseline.record(1200);
+  failedAgain.reset();
+  EXPECT_TRUE(baseline.changed(1200));
 }

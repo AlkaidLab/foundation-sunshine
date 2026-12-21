@@ -269,7 +269,7 @@ namespace platf::pyrowave_windows {
           if (!video::get_effective_hdr_metadata(display.get(), config, source_metadata)) source_metadata = {};
           const auto target_peak = video::hdr_metadata::resolve_target_display_luminance(
             config.hdr_capabilities.reported, config.hdr_capabilities.max_nits,
-            source_metadata.maxDisplayLuminance);
+            source_metadata.maxDisplayLuminance, video::colorspace_is_hlg(conversion_->colorspace));
           if (!hdr_producer_.configure(config.dynamic_hdr_format, source_metadata, target_peak, conversion_->hlg_nominal_peak_nits)) {
             init_failure("dynamic HDR metadata producer");
             return;

@@ -3285,11 +3285,11 @@ namespace video {
       bool has_metadata = get_effective_hdr_metadata(disp, config, hdr_metadata);
 
       if (has_metadata) {
-        apply_client_target_luminance(hdr_metadata, config);
         dynamic_metadata_target_peak_nits = hdr_metadata::resolve_target_display_luminance(
           config.hdr_capabilities.reported,
           config.hdr_capabilities.max_nits,
-          hdr_metadata.maxDisplayLuminance);
+          hdr_metadata.maxDisplayLuminance, colorspace_is_hlg(colorspace));
+        apply_client_target_luminance(hdr_metadata, config);
         // Attach static HDR metadata (Mastering Display Color Volume + Content Light Level)
         // Required for PQ, optional but beneficial for HLG with HDR Vivid
         auto mdm = av_mastering_display_metadata_create_side_data(frame.get());
@@ -3494,8 +3494,12 @@ namespace video {
     if (colorspace_is_hdr(encode_device->colorspace) && encode_device->nvenc) {
       SS_HDR_METADATA hdr_metadata;
       if (get_effective_hdr_metadata(disp, client_config, hdr_metadata)) {
-        apply_client_target_luminance(hdr_metadata, client_config);
         nvenc::nvenc_hdr_metadata nvenc_metadata;
+        nvenc_metadata.targetDisplayLuminance = hdr_metadata::resolve_target_display_luminance(
+          client_config.hdr_capabilities.reported,
+          client_config.hdr_capabilities.max_nits,
+          hdr_metadata.maxDisplayLuminance, colorspace_is_hlg(encode_device->colorspace));
+        apply_client_target_luminance(hdr_metadata, client_config);
         // Copy display primaries (RGB order)
         for (int i = 0; i < 3; i++) {
           nvenc_metadata.displayPrimaries[i].x = hdr_metadata.displayPrimaries[i].x;
@@ -3505,10 +3509,6 @@ namespace video {
         nvenc_metadata.whitePoint.y = hdr_metadata.whitePoint.y;
         nvenc_metadata.maxDisplayLuminance = hdr_metadata.maxDisplayLuminance;
         nvenc_metadata.minDisplayLuminance = hdr_metadata.minDisplayLuminance;
-        nvenc_metadata.targetDisplayLuminance = hdr_metadata::resolve_target_display_luminance(
-          client_config.hdr_capabilities.reported,
-          client_config.hdr_capabilities.max_nits,
-          hdr_metadata.maxDisplayLuminance);
         nvenc_metadata.maxContentLightLevel = hdr_metadata.maxContentLightLevel;
         nvenc_metadata.maxFrameAverageLightLevel = hdr_metadata.maxFrameAverageLightLevel;
         encode_device->nvenc->set_hdr_metadata(nvenc_metadata);
@@ -3573,8 +3573,12 @@ namespace video {
     if (colorspace_is_hdr(encode_device->colorspace) && encode_device->amf) {
       SS_HDR_METADATA hdr_metadata;
       if (get_effective_hdr_metadata(disp, client_config, hdr_metadata)) {
-        apply_client_target_luminance(hdr_metadata, client_config);
         amf::amf_hdr_metadata amf_metadata;
+        amf_metadata.targetDisplayLuminance = hdr_metadata::resolve_target_display_luminance(
+          client_config.hdr_capabilities.reported,
+          client_config.hdr_capabilities.max_nits,
+          hdr_metadata.maxDisplayLuminance, colorspace_is_hlg(encode_device->colorspace));
+        apply_client_target_luminance(hdr_metadata, client_config);
         for (int i = 0; i < 3; i++) {
           amf_metadata.displayPrimaries[i].x = hdr_metadata.displayPrimaries[i].x;
           amf_metadata.displayPrimaries[i].y = hdr_metadata.displayPrimaries[i].y;
@@ -3583,10 +3587,6 @@ namespace video {
         amf_metadata.whitePoint.y = hdr_metadata.whitePoint.y;
         amf_metadata.maxDisplayLuminance = hdr_metadata.maxDisplayLuminance;
         amf_metadata.minDisplayLuminance = hdr_metadata.minDisplayLuminance;
-        amf_metadata.targetDisplayLuminance = hdr_metadata::resolve_target_display_luminance(
-          client_config.hdr_capabilities.reported,
-          client_config.hdr_capabilities.max_nits,
-          hdr_metadata.maxDisplayLuminance);
         amf_metadata.maxContentLightLevel = hdr_metadata.maxContentLightLevel;
         amf_metadata.maxFrameAverageLightLevel = hdr_metadata.maxFrameAverageLightLevel;
         encode_device->amf->set_hdr_metadata(amf_metadata);

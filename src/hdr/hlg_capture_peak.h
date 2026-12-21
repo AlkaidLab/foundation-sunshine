@@ -4,15 +4,17 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <mutex>
-#include <optional>
+#include <vector>
 
 #include "client_display_capabilities.h"
 
 namespace hdr {
   // An SDR-like startup reading (e.g. 80 nits) would normalize scRGB white
-  // to full scale. This floor applies only to the HLG inverse OOTF.
+  // to full scale. Use the same range for HLG conversion and dynamic targets.
   inline bool valid_hlg_peak(float nits) {
     return nits >= 100.0f && nits <= 10000.0f;
   }
@@ -29,40 +31,38 @@ namespace hdr {
   // Only successful first frames and the capture thread touch this state.
   class hlg_capture_baseline_t {
   public:
-    void record(std::uint16_t peak) {
+    // The converter owns the sample. A failed or disconnected session must
+    // not force the surviving encoders to restart at the next poll.
+    [[nodiscard]] std::shared_ptr<const std::uint16_t> record(std::uint16_t peak) {
+      auto sample = std::make_shared<const std::uint16_t>(normalize(peak));
       std::lock_guard lock(mutex);
-      const auto sample = normalize(peak);
-      if (initial && *initial != sample) {
-        conflicting = true;
-      }
-      initial = sample;
+      std::erase_if(pending, [](const auto &entry) { return entry.expired(); });
+      pending.emplace_back(sample);
+      return sample;
     }
 
     bool changed(std::uint16_t current) {
       std::lock_guard lock(mutex);
-      const bool reinit = conflicting || (initial && *initial != normalize(current));
-      clear();
+      const bool reinit = std::any_of(pending.begin(), pending.end(), [current](const auto &entry) {
+        const auto sample = entry.lock();
+        return sample && *sample != normalize(current);
+      });
+      pending.clear();
       return reinit;
     }
 
     void reset() {
       std::lock_guard lock(mutex);
-      clear();
+      pending.clear();
     }
 
   private:
-    void clear() {
-      initial.reset();
-      conflicting = false;
-    }
-
     // All unusable readings select the same fallback for a given encoder.
     static std::uint16_t normalize(std::uint16_t peak) {
       return valid_hlg_peak(peak) ? peak : 0;
     }
 
     std::mutex mutex;
-    std::optional<std::uint16_t> initial;
-    bool conflicting = false;
+    std::vector<std::weak_ptr<const std::uint16_t>> pending;
   };
 }  // namespace hdr

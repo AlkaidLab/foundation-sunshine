@@ -793,7 +793,7 @@ namespace platf::dxgi {
 
       // Failed encoder attempts must not seed the shared capture baseline.
       if (pending_hlg_peak) {
-        display->record_hlg_capture_peak(*pending_hlg_peak);
+        hlg_startup_sample = display->record_hlg_capture_peak(*pending_hlg_peak);
         pending_hlg_peak.reset();
       }
       return 0;
@@ -826,6 +826,7 @@ namespace platf::dxgi {
 
     int
     configure_hdr_encoding(const ::video::sunshine_colorspace_t &colorspace, bool is_probe) {
+      hlg_startup_sample.reset();
       pending_hlg_peak.reset();
       hdr_encoding_cbuf.reset();
       hdr_nominal_peak_nits = 1000.0f;
@@ -2109,6 +2110,7 @@ namespace platf::dxgi {
     buf_t hdr_encoding_cbuf;
     float hdr_nominal_peak_nits = 1000.0f;
     std::optional<std::uint16_t> pending_hlg_peak;
+    std::shared_ptr<const std::uint16_t> hlg_startup_sample;
 
     blend_t blend_disable;
     sampler_state_t sampler_linear;
