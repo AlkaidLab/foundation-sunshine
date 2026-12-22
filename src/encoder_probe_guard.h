@@ -66,14 +66,19 @@ namespace encoder_probe_guard {
     return !user_check && !interrupted.empty() && interrupted == encoder && configured != encoder;
   }
 
+  /** Remove the marker written by this process (caller holds marker_mutex). Keep the ownership when removal fails so a later cleanup can retry. */
+  inline void
+  clear_marker(const std::filesystem::path &dir) {
+    std::error_code ec;
+    std::filesystem::remove(marker_path(dir), ec);
+    if (!ec) marker_belongs_to_this_process = false;
+  }
+
   /** The probe ended: remove the marker if this process wrote it. */
   inline void
   leave(const std::filesystem::path &dir) {
     std::lock_guard lock { marker_mutex };
-    if (!marker_belongs_to_this_process) return;
-    marker_belongs_to_this_process = false;
-    std::error_code ignored;
-    std::filesystem::remove(marker_path(dir), ignored);
+    if (marker_belongs_to_this_process) clear_marker(dir);
   }
 
   /** The probe of @p name starts: write the marker (best effort, a probe never fails because of it). A probe that starts after the exit was asked for writes none. */
@@ -95,10 +100,7 @@ namespace encoder_probe_guard {
   note_exit_requested(const std::filesystem::path &dir) {
     std::lock_guard lock { marker_mutex };
     exit_asked.store(true, std::memory_order_release);
-    if (!marker_belongs_to_this_process) return;
-    marker_belongs_to_this_process = false;
-    std::error_code ignored;
-    std::filesystem::remove(marker_path(dir), ignored);
+    if (marker_belongs_to_this_process) clear_marker(dir);
   }
 
   /** The exit of a process happens once; a test binary that checked it starts the next test from the state of a fresh process. */

@@ -5,6 +5,7 @@
 #include "src/encoder_probe_guard.h"
 
 #include <chrono>
+#include <fstream>
 #include <gtest/gtest.h>
 
 namespace {
@@ -107,6 +108,33 @@ TEST(EncoderProbeGuard, AnExitWithoutAProbeLeavesAMarkerFromThePreviousProcess) 
   }
   EXPECT_TRUE(std::filesystem::exists(encoder_probe_guard::marker_path(dir)));
   EXPECT_EQ(encoder_probe_guard::take_interrupted(dir), "nvenc");
+  encoder_probe_guard::reset_for_tests();
+  std::filesystem::remove_all(dir);
+}
+
+TEST(EncoderProbeGuard, AFailedRemovalKeepsOwnershipForALaterCleanup) {
+  encoder_probe_guard::reset_for_tests();
+  const auto dir = fresh_dir("retry");
+  const auto marker = encoder_probe_guard::marker_path(dir);
+  encoder_probe_guard::enter(dir, "quicksync");
+  ASSERT_TRUE(std::filesystem::exists(marker));
+  // Make the first removal fail: a non-empty directory cannot be removed as a file.
+  ASSERT_TRUE(std::filesystem::remove(marker));
+  ASSERT_TRUE(std::filesystem::create_directory(marker));
+  {
+    std::ofstream blocker { marker / "busy" };
+    ASSERT_TRUE(blocker.good());
+  }
+  encoder_probe_guard::note_exit_requested(dir);
+  EXPECT_TRUE(std::filesystem::exists(marker));
+  std::filesystem::remove_all(marker);
+  // The marker of this process is still ours: a later cleanup retries and removes it.
+  {
+    std::ofstream out { marker };
+    out << "quicksync\n";
+  }
+  encoder_probe_guard::leave(dir);
+  EXPECT_FALSE(std::filesystem::exists(marker));
   encoder_probe_guard::reset_for_tests();
   std::filesystem::remove_all(dir);
 }
