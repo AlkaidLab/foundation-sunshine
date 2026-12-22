@@ -73,6 +73,7 @@ namespace video {
    * @param input_boost_active The input activity boost holds the cadence.
    * @param frames_encoded How many frames this session has encoded so far.
    * @param since_last_encode Time since the last encoded frame.
+   * @param before_repeat_deadline The wait ended early, for example on input activity.
    */
   [[nodiscard]] constexpr bool
   vrr_may_skip_encode(
@@ -82,16 +83,15 @@ namespace video {
     int minimum_fps_target,
     bool input_boost_active,
     std::uint64_t frames_encoded,
-    std::chrono::steady_clock::duration since_last_encode) {
-    if (!variable_refresh_rate || has_new_frame || requested_idr_frame) {
+    std::chrono::steady_clock::duration since_last_encode,
+    bool before_repeat_deadline = false) {
+    if (!variable_refresh_rate || has_new_frame || requested_idr_frame || frames_encoded == 0) {
       return false;
     }
-    if (minimum_fps_target != 0 || input_boost_active) {
-      return false;
+    if (minimum_fps_target > 0) {
+      // Recompute the deadline at boost speed before sending a repeat.
+      return before_repeat_deadline;
     }
-    if (frames_encoded == 0) {
-      return false;
-    }
-    return since_last_encode < vrr_idle_keepalive;
+    return !input_boost_active && since_last_encode < vrr_idle_keepalive;
   }
 }  // namespace video

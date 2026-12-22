@@ -2376,6 +2376,11 @@ namespace video {
       switch (status) {
         case platf::capture_e::reinit: {
           reinit_event.raise(true);
+          // Replace any queued image with a wake-up marker. The encoder must
+          // release the old display even if its next repeat is far away.
+          for (auto &ctx : capture_ctxs) {
+            ctx.images->raise(captured_frame_t {});
+          }
 
           // Some classes of images contain references to the display --> display won't delete unless img is deleted
           latest_captured_img.reset();
@@ -2387,24 +2392,12 @@ namespace video {
           // Wait for the other shared_ptr's of display to be destroyed.
           // New displays will only be created in this thread.
           while (display_wp->use_count() != 1) {
-            // Free images that weren't consumed by the encoders. These can reference the display and prevent
-            // the ref count from reaching 1. We do this here rather than on the encoder thread to avoid race
-            // conditions where the encoding loop might free a good frame after reinitializing if we capture
-            // a new frame here before the encoder has finished reinitializing.
-            KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
-              if (!capture_ctx->images->running()) {
-                capture_ctx = capture_ctxs.erase(capture_ctx);
-                continue;
-              }
-
-              while (capture_ctx->images->peek()) {
-                capture_ctx->images->pop(0ms);
-              }
-
-              ++capture_ctx;
-            });
-
+            std::erase_if(capture_ctxs, [](const auto &ctx) { return !ctx.images->running(); });
             std::this_thread::sleep_for(20ms);
+          }
+          // Encoders that saw reinit before waiting left their marker behind.
+          for (auto &ctx : capture_ctxs) {
+            if (ctx.images->peek()) ctx.images->pop(0ms);
           }
 
           // 等待旧显示器释放期间，最后一个旧会话可能退出，同时新会话已经加入队列。
@@ -4031,7 +4024,7 @@ namespace video {
       const auto period = std::chrono::duration_cast<clock::duration>(effective_frame_time);
       const auto deadline = explicit_floor ? repeats.deadline(clock::now(), period) : clock::now() + period;
       if (!requested_idr_frame || images->peek()) {
-        if (auto frame = pop_image_interruptible(deadline, input_activity_boost_policy.useful && !input_boost_active)) {
+        if (auto frame = pop_image_interruptible(deadline, input_activity_boost_policy.useful && !input_boost_active); frame && frame->image) {
           auto &img = frame->image;
           frame_preconverted = preconverted_image && img == preconverted_image;
           replayed_frame = frame->is_replay;
@@ -4082,6 +4075,7 @@ namespace video {
       // to maintain a temporary minimum FPS floor for better visual input feedback.
       // The first frame of the session and a repeat after vrr_idle_keepalive of silence are never skipped: with nothing
       // moving on the display the client would otherwise receive no video packet at all and give up.
+      const auto now = clock::now();
       if (vrr_may_skip_encode(
             config::video.variable_refresh_rate,
             has_new_frame,
@@ -4089,7 +4083,8 @@ namespace video {
             config::video.minimum_fps_target,
             input_boost_active,
             static_cast<std::uint64_t>(frame_nr - 1),
-            std::chrono::steady_clock::now() - last_encode_time)) {
+            now - last_encode_time,
+            now < deadline)) {
         continue;
       }
 

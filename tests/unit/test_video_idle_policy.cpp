@@ -57,6 +57,22 @@ TEST(VideoIdlePolicy, ExplicitMinimumCannotExceedStreamRate) {
   EXPECT_DOUBLE_EQ(video::minimum_frame_time_for_vrr(60, 0).count(), 2000.0 / 60);
 }
 
+TEST(VideoIdlePolicy, InputWakeRecomputesTheDeadlineWithoutSendingAnEarlyRepeat) {
+  video::repeat_schedule_t repeats(50);
+  const auto start = std::chrono::steady_clock::time_point {} + 1s;
+  repeats.submitted(start, start + 1ms, start, false);
+  const auto wake = start + 5ms;
+  const auto original = repeats.deadline(wake, 100ms);
+  EXPECT_TRUE(video::vrr_may_skip_encode(true, false, false, 10, true, 1, 4ms, wake < original));
+  const auto boosted = repeats.deadline(wake, 20ms);
+  EXPECT_EQ(boosted, start + 20ms);
+  EXPECT_FALSE(video::vrr_may_skip_encode(true, false, false, 10, true, 1, 19ms, false));
+  EXPECT_FALSE(video::vrr_may_skip_encode(true, true, false, 10, true, 1, 4ms, true));
+  EXPECT_FALSE(video::vrr_may_skip_encode(true, false, true, 10, true, 1, 4ms, true));
+  EXPECT_FALSE(video::vrr_may_skip_encode(true, false, false, 10, true, 0, 4ms, true));
+  EXPECT_FALSE(video::vrr_may_skip_encode(true, false, false, 0, true, 1, 4ms, true));
+}
+
 TEST(VideoIdlePolicy, RepeatsKeepPhaseAndSkipMissedSlots) {
   video::repeat_schedule_t repeats(50);
   const auto start = std::chrono::steady_clock::time_point {} + 1s;
@@ -106,6 +122,32 @@ TEST(VideoFrameEvent, LatestFrameWinsEvenAtAnExpiredDeadline) {
   const auto now = std::chrono::steady_clock::now();
   EXPECT_EQ(frames.pop_until(now), 2);
   EXPECT_FALSE(frames.pop_until(now));
+}
+
+TEST(VideoFrameEvent, ReinitMarkerReleasesQueuedImageAndWakesBothWaitPaths) {
+  using clock = std::chrono::steady_clock;
+  struct frame_t {
+    std::shared_ptr<int> image;
+  };
+  for (bool precise : { false, true }) {
+    video::frame_event_t<frame_t> frames(precise);
+    auto image = std::make_shared<int>(1);
+    frames.raise(frame_t { image });
+    frames.raise(frame_t {});
+    EXPECT_EQ(image.use_count(), 1);
+    ASSERT_TRUE(frames.pop(0ms));
+    const auto deadline = clock::now() + 5s;
+    std::jthread reinit([&] {
+      std::this_thread::sleep_for(5ms);
+      frames.raise(frame_t {});
+    });
+    auto marker = precise ? frames.pop_until(deadline) : frames.pop(5s);
+    ASSERT_TRUE(marker);
+    EXPECT_FALSE(marker->image);
+    EXPECT_LT(clock::now(), deadline);
+    frames.raise(frame_t { image });
+    EXPECT_EQ(frames.pop(0ms)->image, image);
+  }
 }
 
 TEST(VideoFrameEvent, CaptureAndStopWakeTheWaitingEncoder) {
