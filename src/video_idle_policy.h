@@ -6,10 +6,52 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 
 namespace video {
+  inline std::chrono::duration<double, std::milli>
+  minimum_frame_time_for_vrr(int stream_fps, int minimum_fps_target) {
+    const int fps = std::max(stream_fps, 1);
+    return std::chrono::duration<double, std::milli> {
+      minimum_fps_target > 0 ? 1000.0 / std::min(fps, minimum_fps_target) : 2000.0 / fps
+    };
+  }
+
+  class repeat_schedule_t {
+    using clock = std::chrono::steady_clock;
+    const clock::duration stream_period;
+    clock::time_point last_slot {};
+    clock::time_point quiet_until {};
+
+  public:
+    explicit repeat_schedule_t(int stream_fps):
+        stream_period { std::chrono::duration_cast<clock::duration>(std::chrono::seconds(1)) / std::max(stream_fps, 1) } {}
+
+    clock::time_point
+    deadline(clock::time_point now, clock::duration period) const {
+      if (last_slot == clock::time_point {}) return now + period;
+      return std::max(last_slot + period, quiet_until);
+    }
+
+    void
+    submitted(clock::time_point start, clock::time_point end, clock::time_point due, bool fresh) {
+      if (fresh) {
+        // Count a capture immediately following a repeat against the stream limit.
+        last_slot = std::clamp(last_slot + stream_period, start, start + stream_period);
+        // Allow capture jitter. When encoding already occupies most of a frame,
+        // only start repeating after a short pause in motion.
+        const bool busy = end - start > stream_period / 2;
+        quiet_until = start + (busy ? 3 * stream_period : stream_period + stream_period / 3);
+      }
+      else {
+        last_slot = start >= due && start < due + stream_period ? due : start;
+        quiet_until = {};
+      }
+    }
+  };
+
   /**
    * A stream that has had nothing to show for this long gets one repeated frame. A static desktop (a launcher splash
    * that does not move, a desktop nobody touches) publishes no new frame, and a client that receives no video packet

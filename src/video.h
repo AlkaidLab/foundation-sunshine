@@ -8,6 +8,7 @@
 #include "platform/common.h"
 #include "thread_safe.h"
 #include "video_colorspace.h"
+#include "video_idle_policy.h"
 
 #include <boost/smart_ptr/shared_ptr.hpp>
 
@@ -271,9 +272,6 @@ namespace video {
     int boost_fps {};
     int window_ms {};
   };
-
-  std::chrono::duration<double, std::milli>
-  minimum_frame_time_for_vrr(int stream_fps, int minimum_fps_target);
 
   input_activity_boost_policy_t
   make_input_activity_boost_policy(const input_activity_boost_config_t &config);

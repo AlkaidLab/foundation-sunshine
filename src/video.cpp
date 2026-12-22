@@ -53,8 +53,8 @@ extern "C" {
 #include "telemetry/telemetry.h"
 #include "video.h"
 #include "video_dolby_vision.h"
+#include "video_frame_event.h"
 #include "video_hdr_metadata.h"
-#include "video_idle_policy.h"
 #include "video_probe.h"
 
 #ifdef _WIN32
@@ -361,15 +361,6 @@ namespace video {
     return std::min(
       initial_encoder_bitrate_kbps,
       encoder_bitrate_from_total_bitrate(max_total_bitrate_kbps, fec_percentage));
-  }
-
-  std::chrono::duration<double, std::milli>
-  minimum_frame_time_for_vrr(int stream_fps, int minimum_fps_target) {
-    if (minimum_fps_target > 0) {
-      return std::chrono::duration<double, std::milli> { 1000.0 / minimum_fps_target };
-    }
-
-    return std::chrono::duration<double, std::milli> { 2000.0 / std::max(stream_fps, 1) };
   }
 
   input_activity_boost_policy_t
@@ -1316,7 +1307,7 @@ namespace video {
     bool is_replay { false };
   };
 
-  using captured_frame_event_t = std::shared_ptr<safe::event_t<captured_frame_t>>;
+  using captured_frame_event_t = std::shared_ptr<frame_event_t<captured_frame_t>>;
 
   struct capture_ctx_t {
     captured_frame_event_t images;
@@ -2407,7 +2398,7 @@ namespace video {
               }
 
               while (capture_ctx->images->peek()) {
-                capture_ctx->images->pop();
+                capture_ctx->images->pop(0ms);
               }
 
               ++capture_ctx;
@@ -3836,7 +3827,9 @@ namespace video {
     // This can be temporarily reduced later if VRR input activity boost is active.
     const auto base_minimum_frame_time = minimum_frame_time_for_vrr(config.framerate, config::video.minimum_fps_target);
     if (config::video.minimum_fps_target > 0) {
-      BOOST_LOG(info) << "Minimum frame time set to "sv << base_minimum_frame_time.count() << "ms, based on minimum_fps_target "sv << config::video.minimum_fps_target << " fps."sv;
+      BOOST_LOG(info) << "Repeat interval set to "sv << base_minimum_frame_time.count()
+                      << "ms (minimum_fps_target="sv << config::video.minimum_fps_target
+                      << ", stream fps="sv << config.framerate << ")"sv;
     }
     else {
       BOOST_LOG(info) << "Minimum frame time set to "sv << base_minimum_frame_time.count() << "ms, based on client-requested target framerate "sv << config.framerate << "."sv;
@@ -3885,22 +3878,26 @@ namespace video {
       auto amf_session = dynamic_cast<amf_encode_session_t *>(session.get());
       return amf_session && amf_session->has_pending_output();
     };
-    auto pop_image_interruptible = [&](const std::chrono::duration<double, std::milli> &wait_time, bool allow_input_preemption) -> image_pop_result_t {
+    using clock = std::chrono::steady_clock;
+    const bool explicit_floor = config::video.minimum_fps_target > 0;
+    repeat_schedule_t repeats(config.framerate);
+    auto pop_image_interruptible = [&](clock::time_point deadline, bool allow_input_preemption) -> image_pop_result_t {
+      const auto wait_time = deadline - clock::now();
+      if (wait_time <= 0ms) return images->peek() ? images->pop(0ms) : image_pop_result_t {};
       if (!has_amf_output() && (!allow_input_preemption || wait_time <= input_activity_poll_interval)) {
-        return images->pop(wait_time);
+        return explicit_floor ? images->pop_until(deadline) : images->pop(wait_time);
       }
 
       // Query time counts toward the capture wait, rather than extending the
       // repeat-frame cadence on every pass. The session may be replaced by a
       // bitrate update, so always consult the current encoder.
-      const auto deadline = std::chrono::steady_clock::now() + wait_time;
       while (images->running() && !shutdown_event->peek() && !reinit_event.peek()) {
         if (collect_amf_outputs(*session, packets, channel_data)) {
           amf_output_failed = true;
           return {};
         }
         const auto remaining_wait = std::chrono::duration<double, std::milli> { deadline - std::chrono::steady_clock::now() };
-        if (remaining_wait <= 0ms) return images->pop(0ms);
+        if (remaining_wait <= 0ms) return images->peek() ? images->pop(0ms) : image_pop_result_t {};
         auto slice_wait = remaining_wait;
         if (has_amf_output()) {
           slice_wait = std::min(slice_wait, amf_output_poll_interval);
@@ -3908,7 +3905,8 @@ namespace video {
         else if (allow_input_preemption) {
           slice_wait = std::min(slice_wait, input_activity_poll_interval);
         }
-        if (auto img = images->pop(slice_wait)) {
+        const auto slice_end = std::min(deadline, clock::now() + std::chrono::duration_cast<clock::duration>(slice_wait));
+        if (auto img = explicit_floor ? images->pop_until(slice_end) : images->pop(slice_wait)) {
           return img;
         }
 
@@ -4030,8 +4028,10 @@ namespace video {
 
       // Encode at a minimum FPS to avoid image quality issues with static content
       // When variable_refresh_rate is enabled, only encode when we have a new frame
+      const auto period = std::chrono::duration_cast<clock::duration>(effective_frame_time);
+      const auto deadline = explicit_floor ? repeats.deadline(clock::now(), period) : clock::now() + period;
       if (!requested_idr_frame || images->peek()) {
-        if (auto frame = pop_image_interruptible(effective_frame_time, input_activity_boost_policy.useful && !input_boost_active)) {
+        if (auto frame = pop_image_interruptible(deadline, input_activity_boost_policy.useful && !input_boost_active)) {
           auto &img = frame->image;
           frame_preconverted = preconverted_image && img == preconverted_image;
           replayed_frame = frame->is_replay;
@@ -4093,6 +4093,7 @@ namespace video {
         continue;
       }
 
+      const auto encode_start = explicit_floor ? clock::now() : clock::time_point {};
       if (encode(frame_nr++, session, packets, channel_data, frame_timestamp, std::move(pipeline_trace))) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         if (backend_failure_handler) {
@@ -4104,6 +4105,9 @@ namespace video {
 
       session->request_normal_frame();
       last_encode_time = std::chrono::steady_clock::now();
+      if (explicit_floor) {
+        repeats.submitted(encode_start, last_encode_time, deadline, has_new_frame || requested_idr_frame);
+      }
       perf::record_encode_submission(config.perf_session_id, !has_new_frame || replayed_frame);
     }
   }
@@ -4604,7 +4608,7 @@ namespace video {
     int packet_size) {
     auto shutdown_event = mail->event<bool>(mail::shutdown);
 
-    auto images = std::make_shared<captured_frame_event_t::element_type>();
+    auto images = std::make_shared<captured_frame_event_t::element_type>(config::video.minimum_fps_target > 0);
     auto lg = util::fail_guard([&]() {
       images->stop();
       shutdown_event->raise(true);

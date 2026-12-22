@@ -5,6 +5,9 @@
 #include <gtest/gtest.h>
 
 #include "src/video_idle_policy.h"
+#include "src/video_frame_event.h"
+
+#include <thread>
 
 using namespace std::chrono_literals;
 
@@ -46,4 +49,80 @@ TEST(VideoIdlePolicy, AKeyFrameRequestIsAnswered) {
 TEST(VideoIdlePolicy, AMinimumRateOrAnInputBoostKeepsItsOwnCadence) {
   EXPECT_FALSE(skip(true, false, false, 30, false, 10, 0ms));
   EXPECT_FALSE(skip(true, false, false, 0, true, 10, 0ms));
+}
+
+TEST(VideoIdlePolicy, ExplicitMinimumCannotExceedStreamRate) {
+  EXPECT_DOUBLE_EQ(video::minimum_frame_time_for_vrr(60, 320).count(), 1000.0 / 60);
+  EXPECT_DOUBLE_EQ(video::minimum_frame_time_for_vrr(60, 30).count(), 1000.0 / 30);
+  EXPECT_DOUBLE_EQ(video::minimum_frame_time_for_vrr(60, 0).count(), 2000.0 / 60);
+}
+
+TEST(VideoIdlePolicy, RepeatsKeepPhaseAndSkipMissedSlots) {
+  video::repeat_schedule_t repeats(50);
+  const auto start = std::chrono::steady_clock::time_point {} + 1s;
+  const auto first = repeats.deadline(start, 20ms);
+  EXPECT_EQ(first, start + 20ms);
+  repeats.submitted(first + 1ms, first + 14ms, first, false);
+  EXPECT_EQ(repeats.deadline(first + 14ms, 20ms), first + 20ms);
+  repeats.submitted(first + 70ms, first + 71ms, first + 20ms, false);
+  EXPECT_EQ(repeats.deadline(first + 71ms, 20ms), first + 90ms);
+}
+
+TEST(VideoIdlePolicy, EarlyCaptureAfterRepeatUsesNextStreamSlot) {
+  video::repeat_schedule_t repeats(50);
+  const auto start = std::chrono::steady_clock::time_point {} + 1s;
+  repeats.submitted(start, start + 1ms, start, true);
+  const auto due = repeats.deadline(start, 20ms);
+  EXPECT_GT(due, start + 20ms);
+  repeats.submitted(due, due + 1ms, due, false);
+  repeats.submitted(due + 3ms, due + 4ms, due + 20ms, true);
+  EXPECT_EQ(repeats.deadline(due + 4ms, 20ms), due + 40ms);
+}
+
+TEST(VideoIdlePolicy, BusyEncoderDefersOnlyTheFirstRepeatAfterMotion) {
+  video::repeat_schedule_t repeats(50);
+  const auto start = std::chrono::steady_clock::time_point {} + 1s;
+  repeats.submitted(start, start + 13ms, start, true);
+  const auto due = repeats.deadline(start + 13ms, 20ms);
+  EXPECT_EQ(due, start + 60ms);
+  EXPECT_EQ(repeats.deadline(start + 13ms, 100ms), start + 100ms);
+  repeats.submitted(due, due + 13ms, due, false);
+  EXPECT_EQ(repeats.deadline(due + 13ms, 20ms), due + 20ms);
+}
+
+TEST(VideoIdlePolicy, FastCaptureReplacesPriorBusyTimeout) {
+  video::repeat_schedule_t repeats(50);
+  const auto start = std::chrono::steady_clock::time_point {} + 1s;
+  repeats.submitted(start, start + 13ms, start, true);
+  const auto next = start + 25ms;
+  repeats.submitted(next, next + 1ms, start + 60ms, true);
+  EXPECT_LT(repeats.deadline(next + 1ms, 20ms), start + 60ms);
+}
+
+TEST(VideoFrameEvent, LatestFrameWinsEvenAtAnExpiredDeadline) {
+  video::frame_event_t<int> frames(true);
+  frames.raise(1);
+  frames.raise(2);
+  const auto now = std::chrono::steady_clock::now();
+  EXPECT_EQ(frames.pop_until(now), 2);
+  EXPECT_FALSE(frames.pop_until(now));
+}
+
+TEST(VideoFrameEvent, CaptureAndStopWakeTheWaitingEncoder) {
+  using clock = std::chrono::steady_clock;
+  video::frame_event_t<int> frames(true);
+  const auto deadline = clock::now() + 5s;
+  std::jthread producer([&] {
+    std::this_thread::sleep_for(5ms);
+    frames.raise(1);
+  });
+  EXPECT_EQ(frames.pop_until(deadline), 1);
+  producer.join();
+  std::jthread stopper([&] {
+    std::this_thread::sleep_for(5ms);
+    frames.stop();
+  });
+  EXPECT_FALSE(frames.pop_until(deadline));
+  EXPECT_FALSE(frames.running());
+  EXPECT_LT(clock::now(), deadline);
 }
