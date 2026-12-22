@@ -91,3 +91,22 @@ TEST(EncoderProbeGuard, AnAskedForEndLeavesNoMarkerForAProbeTheProcessLetsGoOf) 
   encoder_probe_guard::reset_for_tests();
   std::filesystem::remove_all(dir);
 }
+
+TEST(EncoderProbeGuard, AnExitWithoutAProbeLeavesAMarkerFromThePreviousProcess) {
+  encoder_probe_guard::reset_for_tests();
+  const auto dir = fresh_dir("previous");
+  encoder_probe_guard::enter(dir, "nvenc");  // the previous process crashed inside this probe
+  encoder_probe_guard::reset_for_tests();  // a new process starts with the marker left behind
+  encoder_probe_guard::note_exit_requested(dir);
+  EXPECT_TRUE(std::filesystem::exists(encoder_probe_guard::marker_path(dir)));
+  // The exit was already asked for, so no probe writes a marker; its scope must not remove the old one either.
+  encoder_probe_guard::enter(dir, "amdvce");
+  {
+    encoder_probe_guard::scope_t scope { dir, "software" };
+    EXPECT_TRUE(std::filesystem::exists(encoder_probe_guard::marker_path(dir)));
+  }
+  EXPECT_TRUE(std::filesystem::exists(encoder_probe_guard::marker_path(dir)));
+  EXPECT_EQ(encoder_probe_guard::take_interrupted(dir), "nvenc");
+  encoder_probe_guard::reset_for_tests();
+  std::filesystem::remove_all(dir);
+}
