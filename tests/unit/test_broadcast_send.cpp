@@ -209,6 +209,35 @@ TEST(VideoCcfb, DiagnosticCadencePreservesFeedbackAndRejectsInvalidReports) {
   }
 }
 
+TEST(VideoCcfb, DebugObservationCadenceIsIndependentFromStatsCadence) {
+  auto host = std::make_unique<streaming::video_ccfb_t>();
+  const auto now = streaming::video_ccfb_t::clock::time_point {} + 1s;
+  host->prepare(10, 2, 1, false, 12);
+  host->submitted(10, 2, now, 1200);
+  std::array<std::uint8_t, 24> report { 0x8b, 205, 0, 5, 0, 0, 0, 1, 0, 0, 0, 0, 0, 10, 0, 2, 0x80, 0, 0, 0, 0, 0, 0, 0 };
+  const std::string_view wire { reinterpret_cast<const char *>(report.data()), report.size() };
+
+  bool matched = false;
+  const auto stats = host->feedback(wire, now, 5s, &matched);
+  ASSERT_TRUE(matched);
+  ASSERT_TRUE(stats);
+  EXPECT_TRUE(host->observe_if_due(now));
+
+  matched = true;
+  EXPECT_FALSE(host->feedback(wire.substr(0, 1), now + 249ms, 5s, &matched));
+  EXPECT_FALSE(matched);
+
+  matched = false;
+  EXPECT_FALSE(host->feedback(wire, now + 249ms, 5s, &matched));
+  EXPECT_TRUE(matched);
+  EXPECT_FALSE(host->observe_if_due(now + 249ms));
+
+  matched = false;
+  EXPECT_FALSE(host->feedback(wire, now + 250ms, 5s, &matched));
+  EXPECT_TRUE(matched);
+  EXPECT_TRUE(host->observe_if_due(now + 250ms));
+}
+
 TEST(BroadcastSend, ResumesAfterKernelAcceptedPrefix) {
   batch_fixture_t f;
   std::vector<std::size_t> offsets;

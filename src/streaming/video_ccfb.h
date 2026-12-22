@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -82,6 +83,19 @@ namespace streaming {
       return result;
     }
 
+    std::optional<observation_t>
+    observe_if_due(clock::time_point now) {
+      // Lock-free cadence stamp. The CAS lets only one caller claim a due sample;
+      // observe() still locks the ledger that the send thread writes.
+      auto due = next_observation_.load(std::memory_order_relaxed);
+      const auto next = (now + observation_interval).time_since_epoch().count();
+      if (now.time_since_epoch().count() < due ||
+          !next_observation_.compare_exchange_strong(due, next, std::memory_order_relaxed)) {
+        return {};
+      }
+      return observe(now);
+    }
+
     void
     prepare(std::uint64_t seq, std::size_t count, std::uint64_t frame, bool idr, std::uint64_t parity_begin) {
       std::lock_guard lock(mutex_);
@@ -133,7 +147,12 @@ namespace streaming {
     }
 
     std::optional<stats_t>
-    feedback(std::string_view payload, clock::time_point now, clock::duration log_interval = std::chrono::seconds(5)) {
+    feedback(std::string_view payload, clock::time_point now, clock::duration log_interval = std::chrono::seconds(5),
+      bool *matched_out = nullptr) {
+      // Report a valid ledger match even when aggregate stats are rate-limited.
+      if (matched_out) {
+        *matched_out = false;
+      }
       auto p = reinterpret_cast<const std::uint8_t *>(payload.data());
       if (!ccfbValid(p, payload.size())) return {};
       std::lock_guard lock(mutex_);
@@ -177,6 +196,9 @@ namespace streaming {
         if (pkt.sent) record_time(f, pkt.arrival);
       }
       if (!matched) return {};
+      if (matched_out) {
+        *matched_out = true;
+      }
       if (!older) {
         last_rts_ = rts;
         last_report_seq_ = std::max(last_report_seq_, std::min<std::uint64_t>(begin + count - 1, newest_));
@@ -234,6 +256,7 @@ namespace streaming {
     std::uint64_t newest_ {}, last_report_seq_ {};
     std::optional<std::uint32_t> last_rts_;
     clock::time_point next_log_ {};
+    std::atomic<std::int64_t> next_observation_ { 0 };
     stats_t stats_;
   };
 }  // namespace streaming
