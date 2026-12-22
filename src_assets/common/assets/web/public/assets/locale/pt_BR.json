@@ -919,7 +919,7 @@
     "min_threads": "Contagem mínima de threads da CPU",
     "min_threads_desc": "Aumentar o valor reduz ligeiramente a eficiência da codificação, mas a troca geralmente vale a pena para obter o uso de mais núcleos de CPU para codificação. O valor ideal é o menor valor que pode ser codificado de forma confiável nas configurações de streaming desejadas em seu hardware.",
     "minimum_fps_target": "Objetivo de FPS mínimo",
-    "minimum_fps_target_desc": "Meta para imagens estáticas (1–1000 FPS). Com 0, usa-se cerca de metade dos FPS da transmissão, sem mínimo com o VRR ativado.",
+    "minimum_fps_target_desc": "A meta para imagens estáticas (1–1000 FPS) também se aplica com o VRR ativado. Com o VRR desativado, o valor 0 define a meta em cerca de metade dos FPS da transmissão. Com o VRR ativado, o valor 0 remove o limite mínimo.",
     "misc": "Opções diversas",
     "motion_as_ds4": "Emular um gamepad DS4 se o gamepad do cliente informar que há sensores de movimento presentes",
     "motion_as_ds4_desc": "Se estiver desativado, os sensores de movimento não serão levados em conta durante a seleção do tipo de gamepad.",

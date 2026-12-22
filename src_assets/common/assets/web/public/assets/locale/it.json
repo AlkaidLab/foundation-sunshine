@@ -919,7 +919,7 @@
     "min_threads": "Conteggio Minimo Thread CPU",
     "min_threads_desc": "Conteggio minimo dei thread utilizzato dalla codifica software e dal relativo ridimensionamento basato sulla CPU e conversione del formato pixel. Questo non controlla NVENC, AMF, QSV o altri codificatori hardware.",
     "minimum_fps_target": "Obiettivo FPS minimo",
-    "minimum_fps_target_desc": "Frequenza obiettivo per le immagini statiche (1–1000 FPS). Con 0 si usa circa la metà degli FPS del flusso, senza minimo se VRR è attivo.",
+    "minimum_fps_target_desc": "La frequenza obiettivo per le immagini statiche (1–1000 FPS) vale anche con il VRR attivo. Con il VRR disattivato, 0 imposta l’obiettivo a circa metà degli FPS del flusso. Con il VRR attivo, 0 elimina il limite minimo.",
     "misc": "Opzioni varie",
     "motion_as_ds4": "Emula un gamepad DS4 se quello del client segnala che ci sono sensori di movimento",
     "motion_as_ds4_desc": "Se disabilitato, i sensori di movimento non saranno presi in considerazione durante la selezione del tipo gamepad.",

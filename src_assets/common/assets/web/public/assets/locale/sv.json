@@ -919,7 +919,7 @@
     "min_threads": "Minsta antal CPU-trådar",
     "min_threads_desc": "Öka värdet något minskar kodningseffektivitet, men avvägningen är oftast värt det för att få användning av fler CPU-kärnor för kodning. Det ideala värdet är det lägsta värdet som tillförlitligt kan koda på dina önskade strömningsinställningar på din hårdvara.",
     "minimum_fps_target": "Minsta FPS-mål",
-    "minimum_fps_target_desc": "Mål för stillbilder (1–1000 FPS). Värdet 0 ger ungefär halva strömmens bildfrekvens, utan nedre gräns med VRR.",
+    "minimum_fps_target_desc": "Målet för stillbilder (1–1000 FPS) gäller även när VRR är på. Med VRR av sätter värdet 0 målet till ungefär halva strömmens bildfrekvens. Med VRR på tar värdet 0 bort den nedre gränsen.",
     "misc": "Diverse alternativ",
     "motion_as_ds4": "Emulera en DS4 gamepad om klienten gamepad rapporterar rörelsesensorer finns",
     "motion_as_ds4_desc": "Om inaktiverad kommer rörelsesensorer inte att beaktas under val av speltyp.",

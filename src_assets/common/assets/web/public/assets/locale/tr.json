@@ -919,7 +919,7 @@
     "min_threads": "Minimum CPU İplik Sayısı",
     "min_threads_desc": "Değerin artırılması kodlama verimliliğini biraz azaltır, ancak kodlama için daha fazla CPU çekirdeği kullanımı elde etmek için genellikle buna değer. İdeal değer, donanımınızda istediğiniz akış ayarlarında güvenilir bir şekilde kodlama yapabilen en düşük değerdir.",
     "minimum_fps_target": "Minimum FPS hedefi",
-    "minimum_fps_target_desc": "Sabit görüntü için hedef kare hızı (1–1000 FPS). 0 seçildiğinde yayın hızının yaklaşık yarısı kullanılır, VRR açıksa alt sınır uygulanmaz.",
+    "minimum_fps_target_desc": "Sabit görüntü için hedef kare hızı (1–1000 FPS) VRR açıkken de geçerlidir. VRR kapalıyken 0 seçilirse hedef, yayın kare hızının yaklaşık yarısı olur. VRR açıkken 0 seçilirse alt sınır uygulanmaz.",
     "misc": "Çeşitli seçenekler",
     "motion_as_ds4": "İstemci gamepad hareket sensörlerinin mevcut olduğunu bildirirse bir DS4 gamepad taklit edin",
     "motion_as_ds4_desc": "Devre dışı bırakılırsa, gamepad tipi seçimi sırasında hareket sensörleri dikkate alınmaz.",

@@ -919,7 +919,7 @@
     "min_threads": "Nombre minimum de threads CPU",
     "min_threads_desc": "Augmenter la valeur réduit légèrement l'efficacité de l'encodage, mais le compromis vaut généralement la peine de gagner l'utilisation de plus de cœurs CPU pour l'encodage. La valeur idéale est la valeur la plus basse qui peut de manière fiable encoder les paramètres de streaming désirés sur votre matériel.",
     "minimum_fps_target": "FPS minimum cible",
-    "minimum_fps_target_desc": "Fréquence cible pour une image fixe (1–1000 FPS). La valeur 0 vise environ la moitié de la fréquence du flux, sans minimum avec le VRR.",
+    "minimum_fps_target_desc": "La fréquence cible pour une image fixe (1–1000 FPS) s’applique aussi avec le VRR. Si le VRR est désactivé, la valeur 0 vise environ la moitié de la fréquence du flux. Si le VRR est activé, la valeur 0 supprime le minimum.",
     "misc": "Options diverses",
     "motion_as_ds4": "Émuler une manette DS4 si la manette client signale qu'elle dispose de capteurs de mouvement",
     "motion_as_ds4_desc": "Si désactivé, la présence de capteurs de mouvement ne sera pas pris en compte lors de la sélection du type de manette.",

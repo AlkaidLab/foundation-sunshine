@@ -919,7 +919,7 @@
     "min_threads": "Minimalna liczba wątków procesora",
     "min_threads_desc": "Minimalna liczba wątków używana przez kodowanie programowe oraz skalowanie oparte na procesorze i konwersję formatu pikseli. Nie dotyczy to NVENC, AMF, QSV ani innych koderów sprzętowych.",
     "minimum_fps_target": "Minimalny cel FPS",
-    "minimum_fps_target_desc": "Docelowa częstotliwość dla nieruchomego obrazu (1–1000 FPS). Wartość 0 oznacza około połowy FPS strumienia, a z VRR brak dolnego limitu.",
+    "minimum_fps_target_desc": "Docelowa częstotliwość dla nieruchomego obrazu (1–1000 FPS) obowiązuje również przy włączonym VRR. Przy wyłączonym VRR wartość 0 ustawia cel na około połowę liczby FPS strumienia. Przy włączonym VRR wartość 0 znosi dolny limit.",
     "misc": "Różne opcje",
     "motion_as_ds4": "Emulacja kontrolera DS4, jeśli kliencki kontroler zgłasza obecność czujników ruchu",
     "motion_as_ds4_desc": "Jeśli opcja ta jest wyłączona, czujniki ruchu nie będą brane pod uwagę podczas wyboru typu kontrolera.",

@@ -922,7 +922,7 @@
     "min_threads": "Minimum CPU Thread Count",
     "min_threads_desc": "Minimum thread count used by software encoding and its CPU-based scaling and pixel-format conversion. This does not control NVENC, AMF, QSV, or other hardware encoders.",
     "minimum_fps_target": "Minimum FPS Target",
-    "minimum_fps_target_desc": "Target frame rate for static scenes (1–1000 FPS). Set 0 for about half the stream FPS, or no minimum with VRR.",
+    "minimum_fps_target_desc": "The target for static scenes (1–1000 FPS) also applies with VRR enabled. At 0, the target is about half the stream frame rate with VRR off. With VRR on, 0 sets no minimum.",
     "misc": "Miscellaneous options",
     "motion_as_ds4": "Emulate a DS4 gamepad if the client gamepad reports motion sensors are present",
     "motion_as_ds4_desc": "If disabled, motion sensors will not be taken into account during gamepad type selection.",

@@ -919,7 +919,7 @@
     "min_threads": "Minimální počet CPU vláken",
     "min_threads_desc": "Zvýšení hodnoty mírně snižuje efektivitu kódování, ale tento kompromis obvykle stojí za to získat více jader CPU pro kódování. Ideální hodnota je nejnižší hodnota, která může spolehlivě kódovat v požadovaném nastavení streamu do vašeho hardwaru.",
     "minimum_fps_target": "Minimální cílové FPS",
-    "minimum_fps_target_desc": "Cílová frekvence pro statický obraz (1–1000 FPS). Při hodnotě 0 se použije přibližně polovina FPS streamu, se zapnutým VRR bez dolní hranice.",
+    "minimum_fps_target_desc": "Cílová frekvence pro statický obraz (1–1000 FPS) platí i při zapnutém VRR. Při hodnotě 0 a vypnutém VRR je cílem přibližně polovina snímkové frekvence streamu. Při zapnutém VRR hodnota 0 ruší dolní hranici.",
     "misc": "Různé možnosti",
     "motion_as_ds4": "Emulovat DS4 gamepad pokud jsou přítomny snímače pohybu",
     "motion_as_ds4_desc": "Je-li zakázáno, nebudou při výběru typu gamepadu brány v úvahu snímače pohybu.",

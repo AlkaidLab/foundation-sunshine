@@ -919,7 +919,7 @@
     "min_threads": "Minimale CPU-Thread-Anzahl",
     "min_threads_desc": "Die Erhöhung des Wertes verringert die Encoding-Effizienz, aber der Abgleich lohnt sich in der Regel, mehr CPU-Kerne für die Kodierung zu verwenden. Der ideale Wert ist der niedrigste Wert, der zuverlässig an den gewünschten Streaming-Einstellungen auf Ihrer Hardware kodieren kann.",
     "minimum_fps_target": "Minimales FPS-Ziel",
-    "minimum_fps_target_desc": "Zielbildrate bei stehendem Bild (1–1000 FPS). Bei 0 gilt etwa die halbe Stream-Bildrate, mit VRR entfällt die Untergrenze.",
+    "minimum_fps_target_desc": "Die Zielbildrate für stehende Bilder (1–1000 FPS) gilt auch mit VRR. Bei deaktiviertem VRR steht 0 für etwa die halbe Bildrate des Streams. Bei aktiviertem VRR hebt 0 die Untergrenze auf.",
     "misc": "Verschiedene Optionen",
     "motion_as_ds4": "Ein DS4 Gamepad emulieren, wenn der Client Gamepad Bewegungsmelder meldet",
     "motion_as_ds4_desc": "Wenn deaktiviert, werden Bewegungssensor bei der Auswahl des Gamepad-Typs nicht berücksichtigt.",
