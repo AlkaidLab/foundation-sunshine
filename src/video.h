@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -712,7 +713,8 @@ namespace video {
     config_t config,
     std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events = std::nullopt,
-    int packet_size = 0);
+    int packet_size = 0,
+    std::stop_token stop = {});
 
   bool
   validate_encoder(

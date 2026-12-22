@@ -6,6 +6,8 @@
 
 #include "thread_safe.h"
 
+#include <stop_token>
+
 #ifdef _WIN32
   #include <windows.h>
 #endif
@@ -20,6 +22,11 @@ namespace video {
     using base::peek;
     using base::pop;
     using base::running;
+
+    [[nodiscard]] auto
+    stop_on(std::stop_token token) {
+      return std::stop_callback(token, [this] { stop(); });
+    }
 
 #ifdef _WIN32
     explicit frame_event_t(bool precise) {

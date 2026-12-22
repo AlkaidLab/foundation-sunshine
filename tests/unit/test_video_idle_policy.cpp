@@ -168,3 +168,28 @@ TEST(VideoFrameEvent, CaptureAndStopWakeTheWaitingEncoder) {
   EXPECT_FALSE(frames.running());
   EXPECT_LT(clock::now(), deadline);
 }
+
+TEST(VideoFrameEvent, SessionShutdownInterruptsBothWaitPathsWithoutStoppingOtherSessions) {
+  for (bool precise : { false, true }) {
+    std::stop_source session;
+    video::frame_event_t<int> frames(precise), other(precise);
+    auto wake = frames.stop_on(session.get_token());
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    std::jthread stopper([&] {
+      std::this_thread::sleep_for(5ms);
+      session.request_stop();
+    });
+    EXPECT_FALSE(precise ? frames.pop_until(deadline) : frames.pop(5s));
+    EXPECT_FALSE(frames.running());
+    EXPECT_LT(std::chrono::steady_clock::now(), deadline);
+    EXPECT_TRUE(other.running());
+  }
+}
+
+TEST(VideoFrameEvent, ShutdownBeforeCaptureCannotBeMissed) {
+  std::stop_source session;
+  session.request_stop();
+  video::frame_event_t<int> frames(true);
+  auto wake = frames.stop_on(session.get_token());
+  EXPECT_FALSE(frames.running());
+}

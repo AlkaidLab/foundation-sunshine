@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <queue>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -788,7 +789,14 @@ namespace stream {
     hdr::target_source_e hdr_target_source { hdr::target_source_e::safe_defaults };
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
+    std::stop_source video_stop;
     safe::signal_t controlEnd;
+
+    void
+    signal_shutdown() {
+      shutdown_event->raise(true);
+      video_stop.request_stop();
+    }
 
     // 标识这是仅控制流会话（只作为输入设备，不传输视频/音频）
     bool control_only { false };
@@ -2934,7 +2942,7 @@ namespace stream {
         }
       }
 
-      session->shutdown_event->raise(true);
+      session->signal_shutdown();
       session->controlEnd.raise(true);
     }
 
@@ -4747,7 +4755,7 @@ namespace stream {
 #endif
     video_config.perf_session_id = session->launch_session_id;
     video::capture(session->mail, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
-      session->config.packetsize);
+      session->config.packetsize, session->video_stop.get_token());
   }
 
   void
@@ -4953,7 +4961,7 @@ namespace stream {
 #ifdef _WIN32
       if (session.video.direct_usb) session.video.direct_usb->close();
 #endif
-      session.shutdown_event->raise(true);
+      session.signal_shutdown();
     }
 
     bool

@@ -4600,10 +4600,14 @@ namespace video {
     config_t &config,
     std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events,
-    int packet_size) {
+    int packet_size,
+    std::stop_token stop) {
     auto shutdown_event = mail->event<bool>(mail::shutdown);
 
     auto images = std::make_shared<captured_frame_event_t::element_type>(config::video.minimum_fps_target > 0);
+    // The session shutdown flag alone cannot wake a blocked frame wait.
+    auto wake_encoder = images->stop_on(stop);
+    if (!images->running()) return;
     auto lg = util::fail_guard([&]() {
       images->stop();
       shutdown_event->raise(true);
@@ -5011,7 +5015,8 @@ namespace video {
     config_t config,
     std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events,
-    int packet_size) {
+    int packet_size,
+    std::stop_token stop) {
     // The encoder is taken once for this session. Nothing resets it to null any more (the probe publishes a new snapshot or leaves the old one), so this
     // only refuses when no probe ever succeeded; the caller then ends the session with a clean video-ended stop instead of dereferencing null.
     const auto encoder_for_session = current_encoder();
@@ -5025,7 +5030,7 @@ namespace video {
       // pacing as the legacy backends. Its session factory is selected inside
       // capture_async, so display reinit and system-memory fallback remain
       // owned by the capture thread.
-      capture_async(std::move(mail), config, channel_data, dynamic_param_events, packet_size);
+      capture_async(std::move(mail), config, channel_data, dynamic_param_events, packet_size, stop);
       return;
     }
 #endif
@@ -5033,7 +5038,7 @@ namespace video {
 
     idr_events->raise(true);
     if (encoder_for_session->flags & PARALLEL_ENCODING) {
-      capture_async(std::move(mail), config, channel_data, dynamic_param_events, packet_size);
+      capture_async(std::move(mail), config, channel_data, dynamic_param_events, packet_size, stop);
     }
     else {
       safe::signal_t join_event;

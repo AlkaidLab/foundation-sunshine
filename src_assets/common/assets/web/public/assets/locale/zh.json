@@ -807,7 +807,7 @@
     "min_threads": "最低 CPU 线程数",
     "min_threads_desc": "软件编码及其 CPU 缩放和像素格式转换所使用的最低线程数。此设置不会控制 NVENC、AMF、QSV 等硬件编码器。",
     "minimum_fps_target": "最小编码帧率",
-    "minimum_fps_target_desc": "静态画面的补帧目标（1–1000 FPS）。设为 0 时自动取串流帧率的一半左右，开启 VRR 时则不设下限。",
+    "minimum_fps_target_desc": "静态画面的补帧目标（1–1000 FPS），开启 VRR 后仍生效。设为 0 时，未开启 VRR 则自动取串流帧率的一半左右，开启 VRR 则不设最低目标。",
     "misc": "其他选项",
     "motion_as_ds4": "若客户端报告游戏手柄存在陀螺仪，则模拟 DS4 游戏手柄",
     "motion_as_ds4_desc": "若禁用，在选择游戏手柄类型时将不考虑陀螺仪的存在。",
