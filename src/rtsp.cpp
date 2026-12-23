@@ -2050,7 +2050,7 @@ namespace rtsp_stream {
           return;
         }
         session.negotiated_depth = video::depth::select(depth->second, monitor.videoFormat,
-          video::active_hevc_mode, video::active_av1_mode, monitor.chromaSamplingType);
+          monitor.chromaSamplingType, [&] { return video::reserve_sdr10_encoder(monitor); });
         monitor.bitDepth = session.negotiated_depth.bits;
       }
       if (pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(monitor.videoFormat))) {

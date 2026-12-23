@@ -26,6 +26,22 @@ namespace {
   }
 }  // namespace
 
+TEST(EncoderSnapshot, CaptureReservationSurvivesReprobeUntilLastWorkerLeaves) {
+  slot_t<fake_encoder_t> slot;
+  EXPECT_FALSE(slot.acquire_capture());
+  auto first = std::make_shared<fake_encoder_t>();
+  auto second = std::make_shared<fake_encoder_t>();
+  slot.publish(first);
+  auto reservation = slot.acquire_capture();
+  slot.publish(second);
+  auto worker = slot.acquire_capture();
+  EXPECT_EQ(worker, first);
+  reservation.reset();
+  EXPECT_NE(slot.acquire_capture(), slot.get());
+  worker.reset();
+  EXPECT_EQ(slot.acquire_capture(), second);
+}
+
 // The sequence the old probe produced: it reset the shared pointer to null first and only set it again after the encoders had been tested. A capture that
 // starts inside that window reads null. This replays the window deterministically with a barrier instead of waiting for the timing to line up.
 TEST(EncoderSnapshot, LegacyResetWindowExposesNullAndSlotDoesNot) {

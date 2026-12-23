@@ -37,6 +37,7 @@ namespace image_enhancement {
 }
 
 namespace video {
+  struct encoder_t;
 
   /**
    * Runtime state for one active Windows frame-conversion pipeline.
@@ -224,6 +225,7 @@ namespace video {
     bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
     // Additional HDR payloads already selected by RTSP.
     std::uint32_t dynamic_hdr_additional_payloads = 0;
+    std::shared_ptr<const encoder_t> sdr10_encoder;  // Keeps the negotiated capture generation alive.
     int bitDepth = 0;  // Optional SDR override. Keep legacy aggregate initializers intact.
 
     int effective_bit_depth() const {
@@ -707,6 +709,10 @@ namespace video {
    */
   std::string
   active_encoder_name();
+
+  /// Reserve the capture encoder only when its capabilities match the SDR10 request.
+  bool
+  reserve_sdr10_encoder(config_t &config);
 
   /// In-band dynamic HDR capabilities of the selected encoding path.
   std::uint32_t

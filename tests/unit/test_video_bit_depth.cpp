@@ -4,13 +4,17 @@
 
 TEST(VideoBitDepth, IndependentSdrRequiresMain10And420) {
   using video::depth::select;
-  EXPECT_EQ(select("10", 1, 3, 2, 0).bits, 10);
-  EXPECT_EQ(select("10", 2, 2, 3, 0).bits, 10);
-  EXPECT_EQ(select("8", 1, 3, 3, 0).bits, 8);
-  EXPECT_STREQ(select("10", 0, 3, 3, 0).fallback, "codec-unsupported");
-  EXPECT_STREQ(select("10", 1, 2, 3, 0).fallback, "encoder-unsupported");
-  EXPECT_STREQ(select("10", 2, 3, 2, 0).fallback, "encoder-unsupported");
-  EXPECT_STREQ(select("10", 1, 3, 3, 1).fallback, "pipeline-unsupported");
+  int reservations = 0;
+  auto supported = [&] { ++reservations; return true; };
+  EXPECT_EQ(select("8", 1, 0, supported).bits, 8);
+  EXPECT_STREQ(select("10", 0, 0, supported).fallback, "codec-unsupported");
+  EXPECT_STREQ(select("10", 1, 1, supported).fallback, "pipeline-unsupported");
+  EXPECT_EQ(reservations, 0);
+  for (int codec : {1, 2}) {
+    EXPECT_EQ(select("10", codec, 0, supported).bits, 10);
+    EXPECT_STREQ(select("10", codec, 0, [] { return false; }).fallback, "encoder-unsupported");
+  }
+  EXPECT_EQ(reservations, 2);
 }
 
 TEST(VideoBitDepth, SdrStaysRec709AcrossDesktopChanges) {
