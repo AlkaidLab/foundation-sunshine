@@ -2,6 +2,23 @@
 #include "src/video_bit_depth.h"
 #include "../tests_common.h"
 
+TEST(VideoBitDepth, CaptureCodecMustSupportNegotiatedFormat) {
+  video::encoder_t::codec_t codec {};
+  video::config_t config {};
+  config.videoFormat = 2;
+  EXPECT_FALSE(codec.supports(config));
+  codec[video::encoder_t::PASSED] = true;
+  EXPECT_TRUE(codec.supports(config));
+  config.bitDepth = 10;
+  EXPECT_FALSE(codec.supports(config));
+  codec[video::encoder_t::DYNAMIC_RANGE] = true;
+  EXPECT_TRUE(codec.supports(config));
+  config.chromaSamplingType = 1;
+  EXPECT_FALSE(codec.supports(config));
+  codec[video::encoder_t::YUV444] = true;
+  EXPECT_TRUE(codec.supports(config));
+}
+
 TEST(VideoBitDepth, IndependentSdrRequiresMain10And420) {
   using video::depth::select;
   int reservations = 0;

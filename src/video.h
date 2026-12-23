@@ -225,7 +225,7 @@ namespace video {
     bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
     // Additional HDR payloads already selected by RTSP.
     std::uint32_t dynamic_hdr_additional_payloads = 0;
-    std::shared_ptr<const encoder_t> sdr10_encoder;  // Keeps the negotiated capture generation alive.
+    std::shared_ptr<const encoder_t> capture_encoder;  // Keeps the negotiated capture generation alive.
     int bitDepth = 0;  // Optional SDR override. Keep legacy aggregate initializers intact.
 
     int effective_bit_depth() const {
@@ -447,6 +447,12 @@ namespace video {
       std::bitset<MAX_FLAGS>::reference
       operator[](flag_e flag) {
         return capabilities[(std::size_t) flag];
+      }
+
+      bool supports(const config_t &config) const {
+        return (*this)[PASSED] &&
+               (config.effective_bit_depth() != 10 || (*this)[DYNAMIC_RANGE]) &&
+               (config.chromaSamplingType != 1 || (*this)[YUV444]);
       }
     } av1, hevc, h264;
 
@@ -709,6 +715,9 @@ namespace video {
    */
   std::string
   active_encoder_name();
+
+  /// Pin the worker generation for legacy, fallback and explicit-depth sessions.
+  bool reserve_capture_encoder(config_t &config);
 
   /// Reserve the capture encoder only when its capabilities match the SDR10 request.
   bool

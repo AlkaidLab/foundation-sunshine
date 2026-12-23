@@ -2331,6 +2331,15 @@ namespace rtsp_stream {
       return;
     }
 
+    session.control_only = session.setup_control && !session.setup_video && !session.setup_audio;
+    if (!session.control_only &&
+        !pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(config.monitor.videoFormat)) &&
+        !video::reserve_capture_encoder(config.monitor)) {
+      BOOST_LOG(warning) << "Capture encoder cannot serve requested video format " << config.monitor.videoFormat;
+      respond(sock, session, &option, 415, "UNSUPPORTED MEDIA TYPE", req->sequenceNumber, {});
+      return;
+    }
+
     // One-shot dynamic HDR selection (docs/dolby_vision_profile81.md §4). The
     // client's report arrived with this ANNOUNCE; the verdict rides back in
     // the response headers and config.monitor carries it to the encode path.
@@ -2381,7 +2390,6 @@ namespace rtsp_stream {
     }
 
     // 检测是否仅控制流会话（只有 control 流被设置，没有 video 和 audio）
-    session.control_only = session.setup_control && !session.setup_video && !session.setup_audio;
     if (session.control_only) {
       BOOST_LOG(info) << "Control-only session detected: client "sv << logging::quoted_name(session.client_name) << " will only provide input control"sv;
     }

@@ -1907,6 +1907,15 @@ namespace video {
   }
 
   bool
+  reserve_capture_encoder(config_t &config) {
+    if (config.videoFormat < 0 || config.videoFormat > 2) return false;
+    if (!config.capture_encoder) {
+      config.capture_encoder = chosen_encoder_slot.acquire_capture();
+    }
+    return config.capture_encoder && config.capture_encoder->codec_from_config(config).supports(config);
+  }
+
+  bool
   reserve_sdr10_encoder(config_t &config) {
     // Do not block the RTSP loop on a driver probe. Modes and the published
     // snapshot must come from the same completed probe.
@@ -1917,7 +1926,7 @@ namespace video {
     auto encoder = chosen_encoder_slot.acquire_capture();
     if (!encoder || encoder != current_encoder() ||
         !encoder->codec_from_config(config)[encoder_t::DYNAMIC_RANGE]) return false;
-    config.sdr10_encoder = std::move(encoder);
+    config.capture_encoder = std::move(encoder);
     return true;
   }
 
@@ -1926,7 +1935,7 @@ namespace video {
     if (config.dynamicRange == 0 || (config.videoFormat != 1 && config.videoFormat != 2)) {
       return 0;
     }
-    const auto encoder = current_encoder();
+    const auto encoder = config.capture_encoder ? config.capture_encoder : current_encoder();
     if (!encoder || !encoder->codec_from_config(config)[encoder_t::DYNAMIC_RANGE]) {
       return 0;
     }
