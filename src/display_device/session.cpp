@@ -647,8 +647,8 @@ namespace display_device {
           // Never run topology preparation or failure cleanup underneath live capture.
           const auto result = mode.apply_when_released(
             streaming::display_mode_gate, current_vdd_client_id, current_vdd_device_id,
-            settings.active_mode_change_needed(config_copy),
-            [&]() { return settings.apply_active_display_mode(config_copy); });
+            settings.active_mode_change_needed(config_copy, monitor_created),
+            [&]() { return settings.apply_active_display_mode(config_copy, monitor_created); });
           using mode_result = deferred_mode_t::result_e;
           if (result == mode_result::stale) return true;
           if (result == mode_result::retry) {
