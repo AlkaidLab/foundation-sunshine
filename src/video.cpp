@@ -2943,7 +2943,7 @@ namespace video {
       return nullptr;
     }
 
-    if (config.dynamicRange && !video_format[encoder_t::DYNAMIC_RANGE]) {
+    if (config.effective_bit_depth() == 10 && !video_format[encoder_t::DYNAMIC_RANGE]) {
       BOOST_LOG(error) << video_format.name << ": dynamic range not supported"sv;
       return nullptr;
     }
@@ -3003,7 +3003,7 @@ namespace video {
             ctx->profile = AV_PROFILE_HEVC_REXT;
           }
           else {
-            ctx->profile = config.dynamicRange ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_HEVC_MAIN;
+            ctx->profile = config.effective_bit_depth() == 10 ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_HEVC_MAIN;
           }
           break;
 
@@ -3157,11 +3157,11 @@ namespace video {
       for (auto &option : video_format.common_options) {
         handle_option(option);
       }
-      for (auto &option : (config.dynamicRange ? video_format.hdr_options : video_format.sdr_options)) {
+      for (auto &option : (config.effective_bit_depth() == 10 ? video_format.hdr_options : video_format.sdr_options)) {
         handle_option(option);
       }
       if (config.chromaSamplingType == 1) {
-        for (auto &option : (config.dynamicRange ? video_format.hdr444_options : video_format.sdr444_options)) {
+        for (auto &option : (config.effective_bit_depth() == 10 ? video_format.hdr444_options : video_format.sdr444_options)) {
           handle_option(option);
         }
       }
@@ -4170,7 +4170,7 @@ namespace video {
       return;
     }
     config.pre_encode_filter = platf::pre_encode_filter_e::none;
-    config.frame_pipeline_policy = platf::resolve_frame_pipeline_policy(config.dynamicRange, false);
+    config.frame_pipeline_policy = config.resolve_pipeline(false);
     config.frame_pipeline_policy_resolved = true;
   }
 

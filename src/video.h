@@ -167,7 +167,7 @@ namespace video {
     int videoFormat;  // 0 - H.264, 1 - HEVC, 2 - AV1
 
     /* Encoding color depth and HDR transfer function:
-       0 - SDR 8-bit
+       0 - SDR (8-bit by default, 10-bit with negotiated bitDepth)
        1 - HDR 10-bit with PQ (SMPTE ST 2084)
        2 - HDR 10-bit with HLG (ARIB STD-B67)
        HDR encoding activates when dynamicRange > 0 and the display is operating in HDR mode */
@@ -224,13 +224,25 @@ namespace video {
     bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
     // Additional HDR payloads already selected by RTSP.
     std::uint32_t dynamic_hdr_additional_payloads = 0;
+    int bitDepth = 0;  // Optional SDR override. Keep legacy aggregate initializers intact.
+
+    int effective_bit_depth() const {
+      return dynamicRange != 0 || bitDepth == 10 ? 10 : 8;
+    }
+
+    platf::frame_pipeline_policy_t
+    resolve_pipeline(bool hdr_filter, bool nr_filter = false) const {
+      auto policy = platf::resolve_frame_pipeline_policy(dynamicRange, hdr_filter, nr_filter);
+      policy.output.require_10bit = effective_bit_depth() == 10;
+      return policy;
+    }
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {
       if (frame_pipeline_policy_resolved) {
         return frame_pipeline_policy;
       }
-      return platf::resolve_frame_pipeline_policy(dynamicRange, false);
+      return resolve_pipeline(false);
     }
 
     // Helper to get effective framerate as double

@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include "video_bit_depth.h"
+
 #include <chrono>
 #include <atomic>
 #include <cstdint>
@@ -158,6 +160,7 @@ namespace rtsp_stream {
     /// One-shot dynamic HDR negotiation result (hdr::to_wire value and
     /// fallback reason name, empty when none), echoed in the first ANNOUNCE
     /// 200 response and its idempotent retries alike.
+    video::depth::selection_t negotiated_depth {};
     int negotiated_dynamic_hdr_format { 0 };
     std::string negotiated_dynamic_hdr_fallback;
     bool mat_live_described { false };

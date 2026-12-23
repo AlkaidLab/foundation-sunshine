@@ -1412,6 +1412,7 @@ namespace rtsp_stream {
     if (live_requests == 1 && session.mat_live) ss << spatial_transport::describe_live(*session.mat_live);
 
     ss << "a=x-ss-general.encryptionSupported:" << encryption_flags_supported << std::endl;
+    ss << "a=x-ss-video[0].bitDepthVersion:1" << std::endl;
     ss << "a=x-ss-video[0].fecControlVersion:1" << std::endl;
     if (supports_video_ccfb(session)) {
       ss << "a=" CCFB_HOST_ATTRIBUTE ":1" << std::endl;
@@ -1647,6 +1648,25 @@ namespace rtsp_stream {
     }
   };
 
+  struct depth_response_headers_t {
+    OPTION_ITEM depth {};
+    OPTION_ITEM fallback {};
+
+    void attach(OPTION_ITEM &head, video::depth::selection_t result) {
+      if (!result.bits) return;
+      depth.option = const_cast<char *>("X-SS-Video-Bit-Depth");
+      depth.content = const_cast<char *>(result.bits == 10 ? "10" : "8");
+      depth.next = head.next;
+      head.next = &depth;
+      if (result.fallback) {
+        fallback.option = const_cast<char *>("X-SS-Video-Bit-Depth-Fallback");
+        fallback.content = const_cast<char *>(result.fallback);
+        fallback.next = depth.next;
+        depth.next = &fallback;
+      }
+    }
+  };
+
   struct mat_live_response_headers_t {
     std::string live_epoch, live_domain;
     OPTION_ITEM codec {}, carrier {}, clock {}, crypto {}, epoch {}, domain {};
@@ -1721,6 +1741,8 @@ namespace rtsp_stream {
           session.negotiated_dynamic_hdr_format,
           session.negotiated_dynamic_hdr_fallback, session.endpoint_auto_refresh);
         dynamic_hdr_headers.attach(option);
+        depth_response_headers_t depth_headers;
+        depth_headers.attach(option, session.negotiated_depth);
         mat_live_response_headers_t mat_headers(session);
         mat_headers.attach(option);
 #ifdef _WIN32
@@ -1784,7 +1806,7 @@ namespace rtsp_stream {
           return;
         }
         auto [entry, inserted] = args.emplace(name, val);
-        if (!inserted && (name == "x-ml-audio.codec" || name.starts_with("x-ml-audio.mat-"))) {
+        if (!inserted && (name == "x-ss-video[0].bitDepth" || name == "x-ml-audio.codec" || name.starts_with("x-ml-audio.mat-"))) {
           respond(sock, session, &option, 400, "Bad Request", req->sequenceNumber, {});
           return;
         }
@@ -2020,6 +2042,17 @@ namespace rtsp_stream {
       monitor.videoFormat = getArg("x-nv-vqos[0].bitStreamFormat"sv);
       monitor.dynamicRange = getArg("x-nv-video[0].dynamicRangeMode"sv);
       monitor.chromaSamplingType = getArg("x-ss-video[0].chromaSamplingType"sv);
+      session.negotiated_depth = {};
+      if (auto depth = args.find("x-ss-video[0].bitDepth"sv); depth != args.end()) {
+        if ((depth->second != "8"sv && depth->second != "10"sv) || monitor.dynamicRange != 0 ||
+            pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(monitor.videoFormat))) {
+          respond(sock, session, &option, 400, "Invalid SDR bit depth request", req->sequenceNumber, {});
+          return;
+        }
+        session.negotiated_depth = video::depth::select(depth->second, monitor.videoFormat,
+          video::active_hevc_mode, video::active_av1_mode, monitor.chromaSamplingType);
+        monitor.bitDepth = session.negotiated_depth.bits;
+      }
       if (pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(monitor.videoFormat))) {
         const auto requested_color_space = monitor.encoderCscMode >> 1;
         const auto requested_range = (monitor.encoderCscMode & 0x1) != 0 ? "full"sv : "limited"sv;
@@ -2181,7 +2214,7 @@ namespace rtsp_stream {
         return;
       }
       monitor.frame_pipeline_policy =
-        platf::resolve_frame_pipeline_policy(monitor.dynamicRange, post_process_hdr_active, post_process_nr_active);
+        monitor.resolve_pipeline(post_process_hdr_active, post_process_nr_active);
       monitor.frame_pipeline_policy_resolved = true;
 #ifdef _WIN32
       // Publish the resolved policy on the launch session so display
@@ -2430,6 +2463,8 @@ namespace rtsp_stream {
       session.negotiated_dynamic_hdr_format,
       session.negotiated_dynamic_hdr_fallback, session.endpoint_auto_refresh);
     dynamic_hdr_headers.attach(option);
+    depth_response_headers_t depth_headers;
+    depth_headers.attach(option, session.negotiated_depth);
     mat_live_response_headers_t mat_headers(session);
     mat_headers.attach(option);
 #ifdef _WIN32
