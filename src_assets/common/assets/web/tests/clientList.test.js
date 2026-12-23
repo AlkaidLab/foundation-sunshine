@@ -72,12 +72,13 @@ test('Korean pairing actions keep the device labels and English fallback', () =>
   }
 })
 
-test('pairing actions keep their language outside Korean', () => {
+test('unknown locales fall back to English without overriding localized device labels', () => {
   assert.equal(clientTexts('en').pinPair, 'Pair with a PIN')
+  assert.deepEqual(clientTexts('xx'), clientTexts('en'))
+  assert.equal(clientTexts('fr').phone, 'Téléphones')
+  assert.equal(clientTexts('ja').phone, '電話')
   assert.equal(clientTexts('zh-TW').qrPair, '二维码配对')
-  for (const locale of ['fr', 'ja', 'xx']) {
-    assert.equal(clientTexts(locale).qrPairText, clientTexts('en').qrPairText)
-  }
+  assert.equal(clientTexts('zh-TW').phone, '手機')
 })
 
 test('a chosen device size shows in the row even when it is the default (medium, a tablet); a defaulted one does not', () => {

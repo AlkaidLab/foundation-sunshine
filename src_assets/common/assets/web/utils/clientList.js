@@ -44,8 +44,7 @@ export function clientTexts(locale = 'en') {
   }
   const primary = tag.split('_')[0]
   const kinds = KINDS[tag] || KINDS[primary]
-  if (primary === 'ko') return { ...TEXTS.en, ...kinds, ...TEXTS.ko }
-  return kinds ? { ...TEXTS.en, ...kinds } : TEXTS.en
+  return { ...TEXTS.en, ...kinds, ...TEXTS[primary] }
 }
 
 /** Clients whose name contains the query (case and width insensitive) and are of the kind ('all' keeps every kind). */
