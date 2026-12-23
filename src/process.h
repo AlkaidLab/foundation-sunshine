@@ -104,6 +104,10 @@ namespace proc {
     int
     running();
 
+    /// Identify a particular run of an app, including desktop/placebo sessions.
+    std::string
+    running_instance(int app_id);
+
     /**
      * @brief Whether the current app runs no process of its own, like the Desktop entry or a detached
      *        command. Ending its stream is what ends it.

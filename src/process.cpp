@@ -363,6 +363,13 @@ namespace proc {
     return 0;
   }
 
+  std::string
+  proc_t::running_instance(int app_id) {
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    if (app_id <= 0 || _app_id != app_id) return {};
+    return std::to_string(_app_launch_time.time_since_epoch().count());
+  }
+
   int
   proc_t::running() {
 #ifndef _WIN32

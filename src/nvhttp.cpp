@@ -843,6 +843,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.appInstance", proc::proc.running_instance(appid));
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -966,6 +967,18 @@ namespace nvhttp {
     }
 
     const auto current_appid = proc::proc.running();
+    // A recovery request must never enter the idle resume-and-launch path.
+    if (const auto expected = find_arg(args, "resumeInstance")) {
+      const auto requested = find_arg(args, "appid");
+      if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
+          !requested || *requested != std::to_string(current_appid) ||
+          expected->empty() || *expected != proc::proc.running_instance(current_appid)) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 409);
+        tree.put("root.<xmlattr>.status_message", "Application instance changed");
+        return;
+      }
+    }
     if (current_appid == 0) {
       const auto requested = find_arg(args, "appid");
       if (!requested) {
@@ -1098,6 +1111,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.appInstance", proc::proc.running_instance(current_appid));
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
