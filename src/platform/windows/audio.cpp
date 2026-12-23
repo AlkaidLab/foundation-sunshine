@@ -5,6 +5,7 @@
 #define INITGUID
 
 // platform includes
+#include "src/launch_watch.h"
 #include "src/startup_gate.h"
 #include <audioclient.h>
 #include <avrt.h>
@@ -2031,6 +2032,7 @@ namespace platf {
     // the sink information returned includes the new Steam Streaming Speakers device.
     if (config::audio.install_steam_drivers && !control->find_device_id(control->match_steam_speakers())) {
       // This is best effort. Don't fail if it doesn't work.
+      launch_watch::stage_t install_stage("steam_audio_install");
       control->install_steam_audio_drivers();
     }
 

@@ -76,6 +76,7 @@
 #include "nvhttp/network_probe.h"
 #include "nvhttp/pairing.h"
 #include "nvhttp/sessions.h"
+#include "src/launch_watch.h"
 #include "nvhttp_stream_start.h"
 #include "platform/common.h"
 #include "remote_connect/service.h"
@@ -683,6 +684,7 @@ namespace nvhttp {
   static void
   start_app_locked(bool &host_audio, const req_https_t &request, const args_t &args, pt::ptree &tree,
                    bool &need_to_restore_display_state, bool idle_resume) {
+    launch_watch::mark("app_lookup");
     const auto launch_begin = std::chrono::steady_clock::now();
     const char *result_node = idle_resume ? "resume" : "gamesession";
     const char *result_path = idle_resume ? "root.resume" : "root.gamesession";
@@ -726,6 +728,7 @@ namespace nvhttp {
 
     // The launch is accepted: the Panel hears about it now, before the display and encoder setup (seconds), so its window is ready when the display is.
     // Whatever ends this request without the app taking the announcement over withdraws it.
+    launch_watch::mark("splash_announce");
     const bool splash_announced = appid > 0 && launch_splash::announce(*app);
     auto withdraw_splash = util::fail_guard([&]() {
       if (splash_announced) {
@@ -735,6 +738,7 @@ namespace nvhttp {
 
     if (args.contains("localAudioPlayMode")) host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
+    launch_watch::mark("session_setup");
     const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, &*app);
     if (!launch_session) {
       tree.put("root.resume", 0);
@@ -783,12 +787,14 @@ namespace nvhttp {
       // The display should be restored by the fail guard in case something happens.
       need_to_restore_display_state = true;
 
+      launch_watch::mark("display_prepare");
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true)) {
         tree.put(result_path, 0);
 
         return;
       }
     }
+    launch_watch::mark("display_ready");
     const auto launch_prepared = std::chrono::steady_clock::now();
     if (splash_announced) {
       launch_splash::display_ready();
@@ -806,14 +812,17 @@ namespace nvhttp {
     }
 
 #ifdef _WIN32
+    launch_watch::mark("touch_keyboard");
     launch_session->touch_keyboard_lease = touch_kb::acquire(touch_keyboard_intent);
     if (display_device::resolve_display_intent(config::video, *launch_session).target ==
         display_device::display_intent_t::target_e::vdd) {
+      launch_watch::mark("nvidia_vsync");
       launch_session->nvidia_vsync_lease = nvprefs_instance.acquire_vsync();
     }
 #endif
 
     if (appid > 0) {
+      launch_watch::mark("app_execute");
       auto err = proc::proc.execute_if_idle(*app, launch_session);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
@@ -833,6 +842,7 @@ namespace nvhttp {
                       << " ms, application start "sv << millis(launch_started - launch_prepared)
                       << " ms, total before the answer "sv << millis(launch_started - launch_begin) << " ms"sv;
     }
+    launch_watch::mark("ticket");
     if (!register_launch_ticket(tree, launch_session, result_node)) {
       // The application was started solely for this launch request. Roll it
       // back if the bounded ticket registry cannot publish the handshake.
@@ -883,8 +893,9 @@ namespace nvhttp {
   }
 
   void
-  launch(bool &host_audio, resp_https_t response, req_https_t request) {
+  launch(launch_watch::monitor_t &watch, bool &host_audio, resp_https_t response, req_https_t request) {
     std::lock_guard start_lock { stream_start_mutex };
+    launch_watch::monitor_t::request_t diagnostic(watch, "launch");
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
@@ -892,6 +903,7 @@ namespace nvhttp {
     pt::ptree tree;
     bool need_to_restore_display_state { false };
     auto g = util::fail_guard([&]() {
+      launch_watch::mark("response");
       std::ostringstream data;
 
       if (tree.empty()) {
@@ -908,6 +920,7 @@ namespace nvhttp {
     });
 
     // a stream needs the encoder probe and the input devices; both finish within seconds of the start
+    launch_watch::mark("startup_gate");
     if (!startup::await_stream_ready()) {
       tree.put("root.<xmlattr>.status_code", 503);
       tree.put("root.<xmlattr>.status_message", startup::starting_message());
@@ -918,8 +931,9 @@ namespace nvhttp {
   }
 
   void
-  resume(bool &host_audio, resp_https_t response, req_https_t request) {
+  resume(launch_watch::monitor_t &watch, bool &host_audio, resp_https_t response, req_https_t request) {
     std::lock_guard start_lock { stream_start_mutex };
+    launch_watch::monitor_t::request_t diagnostic(watch, "resume");
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
@@ -933,6 +947,7 @@ namespace nvhttp {
     pt::ptree tree;
     bool need_to_restore_display_state { false };
     auto g = util::fail_guard([&]() {
+      launch_watch::mark("response");
       std::ostringstream data;
 
       if (tree.empty()) {
@@ -948,12 +963,14 @@ namespace nvhttp {
       }
     });
 
+    launch_watch::mark("startup_gate");
     if (!startup::await_stream_ready()) {
       tree.put("root.<xmlattr>.status_code", 503);
       tree.put("root.<xmlattr>.status_message", startup::starting_message());
       return;
     }
 
+    launch_watch::mark("resume_lookup");
     auto args = request->parse_query_string();
     if (
       args.find("rikey"s) == std::end(args) ||
@@ -1019,6 +1036,7 @@ namespace nvhttp {
     if (args.find("appid"s) == std::end(args)) {
       args.emplace("appid", std::to_string(current_appid));
     }
+    launch_watch::mark("session_setup");
     const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, nullptr);
     if (!launch_session) {
       tree.put("root.resume", 0);
@@ -1067,6 +1085,7 @@ namespace nvhttp {
     if (no_active_sessions) {
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
+      launch_watch::mark("display_prepare");
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
         tree.put("root.resume", 0);
         return;
@@ -1086,13 +1105,16 @@ namespace nvhttp {
     }
 
 #ifdef _WIN32
+    launch_watch::mark("touch_keyboard");
     launch_session->touch_keyboard_lease = touch_kb::acquire(touch_keyboard_intent);
     if (display_device::resolve_display_intent(config::video, *launch_session).target ==
         display_device::display_intent_t::target_e::vdd) {
+      launch_watch::mark("nvidia_vsync");
       launch_session->nvidia_vsync_lease = nvprefs_instance.acquire_vsync();
     }
 #endif
 
+    launch_watch::mark("ticket");
     if (!register_launch_ticket(tree, launch_session, "resume")) {
       return;
     }
@@ -1337,6 +1359,10 @@ namespace nvhttp {
     }
 
     network_probe::service_t network_probe_service;
+    launch_watch::monitor_t watch(launch_watch::local_log(
+      file_handler::path_from_utf8(config::sunshine.log_file), config::sunshine.min_log_level,
+      file_handler::path_from_utf8(config::nvhttp.file_state),
+      file_handler::path_from_utf8(config::sunshine.credentials_file)));
     https_server_t https_server { config::nvhttp.cert, config::nvhttp.pkey };
     http_server_t http_server;
 
@@ -1382,8 +1408,8 @@ namespace nvhttp {
     https_server.resource["^/display-scale-options$"]["GET"] = display_scale::get_options;
     https_server.resource["^/display-scale$"]["POST"] = display_scale::set;
     https_server.resource["^/rotate-display$"]["GET"] = display_control::rotate;
-    https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) { launch(host_audio, resp, req); };
-    https_server.resource["^/resume$"]["GET"] = [&host_audio](auto resp, auto req) { resume(host_audio, resp, req); };
+    https_server.resource["^/launch$"]["GET"] = [&host_audio, &watch](auto resp, auto req) { launch(watch, host_audio, resp, req); };
+    https_server.resource["^/resume$"]["GET"] = [&host_audio, &watch](auto resp, auto req) { resume(watch, host_audio, resp, req); };
     https_server.resource["^/cancel$"]["GET"] = cancel;
     https_server.resource["^/pcsleep$"]["GET"] = sleep;
     https_server.resource["^/supercmd$"]["GET"] = apps::exec_super_cmd;
