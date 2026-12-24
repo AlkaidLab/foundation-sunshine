@@ -410,11 +410,23 @@ namespace nvhttp {
     return true;
   }
 
+  void
+  resume_conflict(pt::ptree &tree, const char *message) {
+    tree.put("root.resume", 0);
+    tree.put("root.<xmlattr>.status_code", 409);
+    tree.put("root.<xmlattr>.status_message", message);
+  }
+
   bool
   register_launch_ticket(pt::ptree &tree,
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
     std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
+    auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
+    if (const auto error = lifecycle.error()) {
+      resume_conflict(tree, error);
+      return false;
+    }
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -843,6 +855,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -965,7 +978,19 @@ namespace nvhttp {
       return;
     }
 
-    const auto current_appid = proc::proc.running();
+    const auto expected = find_arg(args, "resumeInstance");
+    const auto snapshot = proc::proc.resume_target(expected.has_value());
+    if (!snapshot) return resume_conflict(tree, "Application busy");
+    const auto &[current_appid, current_instance] = *snapshot;
+    // A recovery request must never enter the idle resume-and-launch path.
+    if (expected) {
+      const auto requested = find_arg(args, "appid");
+      if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
+          !requested || *requested != std::to_string(current_appid) ||
+          expected->empty() || *expected != current_instance) {
+        return resume_conflict(tree, "Application instance changed");
+      }
+    }
     if (current_appid == 0) {
       const auto requested = find_arg(args, "appid");
       if (!requested) {
@@ -1027,6 +1052,8 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
+    launch_session->app_instance = current_instance;
+    launch_session->require_same_instance = expected.has_value();
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
       BOOST_LOG(warning) << "Resume request has no usable mode; keeping the current display resolution and refresh rate for compatibility. "sv
@@ -1064,7 +1091,18 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
+    // Keep a guarded display change and its rollback in the same app generation.
+    // The rollback guard runs before unlocking, and before writing the HTTP reply.
+    proc::proc_t::resume_guard_t display_owner;
+    auto rollback = util::fail_guard([&]() {
+      if (display_owner.lock && need_to_restore_display_state) {
+        need_to_restore_display_state = false;
+        display_device::session_t::get().restore_state(false, std::move(launch_session->privacy_lease));
+      }
+    });
     if (no_active_sessions) {
+      display_owner = proc::proc.lock_resume_instance(*launch_session);
+      if (const auto error = display_owner.error()) return resume_conflict(tree, error);
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
@@ -1072,6 +1110,7 @@ namespace nvhttp {
         return;
       }
       need_to_restore_display_state = true;
+      launch_session->owns_resume_display = expected.has_value() && !launch_session->privacy_lease;
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
@@ -1096,8 +1135,11 @@ namespace nvhttp {
     if (!register_launch_ticket(tree, launch_session, "resume")) {
       return;
     }
+    need_to_restore_display_state = false;
+    if (display_owner.lock) display_owner.lock.unlock();
 
     tree.put("root.<xmlattr>.status_code", 200);
+    if (!launch_session->app_instance.empty()) tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -1115,7 +1157,6 @@ namespace nvhttp {
     reachability::observe_client(
       net::addr_to_normalized_string(request->remote_endpoint().address()),
       reachability::now_epoch_seconds());
-    need_to_restore_display_state = false;
 
     try {
       const auto app_id = proc::proc.running();

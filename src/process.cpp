@@ -357,6 +357,7 @@ namespace proc {
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
+    launch_session->app_instance = instance_id();
 
     fg.disable();
 
@@ -364,17 +365,7 @@ namespace proc {
   }
 
   int
-  proc_t::running() {
-#ifndef _WIN32
-    // On POSIX OSes, we must periodically wait for our children to avoid
-    // them becoming zombies. This must be synchronized carefully with
-    // calls to bp::wait() and platf::process_group_running() which both
-    // invoke waitpid() under the hood.
-    auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
-    });
-#endif
-
+  proc_t::live_app_id() {
     if (placebo) {
       return _app_id;
     }
@@ -393,6 +384,53 @@ namespace proc {
       placebo = true;
       return _app_id;
     }
+    return 0;
+  }
+
+  std::string
+  proc_t::instance_id() const {
+    return std::to_string(_app_launch_time.time_since_epoch().count());
+  }
+
+  std::optional<std::pair<int, std::string>>
+  proc_t::resume_target(bool require_instance) {
+    std::unique_lock lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (require_instance && !lifecycle) return std::nullopt;
+    // Legacy clients may resume during Panel cleanup, without an instance token.
+    const auto id = running();
+    return std::pair { id, lifecycle && id > 0 ? instance_id() : std::string {} };
+  }
+
+  proc_t::resume_guard_t
+  proc_t::lock_resume_instance(const rtsp_stream::launch_session_t &ticket) {
+    if (!ticket.require_same_instance) return {};
+    // Avoid blocking the RTSP loop on a launch or an application's undo commands.
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle) return { {}, resume_guard_t::status_e::busy };
+    if (!ticket.matches_instance(live_app_id(), instance_id())) return { {}, resume_guard_t::status_e::stale };
+    return { std::move(lifecycle) };
+  }
+
+  std::unique_lock<std::recursive_mutex>
+  proc_t::lock_stopped_instance(const std::string &instance) {
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex);
+    if (instance != instance_id() || live_app_id() > 0) return {};
+    return lifecycle;
+  }
+
+  int
+  proc_t::running() {
+#ifndef _WIN32
+    // On POSIX OSes, we must periodically wait for our children to avoid
+    // them becoming zombies. This must be synchronized carefully with
+    // calls to bp::wait() and platf::process_group_running() which both
+    // invoke waitpid() under the hood.
+    auto reaper = util::fail_guard([]() {
+      while (waitpid(-1, nullptr, WNOHANG) > 0);
+    });
+#endif
+
+    if (const auto id = live_app_id(); id != 0) return id;
 
     // Perform cleanup actions now if needed
     if (_process) {

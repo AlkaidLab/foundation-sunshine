@@ -23,6 +23,7 @@
   #include "src/platform/windows/vulkan_hdr_bridge_session.h"
   #include "src/stream.h"
 #endif
+#include "src/process.h"
 #include "src/rtsp.h"
 #include "to_string.h"
 #include "vdd_ioctl.h"
@@ -1166,8 +1167,11 @@ namespace display_device {
   }
 
   void
-  session_t::restore_state(bool shutting_down) {
+  session_t::restore_state(bool shutting_down, privacy_session_t::lease_t releasing) {
     std::lock_guard lock { mutex };
+    // The final lease queues a restore that checks generation under this mutex.
+    // Revoke that generation synchronously before the callback can run.
+    releasing.reset();
 #ifdef _WIN32
     // A failed parallel launch or a departing client does not own another ticket's covers.
     if (!shutting_down && privacy_.acquire()) return;
@@ -1182,26 +1186,51 @@ namespace display_device {
     if (privacy_.acquire()) return;
 #endif
     if (rtsp_stream::session_starting()) {
-      deferred_restore_ = true;
+      defer_restore();
+      // The last preparation may have missed our request. Retry off the RTSP loop.
+      if (!rtsp_stream::session_busy()) rtsp_stream::restore_deferred_display_state_async();
       return;
     }
     restore_state_impl();
   }
 
   void
+  session_t::defer_restore(std::string stopped_instance) {
+    auto request = std::make_shared<const std::string>(std::move(stopped_instance));
+    auto pending = deferred_restore_.load();
+    // A stale ticket must never narrow an ordinary session's restore request.
+    while (!pending || !pending->empty()) {
+      if (deferred_restore_.compare_exchange_weak(pending, request)) return;
+    }
+  }
+
+  void
   session_t::restore_state_if_deferred() {
+    auto request = deferred_restore_.load();
+    if (!request) return;
+
+    // Match launch lock order. Only the background worker waits for the application.
+    std::unique_lock<std::recursive_mutex> owner;
+    if (!request->empty()) {
+      owner = proc::proc.lock_stopped_instance(*request);
+      if (!owner) {
+        deferred_restore_.compare_exchange_strong(request, nullptr);
+        return;
+      }
+    }
+
     std::lock_guard lock { mutex };
-    if (!deferred_restore_) return;
+    if (deferred_restore_.load() != request) return;
 #ifdef _WIN32
     if (privacy_.acquire()) return;
 #endif
-    if (rtsp_stream::session_starting_or_active() || rtsp_stream::sessions_being_joined()) return;
+    if (rtsp_stream::session_busy()) return;
     restore_state_impl();
   }
 
   void
   session_t::cancel_deferred_restore() {
-    deferred_restore_ = false;
+    deferred_restore_.store(nullptr);
   }
 
 #ifdef _WIN32
@@ -1237,14 +1266,14 @@ namespace display_device {
     }
 #endif
     settings.reset_persistence();
-    deferred_restore_ = false;
+    cancel_deferred_restore();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
   }
 
   void
   session_t::restore_state_impl(revert_reason_e reason) {
-    deferred_restore_ = false;
+    cancel_deferred_restore();
 #ifdef _WIN32
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing

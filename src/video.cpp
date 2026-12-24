@@ -1906,12 +1906,36 @@ namespace video {
     return encoder ? std::string { encoder->name } : std::string {};
   }
 
+  bool
+  reserve_capture_encoder(config_t &config) {
+    if (config.videoFormat < 0 || config.videoFormat > 2) return false;
+    if (!config.capture_encoder) {
+      config.capture_encoder = chosen_encoder_slot.acquire_capture();
+    }
+    return config.capture_encoder && config.capture_encoder->codec_from_config(config).supports(config);
+  }
+
+  bool
+  reserve_sdr10_encoder(config_t &config) {
+    // Do not block the RTSP loop on a driver probe. Modes and the published
+    // snapshot must come from the same completed probe.
+    std::unique_lock lock { probe_mutex(), std::try_to_lock };
+    if (!lock || !encoder_status_valid.load(std::memory_order_acquire)) return false;
+    const auto mode = config.videoFormat == 1 ? active_hevc_mode : active_av1_mode;
+    if (mode != 3) return false;
+    auto encoder = chosen_encoder_slot.acquire_capture();
+    if (!encoder || encoder != current_encoder() ||
+        !encoder->codec_from_config(config)[encoder_t::DYNAMIC_RANGE]) return false;
+    config.capture_encoder = std::move(encoder);
+    return true;
+  }
+
   std::uint32_t
   dynamic_hdr_encoder_caps(const config_t &config) {
     if (config.dynamicRange == 0 || (config.videoFormat != 1 && config.videoFormat != 2)) {
       return 0;
     }
-    const auto encoder = current_encoder();
+    const auto encoder = config.capture_encoder ? config.capture_encoder : current_encoder();
     if (!encoder || !encoder->codec_from_config(config)[encoder_t::DYNAMIC_RANGE]) {
       return 0;
     }
@@ -2943,7 +2967,7 @@ namespace video {
       return nullptr;
     }
 
-    if (config.dynamicRange && !video_format[encoder_t::DYNAMIC_RANGE]) {
+    if (config.effective_bit_depth() == 10 && !video_format[encoder_t::DYNAMIC_RANGE]) {
       BOOST_LOG(error) << video_format.name << ": dynamic range not supported"sv;
       return nullptr;
     }
@@ -3003,7 +3027,7 @@ namespace video {
             ctx->profile = AV_PROFILE_HEVC_REXT;
           }
           else {
-            ctx->profile = config.dynamicRange ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_HEVC_MAIN;
+            ctx->profile = config.effective_bit_depth() == 10 ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_HEVC_MAIN;
           }
           break;
 
@@ -3157,11 +3181,11 @@ namespace video {
       for (auto &option : video_format.common_options) {
         handle_option(option);
       }
-      for (auto &option : (config.dynamicRange ? video_format.hdr_options : video_format.sdr_options)) {
+      for (auto &option : (config.effective_bit_depth() == 10 ? video_format.hdr_options : video_format.sdr_options)) {
         handle_option(option);
       }
       if (config.chromaSamplingType == 1) {
-        for (auto &option : (config.dynamicRange ? video_format.hdr444_options : video_format.sdr444_options)) {
+        for (auto &option : (config.effective_bit_depth() == 10 ? video_format.hdr444_options : video_format.sdr444_options)) {
           handle_option(option);
         }
       }
@@ -4170,7 +4194,7 @@ namespace video {
       return;
     }
     config.pre_encode_filter = platf::pre_encode_filter_e::none;
-    config.frame_pipeline_policy = platf::resolve_frame_pipeline_policy(config.dynamicRange, false);
+    config.frame_pipeline_policy = config.resolve_pipeline(false);
     config.frame_pipeline_policy_resolved = true;
   }
 
@@ -4343,7 +4367,7 @@ namespace video {
     encode_session_ctx_queue_t &encode_session_ctx_queue,
     std::vector<std::string> &display_names,
     int &display_p) {
-    const auto encoder_hold = current_encoder();
+    const auto encoder_hold = chosen_encoder_slot.acquire_capture();
     if (!encoder_hold) {
       BOOST_LOG(error) << "No encoder has been chosen, the synchronous encode loop is not started"sv;
       return encode_e::error;
@@ -5019,7 +5043,7 @@ namespace video {
     std::stop_token stop) {
     // The encoder is taken once for this session. Nothing resets it to null any more (the probe publishes a new snapshot or leaves the old one), so this
     // only refuses when no probe ever succeeded; the caller then ends the session with a clean video-ended stop instead of dereferencing null.
-    const auto encoder_for_session = current_encoder();
+    const auto encoder_for_session = chosen_encoder_slot.acquire_capture();
     if (!encoder_for_session) {
       BOOST_LOG(error) << "Cannot start capture: no video encoder has been chosen (the encoder probe has not succeeded)"sv;
       return;
@@ -5559,8 +5583,11 @@ namespace video {
   }
 
   int
-  probe_encoders(std::optional<probe_target_t> target) {
+  probe_encoders(std::optional<probe_target_t> target, bool (*begin_retry)()) {
     std::lock_guard probe_lock { probe_mutex() };
+    // A launch may have won the race after the manual retry was queued.
+    if (begin_retry && !begin_retry()) return probe_skipped;
+
     last_encoder_probe_result = {
       probe_error_e::none,
       "Encoder probe succeeded.",
@@ -6026,7 +6053,7 @@ namespace video {
 
   int
   start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
-    capture_thread_ctx.encoder_hold = current_encoder();
+    capture_thread_ctx.encoder_hold = chosen_encoder_slot.acquire_capture();
     if (!capture_thread_ctx.encoder_hold) {
       BOOST_LOG(error) << "No encoder has been chosen, the capture thread is not started"sv;
       return -1;

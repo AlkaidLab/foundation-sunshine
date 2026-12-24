@@ -4,12 +4,15 @@
  */
 #pragma once
 
+#include "video_bit_depth.h"
+
 #include <chrono>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <boost/function.hpp>
 #include <boost/process/v1.hpp>
@@ -89,6 +92,16 @@ namespace rtsp_stream {
     int fps;
     int gcmap;
     int appid;
+    // Snapshot captured by the process owner, enforced only for opt-in recovery.
+    std::string app_instance;
+    bool require_same_instance = false;
+    // Rollback follows the ordinary display preparation across same-instance retries.
+    bool owns_resume_display = false;
+
+    bool matches_instance(int running_id, const std::string &instance) const {
+      return !require_same_instance ||
+             (running_id > 0 && running_id == appid && !instance.empty() && instance == app_instance);
+    }
     int surround_info;
     std::string surround_params;
     bool continuous_audio;
@@ -158,6 +171,13 @@ namespace rtsp_stream {
     /// One-shot dynamic HDR negotiation result (hdr::to_wire value and
     /// fallback reason name, empty when none), echoed in the first ANNOUNCE
     /// 200 response and its idempotent retries alike.
+    video::depth::selection_t negotiated_depth {};
+
+    template <class Reserve>
+    video::depth::selection_t select_depth(std::string_view request, int codec, int chroma, Reserve reserve) const {
+      if (control_only) return {8, request == "10" ? "pipeline-unsupported" : nullptr};
+      return video::depth::select(request, codec, chroma, reserve);
+    }
     int negotiated_dynamic_hdr_format { 0 };
     std::string negotiated_dynamic_hdr_fallback;
     bool mat_live_described { false };
@@ -217,12 +237,13 @@ namespace rtsp_stream {
   bool
   session_starting();
 
-  /**
-   * @brief Check whether a stopped session is still being joined: it has left the session table, but
-   *        the display decision of its join is still pending.
-   */
+  /// Includes stopped sessions still joining and deciding whether to restore the display.
   bool
-  sessions_being_joined();
+  session_busy();
+
+  /// Recheck deferred display restoration on the task pool, off the RTSP loop.
+  void
+  restore_deferred_display_state_async() noexcept;
 
   /**
    * @brief Terminates all streaming sessions on the RTSP execution context.

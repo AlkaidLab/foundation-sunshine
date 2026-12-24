@@ -5233,6 +5233,21 @@ namespace stream {
       session.broadcast_ref.release();
     }
 
+    broadcast_result_e
+    acquire_broadcast(session_t &session, bool guarded_resume) {
+      if (guarded_resume) {
+        // Teardown may be joining a control thread in proc::terminate().
+        // Never wait for its mutex while holding the lifecycle lock.
+        auto ref = broadcast_shared.ref(std::try_to_lock);
+        if (!ref) return broadcast_result_e::busy;
+        session.broadcast_ref = std::move(*ref);
+      }
+      else {
+        session.broadcast_ref = broadcast_shared.ref();
+      }
+      return session.broadcast_ref ? broadcast_result_e::ready : broadcast_result_e::failed;
+    }
+
     int
     start(session_t &session, const std::string &addr_string) {
       session.input = input::alloc(
@@ -5248,11 +5263,6 @@ namespace stream {
           observation.add("input.penBarrelRoll", "1");
           nvhttp::observe_client_family(client_uuid, observation);
         });
-
-      session.broadcast_ref = broadcast_shared.ref();
-      if (!session.broadcast_ref) {
-        return -1;
-      }
 
       bool first_video_session { false };
       bool video_session_registered { false };
