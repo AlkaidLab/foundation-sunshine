@@ -2442,17 +2442,25 @@ namespace rtsp_stream {
       return;
     }
     std::string announce_payload { payload };
-    // A resume ticket may outlive its original application during the RTSP handshake.
-    auto lifecycle = proc::proc.lock_resume_instance(session);
-    if (session.require_same_instance && !lifecycle) {
-      respond(sock, session, &option, 409, "Application instance changed", req->sequenceNumber, {});
+    // Acquire the broadcast reference before the lifecycle lock. Revalidate
+    // after that wait and release the lock before dropping the reference.
+    auto stream_session = stream::session::alloc(config, session);
+    if (!stream_session) {
+      respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
     }
-    auto stream_session = stream::session::alloc(config, session);
+    auto lifecycle = proc::proc.lock_resume_instance(session);
+    if (session.require_same_instance && !lifecycle.lock) {
+      // A busy instance can be retried. An obsolete ticket must not be
+      // returned to the pending queue when the last RTSP socket closes.
+      if (lifecycle.stale) server->session_clear(session.id);
+      respond(sock, session, &option, 409, lifecycle.stale ? "Application instance changed" : "Application busy", req->sequenceNumber, {});
+      return;
+    }
     server->insert(stream_session);
 
     const auto start_result = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
-    if (lifecycle) lifecycle.unlock();
+    if (lifecycle.lock) lifecycle.lock.unlock();
     if (start_result) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 

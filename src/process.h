@@ -106,11 +106,16 @@ namespace proc {
     running();
 
     /// Read the ID and launch timestamp together, including desktop/placebo sessions.
-    std::pair<int, std::string>
-    running_instance();
+    /// A busy lifecycle is distinct from an idle host; never wait under stream_start_mutex.
+    std::optional<std::pair<int, std::string>>
+    try_running_instance();
 
     /// Keep Panel stop/restart out of a guarded handoff. Legacy tickets need no lock.
-    std::unique_lock<std::recursive_mutex>
+    struct resume_guard_t {
+      std::unique_lock<std::recursive_mutex> lock;
+      bool stale = false;
+    };
+    resume_guard_t
     lock_resume_instance(const rtsp_stream::launch_session_t &ticket);
 
     /**

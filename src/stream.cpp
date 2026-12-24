@@ -5249,11 +5249,6 @@ namespace stream {
           nvhttp::observe_client_family(client_uuid, observation);
         });
 
-      session.broadcast_ref = broadcast_shared.ref();
-      if (!session.broadcast_ref) {
-        return -1;
-      }
-
       bool first_video_session { false };
       bool video_session_registered { false };
       if (!session.control_only) {
@@ -5556,6 +5551,10 @@ namespace stream {
 
       session->mail = std::move(mail);
 
+      // The last broadcaster may be joining a control thread in proc::terminate().
+      // Never wait for it while holding the process lifecycle lock.
+      session->broadcast_ref = broadcast_shared.ref();
+      if (!session->broadcast_ref) return nullptr;
       return session;
     }
 

@@ -50,6 +50,27 @@ TEST(LaunchSessionManager, ControlOnlyDepthRequestDoesNotPinCapture) {
   EXPECT_EQ(*held, 2);
 }
 
+TEST(LaunchSessionManager, InvalidatedResumeCannotBeRequeuedByClosingSockets) {
+  rtsp_stream::launch_session_manager_t manager { 1, 1 };
+  const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();
+  auto ticket = make_session(1, "cert-a", "192.0.2.10");
+  ticket->require_same_instance = true;
+  ticket->appid = 7;
+  ticket->app_instance = "101";
+  ASSERT_EQ(manager.register_session(ticket, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+  ASSERT_TRUE(manager.claim_plaintext(ticket->rtsp_peer_address, now));
+  // A temporary lock conflict preserves the ticket for the next connection.
+  ASSERT_TRUE(manager.release(ticket->id, 10s, now));
+  ASSERT_TRUE(manager.claim_plaintext(ticket->rtsp_peer_address, now));
+  ASSERT_FALSE(ticket->matches_instance(7, "102"));
+  ASSERT_TRUE(manager.erase(ticket->id));
+  ASSERT_EQ(manager.register_session(make_session(2, "cert-b", "192.0.2.11"), 10s, now),
+            rtsp_stream::launch_ticket_register_e::accepted);
+  EXPECT_FALSE(manager.release(ticket->id, 10s, now));
+  EXPECT_EQ(manager.size(now), 1U);
+  EXPECT_TRUE(manager.claim_plaintext("192.0.2.11", now));
+}
+
 TEST(LaunchSessionManager, GuardedResumeKeepsOriginalInstanceAcrossClaim) {
   rtsp_stream::launch_session_manager_t manager;
   const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();

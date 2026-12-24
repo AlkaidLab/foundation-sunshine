@@ -392,22 +392,22 @@ namespace proc {
     return std::to_string(_app_launch_time.time_since_epoch().count());
   }
 
-  std::pair<int, std::string>
-  proc_t::running_instance() {
-    std::lock_guard lifecycle(_lifecycle_mutex);
+  std::optional<std::pair<int, std::string>>
+  proc_t::try_running_instance() {
+    std::unique_lock lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle) return std::nullopt;
     const auto id = running();
-    if (id <= 0) return {};
-    return {id, instance_id()};
+    return std::pair { id, id > 0 ? instance_id() : std::string {} };
   }
 
-  std::unique_lock<std::recursive_mutex>
+  proc_t::resume_guard_t
   proc_t::lock_resume_instance(const rtsp_stream::launch_session_t &ticket) {
     if (!ticket.require_same_instance) return {};
     // Avoid blocking the RTSP loop on a launch or an application's undo commands.
     std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex, std::try_to_lock);
     if (!lifecycle) return {};
-    if (!ticket.matches_instance(live_app_id(), instance_id())) return {};
-    return lifecycle;
+    if (!ticket.matches_instance(live_app_id(), instance_id())) return { {}, true };
+    return { std::move(lifecycle) };
   }
 
   int

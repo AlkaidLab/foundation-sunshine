@@ -416,10 +416,10 @@ namespace nvhttp {
     std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
     auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
-    if (launch_session->require_same_instance && !lifecycle) {
+    if (launch_session->require_same_instance && !lifecycle.lock) {
       tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", "Application instance changed");
+      tree.put("root.<xmlattr>.status_code", lifecycle.stale ? 409 : 503);
+      tree.put("root.<xmlattr>.status_message", lifecycle.stale ? "Application instance changed" : "Application busy");
       return false;
     }
     const auto result = rtsp_stream::launch_session_raise(launch_session);
@@ -973,7 +973,14 @@ namespace nvhttp {
       return;
     }
 
-    const auto [current_appid, current_instance] = proc::proc.running_instance();
+    const auto snapshot = proc::proc.try_running_instance();
+    if (!snapshot) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "Application is starting or stopping");
+      return;
+    }
+    const auto &[current_appid, current_instance] = *snapshot;
     // A recovery request must never enter the idle resume-and-launch path.
     const auto expected = find_arg(args, "resumeInstance");
     if (expected) {
