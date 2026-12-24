@@ -658,6 +658,13 @@ namespace display_device {
           if (result == mode_result::failed) {
             BOOST_LOG(warning) << "[Display Deferred Retry] Could not apply active display mode; continuing stream";
           }
+          if (result == mode_result::done && monitor_created && should_prepare_vdd && config_copy.change_hdr_state &&
+              config_copy.device_id == current_vdd_device_id) {
+            // The active path just consumed the fresh VDD's first forced HDR
+            // commit. Clear the marker so reusing this monitor does not close
+            // and reopen HDR once more; retry/failed/stale keep it.
+            pending_vdd_.monitor_created = false;
+          }
 
           if (should_prepare_vdd && client_cert_uuid == current_vdd_identifier && config_copy.device_id == current_vdd_device_id) {
             if (!hdr::apply_vdd_calibration(retry_session, config_copy.device_id)) {

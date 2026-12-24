@@ -53,6 +53,24 @@ namespace display_device {
       EXPECT_TRUE(changed_hdr_states(current, target).empty());
     }
 
+    TEST(DisplayHdrChange, UnsupportedHdrDisplayGetsNoTargetState) {
+      // Checked reads omit displays without HDR support instead of reporting
+      // `unknown`; that must not turn into an `unknown` target or a commit.
+      const auto metadata = metadata_for("A", { "A" });
+      const hdr_state_map_t current {};
+      const auto target = determine_new_hdr_states(false, current, metadata);
+      EXPECT_EQ(target, current);
+      EXPECT_TRUE(changed_hdr_states(current, target).empty());
+    }
+
+    TEST(DisplayHdrChange, UnsupportedCloneMemberDoesNotBlockSupportedOne) {
+      const auto metadata = metadata_for("A", { "A", "B" }, true);
+      const hdr_state_map_t current { { "B", hdr_state_e::enabled } };
+      const auto target = determine_new_hdr_states(false, current, metadata);
+      EXPECT_EQ(target, (hdr_state_map_t { { "B", hdr_state_e::disabled } }));
+      EXPECT_EQ(changed_hdr_states(current, target), (hdr_state_map_t { { "B", hdr_state_e::disabled } }));
+    }
+
     TEST(DisplayHdrChange, FreshVddMatchingStateStillNeedsACommit) {
       const auto metadata = metadata_for("VDD", { "VDD" });
       const hdr_state_map_t current { { "VDD", hdr_state_e::enabled } };

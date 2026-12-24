@@ -24,12 +24,14 @@ namespace display_device {
     if (change_hdr_state) {
       const hdr_state_e final_state { *change_hdr_state ? hdr_state_e::enabled : hdr_state_e::disabled };
       const auto try_update_new_state = [&new_states, final_state](const std::string &device_id) {
-        const auto current_state { new_states[device_id] };
-        if (current_state == hdr_state_e::unknown) {
+        // A missing entry means the display does not support HDR (checked
+        // reads omit it); do not insert an `unknown` target for it.
+        const auto current_it = new_states.find(device_id);
+        if (current_it == std::end(new_states) || current_it->second == hdr_state_e::unknown) {
           return;
         }
 
-        new_states[device_id] = final_state;
+        current_it->second = final_state;
       };
 
       if (metadata.primary_device_requested) {
