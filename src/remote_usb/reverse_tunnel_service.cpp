@@ -133,6 +133,18 @@ namespace remote_usb {
             self->finish();
           }
           else {
+            if (self->pipe_ && self->ready_sent_ && !self->pipe_->passthrough) {
+              try {
+                self->pipe_->expire(dualsense_pipe::C::now());
+                self->flush_device(false);
+                self->flush_device(true);
+              }
+              catch (const std::exception &ex) {
+                BOOST_LOG(warning) << "Remote USB fallback failed: " << ex.what();
+                self->finish();
+                return;
+              }
+            }
             self->watch_revocation();
           }
         });
@@ -372,6 +384,7 @@ namespace remote_usb {
 
       std::unique_ptr<dualsense_pipe> pipe_;
       bool writingWin = false, writingPad = false;
+      bool readingWin = false, readingPad = false;
       void
       flush_device(bool win) {
         auto &q = win ? pipe_->toWin : pipe_->toPad;
@@ -388,6 +401,8 @@ namespace remote_usb {
           (win ? self->pipe_->toWin : self->pipe_->toPad).pop_front();
           (win ? self->writingWin : self->writingPad) = false;
           self->flush_device(win);
+          // Resume only the source of this output, after its queue drains.
+          if (self->pipe_->passthrough) self->read_device(!win);
         };
         if (win)
           asio::async_write(*local_, asio::buffer(q.front()), done);
@@ -396,6 +411,9 @@ namespace remote_usb {
       }
       void
       read_device(bool local) {
+        auto &reading = local ? readingWin : readingPad;
+        if (reading || finished_.load() || !pipe_->can_read(local)) return;
+        reading = true;
         auto self = shared_from_this();
         auto done = [self, local](boost::system::error_code e, std::size_t n) {
           if (self->finished_.load()) return;
@@ -403,6 +421,7 @@ namespace remote_usb {
             self->finish();
             return;
           }
+          (local ? self->readingWin : self->readingPad) = false;
           try {
             const bool broken = self->pipe_->broken;
             self->pipe_->feed(local, local ? self->local_buffer_.data() : self->remote_buffer_.data(), n);

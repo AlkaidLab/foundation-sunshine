@@ -25,9 +25,15 @@ namespace remote_usb {
       }
     }
 
+    enum RequestKind { direct,
+      first_report,
+      prefetch_read,
+      pipelined_out,
+      verify_out,
+      discard_late };
     struct Pending {
       bool in;
-      int kind;
+      RequestKind kind;
       T time;
     };
     std::unordered_map<unsigned, Pending> pending;
@@ -39,13 +45,49 @@ namespace remote_usb {
     unsigned serial = 0x60000000, reads = 0, outs = 0;
     static constexpr unsigned limit = 10;
     T demand {};
+    bool playback_ready = false;
+    bool direct_reads = false;
+    // Keep direction information long enough to consume a racing RET_SUBMIT.
+    std::deque<std::pair<unsigned, bool>> cancelled;
+    bool
+    can_read(bool local) const {
+      return !passthrough || (local ? toPad : toWin).empty();
+    }
+    void
+    fallback_reads() {
+      direct_reads = true;
+      for (auto &[id, request] : pending)
+        if (request.kind == prefetch_read) request.kind = discard_late;
+      reads = 0;
+      while (!readers.empty()) {
+        put(pattern, 4, readers.front());
+        readers.pop_front();
+        submit(pattern, direct);
+      }
+    }
+    // Never close the entire USB device for a missing speculative reply.
+    void
+    expire(T now) {
+      bool stale_reads = false;
+      for (auto &[id, request] : pending) {
+        if (now - request.time <= std::chrono::milliseconds(900)) continue;
+        if (request.kind == prefetch_read) stale_reads = true;
+        if (request.kind == pipelined_out) {
+          request.kind = discard_late;
+          --outs;
+          broken = true;
+        }
+      }
+      if (stale_reads) fallback_reads();
+      if (broken) drain();
+    }
     unsigned accepted = 0, full = 0;
     void
-    submit(B b, int kind) {
+    submit(B b, RequestKind kind) {
       if (pending.size() >= 256 || !pending.emplace(get(b, 4), Pending { get(b, 12) == 1, kind, C::now() }).second)
         throw std::runtime_error("duplicate or excessive USB requests");
       // Only ISO OUT. USB/IP setup bytes are otherwise unused for this endpoint.
-      if (kind == 3) {
+      if (kind == pipelined_out) {
         put(b, 40, 0x44533501);
         put(b, 44, 0);
       }
@@ -57,7 +99,7 @@ namespace remote_usb {
       while (reads < 10) {
         if (serial >= 0x70000000) throw std::runtime_error("id wrap");
         put(pattern, 4, serial++);
-        submit(pattern, 2);
+        submit(pattern, prefetch_read);
         ++reads;
       }
     }
@@ -114,12 +156,12 @@ namespace remote_usb {
         B b = std::move(deferred.front());
         deferred.pop_front();
         if (!get(b, 16)) {
-          submit(std::move(b), 0);
+          submit(std::move(b), direct);
           continue;
         }
         auto reply = completion(b, !broken);
         if (!broken) {
-          submit(std::move(b), 3);
+          submit(std::move(b), pipelined_out);
           ++accepted;
           ++outs;
         }
@@ -130,13 +172,14 @@ namespace remote_usb {
     void
     command(B b) {
       auto id = get(b, 4);
+      std::erase_if(cancelled, [id](const auto &item) { return item.first == id; });
       if (id >= 0x60000000 && id < 0x70000000) throw std::runtime_error("reserved id");
       if (get(b, 0) == 2) {
         auto target = get(b, 20);
         auto it = std::find(readers.begin(), readers.end(), target);
         auto jt = std::find_if(deferred.begin(), deferred.end(), [&](auto &x) { return get(x, 4) == target; });
         auto p = pending.find(target);
-        if (it != readers.end() || jt != deferred.end() || (p != pending.end() && p->second.kind == 3)) {
+        if (it != readers.end() || jt != deferred.end() || (p != pending.end() && p->second.kind == pipelined_out)) {
           bool cancel = it != readers.end() || jt != deferred.end();
           if (it != readers.end()) readers.erase(it);
           if (jt != deferred.end()) deferred.erase(jt);
@@ -155,8 +198,12 @@ namespace remote_usb {
       }
       if (imported && get(b, 12) == 1 && get(b, 16) == 4 && get(b, 24) == 64 && b.size() == 48) {
         demand = C::now();
+        if (direct_reads) {
+          submit(std::move(b), direct);
+          return;
+        }
         if (!active) {
-          submit(std::move(b), 1);
+          submit(std::move(b), first_report);
           return;
         }
         if (readers.size() >= 16) throw std::runtime_error("too many reads");
@@ -166,10 +213,22 @@ namespace remote_usb {
         return;
       }
       if (imported && active && iso(b)) {
+        // The exporter can lose its ISO bridge after the TLS handshake when
+        // mixed interface claiming fails. Prove playback before issuing credit.
+        if (!playback_ready && !broken) {
+          submit(std::move(b), verify_out);
+          return;
+        }
         if (deferred.size() >= 8) throw std::runtime_error("too many writes");
         deferred.push_back(std::move(b));
         drain();
         return;
+      }
+      if (!get(b, 16) && (b[40] & 0x60) == 0 &&
+          (b[41] == 9 || (b[41] == 11 && b[44] == 1))) {
+        playback_ready = false;
+        for (auto &[seq, req] : pending)
+          if (req.kind == verify_out) req.kind = direct;
       }
       // Read-only queries (volume etc.) can pass the OUT backlog.
       // For a configuration/interface change, submit previous writes first.
@@ -178,7 +237,7 @@ namespace remote_usb {
         deferred.push_back(std::move(b));
         return;
       }
-      submit(std::move(b), 0);
+      submit(std::move(b), direct);
     }
 
     void
@@ -187,18 +246,36 @@ namespace remote_usb {
       if (get(b, 0) == 4) {
         auto it = unlinks.find(id);
         if (it != unlinks.end()) {
-          if (get(b, 20) == unsigned(-104)) pending.erase(it->second);
+          if (get(b, 20) == unsigned(-104)) {
+            auto target = pending.find(it->second);
+            if (target != pending.end()) {
+              if (cancelled.size() == 64) cancelled.pop_front();
+              cancelled.emplace_back(target->first, target->second.in);
+              pending.erase(target);
+            }
+          }
           unlinks.erase(it);
         }
         toWin.push_back(std::move(b));
         return;
       }
+      const auto cancelled_it = std::find_if(cancelled.begin(), cancelled.end(), [id](auto item) { return item.first == id; });
+      if (cancelled_it != cancelled.end()) {
+        cancelled.erase(cancelled_it);
+        return;
+      }
       auto p = pending.at(id);
       pending.erase(id);
-      if (p.kind == 3) {
-        --outs;
+      if (p.kind == discard_late) return;
+      if (p.kind == pipelined_out || p.kind == verify_out) {
         bool ok = b.size() == 208 && !get(b, 20) && get(b, 24) == 3840 && get(b, 32) == 10 && !get(b, 36);
         for (unsigned i = 0; ok && i < 10; i++) ok = get(b, 56 + 16 * i) == 384 && !get(b, 60 + 16 * i);
+        if (p.kind == verify_out) {
+          if (ok) playback_ready = true;
+          toWin.push_back(std::move(b));
+          return;
+        }
+        --outs;
         if (ok)
           ++full;
         else
@@ -206,14 +283,19 @@ namespace remote_usb {
         drain();
         return;
       }
-      if (p.kind == 1 || p.kind == 2) {
+      if (p.kind == first_report || p.kind == prefetch_read) {
         bool report = b.size() == 112 && !get(b, 20) && b[48] == 1;
-        if (p.kind == 2) {
+        if (p.kind == prefetch_read) {
           --reads;
           if (report)
             prefetch();
-          else if (!readers.empty() && reads == 0)
-            active = false;
+          else if (!reads && readers.size() > 1) {
+            put(b, 4, readers.front());
+            readers.pop_front();
+            toWin.push_back(std::move(b));
+            fallback_reads();
+            return;
+          }
           if (readers.empty()) return;
           if (report && delivered.size() == 64 && std::equal(delivered.begin(), delivered.end(), b.begin() + 48)) return;
           put(b, 4, readers.front());
@@ -260,7 +342,13 @@ namespace remote_usb {
         if (op == (local ? 1 : 3)) {
           if (cnt > 1024 || len > 1048576) throw std::runtime_error("length");
           total += 16 * cnt;
-          if (local ? !get(a, 12) : pending.at(get(a, 4)).in) total += len;
+          bool payload = !get(a, 12);
+          if (!local) {
+            auto id = get(a, 4);
+            auto late = std::find_if(cancelled.begin(), cancelled.end(), [id](auto item) { return item.first == id; });
+            payload = late != cancelled.end() ? late->second : pending.at(id).in;
+          }
+          if (payload) total += len;
         }
         else if (op != (local ? 2 : 4))
           throw std::runtime_error("opcode");
@@ -273,11 +361,7 @@ namespace remote_usb {
           response(std::move(b));
         if (toWin.size() > 128 || toPad.size() > 128) throw std::runtime_error("queue");
       }
-      auto now = C::now();
-
-      for (auto &[id, p] : pending)
-        if (p.kind >= 2 && now - p.time > std::chrono::milliseconds(900))
-          throw std::runtime_error("deadline");
+      expire(C::now());
     }
   };
 }  // namespace remote_usb
