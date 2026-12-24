@@ -108,12 +108,18 @@ namespace proc {
     /// Read the ID and launch timestamp together, including desktop/placebo sessions.
     /// A busy lifecycle is distinct from an idle host; never wait under stream_start_mutex.
     std::optional<std::pair<int, std::string>>
-    try_running_instance();
+    resume_target(bool require_instance);
 
     /// Keep Panel stop/restart out of a guarded handoff. Legacy tickets need no lock.
     struct resume_guard_t {
       std::unique_lock<std::recursive_mutex> lock;
-      bool stale = false;
+      enum class status_e { ready, busy, stale } status = status_e::ready;
+
+      const char *error() const {
+        if (status == status_e::busy) return "Application busy";
+        if (status == status_e::stale) return "Application instance changed";
+        return nullptr;
+      }
     };
     resume_guard_t
     lock_resume_instance(const rtsp_stream::launch_session_t &ticket);

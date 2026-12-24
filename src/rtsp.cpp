@@ -97,15 +97,11 @@ namespace rtsp_stream {
     // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
     // the display session. The deferred check and the restore stay under the session mutex.
     void
-    restore_deferred_display_state_async(std::string stopped_instance = {}) {
-      task_pool.push([instance = std::move(stopped_instance)]() {
+    restore_deferred_display_state_async() {
+      if (!display_device::session_t::get().has_deferred_restore()) return;
+      task_pool.push([]() {
         try {
-          std::unique_lock<std::recursive_mutex> owner;
-          if (!instance.empty()) {
-            owner = proc::proc.lock_stopped_instance(instance);
-            if (!owner) return;
-          }
-          display_device::session_t::get().restore_state_if_deferred(owner.owns_lock());
+          display_device::session_t::get().restore_state_if_deferred();
         }
         catch (const std::exception &e) {
           BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
@@ -124,10 +120,8 @@ namespace rtsp_stream {
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
     const std::uint32_t remaining = --launch_preparations;
     if (remaining == 0) {
-      // This destructor runs on the NVHTTP handler thread, not on the RTSP loop, so the restore can
-      // stay here. The destructor is noexcept, and the restore can throw.
       try {
-        display_device::session_t::get().restore_state_if_deferred();
+        restore_deferred_display_state_async();
       }
       catch (const std::exception &e) {
         BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
@@ -2451,15 +2445,16 @@ namespace rtsp_stream {
     // create (and then synchronously tear down) a broadcaster.
     auto stream_session = stream::session::alloc(config, session);
     auto lifecycle = proc::proc.lock_resume_instance(session);
-    if (session.require_same_instance && !lifecycle.lock) {
+    if (const auto error = lifecycle.error()) {
       // A busy instance can be retried. An obsolete ticket must not be
       // returned to the pending queue when the last RTSP socket closes.
-      if (lifecycle.stale) {
+      if (lifecycle.status == proc::proc_t::resume_guard_t::status_e::stale) {
         session.display_request_alive->store(false);
+        if (session.owns_resume_display) display_device::session_t::get().defer_restore(session.app_instance);
         server->session_clear(session.id);
-        if (session.owns_resume_display) restore_deferred_display_state_async(session.app_instance);
+        restore_deferred_display_state_async();
       }
-      respond(sock, session, &option, 409, lifecycle.stale ? "Application instance changed" : "Application busy", req->sequenceNumber, {});
+      respond(sock, session, &option, 409, error, req->sequenceNumber, {});
       return;
     }
     const auto broadcast = stream::session::acquire_broadcast(*stream_session, session.require_same_instance);

@@ -410,18 +410,24 @@ namespace nvhttp {
     return true;
   }
 
+  proc::proc_t::resume_guard_t
+  guard_resume(pt::ptree &tree, const rtsp_stream::launch_session_t &ticket) {
+    auto guard = proc::proc.lock_resume_instance(ticket);
+    if (const auto error = guard.error()) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", error);
+    }
+    return guard;
+  }
+
   bool
   register_launch_ticket(pt::ptree &tree,
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
     std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
-    auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
-    if (launch_session->require_same_instance && !lifecycle.lock) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", lifecycle.stale ? "Application instance changed" : "Application busy");
-      return false;
-    }
+    auto lifecycle = guard_resume(tree, *launch_session);
+    if (lifecycle.error()) return false;
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -974,22 +980,20 @@ namespace nvhttp {
     }
 
     const auto expected = find_arg(args, "resumeInstance");
-    const auto snapshot = proc::proc.try_running_instance();
-    if (expected && !snapshot) {
+    const auto snapshot = proc::proc.resume_target(expected.has_value());
+    if (!snapshot) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 409);
       tree.put("root.<xmlattr>.status_message", "Application busy");
       return;
     }
-    // Legacy resume can still enter the original idle path during Panel cleanup.
-    // Do not advertise an instance token without a consistent snapshot.
-    const auto current_appid = snapshot ? snapshot->first : proc::proc.running();
+    const auto &[current_appid, current_instance] = *snapshot;
     // A recovery request must never enter the idle resume-and-launch path.
     if (expected) {
       const auto requested = find_arg(args, "appid");
       if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
           !requested || *requested != std::to_string(current_appid) ||
-          expected->empty() || *expected != snapshot->second) {
+          expected->empty() || *expected != current_instance) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put("root.<xmlattr>.status_message", "Application instance changed");
@@ -1057,7 +1061,7 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
-    if (snapshot) launch_session->app_instance = snapshot->second;
+    launch_session->app_instance = current_instance;
     launch_session->require_same_instance = expected.has_value();
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
@@ -1106,15 +1110,8 @@ namespace nvhttp {
       }
     });
     if (no_active_sessions) {
-      if (expected) {
-        display_owner = proc::proc.lock_resume_instance(*launch_session);
-        if (!display_owner.lock) {
-          tree.put("root.resume", 0);
-          tree.put("root.<xmlattr>.status_code", 409);
-          tree.put("root.<xmlattr>.status_message", display_owner.stale ? "Application instance changed" : "Application busy");
-          return;
-        }
-      }
+      display_owner = guard_resume(tree, *launch_session);
+      if (display_owner.error()) return;
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {

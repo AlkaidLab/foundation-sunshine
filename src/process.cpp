@@ -393,9 +393,13 @@ namespace proc {
   }
 
   std::optional<std::pair<int, std::string>>
-  proc_t::try_running_instance() {
+  proc_t::resume_target(bool require_instance) {
     std::unique_lock lifecycle(_lifecycle_mutex, std::try_to_lock);
-    if (!lifecycle) return std::nullopt;
+    if (!lifecycle) {
+      if (require_instance) return std::nullopt;
+      // Legacy clients may resume during Panel cleanup, without an instance token.
+      return std::pair { running(), std::string {} };
+    }
     const auto id = running();
     return std::pair { id, id > 0 ? instance_id() : std::string {} };
   }
@@ -405,8 +409,8 @@ namespace proc {
     if (!ticket.require_same_instance) return {};
     // Avoid blocking the RTSP loop on a launch or an application's undo commands.
     std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex, std::try_to_lock);
-    if (!lifecycle) return {};
-    if (!ticket.matches_instance(live_app_id(), instance_id())) return { {}, true };
+    if (!lifecycle) return { {}, resume_guard_t::status_e::busy };
+    if (!ticket.matches_instance(live_app_id(), instance_id())) return { {}, resume_guard_t::status_e::stale };
     return { std::move(lifecycle) };
   }
 
