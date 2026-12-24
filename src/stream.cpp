@@ -80,6 +80,7 @@ extern "C" {
   #include "usb_stream_tunnel.h"
 #endif
 #include "streaming/broadcast_send.h"
+#include "streaming/control_sessions.h"
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
@@ -574,7 +575,7 @@ namespace stream {
     std::unordered_map<std::uint16_t, std::function<void(session_t *, const std::string_view &)>> _map_type_cb;
 
     // All active sessions (including those still waiting for a peer to connect)
-    sync_util::sync_t<std::vector<session_t *>> _sessions;
+    streaming::control_sessions_t<session_t> _sessions;
 
     // ENet peer to session mapping for sessions with a peer connected
     sync_util::sync_t<std::unordered_map<net::peer_t, session_t *>> _peer_to_session;
@@ -2919,14 +2920,14 @@ namespace stream {
       sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
       encrypted_payload;
 
-    auto lg = server->_sessions.lock();
-    for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
-      auto session = *pos;
-
-      // The normal STOPPING path removes sessions from _sessions and updates
-      // the clipboard bridge immediately. If the control thread exits via the
-      // final shutdown path instead, make the same paired lifecycle update here
-      // so capability/session_count cannot retain stale launch IDs.
+    // Joiners can release a session as soon as controlEnd is raised. Detach
+    // the borrowed pointers first, even if another thread keeps the broadcast.
+    const auto sessions = server->_sessions.close();
+    {
+      auto peers_lock = server->_peer_to_session.lock();
+      server->_peer_to_session->clear();
+    }
+    for (auto *session : sessions) {
       clipboard_bridge::bridge_t::instance().session_stopped(session->launch_session_id);
       file_transfer_pull::session_stopped(session->launch_session_id);
       text_context::bridge_t::instance().session_stopped(session->launch_session_id);
@@ -5306,21 +5307,21 @@ namespace stream {
         BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
       }
 
-      // Register with the text-context bridge before publishing the session:
-      // once the pointer is in the shared list the control thread may dispatch
-      // input immediately, and an unregistered launch ID would silently drop
-      // that first click/touch candidate.
+      // The control thread can dispatch input or retire the session as soon
+      // as it is published. Register the bridges before either can happen.
       text_context::bridge_t::instance().session_started(session.launch_session_id);
+      clipboard_bridge::bridge_t::instance().session_started(session.launch_session_id);
 
       // Before the session is shared: the control thread may change the frame rate as soon as it can see it.
       session.video_frame_interval_ns.store(streaming::video_frame_interval(session.config.monitor.get_effective_framerate()).count(), std::memory_order_relaxed);
 
-      // 将完成初始化的会话加入共享列表。
-      {
-        auto lg = session.broadcast_ref->control_server._sessions.lock();
-        session.broadcast_ref->control_server._sessions->push_back(&session);
+      if (!session.broadcast_ref->control_server._sessions.add(session)) {
+        text_context::bridge_t::instance().session_stopped(session.launch_session_id);
+        clipboard_bridge::bridge_t::instance().session_stopped(session.launch_session_id);
+        starting_guard.disable();
+        session.lifecycle.set_state(state_e::STOPPED);
+        return -1;
       }
-      clipboard_bridge::bridge_t::instance().session_started(session.launch_session_id);
 
       // Publish before capture threads run so a perf snapshot can see the
       // first frames. The handle drops the publication when the session
