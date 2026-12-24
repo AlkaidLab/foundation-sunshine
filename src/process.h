@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 
 #include <boost/process/v1.hpp>
 
@@ -104,9 +105,13 @@ namespace proc {
     int
     running();
 
-    /// Identify a particular run of an app, including desktop/placebo sessions.
-    std::string
-    running_instance(int app_id);
+    /// Read the ID and launch timestamp together, including desktop/placebo sessions.
+    std::pair<int, std::string>
+    running_instance();
+
+    /// Keep Panel stop/restart out of a guarded handoff. Legacy tickets need no lock.
+    std::unique_lock<std::recursive_mutex>
+    lock_resume_instance(const rtsp_stream::launch_session_t &ticket);
 
     /**
      * @brief Whether the current app runs no process of its own, like the Desktop entry or a detached
@@ -164,6 +169,10 @@ namespace proc {
       }
     };
     lifecycle_mutex_t _lifecycle_mutex;
+
+    // Check liveness without running potentially blocking cleanup on the RTSP thread.
+    int live_app_id();
+    std::string instance_id() const;
 
     int _app_id;
 

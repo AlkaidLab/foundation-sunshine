@@ -415,6 +415,13 @@ namespace nvhttp {
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
     std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
+    auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
+    if (launch_session->require_same_instance && !lifecycle) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", "Application instance changed");
+      return false;
+    }
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -843,7 +850,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.appInstance", proc::proc.running_instance(appid));
+    tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -966,13 +973,14 @@ namespace nvhttp {
       return;
     }
 
-    const auto current_appid = proc::proc.running();
+    const auto [current_appid, current_instance] = proc::proc.running_instance();
     // A recovery request must never enter the idle resume-and-launch path.
-    if (const auto expected = find_arg(args, "resumeInstance")) {
+    const auto expected = find_arg(args, "resumeInstance");
+    if (expected) {
       const auto requested = find_arg(args, "appid");
       if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
           !requested || *requested != std::to_string(current_appid) ||
-          expected->empty() || *expected != proc::proc.running_instance(current_appid)) {
+          expected->empty() || *expected != current_instance) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put("root.<xmlattr>.status_message", "Application instance changed");
@@ -1040,6 +1048,8 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
+    launch_session->app_instance = current_instance;
+    launch_session->require_same_instance = expected.has_value();
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
       BOOST_LOG(warning) << "Resume request has no usable mode; keeping the current display resolution and refresh rate for compatibility. "sv
@@ -1111,7 +1121,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.appInstance", proc::proc.running_instance(current_appid));
+    tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));

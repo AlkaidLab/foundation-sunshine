@@ -357,31 +357,15 @@ namespace proc {
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
+    launch_session->app_instance = instance_id();
 
     fg.disable();
 
     return 0;
   }
 
-  std::string
-  proc_t::running_instance(int app_id) {
-    std::lock_guard lifecycle(_lifecycle_mutex);
-    if (app_id <= 0 || _app_id != app_id) return {};
-    return std::to_string(_app_launch_time.time_since_epoch().count());
-  }
-
   int
-  proc_t::running() {
-#ifndef _WIN32
-    // On POSIX OSes, we must periodically wait for our children to avoid
-    // them becoming zombies. This must be synchronized carefully with
-    // calls to bp::wait() and platf::process_group_running() which both
-    // invoke waitpid() under the hood.
-    auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
-    });
-#endif
-
+  proc_t::live_app_id() {
     if (placebo) {
       return _app_id;
     }
@@ -400,6 +384,45 @@ namespace proc {
       placebo = true;
       return _app_id;
     }
+    return 0;
+  }
+
+  std::string
+  proc_t::instance_id() const {
+    return std::to_string(_app_launch_time.time_since_epoch().count());
+  }
+
+  std::pair<int, std::string>
+  proc_t::running_instance() {
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    const auto id = running();
+    if (id <= 0) return {};
+    return {id, instance_id()};
+  }
+
+  std::unique_lock<std::recursive_mutex>
+  proc_t::lock_resume_instance(const rtsp_stream::launch_session_t &ticket) {
+    if (!ticket.require_same_instance) return {};
+    // Avoid blocking the RTSP loop on a launch or an application's undo commands.
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle) return {};
+    if (!ticket.matches_instance(live_app_id(), instance_id())) return {};
+    return lifecycle;
+  }
+
+  int
+  proc_t::running() {
+#ifndef _WIN32
+    // On POSIX OSes, we must periodically wait for our children to avoid
+    // them becoming zombies. This must be synchronized carefully with
+    // calls to bp::wait() and platf::process_group_running() which both
+    // invoke waitpid() under the hood.
+    auto reaper = util::fail_guard([]() {
+      while (waitpid(-1, nullptr, WNOHANG) > 0);
+    });
+#endif
+
+    if (const auto id = live_app_id(); id != 0) return id;
 
     // Perform cleanup actions now if needed
     if (_process) {

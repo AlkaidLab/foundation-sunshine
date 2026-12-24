@@ -49,6 +49,7 @@ extern "C" {
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
 #include "display_device/session.h"
+#include "process.h"
 #include "rtsp.h"
 #include "spatial_transport/mat_live_session.h"
 #include "src/log_text.h"
@@ -1855,6 +1856,8 @@ namespace rtsp_stream {
     args.try_emplace("x-ml-audio.codec"sv, "opus"sv);
     args.try_emplace("x-ml-audio.bitrate"sv, "0"sv);
 
+    // Decide before any depth negotiation can reserve a shared capture encoder.
+    session.control_only = session.setup_control && !session.setup_video && !session.setup_audio;
     stream::config_t config;
 
     std::int64_t configuredBitrateKbps;
@@ -2049,7 +2052,7 @@ namespace rtsp_stream {
           respond(sock, session, &option, 400, "Invalid SDR bit depth request", req->sequenceNumber, {});
           return;
         }
-        session.negotiated_depth = video::depth::select(depth->second, monitor.videoFormat,
+        session.negotiated_depth = session.select_depth(depth->second, monitor.videoFormat,
           monitor.chromaSamplingType, [&] { return video::reserve_sdr10_encoder(monitor); });
         monitor.bitDepth = session.negotiated_depth.bits;
       }
@@ -2331,7 +2334,6 @@ namespace rtsp_stream {
       return;
     }
 
-    session.control_only = session.setup_control && !session.setup_video && !session.setup_audio;
     if (!session.control_only &&
         !pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(config.monitor.videoFormat)) &&
         !video::reserve_capture_encoder(config.monitor)) {
@@ -2389,7 +2391,6 @@ namespace rtsp_stream {
                       << hdr::to_string(dynamic_hdr_selection.fallback_reason) << ')';
     }
 
-    // 检测是否仅控制流会话（只有 control 流被设置，没有 video 和 audio）
     if (session.control_only) {
       BOOST_LOG(info) << "Control-only session detected: client "sv << logging::quoted_name(session.client_name) << " will only provide input control"sv;
     }
@@ -2441,10 +2442,18 @@ namespace rtsp_stream {
       return;
     }
     std::string announce_payload { payload };
+    // A resume ticket may outlive its original application during the RTSP handshake.
+    auto lifecycle = proc::proc.lock_resume_instance(session);
+    if (session.require_same_instance && !lifecycle) {
+      respond(sock, session, &option, 409, "Application instance changed", req->sequenceNumber, {});
+      return;
+    }
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
 
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    const auto start_result = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
+    if (lifecycle) lifecycle.unlock();
+    if (start_result) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);
