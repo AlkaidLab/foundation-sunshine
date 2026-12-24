@@ -47,6 +47,7 @@ namespace abr {
     double decode_fps;        ///< Client-side decoded FPS
     int dropped_frames;       ///< Number of dropped frames since last report
     int current_bitrate_kbps; ///< Client's view of current bitrate
+    int host_rtt_ms = 0;     ///< Host ENet RTT snapshot; 0 = unavailable, never from client JSON.
   };
 
   /// Server decision sent back to client
@@ -77,9 +78,11 @@ namespace abr {
     std::string foreground_title;     ///< Actual foreground window title (detected at runtime)
     std::string foreground_exe;       ///< Actual foreground process executable name
 
-    /// Rolling window of recent feedback for LLM context (last N seconds)
+    /// Shared bounded history for the 30-second RTT guard and the LLM context.
     std::deque<feedback_snapshot_t> recent_feedback;
-    static constexpr size_t MAX_FEEDBACK_HISTORY = 10;
+    // At the guard's minimum 750ms spacing, 41 observations cover 30 seconds.
+    static constexpr size_t MAX_FEEDBACK_HISTORY = 41;
+    static constexpr size_t MAX_LLM_FEEDBACK_HISTORY = 10;
 
     /// LLM target bitrate: the ideal bitrate recommended by LLM for current app/conditions.
     /// Fallback probe-up will move toward this target. 0 = no recommendation yet.
