@@ -112,6 +112,33 @@ TEST(LaunchSessionManager, InvalidatedResumeCannotBeRequeuedByClosingSockets) {
   EXPECT_TRUE(manager.claim_plaintext("192.0.2.11", now));
 }
 
+TEST(LaunchSessionManager, OnlySameInstanceRetriesInheritDisplayRollback) {
+  const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();
+  auto retry_owns_display = [&](int appid, const char *instance, bool guarded, bool privacy) {
+    rtsp_stream::launch_session_manager_t manager;
+    auto original = make_session(1, "cert-a", "192.0.2.10");
+    original->appid = 7;
+    original->app_instance = "101";
+    original->require_same_instance = true;
+    original->owns_resume_display = true;
+    EXPECT_EQ(manager.register_session(original, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+
+    auto retry = make_session(2, "cert-a", "192.0.2.10");
+    retry->appid = appid;
+    retry->app_instance = instance;
+    retry->require_same_instance = guarded;
+    if (privacy) retry->privacy_lease = std::make_shared<std::atomic_bool>(true);
+    EXPECT_EQ(manager.register_session(retry, 10s, now), rtsp_stream::launch_ticket_register_e::replaced);
+    EXPECT_EQ(manager.claim_plaintext(retry->rtsp_peer_address, now), retry);
+    return retry->owns_resume_display;
+  };
+  EXPECT_TRUE(retry_owns_display(7, "101", true, false));
+  EXPECT_FALSE(retry_owns_display(7, "102", true, false));
+  EXPECT_FALSE(retry_owns_display(8, "101", true, false));
+  EXPECT_FALSE(retry_owns_display(7, "101", false, false));
+  EXPECT_FALSE(retry_owns_display(7, "101", true, true));
+}
+
 TEST(LaunchSessionManager, GuardedResumeKeepsOriginalInstanceAcrossClaim) {
   rtsp_stream::launch_session_manager_t manager;
   const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();

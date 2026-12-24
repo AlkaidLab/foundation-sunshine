@@ -95,7 +95,7 @@ namespace rtsp_stream {
     // Snapshot captured by the process owner, enforced only for opt-in recovery.
     std::string app_instance;
     bool require_same_instance = false;
-    // Only the ticket that prepared an ordinary display owns its rollback.
+    // Rollback follows the ordinary display preparation across same-instance retries.
     bool owns_resume_display = false;
 
     bool matches_instance(int running_id, const std::string &instance) const {

@@ -1187,7 +1187,8 @@ namespace display_device {
 #endif
     if (rtsp_stream::session_starting()) {
       defer_restore();
-      return;
+      // The last preparation may have ended before it could see our request.
+      if (rtsp_stream::session_busy()) return;
     }
     restore_state_impl();
   }
