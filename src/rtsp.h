@@ -241,6 +241,10 @@ namespace rtsp_stream {
   bool
   session_busy();
 
+  /// Recheck deferred display restoration on the task pool, off the RTSP loop.
+  void
+  restore_deferred_display_state_async() noexcept;
+
   /**
    * @brief Terminates all streaming sessions on the RTSP execution context.
    * @param reason Reason recorded for sessions that are still running.

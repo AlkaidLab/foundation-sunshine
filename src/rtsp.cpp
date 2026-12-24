@@ -92,29 +92,29 @@ namespace rtsp_stream {
       joining_sessions_guard_t &
       operator=(const joining_sessions_guard_t &) = delete;
     };
-
-    // restore_state_impl() holds the session mutex while it waits on the display driver, so the
-    // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
-    // the display session. The deferred check and the restore stay under the session mutex.
-    void
-    restore_deferred_display_state_async() noexcept try {
-      if (!display_device::session_t::get().has_deferred_restore()) return;
-      task_pool.push([]() {
-        try {
-          display_device::session_t::get().restore_state_if_deferred();
-        }
-        catch (const std::exception &e) {
-          BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
-        }
-        catch (...) {
-          BOOST_LOG(error) << "Failed to restore deferred display state"sv;
-        }
-      });
-    }
-    catch (...) {
-      BOOST_LOG(error) << "Failed to schedule deferred display restore"sv;
-    }
   }  // namespace
+
+  // restore_state_impl() holds the session mutex while it waits on the display driver, so the
+  // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
+  // the display session. The deferred check and the restore stay under the session mutex.
+  void
+  restore_deferred_display_state_async() noexcept try {
+    if (!display_device::session_t::get().has_deferred_restore()) return;
+    task_pool.push([]() {
+      try {
+        display_device::session_t::get().restore_state_if_deferred();
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
+      }
+      catch (...) {
+        BOOST_LOG(error) << "Failed to restore deferred display state"sv;
+      }
+    });
+  }
+  catch (...) {
+    BOOST_LOG(error) << "Failed to schedule deferred display restore"sv;
+  }
 
   launch_preparation_guard_t::launch_preparation_guard_t() noexcept {
     ++launch_preparations;
