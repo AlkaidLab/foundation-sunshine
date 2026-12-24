@@ -770,7 +770,7 @@ namespace video {
 
   /// Manual retry only. No result if a stream is using or reserving the current encoder.
   std::optional<int>
-  retry_probe_encoders(bool (&busy)());
+  retry_probe_encoders(bool (&begin_retry)());
 
   /** One codec of a health-check probe. */
   struct doctor_codec_result_t {

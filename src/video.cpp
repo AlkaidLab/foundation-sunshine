@@ -5592,11 +5592,11 @@ namespace video {
   }
 
   std::optional<int>
-  retry_probe_encoders(bool (&busy)()) {
+  retry_probe_encoders(bool (&begin_retry)()) {
     std::lock_guard probe_lock { probe_mutex() };
     // A launch may have won the race after the HTTP request queued this worker.
     // Check under the same lock as launch probes and SDR10 reservations.
-    if (busy()) return std::nullopt;
+    if (!begin_retry()) return std::nullopt;
     return probe_encoders_locked(std::nullopt);
   }
 
