@@ -13,7 +13,7 @@ namespace display_device {
      * @see set_hdr_states for a description as this was split off to reduce cognitive complexity.
      */
     bool
-    do_set_states(const hdr_state_map_t &states) {
+    do_set_states(const hdr_state_map_t &states, const std::string &force_commit_device_id = {}) {
       const auto display_data { w_utils::query_display_config(w_utils::ACTIVE_ONLY_DEVICES) };
       if (!display_data) {
         return false;
@@ -39,7 +39,7 @@ namespace display_device {
         // 目标与当前一致时跳过，避免对已处于目标状态的显示器重复提交 HDR。
         // 请求启用时只跳过名称已确认的物理显示器：VDD 的状态读取可能滞后，
         // 需要始终提交；名称查询失败按未知处理，同样保守提交。
-        if (state == current_state) {
+        if (state == current_state && device_id != force_commit_device_id) {
           bool safe_to_skip { state == hdr_state_e::disabled };
           if (!safe_to_skip) {
             const auto friendly_name { get_display_friendly_name(device_id) };
@@ -90,6 +90,11 @@ namespace display_device {
 
   bool
   set_hdr_states(const hdr_state_map_t &states) {
+    return set_hdr_states(states, {});
+  }
+
+  bool
+  set_hdr_states(const hdr_state_map_t &states, const std::string &force_commit_device_id) {
     if (states.empty()) {
       BOOST_LOG(error) << "States map is empty!";
       return false;
@@ -110,7 +115,7 @@ namespace display_device {
       return false;
     }
 
-    if (!do_set_states(states)) {
+    if (!do_set_states(states, force_commit_device_id)) {
       do_set_states(original_states);  // return value does not matter
       return false;
     }

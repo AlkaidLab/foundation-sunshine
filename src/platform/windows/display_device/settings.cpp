@@ -547,7 +547,7 @@ namespace display_device {
         }
 
         BOOST_LOG(info) << "Changing hdr states to: " << to_string(new_hdr_states);
-        if (!blank_hdr_states(new_hdr_states, metadata.newly_enabled_devices) || !set_hdr_states(new_hdr_states)) {
+        if (!blank_hdr_states(new_hdr_states, metadata.newly_enabled_devices) || !set_hdr_states(new_hdr_states, force_commit_device_id)) {
           // Error already logged
           return boost::none;
         }
@@ -949,12 +949,17 @@ namespace display_device {
 
       if (config.change_hdr_state) {
         active.hdr_requested = true;
-        const auto active_ids = get_device_ids_from_topology(active.metadata.current_topology);
+        // Only the target clone group is read: determine_new_hdr_states()
+        // never changes other displays, so an unrelated display's failed
+        // HDR query must not block this group's mode/HDR request, and other
+        // displays' restore baselines are saved by the full-config path.
         // Checked read: a failed query is unavailable (deferred retry),
         // while a display without HDR support is simply omitted. Treating
         // the old `unknown` as a match would drop an HDR-only request and
         // could persist `unknown` as the restore baseline.
-        const auto hdr_states = w_utils::get_current_hdr_states_checked(active_ids);
+        const auto &group = active.metadata.duplicated_devices;
+        const std::unordered_set<std::string> group_ids(group.begin(), group.end());
+        const auto hdr_states = w_utils::get_current_hdr_states_checked(group_ids);
         if (!hdr_states) return std::nullopt;
         active.original_hdr_states = *hdr_states;
         active.target_hdr_states = determine_new_hdr_states(config.change_hdr_state, active.original_hdr_states, active.metadata);
@@ -1058,8 +1063,11 @@ namespace display_device {
       }
 
       // Re-read after the mode change; Windows may report a different HDR state now.
-      const auto active_ids { get_device_ids_from_topology(active->metadata.current_topology) };
-      const auto checked_hdr_states = w_utils::get_current_hdr_states_checked(active_ids);
+      // Same group scope as read_active_display(): unrelated displays are
+      // neither written nor baselined by this path.
+      const auto &group = active->metadata.duplicated_devices;
+      const std::unordered_set<std::string> group_ids(group.begin(), group.end());
+      const auto checked_hdr_states = w_utils::get_current_hdr_states_checked(group_ids);
       if (!checked_hdr_states) {
         // Once the mode write above has happened, this attempt must report a
         // value so the gate bumps its generation and the encoder picks up the
@@ -1072,7 +1080,7 @@ namespace display_device {
       const auto states_to_commit { changed_hdr_states(current_hdr_states, target_hdr_states, force_commit_device_id) };
       if (!states_to_commit.empty()) {
         BOOST_LOG(info) << "[Display Deferred Retry] Applying active HDR states: " << to_string(states_to_commit);
-        if (!blank_hdr_states(states_to_commit, active->metadata.newly_enabled_devices) || !set_hdr_states(states_to_commit)) {
+        if (!blank_hdr_states(states_to_commit, active->metadata.newly_enabled_devices) || !set_hdr_states(states_to_commit, force_commit_device_id)) {
           return false;
         }
       }
