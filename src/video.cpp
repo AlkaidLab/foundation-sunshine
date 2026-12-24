@@ -5582,26 +5582,12 @@ namespace video {
     probe_memo.forget();
   }
 
-  static int
-  probe_encoders_locked(std::optional<probe_target_t> target);
-
   int
-  probe_encoders(std::optional<probe_target_t> target) {
+  probe_encoders(std::optional<probe_target_t> target, bool (*begin_retry)()) {
     std::lock_guard probe_lock { probe_mutex() };
-    return probe_encoders_locked(std::move(target));
-  }
+    // A launch may have won the race after the manual retry was queued.
+    if (begin_retry && !begin_retry()) return probe_skipped;
 
-  std::optional<int>
-  retry_probe_encoders(bool (&begin_retry)()) {
-    std::lock_guard probe_lock { probe_mutex() };
-    // A launch may have won the race after the HTTP request queued this worker.
-    // Check under the same lock as launch probes and SDR10 reservations.
-    if (!begin_retry()) return std::nullopt;
-    return probe_encoders_locked(std::nullopt);
-  }
-
-  static int
-  probe_encoders_locked(std::optional<probe_target_t> target) {
     last_encoder_probe_result = {
       probe_error_e::none,
       "Encoder probe succeeded.",

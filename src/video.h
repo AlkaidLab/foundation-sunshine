@@ -765,12 +765,10 @@ namespace video {
   void
   forget_encoder_probe_result();
 
+  /// A manual retry may be vetoed under the probe lock before any driver state changes.
+  inline constexpr int probe_skipped = 1;
   int
-  probe_encoders(std::optional<probe_target_t> target = std::nullopt);
-
-  /// Manual retry only. No result if a stream is using or reserving the current encoder.
-  std::optional<int>
-  retry_probe_encoders(bool (&begin_retry)());
+  probe_encoders(std::optional<probe_target_t> target = std::nullopt, bool (*begin_retry)() = nullptr);
 
   /** One codec of a health-check probe. */
   struct doctor_codec_result_t {

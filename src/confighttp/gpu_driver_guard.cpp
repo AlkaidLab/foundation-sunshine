@@ -44,16 +44,11 @@ namespace confighttp::gpu_driver_guard {
       return ::gpu_guard::status_json(::gpu_guard::g_guard.load(), ::gpu_guard::get_probe(), mark, installed, notices());
     }
 
-    bool
-    stream_busy() {
-      return rtsp_stream::session_starting_or_active() || rtsp_stream::sessions_being_joined();
-    }
-
     // Called under the encoder probe mutex. A skipped or unstarted worker
     // must leave the persisted crash-loop protection intact.
     bool
     begin_retry() {
-      if (stream_busy()) return false;
+      if (rtsp_stream::session_busy()) return false;
       if (auto *guard = ::gpu_guard::g_guard.load()) guard->request_retry();
       return true;
     }
@@ -74,9 +69,9 @@ namespace confighttp::gpu_driver_guard {
           auto result = ::gpu_guard::probe_e::failed;
           try {
             BOOST_LOG(info) << "Encoder check asked for from the interface"sv;
-            const auto probe = video::retry_probe_encoders(begin_retry);
-            if (!probe) result = ::gpu_guard::probe_e::skipped;
-            else if (*probe == 0) result = ::gpu_guard::probe_e::done;
+            const auto probe = video::probe_encoders(std::nullopt, begin_retry);
+            if (probe == video::probe_skipped) result = ::gpu_guard::probe_e::skipped;
+            else if (probe == 0) result = ::gpu_guard::probe_e::done;
           }
           catch (...) {
             BOOST_LOG(error) << "The encoder check ended with an exception"sv;
@@ -112,7 +107,7 @@ namespace confighttp::gpu_driver_guard {
         if (mark && !key.empty() && key == mark->key()) notices().dismiss(mark->key());
       }
       else if (action == "retry") {
-        if (stream_busy()) {
+        if (rtsp_stream::session_busy()) {
           write_json_error(response, web::StatusCode::conflict, "Stop streaming before retrying the encoder probe");
           return;
         }

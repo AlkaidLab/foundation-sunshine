@@ -1222,7 +1222,7 @@ namespace display_device {
 #ifdef _WIN32
     if (privacy_.acquire()) return;
 #endif
-    if (rtsp_stream::session_starting_or_active() || rtsp_stream::sessions_being_joined()) return;
+    if (rtsp_stream::session_busy()) return;
     restore_state_impl();
   }
 

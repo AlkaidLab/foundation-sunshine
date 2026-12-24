@@ -97,7 +97,7 @@ namespace rtsp_stream {
     // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
     // the display session. The deferred check and the restore stay under the session mutex.
     void
-    restore_deferred_display_state_async() {
+    restore_deferred_display_state_async() noexcept try {
       if (!display_device::session_t::get().has_deferred_restore()) return;
       task_pool.push([]() {
         try {
@@ -111,6 +111,9 @@ namespace rtsp_stream {
         }
       });
     }
+    catch (...) {
+      BOOST_LOG(error) << "Failed to schedule deferred display restore"sv;
+    }
   }  // namespace
 
   launch_preparation_guard_t::launch_preparation_guard_t() noexcept {
@@ -118,18 +121,7 @@ namespace rtsp_stream {
   }
 
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
-    const std::uint32_t remaining = --launch_preparations;
-    if (remaining == 0) {
-      try {
-        restore_deferred_display_state_async();
-      }
-      catch (const std::exception &e) {
-        BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
-      }
-      catch (...) {
-        BOOST_LOG(error) << "Failed to restore deferred display state"sv;
-      }
-    }
+    if (--launch_preparations == 0) restore_deferred_display_state_async();
   }
 
   void
@@ -1166,8 +1158,8 @@ namespace rtsp_stream {
   }
 
   bool
-  sessions_being_joined() {
-    return joining_sessions.load() != 0;
+  session_busy() {
+    return session_starting_or_active() || joining_sessions.load() != 0;
   }
 
   void
@@ -2460,12 +2452,8 @@ namespace rtsp_stream {
     const auto broadcast = stream::session::acquire_broadcast(*stream_session, session.require_same_instance);
     if (broadcast != stream::session::broadcast_result_e::ready) {
       if (lifecycle.lock) lifecycle.lock.unlock();
-      if (broadcast == stream::session::broadcast_result_e::busy) {
-        respond(sock, session, &option, 409, "Broadcast busy", req->sequenceNumber, {});
-      }
-      else {
-        respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
-      }
+      const bool busy = broadcast == stream::session::broadcast_result_e::busy;
+      respond(sock, session, &option, busy ? 409 : 500, busy ? "Broadcast busy" : "Internal Server Error", req->sequenceNumber, {});
       return;
     }
     server->insert(stream_session);

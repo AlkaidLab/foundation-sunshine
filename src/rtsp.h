@@ -237,12 +237,9 @@ namespace rtsp_stream {
   bool
   session_starting();
 
-  /**
-   * @brief Check whether a stopped session is still being joined: it has left the session table, but
-   *        the display decision of its join is still pending.
-   */
+  /// Includes stopped sessions still joining and deciding whether to restore the display.
   bool
-  sessions_being_joined();
+  session_busy();
 
   /**
    * @brief Terminates all streaming sessions on the RTSP execution context.

@@ -395,13 +395,10 @@ namespace proc {
   std::optional<std::pair<int, std::string>>
   proc_t::resume_target(bool require_instance) {
     std::unique_lock lifecycle(_lifecycle_mutex, std::try_to_lock);
-    if (!lifecycle) {
-      if (require_instance) return std::nullopt;
-      // Legacy clients may resume during Panel cleanup, without an instance token.
-      return std::pair { running(), std::string {} };
-    }
+    if (require_instance && !lifecycle) return std::nullopt;
+    // Legacy clients may resume during Panel cleanup, without an instance token.
     const auto id = running();
-    return std::pair { id, id > 0 ? instance_id() : std::string {} };
+    return std::pair { id, lifecycle && id > 0 ? instance_id() : std::string {} };
   }
 
   proc_t::resume_guard_t

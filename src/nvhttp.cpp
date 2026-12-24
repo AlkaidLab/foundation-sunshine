@@ -410,15 +410,11 @@ namespace nvhttp {
     return true;
   }
 
-  proc::proc_t::resume_guard_t
-  guard_resume(pt::ptree &tree, const rtsp_stream::launch_session_t &ticket) {
-    auto guard = proc::proc.lock_resume_instance(ticket);
-    if (const auto error = guard.error()) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", error);
-    }
-    return guard;
+  void
+  resume_conflict(pt::ptree &tree, const char *message) {
+    tree.put("root.resume", 0);
+    tree.put("root.<xmlattr>.status_code", 409);
+    tree.put("root.<xmlattr>.status_message", message);
   }
 
   bool
@@ -426,8 +422,11 @@ namespace nvhttp {
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
     std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
-    auto lifecycle = guard_resume(tree, *launch_session);
-    if (lifecycle.error()) return false;
+    auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
+    if (const auto error = lifecycle.error()) {
+      resume_conflict(tree, error);
+      return false;
+    }
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -981,12 +980,7 @@ namespace nvhttp {
 
     const auto expected = find_arg(args, "resumeInstance");
     const auto snapshot = proc::proc.resume_target(expected.has_value());
-    if (!snapshot) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 409);
-      tree.put("root.<xmlattr>.status_message", "Application busy");
-      return;
-    }
+    if (!snapshot) return resume_conflict(tree, "Application busy");
     const auto &[current_appid, current_instance] = *snapshot;
     // A recovery request must never enter the idle resume-and-launch path.
     if (expected) {
@@ -994,10 +988,7 @@ namespace nvhttp {
       if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
           !requested || *requested != std::to_string(current_appid) ||
           expected->empty() || *expected != current_instance) {
-        tree.put("root.resume", 0);
-        tree.put("root.<xmlattr>.status_code", 409);
-        tree.put("root.<xmlattr>.status_message", "Application instance changed");
-        return;
+        return resume_conflict(tree, "Application instance changed");
       }
     }
     if (current_appid == 0) {
@@ -1110,8 +1101,8 @@ namespace nvhttp {
       }
     });
     if (no_active_sessions) {
-      display_owner = guard_resume(tree, *launch_session);
-      if (display_owner.error()) return;
+      display_owner = proc::proc.lock_resume_instance(*launch_session);
+      if (const auto error = display_owner.error()) return resume_conflict(tree, error);
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
