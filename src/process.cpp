@@ -410,6 +410,13 @@ namespace proc {
     return { std::move(lifecycle) };
   }
 
+  std::unique_lock<std::recursive_mutex>
+  proc_t::lock_stopped_instance(const std::string &instance) {
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex);
+    if (instance != instance_id() || live_app_id() > 0) return {};
+    return lifecycle;
+  }
+
   int
   proc_t::running() {
 #ifndef _WIN32

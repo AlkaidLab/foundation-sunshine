@@ -1102,7 +1102,7 @@ namespace nvhttp {
     auto rollback = util::fail_guard([&]() {
       if (display_owner.lock && need_to_restore_display_state) {
         need_to_restore_display_state = false;
-        display_device::session_t::get().restore_state();
+        display_device::session_t::get().restore_state(false, std::move(launch_session->privacy_lease));
       }
     });
     if (no_active_sessions) {
@@ -1122,6 +1122,7 @@ namespace nvhttp {
         return;
       }
       need_to_restore_display_state = true;
+      launch_session->owns_resume_display = expected.has_value() && !launch_session->privacy_lease;
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());

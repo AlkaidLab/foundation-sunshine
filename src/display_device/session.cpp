@@ -1166,8 +1166,11 @@ namespace display_device {
   }
 
   void
-  session_t::restore_state(bool shutting_down) {
+  session_t::restore_state(bool shutting_down, privacy_session_t::lease_t releasing) {
     std::lock_guard lock { mutex };
+    // The final lease queues a restore that checks generation under this mutex.
+    // Revoke that generation synchronously before the callback can run.
+    releasing.reset();
 #ifdef _WIN32
     // A failed parallel launch or a departing client does not own another ticket's covers.
     if (!shutting_down && privacy_.acquire()) return;
@@ -1189,9 +1192,11 @@ namespace display_device {
   }
 
   void
-  session_t::restore_state_if_deferred() {
+  session_t::restore_state_if_deferred(bool abandoned_resume) {
     std::lock_guard lock { mutex };
-    if (!deferred_restore_) return;
+    // An abandoned resume never reached a video session that could request
+    // restoration on exit. All other owners still take precedence.
+    if (!abandoned_resume && !deferred_restore_) return;
 #ifdef _WIN32
     if (privacy_.acquire()) return;
 #endif

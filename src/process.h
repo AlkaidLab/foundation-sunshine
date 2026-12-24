@@ -118,6 +118,10 @@ namespace proc {
     resume_guard_t
     lock_resume_instance(const rtsp_stream::launch_session_t &ticket);
 
+    /// Background display cleanup only. Never wait for the Panel on the RTSP loop.
+    std::unique_lock<std::recursive_mutex>
+    lock_stopped_instance(const std::string &instance);
+
     /**
      * @brief Whether the current app runs no process of its own, like the Desktop entry or a detached
      *        command. Ending its stream is what ends it.

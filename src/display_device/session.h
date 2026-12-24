@@ -148,7 +148,7 @@ namespace display_device {
      * ```
      */
     void
-    restore_state(bool shutting_down = false);
+    restore_state(bool shutting_down = false, privacy_session_t::lease_t releasing = {});
 #ifdef _WIN32
     void revoke_privacy_tickets();
 #endif
@@ -168,9 +168,10 @@ namespace display_device {
     /**
      * @brief Complete a display restore that was deferred while a session was starting,
      *        if no session is starting, active or still being joined anymore.
+     * @param abandoned_resume An unpublished stream left the display prepared; the caller pins the stopped instance.
      */
     void
-    restore_state_if_deferred();
+    restore_state_if_deferred(bool abandoned_resume = false);
 
     /**
      * @brief Drop a deferred display restore: the application stays paused on the streaming layout,

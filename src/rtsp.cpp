@@ -97,10 +97,15 @@ namespace rtsp_stream {
     // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
     // the display session. The deferred check and the restore stay under the session mutex.
     void
-    restore_deferred_display_state_async() {
-      task_pool.push([]() {
+    restore_deferred_display_state_async(std::string stopped_instance = {}) {
+      task_pool.push([instance = std::move(stopped_instance)]() {
         try {
-          display_device::session_t::get().restore_state_if_deferred();
+          std::unique_lock<std::recursive_mutex> owner;
+          if (!instance.empty()) {
+            owner = proc::proc.lock_stopped_instance(instance);
+            if (!owner) return;
+          }
+          display_device::session_t::get().restore_state_if_deferred(owner.owns_lock());
         }
         catch (const std::exception &e) {
           BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
@@ -2449,7 +2454,11 @@ namespace rtsp_stream {
     if (session.require_same_instance && !lifecycle.lock) {
       // A busy instance can be retried. An obsolete ticket must not be
       // returned to the pending queue when the last RTSP socket closes.
-      if (lifecycle.stale) server->session_clear(session.id);
+      if (lifecycle.stale) {
+        session.display_request_alive->store(false);
+        server->session_clear(session.id);
+        if (session.owns_resume_display) restore_deferred_display_state_async(session.app_instance);
+      }
       respond(sock, session, &option, 409, lifecycle.stale ? "Application instance changed" : "Application busy", req->sequenceNumber, {});
       return;
     }
