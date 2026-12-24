@@ -147,7 +147,9 @@ namespace doctor {
       for (const auto &name : video::encoder_backend_names()) {
         encoder_fact_t fact;
         fact.name = name;
-        fact.configured = !facts.configured.empty() && facts.configured == name;
+        // The setting may name a codec of the backend ("hevc_nvenc" for "nvenc"): the
+        // same resolution video.cpp applies when it selects the encoder.
+        fact.configured = video::configured_encoder_backend() == name;
         fact.active = facts.active == name;
         // Checked before every backend: a stream that starts mid-run gets the GPU back after one backend.
         if (busy_streaming || streaming()) {
