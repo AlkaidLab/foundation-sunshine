@@ -25,6 +25,7 @@
 #include "src/logging_severity.h"
 
 #include "src/remote_usb/remote_usb_host_controller.h"
+#include "dualsense_pipe.h"
 
 namespace remote_usb {
 
@@ -187,6 +188,9 @@ namespace remote_usb {
           op = request.value("op", std::string {});
           token = request.value("token", std::string {});
           busid = request.value("busid", std::string {});
+          if (request.contains("dualsense_v1") && request["dualsense_v1"] == true) {
+            pipe_ = std::make_unique<dualsense_pipe>();
+          }
         }
         catch (const std::exception &) {
           reply_error("malformed handshake");
@@ -333,6 +337,12 @@ namespace remote_usb {
               self->reply_error("usbip attach did not connect");
               return;
             }
+            // Preserve socket defaults and the byte-stream relay for legacy clients.
+            if (self->pipe_ && self->handshake_.empty()) {
+              boost::system::error_code ignored;
+              socket.set_option(tcp::no_delay(true), ignored);
+              self->stream_.next_layer().set_option(tcp::no_delay(true), ignored);
+            }
             self->local_ = std::make_unique<tcp::socket>(std::move(socket));
             self->raw_stream_ = true;
             asio::async_write(self->stream_, asio::buffer(self->ready_line_),
@@ -348,12 +358,71 @@ namespace remote_usb {
                 if (self->binding_) {
                   self->startup_timer_.cancel();
                 }
+                if (self->pipe_ && self->handshake_.empty()) {
+                  BOOST_LOG(info) << "Remote USB DualSense pipeline negotiated";
+                  self->read_device(true);
+                  self->read_device(false);
+                  return;
+                }
                 self->flush_handshake_tail();
                 self->pump_local_to_remote();
               });
           });
       }
 
+      std::unique_ptr<dualsense_pipe> pipe_;
+      bool writingWin = false, writingPad = false;
+      void
+      flush_device(bool win) {
+        auto &q = win ? pipe_->toWin : pipe_->toPad;
+        auto &busy = win ? writingWin : writingPad;
+        if (busy || q.empty() || finished_.load()) return;
+        busy = true;
+        auto self = shared_from_this();
+        auto done = [self, win](boost::system::error_code e, std::size_t) {
+          if (self->finished_.load()) return;
+          if (e || self->authorization_.expired()) {
+            self->finish();
+            return;
+          }
+          (win ? self->pipe_->toWin : self->pipe_->toPad).pop_front();
+          (win ? self->writingWin : self->writingPad) = false;
+          self->flush_device(win);
+        };
+        if (win)
+          asio::async_write(*local_, asio::buffer(q.front()), done);
+        else
+          asio::async_write(stream_, asio::buffer(q.front()), done);
+      }
+      void
+      read_device(bool local) {
+        auto self = shared_from_this();
+        auto done = [self, local](boost::system::error_code e, std::size_t n) {
+          if (self->finished_.load()) return;
+          if (e || self->authorization_.expired()) {
+            self->finish();
+            return;
+          }
+          try {
+            const bool broken = self->pipe_->broken;
+            self->pipe_->feed(local, local ? self->local_buffer_.data() : self->remote_buffer_.data(), n);
+            if (!broken && self->pipe_->broken) {
+              BOOST_LOG(warning) << "Remote USB DualSense playback failed, disabling early completion";
+            }
+            self->flush_device(false);
+            self->flush_device(true);
+            self->read_device(local);
+          }
+          catch (const std::exception &ex) {
+            BOOST_LOG(info) << "DualSense tunnel stopped " << ex.what();
+            self->finish();
+          }
+        };
+        if (local)
+          local_->async_read_some(asio::buffer(local_buffer_), done);
+        else
+          stream_.async_read_some(asio::buffer(remote_buffer_), done);
+      }
       void
       flush_handshake_tail() {
         if (authorization_.expired()) {

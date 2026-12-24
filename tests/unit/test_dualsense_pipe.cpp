@@ -1,0 +1,102 @@
+#include <gtest/gtest.h>
+#include <src/remote_usb/dualsense_pipe.h>
+
+namespace {
+  using Pipe = remote_usb::dualsense_pipe;
+  using Bytes = Pipe::B;
+  void
+  feed_split(Pipe &pipe, bool local, const Bytes &data) {
+    for (auto ch : data) pipe.feed(local, &ch, 1);
+  }
+  Bytes
+  batch(unsigned id) {
+    Bytes w(4048);
+    Pipe::put(w, 0, 1);
+    Pipe::put(w, 4, id);
+    Pipe::put(w, 16, 1);
+    Pipe::put(w, 24, 3840);
+    Pipe::put(w, 32, 10);
+    for (int i = 0; i < 10; i++) {
+      Pipe::put(w, 3888 + 16 * i, 384 * i);
+      Pipe::put(w, 3892 + 16 * i, 384);
+    }
+    return w;
+  }
+  void
+  connect_pad(Pipe &p, unsigned vidpid) {
+    Bytes cmd(40), reply(320);
+    Pipe::put(cmd, 0, 0x01118003);
+    Pipe::put(reply, 0, 0x01110003);
+    Pipe::put(reply, 308, vidpid);
+    feed_split(p, true, cmd);
+    feed_split(p, false, reply);
+    ASSERT_EQ(p.toPad.front(), cmd);
+    ASSERT_EQ(p.toWin.front(), reply);
+    p.toPad.clear();
+    p.toWin.clear();
+  }
+  TEST(DualSensePipe, OtherDevicesStayTransparent) {
+    Pipe p;
+    connect_pad(p, 0x054c1234);
+    auto w = batch(13);
+    p.feed(true, w.data(), w.size());
+    ASSERT_TRUE(p.passthrough);
+    ASSERT_EQ(p.toPad.front(), w);
+    ASSERT_TRUE(p.toWin.empty());
+  }
+  TEST(DualSensePipe, RequiresLiveReportAndExactShape) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    auto w = batch(13);
+    feed_split(p, true, w);
+    ASSERT_EQ(p.toPad.front(), w);
+    p.active = true;
+    w = batch(14);
+    Pipe::put(w, 3892, 380);
+    feed_split(p, true, w);
+    ASSERT_EQ(p.toPad.back(), w);
+    ASSERT_TRUE(p.toWin.empty());
+  }
+  TEST(DualSensePipe, TenOutstandingTwoHeldAndHardwareFailure) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    p.active = true;
+    for (int i = 1; i <= 10; i++) feed_split(p, true, batch(i));
+    ASSERT_EQ(p.toWin.size(), 8u);
+    ASSERT_EQ(p.toPad.size(), 10u);
+    ASSERT_EQ(Pipe::get(p.toPad.front(), 40), 0x44533501u);
+    feed_split(p, false, Pipe::completion(batch(1), true));
+    ASSERT_EQ(p.toWin.size(), 9u);
+    ASSERT_EQ(p.full, 1u);
+    feed_split(p, false, Pipe::completion(batch(2), false));
+    ASSERT_TRUE(p.broken);
+    ASSERT_EQ(p.toWin.size(), 10u);
+    ASSERT_NE(Pipe::get(p.toWin.back(), 20), 0u);
+    feed_split(p, true, batch(11));
+    ASSERT_EQ(p.toPad.size(), 10u);
+    ASSERT_NE(Pipe::get(p.toWin.back(), 20), 0u);
+  }
+  TEST(DualSensePipe, NeverInventReports) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    Bytes read(48);
+    Pipe::put(read, 0, 1);
+    Pipe::put(read, 4, 1);
+    Pipe::put(read, 12, 1);
+    Pipe::put(read, 16, 4);
+    Pipe::put(read, 24, 64);
+    auto answer = [&](int seq) {Bytes r(112);Pipe::put(r,0,3);Pipe::put(r,4,Pipe::get(p.toPad.front(),4));p.toPad.pop_front();Pipe::put(r,24,64);r[48]=1;r[55]=seq;feed_split(p,false,r); };
+    feed_split(p, true, read);
+    answer(1);
+    p.toWin.clear();
+    Pipe::put(read, 4, 2);
+    feed_split(p, true, read);
+    ASSERT_EQ(p.toPad.size(), 10u);
+    answer(1);
+    ASSERT_TRUE(p.toWin.empty());
+    answer(2);
+    ASSERT_EQ(p.toWin.size(), 1u);
+    ASSERT_EQ(Pipe::get(p.toWin.front(), 4), 2u);
+    ASSERT_EQ(p.toWin.front()[55], 2);
+  }
+}  // namespace
