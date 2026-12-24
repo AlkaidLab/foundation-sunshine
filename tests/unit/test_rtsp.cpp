@@ -4,12 +4,14 @@
  */
 
 #include <array>
+#include <future>
 #include <limits>
 #include <string>
 
 #include "src/encoder_snapshot.h"
 #include "src/launch_session_manager.h"
 #include "src/rtsp.h"
+#include "src/thread_safe.h"
 
 #include "../tests_common.h"
 
@@ -48,6 +50,45 @@ TEST(LaunchSessionManager, ControlOnlyDepthRequestDoesNotPinCapture) {
   EXPECT_EQ(session->select_depth("10", 2, 0, reserve).bits, 10);
   ASSERT_TRUE(held);
   EXPECT_EQ(*held, 2);
+}
+
+TEST(RtspBroadcast, GuardedResumeDoesNotWaitForLastReferenceTeardown) {
+  std::promise<void> closing, release;
+  auto released = release.get_future();
+  int starts = 0;
+  auto broadcast = safe::make_shared<int>(
+    [&](int &) { ++starts; return 0; },
+    [&](int &) {
+      if (starts == 1) {
+        closing.set_value();
+        released.wait_for(5s);  // A regression must fail without hanging CI.
+      }
+    });
+  auto last = broadcast.ref();
+  auto cleanup = std::async(std::launch::async, [last = std::move(last)]() mutable {
+    last.release();
+  });
+  ASSERT_EQ(closing.get_future().wait_for(5s), std::future_status::ready);
+  auto busy = broadcast.ref(std::try_to_lock);
+  release.set_value();
+  cleanup.get();
+  EXPECT_FALSE(busy.has_value());
+  EXPECT_EQ(starts, 1);
+
+  auto retry = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(retry && *retry);
+  auto concurrent = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(concurrent && *concurrent);
+  EXPECT_EQ(retry->get(), concurrent->get());
+  EXPECT_EQ(starts, 2);
+}
+
+TEST(RtspBroadcast, BindFailureIsDistinctFromContention) {
+  auto broadcast = safe::make_shared<int>([](int &) { return -1; }, [](int &) {});
+  auto failed = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(failed.has_value());
+  EXPECT_FALSE(*failed);
+  EXPECT_FALSE(broadcast.has_ref());
 }
 
 TEST(LaunchSessionManager, InvalidatedResumeCannotBeRequeuedByClosingSockets) {

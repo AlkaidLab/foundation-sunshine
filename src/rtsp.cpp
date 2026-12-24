@@ -2442,19 +2442,26 @@ namespace rtsp_stream {
       return;
     }
     std::string announce_payload { payload };
-    // Acquire the broadcast reference before the lifecycle lock. Revalidate
-    // after that wait and release the lock before dropping the reference.
+    // Allocate without starting any threads. A rejected resume must never
+    // create (and then synchronously tear down) a broadcaster.
     auto stream_session = stream::session::alloc(config, session);
-    if (!stream_session) {
-      respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
-      return;
-    }
     auto lifecycle = proc::proc.lock_resume_instance(session);
     if (session.require_same_instance && !lifecycle.lock) {
       // A busy instance can be retried. An obsolete ticket must not be
       // returned to the pending queue when the last RTSP socket closes.
       if (lifecycle.stale) server->session_clear(session.id);
       respond(sock, session, &option, 409, lifecycle.stale ? "Application instance changed" : "Application busy", req->sequenceNumber, {});
+      return;
+    }
+    const auto broadcast = stream::session::acquire_broadcast(*stream_session, session.require_same_instance);
+    if (broadcast != stream::session::broadcast_result_e::ready) {
+      if (lifecycle.lock) lifecycle.lock.unlock();
+      if (broadcast == stream::session::broadcast_result_e::busy) {
+        respond(sock, session, &option, 409, "Broadcast busy", req->sequenceNumber, {});
+      }
+      else {
+        respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
+      }
       return;
     }
     server->insert(stream_session);

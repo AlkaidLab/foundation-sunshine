@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "utility.h"
@@ -511,16 +512,16 @@ namespace safe {
     ref() {
       std::lock_guard lg { _lock };
 
-      if (!_count) {
-        new (_object_buf.data()) element_type;
-        if (_construct(*reinterpret_cast<element_type *>(_object_buf.data()))) {
-          return ptr_t { nullptr };
-        }
-      }
+      return ref_locked();
+    }
 
-      ++_count;
-
-      return ptr_t { this };
+    /// Like ref(), but never wait for another thread's construction or teardown.
+    /// nullopt means contention; an empty ptr_t means construction failed.
+    [[nodiscard]] std::optional<ptr_t>
+    ref(std::try_to_lock_t) {
+      std::unique_lock lock { _lock, std::try_to_lock };
+      if (!lock) return std::nullopt;
+      return ref_locked();
     }
 
     /**
@@ -551,12 +552,26 @@ namespace safe {
     }
 
   private:
+    ptr_t
+    ref_locked() {
+      if (!_count) {
+        new (_object_buf.data()) element_type;
+        if (_construct(*reinterpret_cast<element_type *>(_object_buf.data()))) {
+          return ptr_t { nullptr };
+        }
+      }
+
+      ++_count;
+
+      return ptr_t { this };
+    }
+
     construct_f _construct;
     destruct_f _destruct;
 
     std::array<std::uint8_t, sizeof(element_type)> _object_buf;
 
-    std::uint32_t _count;
+    std::uint32_t _count { 0 };
     std::mutex _lock;
   };
 
