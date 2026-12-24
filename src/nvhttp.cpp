@@ -418,7 +418,7 @@ namespace nvhttp {
     auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
     if (launch_session->require_same_instance && !lifecycle.lock) {
       tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", lifecycle.stale ? 409 : 503);
+      tree.put("root.<xmlattr>.status_code", 409);
       tree.put("root.<xmlattr>.status_message", lifecycle.stale ? "Application instance changed" : "Application busy");
       return false;
     }
@@ -973,21 +973,23 @@ namespace nvhttp {
       return;
     }
 
+    const auto expected = find_arg(args, "resumeInstance");
     const auto snapshot = proc::proc.try_running_instance();
-    if (!snapshot) {
+    if (expected && !snapshot) {
       tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "Application is starting or stopping");
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", "Application busy");
       return;
     }
-    const auto &[current_appid, current_instance] = *snapshot;
+    // Legacy resume can still enter the original idle path during Panel cleanup.
+    // Do not advertise an instance token without a consistent snapshot.
+    const auto current_appid = snapshot ? snapshot->first : proc::proc.running();
     // A recovery request must never enter the idle resume-and-launch path.
-    const auto expected = find_arg(args, "resumeInstance");
     if (expected) {
       const auto requested = find_arg(args, "appid");
       if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
           !requested || *requested != std::to_string(current_appid) ||
-          expected->empty() || *expected != current_instance) {
+          expected->empty() || *expected != snapshot->second) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put("root.<xmlattr>.status_message", "Application instance changed");
@@ -1055,7 +1057,7 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
-    launch_session->app_instance = current_instance;
+    if (snapshot) launch_session->app_instance = snapshot->second;
     launch_session->require_same_instance = expected.has_value();
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
@@ -1094,7 +1096,25 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
+    // Keep a guarded display change and its rollback in the same app generation.
+    // The rollback guard runs before unlocking, and before writing the HTTP reply.
+    proc::proc_t::resume_guard_t display_owner;
+    auto rollback = util::fail_guard([&]() {
+      if (display_owner.lock && need_to_restore_display_state) {
+        need_to_restore_display_state = false;
+        display_device::session_t::get().restore_state();
+      }
+    });
     if (no_active_sessions) {
+      if (expected) {
+        display_owner = proc::proc.lock_resume_instance(*launch_session);
+        if (!display_owner.lock) {
+          tree.put("root.resume", 0);
+          tree.put("root.<xmlattr>.status_code", 409);
+          tree.put("root.<xmlattr>.status_message", display_owner.stale ? "Application instance changed" : "Application busy");
+          return;
+        }
+      }
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
@@ -1126,9 +1146,11 @@ namespace nvhttp {
     if (!register_launch_ticket(tree, launch_session, "resume")) {
       return;
     }
+    need_to_restore_display_state = false;
+    if (display_owner.lock) display_owner.lock.unlock();
 
     tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.appInstance", launch_session->app_instance);
+    if (!launch_session->app_instance.empty()) tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -1146,7 +1168,6 @@ namespace nvhttp {
     reachability::observe_client(
       net::addr_to_normalized_string(request->remote_endpoint().address()),
       reachability::now_epoch_seconds());
-    need_to_restore_display_state = false;
 
     try {
       const auto app_id = proc::proc.running();
