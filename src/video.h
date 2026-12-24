@@ -768,6 +768,10 @@ namespace video {
   int
   probe_encoders(std::optional<probe_target_t> target = std::nullopt);
 
+  /// Manual retry only. No result if a stream is using or reserving the current encoder.
+  std::optional<int>
+  retry_probe_encoders(bool (&busy)());
+
   /** One codec of a health-check probe. */
   struct doctor_codec_result_t {
     bool tested = false;
