@@ -19,6 +19,7 @@
 #include "audio.h"
 #include "crypto.h"
 #include "session_info.h"
+#include "streaming/dynamic_param_session.h"
 #include "video.h"
 
 namespace rtsp_stream {
@@ -196,6 +197,10 @@ namespace stream {
      */
     bool
     change_dynamic_param_for_client(const std::string &client_name, const video::dynamic_param_t &param);
+
+    /// Queue a change for the authenticated client. The name can disambiguate sessions owned by that client.
+    streaming::dynamic_param_session_status_e
+    change_dynamic_param_for_authenticated_client(std::string_view client_cert_uuid, std::string_view client_name, const video::dynamic_param_t &param);
 
     bool
     set_host_audio_for_client(const std::string &client_name, bool enabled);
