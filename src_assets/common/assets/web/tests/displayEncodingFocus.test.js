@@ -16,23 +16,26 @@ test('encoder search focus opens the requested controls and leaves the configure
   const pageProps = { platform: 'windows', config, encoders: [{ id: 'sw' }, { id: 'nv' }] }
   const Page = () => h(DisplayEncoding, { ...pageProps, focus: focus.value })
   const rows = (page, key) => findAll(page.root, (node) => node.attrs['data-cfg'] === key).length
-  const expanded = (page) => {
+  const expander = (page) => {
     const buttons = findAll(page.root, (node) =>
       node.tagName === 'button' && /\bm-expander__head\b/.test(node.className || node.attrs.class || ''))
     assert.equal(buttons.length, 1, 'one advanced encoder expander')
-    return buttons[0].attrs['aria-expanded']
+    return buttons[0]
   }
+  const expanded = (page) => expander(page).attrs['aria-expanded']
 
   const focused = await harness.mount(Page)
   try {
     assert.equal(rows(focused, 'nvenc_twopass'), 1)
     assert.equal(expanded(focused), 'true')
+    await focused.press(expander(focused))
+    assert.equal(expanded(focused), 'false')
     for (const value of ['', 'nvenc_twopass']) {
       focus.value = value
       await focused.settle()
       assert.equal(rows(focused, 'nvenc_twopass'), value ? 1 : 0)
       assert.equal(rows(focused, 'sw_preset'), value ? 0 : 1)
-      if (value) assert.equal(expanded(focused), 'true')
+      assert.equal(expanded(focused), value ? 'true' : 'false')
     }
   } finally {
     focused.unmount()
