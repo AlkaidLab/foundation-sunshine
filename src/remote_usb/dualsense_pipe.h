@@ -35,11 +35,28 @@ namespace remote_usb {
       bool in;
       RequestKind kind;
       T time;
+      unsigned epoch;
+      unsigned frame;
     };
     std::unordered_map<unsigned, Pending> pending;
     std::unordered_map<unsigned, unsigned> unlinks;
     std::deque<B> toWin, toPad, deferred, heldAck;
     std::deque<unsigned> readers;
+    // Reserve one slot per outstanding prefetch so a burst never evicts an edge.
+    static constexpr unsigned edge_limit = 32;
+    std::deque<B> edges;
+    unsigned playback_epoch = 0;
+    void
+    forget_idle_edges(T now) {
+      if (readers.empty() && now - demand > std::chrono::milliseconds(100)) edges.clear();
+    }
+    void
+    deliver(B b) {
+      put(b, 4, readers.front());
+      readers.pop_front();
+      delivered.assign(b.begin() + 48, b.end());
+      toWin.push_back(std::move(b));
+    }
     B tx, rx, pattern, delivered;
     bool haveReq = false, imported = false, active = false, broken = false;
     unsigned serial = 0x60000000, reads = 0, outs = 0;
@@ -56,6 +73,7 @@ namespace remote_usb {
     void
     fallback_reads() {
       direct_reads = true;
+      edges.clear();
       for (auto &[id, request] : pending)
         if (request.kind == prefetch_read) request.kind = discard_late;
       reads = 0;
@@ -72,6 +90,16 @@ namespace remote_usb {
       for (auto &[id, request] : pending) {
         if (now - request.time <= std::chrono::milliseconds(900)) continue;
         if (request.kind == prefetch_read) stale_reads = true;
+        if (request.kind == verify_out) {
+          B failed(48);
+          put(failed, 4, id);
+          put(failed, 28, request.frame);
+          toWin.push_back(completion(failed, false));
+          request.kind = discard_late;
+          --outs;
+          broken = true;
+          playback_ready = false;
+        }
         if (request.kind == pipelined_out) {
           request.kind = discard_late;
           --outs;
@@ -81,10 +109,9 @@ namespace remote_usb {
       if (stale_reads) fallback_reads();
       if (broken) drain();
     }
-    unsigned accepted = 0, full = 0;
     void
     submit(B b, RequestKind kind) {
-      if (pending.size() >= 256 || !pending.emplace(get(b, 4), Pending { get(b, 12) == 1, kind, C::now() }).second)
+      if (pending.size() >= 256 || !pending.emplace(get(b, 4), Pending { get(b, 12) == 1, kind, C::now(), playback_epoch, get(b, 28) }).second)
         throw std::runtime_error("duplicate or excessive USB requests");
       // Only ISO OUT. USB/IP setup bytes are otherwise unused for this endpoint.
       if (kind == pipelined_out) {
@@ -96,7 +123,7 @@ namespace remote_usb {
     void
     prefetch() {
       if (pattern.empty() || (readers.empty() && C::now() - demand > std::chrono::milliseconds(40))) return;
-      while (reads < 10) {
+      while (reads < 10 && reads + edges.size() < edge_limit) {
         if (serial >= 0x70000000) throw std::runtime_error("id wrap");
         put(pattern, 4, serial++);
         submit(pattern, prefetch_read);
@@ -159,10 +186,15 @@ namespace remote_usb {
           submit(std::move(b), direct);
           continue;
         }
+        // Verification uses the same hardware budget as early acknowledgments.
+        if (!playback_ready && !broken) {
+          ++outs;
+          submit(std::move(b), verify_out);
+          continue;
+        }
         auto reply = completion(b, !broken);
         if (!broken) {
           submit(std::move(b), pipelined_out);
-          ++accepted;
           ++outs;
         }
         heldAck.push_back(std::move(reply));
@@ -197,7 +229,9 @@ namespace remote_usb {
         return;
       }
       if (imported && get(b, 12) == 1 && get(b, 16) == 4 && get(b, 24) == 64 && b.size() == 48) {
-        demand = C::now();
+        auto now = C::now();
+        forget_idle_edges(now);
+        demand = now;
         if (direct_reads) {
           submit(std::move(b), direct);
           return;
@@ -209,16 +243,16 @@ namespace remote_usb {
         if (readers.size() >= 16) throw std::runtime_error("too many reads");
         readers.push_back(id);
         pattern = std::move(b);
+        if (!edges.empty()) {
+          deliver(std::move(edges.front()));
+          edges.pop_front();
+        }
         prefetch();
         return;
       }
       if (imported && active && iso(b)) {
         // The exporter can lose its ISO bridge after the TLS handshake when
         // mixed interface claiming fails. Prove playback before issuing credit.
-        if (!playback_ready && !broken) {
-          submit(std::move(b), verify_out);
-          return;
-        }
         if (deferred.size() >= 8) throw std::runtime_error("too many writes");
         deferred.push_back(std::move(b));
         drain();
@@ -227,8 +261,7 @@ namespace remote_usb {
       if (!get(b, 16) && (b[40] & 0x60) == 0 &&
           (b[41] == 9 || (b[41] == 11 && b[44] == 1))) {
         playback_ready = false;
-        for (auto &[seq, req] : pending)
-          if (req.kind == verify_out) req.kind = direct;
+        ++playback_epoch;
       }
       // Read-only queries (volume etc.) can pass the OUT backlog.
       // For a configuration/interface change, submit previous writes first.
@@ -251,7 +284,12 @@ namespace remote_usb {
             if (target != pending.end()) {
               if (cancelled.size() == 64) cancelled.pop_front();
               cancelled.emplace_back(target->first, target->second.in);
+              bool verification = target->second.kind == verify_out;
               pending.erase(target);
+              if (verification) {
+                --outs;
+                drain();
+              }
             }
           }
           unlinks.erase(it);
@@ -271,15 +309,20 @@ namespace remote_usb {
         bool ok = b.size() == 208 && !get(b, 20) && get(b, 24) == 3840 && get(b, 32) == 10 && !get(b, 36);
         for (unsigned i = 0; ok && i < 10; i++) ok = get(b, 56 + 16 * i) == 384 && !get(b, 60 + 16 * i);
         if (p.kind == verify_out) {
-          if (ok) playback_ready = true;
+          --outs;
+          if (!ok) {
+            broken = true;
+            playback_ready = false;
+          }
+          else if (!broken && p.epoch == playback_epoch) {
+            playback_ready = true;
+          }
           toWin.push_back(std::move(b));
+          drain();
           return;
         }
         --outs;
-        if (ok)
-          ++full;
-        else
-          broken = true;
+        if (!ok) broken = true;
         drain();
         return;
       }
@@ -287,9 +330,26 @@ namespace remote_usb {
         bool report = b.size() == 112 && !get(b, 20) && b[48] == 1;
         if (p.kind == prefetch_read) {
           --reads;
-          if (report)
+          if (report) {
+            forget_idle_edges(C::now());
+            if (readers.empty()) {
+              // Never replay a stale stick-only sample. Compare with the tail,
+              // not the last delivered state: a release can follow a queued press.
+              if (C::now() - demand <= std::chrono::milliseconds(100)) {
+                auto first = b.begin() + 56;
+                const bool changed = !edges.empty() ? !std::equal(first, first + 3, edges.back().begin() + 56) :
+                                                      delivered.size() != 64 || !std::equal(first, first + 3, delivered.begin() + 8);
+                if (changed)
+                  edges.push_back(std::move(b));
+              }
+            }
+            else if (delivered.size() != 64 || !std::equal(delivered.begin(), delivered.end(), b.begin() + 48)) {
+              deliver(std::move(b));
+            }
             prefetch();
-          else if (!reads && readers.size() > 1) {
+            return;
+          }
+          if (!reads && readers.size() > 1) {
             put(b, 4, readers.front());
             readers.pop_front();
             toWin.push_back(std::move(b));
@@ -297,7 +357,6 @@ namespace remote_usb {
             return;
           }
           if (readers.empty()) return;
-          if (report && delivered.size() == 64 && std::equal(delivered.begin(), delivered.end(), b.begin() + 48)) return;
           put(b, 4, readers.front());
           readers.pop_front();
         }

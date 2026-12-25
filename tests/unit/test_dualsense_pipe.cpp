@@ -73,7 +73,7 @@ namespace {
     ASSERT_EQ(Pipe::get(p.toPad.front(), 40), 0x44533501u);
     feed_split(p, false, Pipe::completion(batch(1), true));
     ASSERT_EQ(p.toWin.size(), 9u);
-    ASSERT_EQ(p.full, 1u);
+    ASSERT_EQ(p.outs, 9u);
     feed_split(p, false, Pipe::completion(batch(2), false));
     ASSERT_TRUE(p.broken);
     ASSERT_EQ(p.toWin.size(), 10u);
@@ -130,26 +130,14 @@ namespace {
       feed_split(p, true, batch(id));
       ASSERT_TRUE(p.toWin.empty());
       ASSERT_EQ(p.toPad.back(), batch(id));
+    }
+    for (unsigned id = 1; id < 5; ++id) {
       auto failed = Pipe::completion(batch(id), false);
       feed_split(p, false, failed);
       ASSERT_EQ(p.toWin.front(), failed);
       p.toWin.clear();
+      ASSERT_FALSE(p.playback_ready);
     }
-    ASSERT_FALSE(p.playback_ready);
-  }
-  TEST(DualSensePipe, PlaybackTimeoutDoesNotDiscardHid) {
-    Pipe p;
-    connect_pad(p, 0x054c0ce6);
-    p.active = p.playback_ready = true;
-    for (unsigned id = 1; id <= 10; ++id) p.command(batch(id));
-    p.expire(Pipe::C::now() + std::chrono::seconds(1));
-    ASSERT_TRUE(p.broken);
-    ASSERT_EQ(p.toWin.size(), 10u);
-    ASSERT_NE(Pipe::get(p.toWin.back(), 20), 0u);
-    ASSERT_FALSE(p.direct_reads);
-    feed_split(p, false, Pipe::completion(batch(2), true));
-    ASSERT_EQ(p.toWin.size(), 10u);
-    ASSERT_EQ(p.outs, 0u);
   }
   Bytes
   read_report(unsigned id) {
@@ -160,6 +148,29 @@ namespace {
     Pipe::put(b, 16, 4);
     Pipe::put(b, 24, 64);
     return b;
+  }
+  TEST(DualSensePipe, PlaybackTimeoutDoesNotDiscardHid) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    p.active = p.playback_ready = true;
+    for (unsigned id = 1; id <= 10; ++id) p.command(batch(id));
+    for (auto &entry : p.pending) entry.second.time -= std::chrono::seconds(1);
+    p.command(read_report(20));
+    p.expire(Pipe::C::now());
+    ASSERT_TRUE(p.broken);
+    ASSERT_EQ(p.toWin.size(), 10u);
+    ASSERT_NE(Pipe::get(p.toWin.back(), 20), 0u);
+    ASSERT_FALSE(p.direct_reads);
+    feed_split(p, false, Pipe::completion(batch(2), true));
+    ASSERT_EQ(p.toWin.size(), 10u);
+    ASSERT_EQ(p.outs, 0u);
+    Bytes hid(112);
+    Pipe::put(hid, 0, 3);
+    Pipe::put(hid, 4, Pipe::get(p.toPad.at(10), 4));
+    Pipe::put(hid, 24, 64);
+    hid[48] = 1;
+    feed_split(p, false, hid);
+    EXPECT_EQ(Pipe::get(p.toWin.back(), 4), 20u);
   }
   TEST(DualSensePipe, HidTimeoutFallsBackAndIgnoresStaleSamples) {
     Pipe p;
@@ -222,5 +233,87 @@ namespace {
     Pipe::put(reply, 4, 3);
     feed_split(p, false, reply);
     ASSERT_EQ(p.toWin.back(), reply);
+  }
+
+  TEST(DualSensePipe, PreservesBothEdgesAcrossMissingReaders) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    auto send = [&](int seq, int buttons) {
+      Bytes r(112);
+      Pipe::put(r, 0, 3);
+      Pipe::put(r, 4, Pipe::get(p.toPad.front(), 4));
+      p.toPad.pop_front();
+      Pipe::put(r, 24, 64);
+      r[48] = 1;
+      r[55] = seq;
+      r[56] = buttons;
+      feed_split(p, false, r);
+    };
+    p.command(read_report(1));
+    send(1, 8);
+    p.command(read_report(2));
+    send(2, 8);
+    p.toWin.clear();
+    send(3, 24);
+    send(4, 24);
+    send(5, 8);
+    ASSERT_TRUE(p.toWin.empty());
+    p.command(read_report(3));
+    p.command(read_report(4));
+    ASSERT_EQ(p.toWin.size(), 2u);
+    EXPECT_EQ(p.toWin[0][55], 3);
+    EXPECT_EQ(p.toWin[1][55], 5);
+    EXPECT_EQ(Pipe::get(p.toWin[1], 4), 4u);
+    send(6, 24);
+    p.demand -= std::chrono::seconds(1);
+    p.command(read_report(5));
+    ASSERT_EQ(p.toWin.size(), 2u);
+    send(7, 8);
+    EXPECT_EQ(p.toWin.back()[55], 7);
+  }
+  TEST(DualSensePipe, VerificationBudgetAndFailure) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    p.active = true;
+    for (unsigned id = 1; id <= 11; ++id) p.command(batch(id));
+    EXPECT_EQ(p.outs, 10u);
+    EXPECT_EQ(p.toPad.size(), 10u);
+    p.response(Pipe::completion(batch(1), true));
+    EXPECT_EQ(p.outs, 10u);
+    EXPECT_EQ(p.toPad.size(), 11u);
+    p.response(Pipe::completion(batch(2), false));
+    EXPECT_TRUE(p.broken);
+    EXPECT_FALSE(p.playback_ready);
+    p.expire(Pipe::C::now() + std::chrono::seconds(1));
+    EXPECT_EQ(p.outs, 0u);
+    EXPECT_EQ(p.toWin.size(), 11u);
+    p.response(Pipe::completion(batch(3), true));
+    EXPECT_EQ(p.toWin.size(), 11u);
+    EXPECT_FALSE(p.playback_ready);
+  }
+
+  TEST(DualSensePipe, VerificationTimeoutDoesNotGrantCreditAfterReset) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    p.active = true;
+    p.command(batch(1));
+    Bytes reset(48);
+    Pipe::put(reset, 0, 1);
+    Pipe::put(reset, 4, 2);
+    reset[40] = 1;
+    reset[41] = 11;
+    reset[44] = 1;
+    p.command(reset);
+    p.response(Pipe::completion(batch(1), true));
+    EXPECT_FALSE(p.playback_ready);
+    p.command(batch(3));
+    EXPECT_EQ(p.outs, 1u);
+    p.expire(Pipe::C::now() + std::chrono::seconds(1));
+    ASSERT_TRUE(p.broken);
+    EXPECT_EQ(p.outs, 0u);
+    EXPECT_EQ(p.toWin.back(), Pipe::completion(batch(3), false));
+    p.response(Pipe::completion(batch(3), true));
+    EXPECT_FALSE(p.playback_ready);
+    EXPECT_EQ(p.toWin.size(), 2u);
   }
 }  // namespace
