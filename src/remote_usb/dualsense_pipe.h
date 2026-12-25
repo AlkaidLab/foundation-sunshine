@@ -40,7 +40,17 @@ namespace remote_usb {
     };
     std::unordered_map<unsigned, Pending> pending;
     std::unordered_map<unsigned, unsigned> unlinks;
-    std::deque<B> toWin, toPad, deferred, heldAck;
+    struct Queued {
+      B bytes;
+      unsigned epoch;
+    };
+    struct Ack {
+      B completion;
+      std::vector<B> late_unlinks;
+    };
+    std::deque<B> toWin, toPad;
+    std::deque<Queued> deferred;
+    std::deque<Ack> heldAck;
     std::deque<unsigned> readers;
     // Reserve one slot per outstanding prefetch so a burst never evicts an edge.
     static constexpr unsigned edge_limit = 32;
@@ -48,10 +58,11 @@ namespace remote_usb {
     unsigned playback_epoch = 0;
     void
     forget_idle_edges(T now) {
-      if (readers.empty() && now - demand > std::chrono::milliseconds(100)) edges.clear();
+      if (readers.empty() && now - last_delivery > std::chrono::milliseconds(100)) edges.clear();
     }
     void
     deliver(B b) {
+      last_delivery = C::now();
       put(b, 4, readers.front());
       readers.pop_front();
       delivered.assign(b.begin() + 48, b.end());
@@ -61,7 +72,7 @@ namespace remote_usb {
     bool haveReq = false, imported = false, active = false, broken = false;
     unsigned serial = 0x60000000, reads = 0, outs = 0;
     static constexpr unsigned limit = 10;
-    T demand {};
+    T demand {}, last_delivery {};
     bool playback_ready = false;
     bool direct_reads = false;
     // Keep direction information long enough to consume a racing RET_SUBMIT.
@@ -110,8 +121,8 @@ namespace remote_usb {
       if (broken) drain();
     }
     void
-    submit(B b, RequestKind kind) {
-      if (pending.size() >= 256 || !pending.emplace(get(b, 4), Pending { get(b, 12) == 1, kind, C::now(), playback_epoch, get(b, 28) }).second)
+    submit(B b, RequestKind kind, unsigned epoch = 0) {
+      if (pending.size() >= 256 || !pending.emplace(get(b, 4), Pending { get(b, 12) == 1, kind, C::now(), epoch, get(b, 28) }).second)
         throw std::runtime_error("duplicate or excessive USB requests");
       // Only ISO OUT. USB/IP setup bytes are otherwise unused for this endpoint.
       if (kind == pipelined_out) {
@@ -162,7 +173,8 @@ namespace remote_usb {
       unsigned reserve = 2;
       auto wait = outs > limit - reserve ? outs - (limit - reserve) : 0;
       while (!heldAck.empty() && (broken || heldAck.size() > wait)) {
-        auto b = std::move(heldAck.front());
+        auto ack = std::move(heldAck.front());
+        auto &b = ack.completion;
         heldAck.pop_front();
         if (broken) {
           put(b, 20, unsigned(-5));
@@ -174,22 +186,23 @@ namespace remote_usb {
           }
         }
         toWin.push_back(std::move(b));
+        for (auto &unlink : ack.late_unlinks) toWin.push_back(std::move(unlink));
       }
     }
     void
     drain() {
       flushCredit();
       while (!deferred.empty() && (broken || outs < limit)) {
-        B b = std::move(deferred.front());
+        auto [b, epoch] = std::move(deferred.front());
         deferred.pop_front();
         if (!get(b, 16)) {
           submit(std::move(b), direct);
           continue;
         }
         // Verification uses the same hardware budget as early acknowledgments.
-        if (!playback_ready && !broken) {
+        if ((!playback_ready || epoch != playback_epoch) && !broken) {
           ++outs;
-          submit(std::move(b), verify_out);
+          submit(std::move(b), verify_out, epoch);
           continue;
         }
         auto reply = completion(b, !broken);
@@ -197,7 +210,7 @@ namespace remote_usb {
           submit(std::move(b), pipelined_out);
           ++outs;
         }
-        heldAck.push_back(std::move(reply));
+        heldAck.push_back({ std::move(reply), {} });
         flushCredit();
       }
     }
@@ -208,8 +221,20 @@ namespace remote_usb {
       if (id >= 0x60000000 && id < 0x70000000) throw std::runtime_error("reserved id");
       if (get(b, 0) == 2) {
         auto target = get(b, 20);
+        // The retained completion owns the reply order even if hardware
+        // has already completed this batch out of order.
+        for (auto &ack : heldAck) {
+          if (get(ack.completion, 4) != target) continue;
+          if (ack.late_unlinks.size() >= 16) throw std::runtime_error("too many late unlinks");
+          B reply(48);
+          put(reply, 0, 4);
+          put(reply, 4, id);
+          put(reply, 20, unsigned(-2));
+          ack.late_unlinks.push_back(std::move(reply));
+          return;
+        }
         auto it = std::find(readers.begin(), readers.end(), target);
-        auto jt = std::find_if(deferred.begin(), deferred.end(), [&](auto &x) { return get(x, 4) == target; });
+        auto jt = std::find_if(deferred.begin(), deferred.end(), [&](auto &x) { return get(x.bytes, 4) == target; });
         auto p = pending.find(target);
         if (it != readers.end() || jt != deferred.end() || (p != pending.end() && p->second.kind == pipelined_out)) {
           bool cancel = it != readers.end() || jt != deferred.end();
@@ -254,7 +279,7 @@ namespace remote_usb {
         // The exporter can lose its ISO bridge after the TLS handshake when
         // mixed interface claiming fails. Prove playback before issuing credit.
         if (deferred.size() >= 8) throw std::runtime_error("too many writes");
-        deferred.push_back(std::move(b));
+        deferred.push_back({ std::move(b), playback_epoch });
         drain();
         return;
       }
@@ -267,7 +292,7 @@ namespace remote_usb {
       // For a configuration/interface change, submit previous writes first.
       if (!get(b, 16) && (b[40] & 0x60) == 0 && (b[41] == 11 || b[41] == 9) && !deferred.empty()) {
         if (deferred.size() >= 8) throw std::runtime_error("too many barriers");
-        deferred.push_back(std::move(b));
+        deferred.push_back({ std::move(b), playback_epoch });
         return;
       }
       submit(std::move(b), direct);
@@ -335,7 +360,7 @@ namespace remote_usb {
             if (readers.empty()) {
               // Never replay a stale stick-only sample. Compare with the tail,
               // not the last delivered state: a release can follow a queued press.
-              if (C::now() - demand <= std::chrono::milliseconds(100)) {
+              if (C::now() - last_delivery <= std::chrono::milliseconds(100)) {
                 auto first = b.begin() + 56;
                 const bool changed = !edges.empty() ? !std::equal(first, first + 3, edges.back().begin() + 56) :
                                                       delivered.size() != 64 || !std::equal(first, first + 3, delivered.begin() + 8);
@@ -362,6 +387,7 @@ namespace remote_usb {
         }
         if (report) {
           delivered.assign(b.begin() + 48, b.end());
+          last_delivery = C::now();
           active = true;
         }
       }

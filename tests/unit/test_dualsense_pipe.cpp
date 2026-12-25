@@ -252,6 +252,8 @@ namespace {
     p.command(read_report(1));
     send(1, 8);
     p.command(read_report(2));
+    p.demand -= std::chrono::seconds(1);
+    p.last_delivery -= std::chrono::seconds(1);
     send(2, 8);
     p.toWin.clear();
     send(3, 24);
@@ -265,7 +267,7 @@ namespace {
     EXPECT_EQ(p.toWin[1][55], 5);
     EXPECT_EQ(Pipe::get(p.toWin[1], 4), 4u);
     send(6, 24);
-    p.demand -= std::chrono::seconds(1);
+    p.last_delivery -= std::chrono::seconds(1);
     p.command(read_report(5));
     ASSERT_EQ(p.toWin.size(), 2u);
     send(7, 8);
@@ -315,5 +317,44 @@ namespace {
     p.response(Pipe::completion(batch(3), true));
     EXPECT_FALSE(p.playback_ready);
     EXPECT_EQ(p.toWin.size(), 2u);
+  }
+
+  TEST(DualSensePipe, DeferredVerificationKeepsOriginalEpoch) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    p.active = true;
+    for (unsigned i = 1; i <= 11; ++i) p.command(batch(i));
+    Bytes reset(48);
+    Pipe::put(reset, 0, 1);
+    Pipe::put(reset, 4, 12);
+    reset[40] = 1;
+    reset[41] = 11;
+    reset[44] = 1;
+    p.command(reset);
+    p.response(Pipe::completion(batch(1), true));
+    ASSERT_EQ(p.pending.at(11).epoch, 0u);
+    p.response(Pipe::completion(batch(11), true));
+    ASSERT_FALSE(p.playback_ready);
+    p.command(batch(13));
+    ASSERT_EQ(p.pending.at(13).kind, Pipe::verify_out);
+    p.response(Pipe::completion(batch(13), true));
+    EXPECT_TRUE(p.playback_ready);
+  }
+  TEST(DualSensePipe, HeldCompletionPrecedesLateUnlink) {
+    Pipe p;
+    connect_pad(p, 0x054c0ce6);
+    p.active = p.playback_ready = true;
+    for (unsigned i = 1; i <= 10; ++i) p.command(batch(i));
+    Bytes unlink(48);
+    Pipe::put(unlink, 0, 2);
+    Pipe::put(unlink, 4, 11);
+    Pipe::put(unlink, 20, 9);
+    p.command(unlink);
+    ASSERT_EQ(p.toWin.size(), 8u);
+    p.response(Pipe::completion(batch(1), true));
+    ASSERT_EQ(p.toWin.size(), 10u);
+    EXPECT_EQ(Pipe::get(p.toWin[8], 4), 9u);
+    EXPECT_EQ(Pipe::get(p.toWin[9], 4), 11u);
+    EXPECT_EQ(Pipe::get(p.toWin[9], 20), unsigned(-2));
   }
 }  // namespace
