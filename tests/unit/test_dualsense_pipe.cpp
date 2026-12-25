@@ -371,13 +371,36 @@ namespace {
       // The first write completes after the deadline. No second write started.
       p.toPad.pop_front();
       p.command(read_report(3));
-      p.drop_expired_unsent();
+      p.prepare_device_write(Pipe::C::now());
       ASSERT_FALSE(p.toPad.empty());
       EXPECT_EQ(Pipe::get(p.toPad.front(), 16), 4u);
       EXPECT_FALSE(p.pending.contains(2));
       EXPECT_TRUE(p.pending.contains(1));
       p.response(Pipe::completion(batch(1), true));
       EXPECT_FALSE(p.pending.contains(1));
+      EXPECT_EQ(p.toWin.size(), 2u);
+    }
+  }
+  TEST(DualSensePipe, WriteCompletionExpiresBacklogBeforeNextTimerTick) {
+    for (bool verified : { false, true }) {
+      Pipe p;
+      connect_pad(p, 0x054c0ce6);
+      p.active = true;
+      p.playback_ready = verified;
+      p.command(batch(1));
+      p.command(batch(2));
+      ASSERT_EQ(p.toPad.size(), 2u);
+      p.toPad.pop_front();
+      p.prepare_device_write(Pipe::C::now() + std::chrono::milliseconds(950));
+      EXPECT_TRUE(p.toPad.empty());
+      EXPECT_TRUE(p.broken);
+      EXPECT_EQ(p.outs, 0u);
+      EXPECT_FALSE(p.pending.contains(2));
+      EXPECT_TRUE(p.pending.contains(1));
+      ASSERT_EQ(p.toWin.size(), 2u);
+      for (const auto &reply : p.toWin) EXPECT_EQ(Pipe::get(reply, 20) == 0, verified);
+      p.response(Pipe::completion(batch(1), true));
+      EXPECT_TRUE(p.pending.empty());
       EXPECT_EQ(p.toWin.size(), 2u);
     }
   }

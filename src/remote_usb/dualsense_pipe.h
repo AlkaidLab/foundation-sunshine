@@ -123,8 +123,10 @@ namespace remote_usb {
     // Only inspect the queue between writes. While asio owns the front
     // buffer it cannot be removed, even after a timeout was reported.
     void
-    drop_expired_unsent() {
-      if (passthrough) return;
+    prepare_device_write(T now) {
+      if (passthrough || toPad.empty()) return;
+      // The previous async write can finish between timer ticks.
+      expire(now);
       while (!toPad.empty()) {
         const auto &b = toPad.front();
         if (b.size() < 48 || get(b, 0) != 1) break;

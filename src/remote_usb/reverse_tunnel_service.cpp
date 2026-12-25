@@ -390,7 +390,7 @@ namespace remote_usb {
         auto &q = win ? pipe_->toWin : pipe_->toPad;
         auto &busy = win ? writingWin : writingPad;
         if (busy || finished_.load()) return;
-        if (!win) pipe_->drop_expired_unsent();
+        if (!win) pipe_->prepare_device_write(dualsense_pipe::C::now());
         if (q.empty()) return;
         busy = true;
         auto self = shared_from_this();
@@ -402,9 +402,17 @@ namespace remote_usb {
           }
           (win ? self->pipe_->toWin : self->pipe_->toPad).pop_front();
           (win ? self->writingWin : self->writingPad) = false;
-          self->flush_device(win);
-          // Resume only the source of this output, after its queue drains.
-          if (self->pipe_->passthrough) self->read_device(!win);
+          try {
+            self->flush_device(win);
+            // Expiring queued playback can generate failures for Windows.
+            if (!win) self->flush_device(true);
+            // Resume only the source of this output, after its queue drains.
+            if (self->pipe_->passthrough) self->read_device(!win);
+          }
+          catch (const std::exception &ex) {
+            BOOST_LOG(info) << "DualSense tunnel stopped " << ex.what();
+            self->finish();
+          }
         };
         if (win)
           asio::async_write(*local_, asio::buffer(q.front()), done);
