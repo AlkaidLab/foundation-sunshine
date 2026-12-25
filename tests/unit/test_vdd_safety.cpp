@@ -253,6 +253,19 @@ TEST(VddModeRefreshSafety, MatchesRotatedModesOnlyWhenOrientationSwapsAxes) {
     match_e::none);
 }
 
+TEST(VddFrameChannelSafety, SkipsWaitOnlyForDeniedControlAndAbsentLegacyMappings) {
+  using namespace platf::dxgi::vdd_frame_channel;
+  EXPECT_TRUE(skip_legacy_wait(channel_selection::caps_access_denied, 16, 16));
+  EXPECT_FALSE(skip_legacy_wait(channel_selection::caps_access_denied, 15, 16));
+  EXPECT_FALSE(skip_legacy_wait(channel_selection::caps_access_denied, 0, 0));
+
+  for (auto probe : {channel_selection::forced_legacy, channel_selection::caps_unsupported,
+                     channel_selection::caps_failed, channel_selection::unknown,
+                     channel_selection::open_not_ready, channel_selection::sealed_opened}) {
+    EXPECT_FALSE(skip_legacy_wait(probe, 16, 16));
+  }
+}
+
 TEST(VddFrameChannelSafety, SelectsExactOrSoleProducerWithoutAmbiguity) {
   using namespace platf::dxgi::vdd_frame_channel;
 
