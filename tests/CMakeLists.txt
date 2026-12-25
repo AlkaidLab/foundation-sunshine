@@ -621,6 +621,19 @@ target_link_libraries(ai_provider_unit_tests PRIVATE gtest_main nlohmann_json::n
 set_target_properties(ai_provider_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME ai_provider_unit_tests COMMAND ai_provider_unit_tests)
 
+add_executable(dsu_server_unit_tests
+        ${CMAKE_SOURCE_DIR}/tests/tools/test_dsu_server.cpp
+        ${CMAKE_SOURCE_DIR}/src/platform/windows/dsu_server.cpp)
+target_include_directories(dsu_server_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(dsu_server_unit_tests PRIVATE Boost::asio Boost::crc Boost::log
+        Threads::Threads gtest_main sunshine_project_options sunshine_coverage)
+set_target_properties(dsu_server_unit_tests PROPERTIES CXX_STANDARD 23)
+if (WIN32)
+    target_link_libraries(dsu_server_unit_tests PRIVATE ws2_32 mswsock)
+endif ()
+add_test(NAME dsu_server_unit_tests COMMAND dsu_server_unit_tests)
+set_tests_properties(dsu_server_unit_tests PROPERTIES TIMEOUT 40)
+
 add_executable(beast_http_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/tools/test_beast_http.cpp)
 target_include_directories(beast_http_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
