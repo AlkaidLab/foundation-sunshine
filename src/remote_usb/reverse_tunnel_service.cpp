@@ -389,7 +389,9 @@ namespace remote_usb {
       flush_device(bool win) {
         auto &q = win ? pipe_->toWin : pipe_->toPad;
         auto &busy = win ? writingWin : writingPad;
-        if (busy || q.empty() || finished_.load()) return;
+        if (busy || finished_.load()) return;
+        if (!win) pipe_->drop_expired_unsent();
+        if (q.empty()) return;
         busy = true;
         auto self = shared_from_this();
         auto done = [self, win](boost::system::error_code e, std::size_t) {

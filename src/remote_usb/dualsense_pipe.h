@@ -120,6 +120,21 @@ namespace remote_usb {
       if (stale_reads) fallback_reads();
       if (broken) drain();
     }
+    // Only inspect the queue between writes. While asio owns the front
+    // buffer it cannot be removed, even after a timeout was reported.
+    void
+    drop_expired_unsent() {
+      if (passthrough) return;
+      while (!toPad.empty()) {
+        const auto &b = toPad.front();
+        if (b.size() < 48 || get(b, 0) != 1) break;
+        auto it = pending.find(get(b, 4));
+        if (it == pending.end() || it->second.kind != discard_late) break;
+        // No response can arrive for a request we never sent.
+        pending.erase(it);
+        toPad.pop_front();
+      }
+    }
     void
     submit(B b, RequestKind kind, unsigned epoch = 0) {
       if (pending.size() >= 256 || !pending.emplace(get(b, 4), Pending { get(b, 12) == 1, kind, C::now(), epoch, get(b, 28) }).second)
