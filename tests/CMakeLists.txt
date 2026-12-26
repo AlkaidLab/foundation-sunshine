@@ -457,6 +457,7 @@ add_test(NAME display_bounded_call_unit_tests COMMAND display_bounded_call_unit_
 add_executable(display_settings_restore_unit_tests
         unit/test_display_settings_restore.cpp
         unit/test_privacy_screen_layout.cpp
+        unit/test_display_hdr_change.cpp
         ${CMAKE_SOURCE_DIR}/src/display_device/to_string.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_device/settings_restore.cpp)
 target_link_libraries(display_settings_restore_unit_tests PRIVATE gtest_main Boost::boost Boost::log Boost::format
@@ -1679,6 +1680,7 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_calibratio
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_devices.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_display_settings_restore.cpp)
+list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_display_hdr_change.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_privacy_screen_layout.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_sink_plan.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_default_wait.cpp)

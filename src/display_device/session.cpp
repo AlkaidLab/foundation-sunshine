@@ -648,8 +648,8 @@ namespace display_device {
           // Never run topology preparation or failure cleanup underneath live capture.
           const auto result = mode.apply_when_released(
             streaming::display_mode_gate, current_vdd_client_id, current_vdd_device_id,
-            settings.active_mode_change_needed(config_copy),
-            [&]() { return settings.apply_active_display_mode(config_copy); });
+            settings.active_mode_change_needed(config_copy, monitor_created),
+            [&]() { return settings.apply_active_display_mode(config_copy, monitor_created); });
           using mode_result = deferred_mode_t::result_e;
           if (result == mode_result::stale) return true;
           if (result == mode_result::retry) {
@@ -658,6 +658,13 @@ namespace display_device {
           }
           if (result == mode_result::failed) {
             BOOST_LOG(warning) << "[Display Deferred Retry] Could not apply active display mode; continuing stream";
+          }
+          if (result == mode_result::done && monitor_created && should_prepare_vdd && config_copy.change_hdr_state &&
+              config_copy.device_id == current_vdd_device_id) {
+            // The active path just consumed the fresh VDD's first forced HDR
+            // commit. Clear the marker so reusing this monitor does not close
+            // and reopen HDR once more; retry/failed/stale keep it.
+            pending_vdd_.monitor_created = false;
           }
 
           if (should_prepare_vdd && client_cert_uuid == current_vdd_identifier && config_copy.device_id == current_vdd_device_id) {

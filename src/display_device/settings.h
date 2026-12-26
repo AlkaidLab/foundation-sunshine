@@ -175,13 +175,13 @@ namespace display_device {
       const boost::optional<active_topology_t> &pre_saved_initial_topology = boost::none,
       bool force_commit_vdd_hdr = false);
 
-    /** Empty if the current mode is not readable yet. */
+    /** Check whether the requested mode or HDR state differs. Empty if the active state could not be read. */
     std::optional<bool>
-    active_mode_change_needed(const parsed_config_t &config) const;
+    active_mode_change_needed(const parsed_config_t &config, bool force_commit_vdd_hdr = false) const;
 
-    /** Apply only the requested mode. Empty means no write was attempted. */
+    /** Apply only the requested mode and HDR state. Empty means no write was attempted. */
     std::optional<bool>
-    apply_active_display_mode(const parsed_config_t &config);
+    apply_active_display_mode(const parsed_config_t &config, bool force_commit_vdd_hdr = false);
 
     /**
      * @brief Revert the applied configuration and restore the previous settings.
