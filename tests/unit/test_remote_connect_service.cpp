@@ -475,10 +475,49 @@ TEST(RemoteConnectService, CannotEnableWithoutCustomDiscoveryPeer) {
   ASSERT_TRUE(save_settings(*saved));
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
 
-  EXPECT_EQ(remote_connect::set_enabled(true), settings_result_e::invalid);
+  EXPECT_EQ(remote_connect::set_enabled(true), settings_result_e::custom_peer_required);
   EXPECT_FALSE(remote_connect::status().enabled);
   EXPECT_FALSE(remote_connect::status().running);
   EXPECT_EQ(runtime_start_calls.load(), 0);
+}
+
+TEST(RemoteConnectService, StartupPeerAllowsReenablingWithoutSavingTheTemporaryAddress) {
+  for (const auto key : { "remote_connect_peer", "remote_connect_custom_peer" }) {
+    SCOPED_TRACE(key);
+    ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+    auto saved = *load_settings(false);
+    saved.custom_peer.clear();
+    saved.saved_peers.clear();
+    ASSERT_TRUE(save_settings(saved));
+    config::overrides[key] = "node.example:11010";
+    ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+    ASSERT_TRUE(remote_connect::status().running);
+    ASSERT_EQ(set_enabled(false), settings_result_e::applied);
+    EXPECT_FALSE(remote_connect::status().running);
+    EXPECT_TRUE(remote_connect::status().peer_overridden);
+    EXPECT_TRUE(remote_connect::status().custom_peers.empty());
+    ASSERT_EQ(set_enabled(true), settings_result_e::applied);
+    EXPECT_TRUE(remote_connect::status().running);
+    EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { "udp://node.example:11010" });
+    EXPECT_EQ(load_settings(false), saved);
+  }
+}
+
+TEST(RemoteConnectService, ConflictingStartupSwitchRejectsWritesInBothDirections) {
+  for (const auto forced : { true, false }) {
+    ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+    auto saved = *load_settings(false);
+    saved.easytier_enabled = forced;
+    ASSERT_TRUE(save_settings(saved));
+    config::overrides["remote_connect_enabled"] = forced ? "yes" : "off";
+    ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+    EXPECT_EQ(set_enabled(!forced), settings_result_e::startup_override);
+    EXPECT_EQ(load_settings(false), saved);
+    const auto state = remote_connect::status();
+    EXPECT_TRUE(state.enabled_overridden);
+    EXPECT_EQ(state.enabled, forced);
+    EXPECT_EQ(state.running, forced);
+  }
 }
 
 enum class enrollment_case_e { recent_pin, host_confirmation, existing_grant };
@@ -1255,6 +1294,27 @@ TEST(RemoteConnectService, DeviceToggleAppliesMatchingButUnappliedDiskEdits) {
   EXPECT_EQ(runtime_start_calls.load(), 1);
 }
 
+TEST(RemoteConnectService, DeviceSwitchLeavesOtherPermissionsAndNetworkEditsUnapplied) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(set_device_enabled("tablet", false), settings_result_e::applied);
+  auto edited = *load_settings(false);
+  edited.disabled_clients.clear();
+  edited.network_name = "edited-network";
+  ASSERT_TRUE(save_settings(edited));
+
+  ASSERT_EQ(set_device_enabled("phone", false), settings_result_e::applied);
+  EXPECT_TRUE(start_keys().back().empty());
+  EXPECT_EQ(last_started_network_name, "remote-network");
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+  edited.disabled_clients = { "phone" };
+  EXPECT_EQ(load_settings(false), edited);
+  ASSERT_EQ(reload_settings(), settings_result_e::applied);
+  EXPECT_EQ(last_started_network_name, "edited-network");
+  EXPECT_EQ(start_keys().back(), std::vector<std::string> { std::string(64, '2') });
+}
+
 TEST(RemoteConnectService, SavingMatchingPeerAppliesAnUnappliedDiskEditOnce) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
@@ -1856,16 +1916,74 @@ TEST(RemoteConnectService, ResetChoosesAnAddressOutsideTheConflictingSubnet) {
   EXPECT_NE(load_settings(false)->virtual_ip, previous);
 }
 
-TEST(RemoteConnectService, ResetRefusesAStartupOverrideOfTheAddress) {
+TEST(RemoteConnectService, ResetRefusesStartupOverridesOfTheNetworkIdentity) {
+  for (const auto key : { "remote_connect_virtual_ip", "remote_connect_network_name", "remote_connect_network_secret" }) {
+    SCOPED_TRACE(key);
+    ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+    ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+    config::overrides[key] = "100.64.10.1";
+    ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+    const auto original = load_settings(false);
+    EXPECT_EQ(reset_network(), settings_result_e::invalid);
+    EXPECT_EQ(load_settings(false), original);
+    EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.contains("phone"));
+    EXPECT_TRUE(remote_connect::status().running);
+  }
+}
+
+TEST(RemoteConnectService, ResetRejectsUnreadableOrUnwritableSettingsBeforeRevokingDevices) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
-  // The override would replace the address the reset chooses, so nothing may
-  // be revoked.
-  config::overrides["remote_connect_virtual_ip"] = "100.64.10.1";
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto path = appdata_directory / "remote-connect.json";
+  auto document = nlohmann::json::parse(std::ifstream(path));
+  std::ofstream(path) << "{";
   EXPECT_EQ(reset_network(), settings_result_e::invalid);
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.contains("phone"));
-  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_TRUE(remote_connect::status().running);
+
+  // The compact input fits the size limit, but serializing the replacement
+  // with indentation and the new identity exceeds it on every platform.
+  document["padding"] = std::string(128 * 1024 - document.dump().size() - 32, 'x');
+  std::ofstream(path, std::ios::binary) << document;
+  ASSERT_TRUE(load_settings(false));
+  EXPECT_EQ(reset_network(), settings_result_e::invalid);
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)), document);
+  EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.contains("phone"));
+  EXPECT_TRUE(remote_connect::status().running);
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+}
+
+TEST(RemoteConnectService, InterruptedResetCompletesBeforeStartingWithTheNewIdentity) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  runtime_stop_allowed = false;
+  EXPECT_EQ(reset_network(), settings_result_e::retry_pending);
+  EXPECT_FALSE(remote_connect::enabled());
+  EXPECT_FALSE(issue_lan_challenge({ "phone", nvhttp::paired_certificates.at("phone") }));
+  EXPECT_EQ(set_device_enabled("phone", true), settings_result_e::unavailable);
+  runtime_stop_allowed = true;
+  auto committed = load_settings(false);
+  ASSERT_TRUE(committed);
+  ASSERT_TRUE(committed->reset_pending);
+  EXPECT_NE(committed->network_name, "remote-network");
+  EXPECT_EQ(device_record_store::load(device_record_path()).record.active.size(), 2u);
+  ASSERT_TRUE(remote_connect::stop());
+  config::overrides["remote_connect_network_name"] = "temporary-network";
+  EXPECT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  EXPECT_FALSE(remote_connect::status().running);
+  EXPECT_EQ(load_settings(false), committed);
+  EXPECT_EQ(device_record_store::load(device_record_path()).record.active.size(), 2u);
+  ASSERT_TRUE(remote_connect::stop());
+  config::overrides.clear();
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  committed->reset_pending = false;
+  EXPECT_EQ(load_settings(false), committed);
+  EXPECT_EQ(last_started_network_name, committed->network_name);
+  EXPECT_TRUE(start_keys().back().empty());
+  EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+  EXPECT_FALSE(remote_connect::status().apply_pending);
 }
 
 TEST(RemoteConnectService, ALegacyPeerOverrideRemainsThePrimaryBinding) {

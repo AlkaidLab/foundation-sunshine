@@ -105,6 +105,11 @@ namespace remote_connect {
       const auto &provider = doc.at("providers").at("easytier");
       s.easytier_enabled = provider.at("enabled").get<bool>();
       for (auto [key, member] : fields) provider.at(key).get_to(s.*member);
+      if (provider.contains("reset_pending")) {
+        if (doc.at("version") != 2 || provider.at("reset_pending") != true ||
+            s.virtual_ip.empty() || s.network_name.empty() || s.network_secret.empty()) return {};
+        s.reset_pending = true;
+      }
       if (provider.contains("custom_peer")) provider.at("custom_peer").get_to(s.custom_peer);
       // Only a pre-catalogue file used peer as its binding. An explicit
       // empty custom_peer must never resurrect a removed legacy binding.
@@ -245,9 +250,11 @@ namespace remote_connect {
       }
       // A v1-only host ignores disabled_clients. Keep it offline on rollback
       // until all independent pauses have been lifted or revoked.
-      doc["version"] = s.disabled_clients.empty() ? 1 : 2;
+      doc["version"] = s.disabled_clients.empty() && !s.reset_pending ? 1 : 2;
       auto &provider = doc["providers"]["easytier"];
       provider["enabled"] = s.easytier_enabled;
+      if (s.reset_pending) provider["reset_pending"] = true;
+      else provider.erase("reset_pending");
       for (auto [key, member] : fields) {
         provider[key] = s.*member;
       }

@@ -613,6 +613,8 @@ namespace confighttp::clients {
         { "runtimeStateKnown", remote_status.runtime_state_known },
         { "runtimeAvailable", remote_status.runtime_available },
         { "credentialsConfigured", remote_status.credentials_configured },
+        { "peerOverridden", remote_status.peer_overridden },
+        { "enabledOverridden", remote_status.enabled_overridden },
         { "customPeer", remote_status.custom_peer },
         { "customPeers", remote_status.custom_peers },
         { "savedPeers", remote_status.saved_peers },

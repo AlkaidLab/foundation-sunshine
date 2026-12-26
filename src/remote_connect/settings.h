@@ -19,6 +19,9 @@ namespace remote_connect {
     std::map<std::string, std::string> peer_names;
     std::vector<std::string> custom_backup_peers;
     std::vector<std::string> disabled_clients;
+    // A replacement identity has been persisted. Finish withdrawing the old
+    // grants before starting the core, including after an interrupted reset.
+    bool reset_pending = false;
     bool operator==(const settings_t &) const = default;
   };
 

@@ -48,6 +48,8 @@ namespace remote_connect {
     bool runtime_state_known = true;
     bool runtime_available = false;
     bool credentials_configured = false;
+    bool peer_overridden = false;
+    bool enabled_overridden = false;
     std::string custom_peer;
     std::vector<std::string> saved_peers;
     std::map<std::string, std::string> peer_names;
@@ -95,6 +97,8 @@ namespace remote_connect {
     peer_conflict,
     stop_confirmation_required,
     unavailable,
+    custom_peer_required,
+    startup_override,
     credentials_required };
   settings_result_e
   start_if_enabled();

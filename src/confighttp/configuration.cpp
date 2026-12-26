@@ -56,6 +56,8 @@ namespace confighttp::configuration {
         case applied:
           send_response(response, json { { "status", true } });
           break;
+        case custom_peer_required:
+        case startup_override:
         case invalid:
           write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_settings" } });
           break;
@@ -89,11 +91,6 @@ namespace confighttp::configuration {
 
       const bool enabled = input["enabled"].get<bool>();
       using enum remote_connect::settings_result_e;
-      const auto before = remote_connect::status();
-      if (enabled && before.custom_peer.empty()) {
-        send_response(response, json { { "status", false }, { "code", "custom_peer_required" } });
-        return;
-      }
       const auto result = remote_connect::set_enabled(enabled);
       const bool saved = result == applied || result == retry_pending;
       const auto state = remote_connect::status();
@@ -105,6 +102,8 @@ namespace confighttp::configuration {
                                 { "applyPending", state.apply_pending },
                                 { "runtimeStateKnown", state.runtime_state_known },
                                 { "code", result == credentials_required ? "credentials_required" :
+                                          result == custom_peer_required ? "custom_peer_required" :
+                                          result == startup_override     ? "startup_override" :
                                           result == invalid              ? "invalid_settings" :
                                           result == unavailable          ? "service_unavailable" :
                                           result == retry_pending        ? "retry_pending" :

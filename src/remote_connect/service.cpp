@@ -81,6 +81,19 @@ namespace remote_connect {
       return settings && settings->easytier_enabled;
     }
 
+    bool
+    has_startup_override(const char *key) {
+      const auto &overrides = config::startup_overrides();
+      const auto it = overrides.find(key);
+      return it != overrides.end() && !it->second.empty();
+    }
+
+    bool
+    network_identity_overridden() {
+      return has_startup_override("remote_connect_virtual_ip") || has_startup_override("remote_connect_network_name") ||
+             has_startup_override("remote_connect_network_secret");
+    }
+
     std::string
     random_hex(std::size_t byte_count) {
       std::vector<unsigned char> bytes(byte_count);
@@ -137,13 +150,13 @@ namespace remote_connect {
     }
 
     std::string
-    random_virtual_ip() {
+    random_virtual_ip(std::string_view previous = {}) {
       for (int attempt = 0; attempt < 64; ++attempt) {
         const auto seed = random_hex(2);
         const auto octet_b = 64 + (std::stoul(seed.substr(0, 2), nullptr, 16) % 64);
         const auto octet_c = std::stoul(seed.substr(2, 2), nullptr, 16);
         const auto candidate = "100." + std::to_string(octet_b) + "." + std::to_string(octet_c) + ".1";
-        if (!easytier::virtual_subnet_conflicts(candidate)) return candidate;
+        if (candidate != previous && !easytier::virtual_subnet_conflicts(candidate)) return candidate;
       }
       throw std::runtime_error("Unable to find a remote virtual subnet that does not overlap an active local network");
     }
@@ -720,9 +733,48 @@ namespace remote_connect {
     return !clears_network_identity_locked(next);
   }
 
+  // Under pairing_mutex. The persisted identity and marker let a replacement
+  // host finish the same reset without rotating the network a second time.
+  static bool
+  finish_network_reset(const settings_t &committed) {
+    lan_enrollment.clear_approvals();
+    {
+      std::lock_guard lock(service_mutex);
+      // Block enrollment even if the service job has not exited yet.
+      settings.reset();
+      restore_pending = false;
+      retry_at.reset();
+      if (!stop_locked()) return false;
+    }
+    if (network_identity_overridden()) return false;
+    const auto matching_settings = [&]() -> std::optional<settings_t> {
+      auto latest = load_settings(false);
+      if (!latest || !latest->reset_pending || latest->virtual_ip != committed.virtual_ip || latest->network_name != committed.network_name ||
+          latest->network_secret != committed.network_secret) return std::nullopt;
+      return latest;
+    };
+    if (!matching_settings() || !ensure_devices_adopted()) return false;
+    for (const auto &device : authorizer->devices()) {
+      if (!authorizer->revoke(device.id).success) return false;
+    }
+    // Preserve unrelated edits made while a retry was pending.
+    auto latest = matching_settings();
+    if (!latest) return false;
+    latest->reset_pending = false;
+    return save_settings(*latest) || load_settings(false) == latest;
+  }
+
   // Called under pairing_mutex by startup, explicit apply, or a pending retry.
   static settings_result_e
-  apply_settings(const settings_t &on_disk, start_reason_e reason) {
+  apply_settings(settings_t on_disk, start_reason_e reason) {
+    if (on_disk.reset_pending) {
+      if (!finish_network_reset(on_disk)) {
+        queue_retry_settings(on_disk);
+        return settings_result_e::retry_pending;
+      }
+      on_disk.reset_pending = false;
+      reason = start_reason_e::required_restart;
+    }
     auto next = with_startup_overrides(on_disk);
     if (next.custom_peer.empty()) next.easytier_enabled = false;
     // Profile and legacy peer are metadata and have no effect on the running core.
@@ -853,7 +905,9 @@ namespace remote_connect {
     auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
     if (!candidate) return settings_result_e::invalid;
     candidate->easytier_enabled = enabled;
-    if (enabled && candidate->custom_peer.empty()) return settings_result_e::invalid;
+    const auto effective = with_startup_overrides(*candidate);
+    if (effective.easytier_enabled != enabled) return settings_result_e::startup_override;
+    if (enabled && effective.custom_peer.empty()) return settings_result_e::custom_peer_required;
     // If credentials are missing, apply_settings still needs to stop any
     // running core, but the failed enable request must not be persisted.
     const bool can_save = !enabled || confighttp::credentials_exist();
@@ -982,57 +1036,42 @@ namespace remote_connect {
   settings_result_e
   set_device_enabled(std::string_view uuid, bool enabled) {
     std::lock_guard pairing_lock(pairing_mutex);
-    if (!accepting_settings) return settings_result_e::unavailable;
+    if (!accepting_settings || (retry_settings && retry_settings->reset_pending)) return settings_result_e::unavailable;
     auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
     if (!candidate || !can_save_switch(*candidate) || !ensure_devices_adopted()) return settings_result_e::invalid;
-    const auto devices = authorizer->devices();
-    if (std::none_of(devices.begin(), devices.end(), [&](const auto &device) { return device.id == uuid; })) {
-      return settings_result_e::invalid;
-    }
-    const auto disabled = std::find(candidate->disabled_clients.begin(), candidate->disabled_clients.end(), uuid);
-    const bool enabled_on_disk = disabled == candidate->disabled_clients.end();
-    if (enabled != enabled_on_disk) {
-      if (enabled)
-        candidate->disabled_clients.erase(disabled);
-      else
-        candidate->disabled_clients.emplace_back(uuid);
-      if (!save_settings(*candidate)) return settings_result_e::invalid;
-    }
-    return apply_accepted_settings(*candidate);
+    if (candidate->reset_pending || !authorizer->device(std::string(uuid))) return settings_result_e::invalid;
+    const auto update_permission = [&](settings_t &snapshot) {
+      auto &disabled = snapshot.disabled_clients;
+      if (enabled) return std::erase(disabled, uuid) != 0;
+      if (std::find(disabled.begin(), disabled.end(), uuid) != disabled.end()) return false;
+      disabled.emplace_back(uuid);
+      return true;
+    };
+    // A device switch accepts just that UUID, even when the disk already
+    // contains the requested value or a runtime restart is pending.
+    auto next = retry_settings.value_or(disk_settings);
+    update_permission(next);
+    if (update_permission(*candidate) && !save_settings(*candidate)) return settings_result_e::invalid;
+    return apply_accepted_settings(next);
   }
 
   settings_result_e
   reset_network() {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!accepting_settings) return settings_result_e::unavailable;
-    // A startup override of the address would replace the one chosen here. The
-    // override is refused, and the replacement identity is generated, before
-    // anything is revoked.
-    const auto &overrides = config::startup_overrides();
-    if (const auto it = overrides.find("remote_connect_virtual_ip"); it != overrides.end() && !it->second.empty()) {
-      return settings_result_e::invalid;
-    }
+    if (network_identity_overridden()) return settings_result_e::invalid;
     try {
-      const auto virtual_ip = random_virtual_ip();
-      const auto network_name = random_network_name();
-      const auto network_secret = random_hex(32);
-      if (!ensure_devices_adopted()) return settings_result_e::invalid;
-      lan_enrollment.clear_approvals();
-      {
-        std::lock_guard lock(service_mutex);
-        if (!close_for_refresh_locked()) return settings_result_e::invalid;
-      }
-      for (const auto &device : authorizer->devices()) {
-        if (!authorizer->revoke(device.id).success) return settings_result_e::invalid;
-      }
       auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
       if (!candidate) return settings_result_e::invalid;
-      candidate->virtual_ip = virtual_ip;
-      candidate->network_name = network_name;
-      candidate->network_secret = network_secret;
-      candidate->disabled_clients.clear();
-      if (!save_settings(*candidate)) {
-        return settings_result_e::invalid;
+      if (!candidate->reset_pending) {
+        candidate->virtual_ip = random_virtual_ip(candidate->virtual_ip);
+        candidate->network_name = random_network_name();
+        candidate->network_secret = random_hex(32);
+        candidate->disabled_clients.clear();
+        candidate->reset_pending = true;
+        if (!ensure_devices_adopted()) return settings_result_e::invalid;
+        if (!save_settings(*candidate) && load_settings(false) != candidate) return settings_result_e::invalid;
+        pending_defaults.reset();
       }
       return apply_accepted_settings(*candidate, start_reason_e::required_restart);
     }
@@ -1061,6 +1100,8 @@ namespace remote_connect {
       result.runtime_state_known = state != easytier::process_state_e::unknown;
     }
     result.credentials_configured = confighttp::credentials_exist();
+    result.peer_overridden = has_startup_override("remote_connect_peer") || has_startup_override("remote_connect_custom_peer");
+    result.enabled_overridden = has_startup_override("remote_connect_enabled");
     // The editor must be able to reload the same saved catalogue that a write
     // checks, even after a file edit. Runtime and permissions use accepted settings.
     const auto saved = accepting_settings ? load_settings(false) : std::nullopt;
