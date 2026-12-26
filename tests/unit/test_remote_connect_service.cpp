@@ -1133,6 +1133,25 @@ TEST(RemoteConnectService, AHostThatCannotEnforcePausesMustRejectTheSettings) {
   EXPECT_FALSE(load_settings(false));
 }
 
+TEST(RemoteConnectService, AVersionOneFileMustNotCarryPausedDevices) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  const auto path = appdata_directory / "remote-connect.json";
+  auto document = nlohmann::json::parse(std::ifstream(path));
+  // A version 1 host ignores the list, so a paused device in such a file would
+  // regain access after a rollback. The pause has to be written as version 2.
+  document.at("providers").at("easytier")["disabled_clients"] = { "phone" };
+  document.at("version") = 1;
+  std::ofstream(path) << document;
+  EXPECT_FALSE(load_settings(false));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::invalid);
+  EXPECT_FALSE(remote_connect::enabled());
+
+  document.at("version") = 2;
+  std::ofstream(path) << document;
+  EXPECT_EQ(load_settings(false)->disabled_clients, std::vector<std::string> { "phone" });
+}
+
 TEST(RemoteConnectService, UnpairDoesNotApplyOtherDevicesPendingDiskEdits) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
@@ -1774,6 +1793,25 @@ TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) 
   EXPECT_EQ(recovered.phase, credential_transaction::phase_t::stable);
   EXPECT_FALSE(recovered.active.contains("phone"));
   EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, RevocationConfirmsCoreExitWhenNoCoreIsAdopted) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  // A service core that this process failed to adopt may still run with the old
+  // key set. Without a handle the state reads as stopped, so the exit has to be
+  // confirmed before the revocation is committed.
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(revoke_lan_pairing("phone"));
+  auto record = device_record_store::load(device_record_path()).record;
+  EXPECT_EQ(record.phase, credential_transaction::phase_t::stable);
+  EXPECT_TRUE(record.active.contains("phone"));
+
+  runtime_stop_allowed = true;
+  EXPECT_TRUE(revoke_lan_pairing("phone"));
+  record = device_record_store::load(device_record_path()).record;
+  EXPECT_EQ(record.phase, credential_transaction::phase_t::stable);
+  EXPECT_FALSE(record.active.contains("phone"));
 }
 
 TEST(RemoteConnectService, ExplicitApplyRejectsIncompleteFileAndKeepsActiveSession) {

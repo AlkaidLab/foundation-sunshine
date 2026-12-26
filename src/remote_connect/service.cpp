@@ -473,7 +473,8 @@ namespace remote_connect {
     }
 
     // A running core applies the reduced key set as part of the revocation.
-    // If the process state is unknown, confirm its exit before committing.
+    // Without an adopted handle, or when the state is unknown, confirm that
+    // no core still runs before committing.
     bool
     revoke_lan_pairings(std::optional<std::string_view> client_uuid) {
       std::lock_guard pairing_lock(pairing_mutex);
@@ -487,7 +488,11 @@ namespace remote_connect {
         {
           std::lock_guard lock(service_mutex);
           std::string error;
-          if (runtime.process_state(error) == easytier::process_state_e::unknown && !close_for_refresh_locked()) return false;
+          const auto state = runtime.process_state(error);
+          // A service core that this process failed to adopt still holds the
+          // old key set, and without a handle its state reads as stopped.
+          if (state != easytier::process_state_e::running && state != easytier::process_state_e::exited &&
+              !close_for_refresh_locked()) return false;
         }
         for (const auto &device : grants) {
           if (!authorizer->revoke(device.id).success) return false;

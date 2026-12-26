@@ -88,8 +88,13 @@ namespace remote_connect {
     bool supported_document(const json &doc) {
       if (!doc.is_object() || doc.contains("enabled") || !doc.at("version").is_number_integer()) return false;
       const auto &provider = doc.at("providers").at("easytier");
-      return provider.is_object() && (doc.at("version") == 1 ||
-                                       (doc.at("version") == 2 && provider.at("disabled_clients").is_array()));
+      if (!provider.is_object()) return false;
+      if (doc.at("version") == 2) return provider.at("disabled_clients").is_array();
+      // A version 1 host ignores disabled_clients. A paused device in such a
+      // file would regain access after a rollback, so pausing requires version 2.
+      const bool paused = provider.contains("disabled_clients") && provider.at("disabled_clients").is_array() &&
+                          !provider.at("disabled_clients").empty();
+      return doc.at("version") == 1 && !paused;
     }
 
     std::optional<settings_t> read_settings(const json &doc) {
