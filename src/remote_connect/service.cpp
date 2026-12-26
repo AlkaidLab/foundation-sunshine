@@ -633,10 +633,22 @@ namespace remote_connect {
       }
       return save();
     }
+    if (!authorizer->device(client_uuid)) return save();
+    // Withdraw before disabling, grant only after enabling. pairing_mutex
+    // keeps enrollment and recovery from changing the key set in between.
+    const bool withdrawing = changed && !enabled;
+    if (withdrawing && !authorizer->apply_current(client_uuid).success) return pairing_update_e::close_failed;
     const auto saved = save();
-    if (saved != pairing_update_e::success) return saved;
-    if (!authorizer->device(client_uuid)) return pairing_update_e::success;
-    if (changed && !authorizer->apply_current().success) return pairing_update_e::restore_failed;
+    if (saved != pairing_update_e::success) {
+      if (withdrawing) {
+        // The pairing store restored the old permission. Restore the key too,
+        // or leave recovery to the runtime supervisor if the core is unavailable.
+        authorizer->apply_current();
+        restart_with_current_pairings(start_reason_e::on_demand);
+      }
+      return saved;
+    }
+    if (changed && enabled && !authorizer->apply_current().success) return pairing_update_e::restore_failed;
     return restart_with_current_pairings(start_reason_e::on_demand)
              ? pairing_update_e::success : pairing_update_e::restore_failed;
   }
@@ -675,6 +687,22 @@ namespace remote_connect {
     std::lock_guard lock(service_mutex);
     accepting_settings = false;
     runtime.release();
+  }
+
+  // Under service_mutex. A partial identity must not replace an established one,
+  // even if the host key file disappeared while the core was running.
+  static bool
+  clears_network_identity_locked(const settings_t &next) {
+    return settings && ((!settings->virtual_ip.empty() && next.virtual_ip.empty()) ||
+                         (!settings->network_name.empty() && next.network_name.empty()) ||
+                         (!settings->network_secret.empty() && next.network_secret.empty()));
+  }
+
+  static bool
+  can_save_switch(const settings_t &candidate) {
+    const auto next = with_startup_overrides(candidate);
+    std::lock_guard lock(service_mutex);
+    return !clears_network_identity_locked(next);
   }
 
   // Called under pairing_mutex by startup, explicit apply, or a pending retry.
@@ -716,10 +744,7 @@ namespace remote_connect {
       }
       refresh_permissions = same_runtime && permissions_changed && !retry_settings && reason == start_reason_e::on_demand;
       const bool changed = settings && !same_runtime;
-      if (changed &&
-          ((!settings->virtual_ip.empty() && next.virtual_ip.empty()) ||
-           (!settings->network_name.empty() && next.network_name.empty()) ||
-           (!settings->network_secret.empty() && next.network_secret.empty()))) {
+      if (clears_network_identity_locked(next)) {
         return settings_result_e::invalid;
       }
       // A replacement Sunshine can inherit a core even before it reads its settings.
@@ -817,7 +842,7 @@ namespace remote_connect {
     // If credentials are missing, apply_settings still needs to stop any
     // running core, but the failed enable request must not be persisted.
     const bool can_save = !enabled || confighttp::credentials_exist();
-    if (can_save && !save_settings(*candidate)) return settings_result_e::invalid;
+    if (can_save && (!can_save_switch(*candidate) || !save_settings(*candidate))) return settings_result_e::invalid;
     return apply_accepted_settings(*candidate);
   }
 
@@ -914,6 +939,7 @@ namespace remote_connect {
       candidate->saved_peers = std::move(saved_peers);
       candidate->peer_names = std::move(normalized_names);
       if (disable) candidate->easytier_enabled = false;
+      if (bindings_changed) candidate->peer = primary;  // Primary for single-peer hosts on rollback.
       candidate->custom_peer = primary;
       candidate->custom_backup_peers = backups;
       if (!save_settings(*candidate)) return settings_result_e::invalid;
@@ -943,7 +969,7 @@ namespace remote_connect {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!accepting_settings) return settings_result_e::unavailable;
     auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
-    if (!candidate || !ensure_devices_adopted()) return settings_result_e::invalid;
+    if (!candidate || !can_save_switch(*candidate) || !ensure_devices_adopted()) return settings_result_e::invalid;
     const auto devices = authorizer->devices();
     if (std::none_of(devices.begin(), devices.end(), [&](const auto &device) { return device.id == uuid; })) {
       return settings_result_e::invalid;

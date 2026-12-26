@@ -200,6 +200,9 @@ namespace remote_connect::device_record_store {
       document["revision"] = record.revision;
       document["phase"] = name_of(record.phase);
       document["devices"] = std::move(active);
+      // Older v1 readers require the array even for a stable record. The
+      // active map already excludes withdrawn keys and we retain no history.
+      document["revoked"] = nlohmann::json::array();
       document["candidate"] = record.candidate ? device_json(*record.candidate) : nlohmann::json();
       document["revoke_target"] = record.revoke_target ? nlohmann::json(*record.revoke_target) : nlohmann::json();
       document["transaction_id"] = to_hex(record.transaction_id);

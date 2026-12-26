@@ -78,8 +78,9 @@ function Read-EasyTierSettings($Entry) {
     if ($Entry.Length -gt $maxSettingsBytes) { throw 'Remote connection configuration is too large.' }
     $doc = Read-StateJson $Entry.FullName
     $provider = $doc.providers.easytier
-    if ($doc.PSObject.Properties.Name -cnotcontains 'version' -or $doc.version -ne 1 -or
+    if ($doc.PSObject.Properties.Name -cnotcontains 'version' -or $doc.version -notin 1,2 -or
         ($doc.version -isnot [int] -and $doc.version -isnot [long]) -or
+        ($doc.version -eq 2 -and ($provider.PSObject.Properties.Name -cnotcontains 'disabled_clients' -or $provider.disabled_clients -isnot [array])) -or
         $doc.PSObject.Properties.Name -ccontains 'enabled' -or
         $doc.PSObject.Properties.Name -cnotcontains 'providers' -or $doc.providers -isnot [pscustomobject] -or
         $doc.providers.PSObject.Properties.Name -cnotcontains 'easytier' -or $provider -isnot [pscustomobject] -or

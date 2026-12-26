@@ -34,7 +34,7 @@ dependencies=(
   "cmake"
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
-  "icu4c"  # Optional, if boost is not installed
+  "icu4c"  # IDNA conversion for remote connection addresses
   "miniupnpc"
   "node"
   "openssl@3"
@@ -63,6 +63,7 @@ dependencies=(
   "curl"
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
+  "icu"
   "libopus"
   "miniupnpc"
   "npm9"

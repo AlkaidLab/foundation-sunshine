@@ -195,6 +195,17 @@ try {
 }
 '@
     $defaults = $defaults.Replace("`r`n", "`n") + "`n"
+    $paused = $defaults.Replace('"version": 1', '"version": 2').Replace('"disabled_clients": []', '"disabled_clients": ["phone"]')
+    [IO.File]::WriteAllText($targetJson, $paused)
+    [IO.File]::WriteAllText($conf, $legacy)
+    Invoke-Migration
+    if ([IO.File]::ReadAllText($targetJson) -cne $paused -or [IO.File]::ReadAllText($conf) -ne '') {
+        throw 'Lost paused devices during migration'
+    }
+    [IO.File]::WriteAllText($targetJson, $paused.Replace('"disabled_clients"', '"unknown"'))
+    [IO.File]::WriteAllText($conf, $legacy)
+    Assert-MigrationFails
+    if ([IO.File]::ReadAllText($conf) -cne $legacy) { throw 'Accepted a missing pause list' }
     $recoverPortable = $true
     foreach ($case in 'standalone','previous-version','conf-only','customized','saved-nodes','new-state','rollback') {
         $config = Join-Path $root $case

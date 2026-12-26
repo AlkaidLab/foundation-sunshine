@@ -69,9 +69,9 @@ namespace remote_connect {
     bool ready() const;
 
     // Reapplies the current permitted device set without changing the durable
-    // record. Used when a paired client's enabled state changes.
+    // record. A pending pairing disable can withdraw one key before committing.
     authorization_result_t
-    apply_current();
+    apply_current(std::string_view exclude = {});
 
     // This is accepted only after the LAN challenge has consumed and verified
     // the device's X25519 proof. The caller must hold the pairing mutation
@@ -93,7 +93,7 @@ namespace remote_connect {
 
   private:
     std::vector<std::string>
-    active_keys_locked() const;
+    active_keys_locked(std::string_view exclude = {}) const;
 
     // Applies one reducer step. The in-memory record changes only once the
     // new revision is durably stored. Only enrollment carries a candidate.

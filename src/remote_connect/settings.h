@@ -11,7 +11,8 @@ namespace remote_connect {
 
   struct settings_t {
     bool easytier_enabled = false;
-    // The old peer remains migration metadata. saved_peers is the local catalogue.
+    // Only pre-catalogue files import peer. Binding edits mirror the primary
+    // there for older hosts. saved_peers is the local catalogue.
     // custom_peer and custom_backup_peers are the currently bound discovery peers.
     std::string virtual_ip, network_name, network_secret, peer, profile, custom_peer;
     std::vector<std::string> saved_peers;

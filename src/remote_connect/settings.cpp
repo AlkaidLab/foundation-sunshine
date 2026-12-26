@@ -86,8 +86,10 @@ namespace remote_connect {
     }
 
     bool supported_document(const json &doc) {
-      return doc.is_object() && doc.at("version") == 1 && !doc.contains("enabled") &&
-             doc.at("providers").at("easytier").is_object();
+      if (!doc.is_object() || doc.contains("enabled") || !doc.at("version").is_number_integer()) return false;
+      const auto &provider = doc.at("providers").at("easytier");
+      return provider.is_object() && (doc.at("version") == 1 ||
+                                       (doc.at("version") == 2 && provider.at("disabled_clients").is_array()));
     }
 
     std::optional<settings_t> read_settings(const json &doc) {
@@ -99,6 +101,12 @@ namespace remote_connect {
       s.easytier_enabled = provider.at("enabled").get<bool>();
       for (auto [key, member] : fields) provider.at(key).get_to(s.*member);
       if (provider.contains("custom_peer")) provider.at("custom_peer").get_to(s.custom_peer);
+      // Only a pre-catalogue file used peer as its binding. An explicit
+      // empty custom_peer must never resurrect a removed legacy binding.
+      if (!s.peer.empty() && !provider.contains("custom_peer") && !provider.contains("custom_backup_peers") &&
+          !provider.contains("saved_peers") && !provider.contains("peer_names") && !provider.contains("disabled_clients")) {
+        s.custom_peer = normalize_peer_url(s.peer).value_or("");
+      }
       if (provider.contains("custom_backup_peers")) {
         if (!provider.at("custom_backup_peers").is_array()) return {};
         provider.at("custom_backup_peers").get_to(s.custom_backup_peers);
@@ -143,7 +151,8 @@ namespace remote_connect {
       }
     }
     if (auto it = overrides.find("remote_connect_custom_peer"); it != overrides.end() && !it->second.empty()) {
-      s.custom_peer = it->second;
+      // Leave malformed overrides visible to valid() so loading fails closed.
+      s.custom_peer = normalize_peer_url(it->second).value_or(it->second);
       std::erase(s.custom_backup_peers, s.custom_peer);
     }
     return s;
@@ -220,7 +229,9 @@ namespace remote_connect {
         }
         doc = std::move(*existing);
       }
-      doc["version"] = 1;
+      // A v1-only host ignores disabled_clients. Keep it offline on rollback
+      // until all independent pauses have been lifted or revoked.
+      doc["version"] = s.disabled_clients.empty() ? 1 : 2;
       auto &provider = doc["providers"]["easytier"];
       provider["enabled"] = s.easytier_enabled;
       for (auto [key, member] : fields) {

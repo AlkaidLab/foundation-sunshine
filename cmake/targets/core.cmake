@@ -28,6 +28,15 @@ target_compile_options(alkaidlab_dns PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHIN
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES alkaidlab::dns)
 
+# Use the system IDNA implementation without requiring ICU DLLs on Windows.
+if(WIN32)
+    set(SUNSHINE_IDNA_LIBRARY normaliz)
+else()
+    find_package(ICU REQUIRED COMPONENTS uc)
+    set(SUNSHINE_IDNA_LIBRARY ICU::uc)
+endif()
+list(APPEND SUNSHINE_EXTERNAL_LIBRARIES ${SUNSHINE_IDNA_LIBRARY})
+
 if(WIN32)
     # RC needs no application/Boost include graph. A separate object target
     # also prevents windres preprocessing from exceeding cmd.exe's size limit.

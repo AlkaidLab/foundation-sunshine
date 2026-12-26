@@ -67,11 +67,11 @@ namespace remote_connect {
   }
 
   std::vector<std::string>
-  device_authorizer_t::active_keys_locked() const {
+  device_authorizer_t::active_keys_locked(std::string_view exclude) const {
     std::vector<std::string> keys;
     keys.reserve(record_.active.size());
     for (const auto &[id, device] : record_.active) {
-      (void) id;
+      if (id == exclude) continue;
       if (!effects_.permits || effects_.permits(device)) {
         keys.push_back(core_config::key_hex(device.easytier_public_key));
       }
@@ -93,10 +93,10 @@ namespace remote_connect {
   }
 
   authorization_result_t
-  device_authorizer_t::apply_current() {
+  device_authorizer_t::apply_current(std::string_view exclude) {
     std::lock_guard lock(mutex_);
     if (!usable_ || record_.phase != phase_t::stable) return failure(unavailable_error);
-    if (!apply_locked(active_keys_locked())) return failure("The runtime did not accept the current device authorization set");
+    if (!apply_locked(active_keys_locked(exclude))) return failure("The runtime did not accept the current device authorization set");
     return { true, {} };
   }
 

@@ -10,6 +10,7 @@
 #include "src/confighttp/apps.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
+#include "src/confighttp/remote_peer_request.h"
 #include "src/display_device/session.h"
 #include "src/display_device/to_string.h"
 #include "src/display_device/vdd_settings.h"
@@ -23,7 +24,6 @@
 #include "src/platform/common.h"
 
 #include "src/remote_connect/service.h"
-#include "src/remote_connect/settings.h"
 #include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
 #include "src/stream.h"
@@ -34,7 +34,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
-#include <optional>
 #include <sstream>
 #include <utility>
 
@@ -113,71 +112,18 @@ namespace confighttp::configuration {
                               });
     }
 
-    bool
-    read_peers(const json &values, std::vector<std::string> &peers, std::size_t limit) {
-      if (!values.is_array() || values.size() > limit) return false;
-      for (const auto &peer : values) {
-        if (!peer.is_string()) return false;
-        peers.push_back(peer.get<std::string>());
-      }
-      return true;
-    }
-
-    bool
-    read_peer_configuration(const json &input, remote_connect::peer_configuration_t &configuration) {
-      if (!input.is_object() || !input.contains("peers") || !input.contains("boundPeers") ||
-          !read_peers(input["peers"], configuration.saved_peers, remote_connect::max_saved_peers) ||
-          !read_peers(input["boundPeers"], configuration.bound_peers, 3)) return false;
-      if (!input.contains("peerNames")) return input.size() == 2;
-      const auto &names = input["peerNames"];
-      if (input.size() != 3 || !names.is_object() || names.size() > remote_connect::max_saved_peers) return false;
-      for (const auto &[peer, name] : names.items()) {
-        if (!name.is_string()) return false;
-        configuration.peer_names.emplace(peer, name.get<std::string>());
-      }
-      return true;
-    }
-
     void
     setRemoteCustomPeer(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json") || !authenticate(response, request)) return;
-      const auto body = request->content.string();
-      // An editor can send both the replacement and its original catalogue.
-      auto input = body.size() <= 256 * 1024 ? json::parse(body, nullptr, false) : json();
-      remote_connect::peer_configuration_t peers;
-      std::optional<remote_connect::peer_configuration_t> expected;
-      bool confirm_stop = false;
-      if (input.contains("expected")) {
-        const auto &base = input["expected"];
-        if (!input.contains("peerNames") || !base.contains("peerNames") || !read_peer_configuration(base, expected.emplace())) {
-          write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
-          return;
-        }
-        input.erase("expected");
-        if (input.contains("confirmStop")) {
-          if (!input["confirmStop"].is_boolean()) {
-            write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
-            return;
-          }
-          confirm_stop = input["confirmStop"].get<bool>();
-          input.erase("confirmStop");
-        }
-      }
-      if (input.size() == 1 && input.contains("peer") && input["peer"].is_string()) {
-        peers.saved_peers.push_back(input["peer"].get<std::string>());
-        peers.bound_peers = peers.saved_peers;
-      }
-      else if (input.size() == 1 && input.contains("peers") && read_peers(input["peers"], peers.saved_peers, 3)) {
-        peers.bound_peers = peers.saved_peers;
-      }
-      else if (!read_peer_configuration(input, peers)) {
+      auto update = parse_remote_peer_request(request->content.string());
+      if (!update) {
         write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
         return;
       }
 
-      const auto result = input.contains("peerNames")
-                            ? remote_connect::set_peer_configuration(std::move(peers.saved_peers), std::move(peers.peer_names), std::move(peers.bound_peers), expected, confirm_stop)
-                            : remote_connect::set_peer_configuration(std::move(peers.saved_peers), std::move(peers.bound_peers));
+      auto &peers = update->peers;
+      const auto result = remote_connect::set_peer_configuration(
+        std::move(peers.saved_peers), std::move(peers.peer_names), std::move(peers.bound_peers), update->expected, update->confirm_stop);
       if (result == remote_connect::settings_result_e::stop_confirmation_required) {
         write_json(response, web::StatusCode::conflict, { { "status", false }, { "code", "stop_confirmation_required" } });
         return;

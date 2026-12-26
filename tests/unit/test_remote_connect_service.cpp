@@ -26,15 +26,16 @@
 #include <openssl/hmac.h>
 
 #include "src/config.h"
-#include "src/remote_connect/settings.h"
-#include <nlohmann/json.hpp>
+#include "src/confighttp/remote_peer_request.h"
 #include "src/logging_severity.h"
 #include "src/remote_connect/credential_transaction.h"
 #include "src/remote_connect/device_record_store.h"
 #include "src/remote_connect/easytier.h"
 #include "src/remote_connect/host_key.h"
-#include "src/remote_connect/service.h"
 #include "src/remote_connect/peer_url.h"
+#include "src/remote_connect/service.h"
+#include "src/remote_connect/settings.h"
+#include <nlohmann/json.hpp>
 
 #include "test_temp_paths.h"
 
@@ -274,6 +275,14 @@ TEST(RemoteConnectPeerUrl, NormalizesSupportedAddresses) {
   EXPECT_NE(normalize_peer_url("udp://node.example:11010"), normalize_peer_url("tcp://node.example:11010"));
 }
 
+TEST(RemoteConnectPeerUrl, EquivalentUnicodeLabelsHaveOneDnsName) {
+  for (const auto peer : { "BÜCHER.example:11010", "bücher.example:11010", "bu\u0308cher.example:11010" }) {
+    EXPECT_EQ(normalize_peer_url(peer), "udp://xn--bcher-kva.example:11010") << peer;
+  }
+  EXPECT_FALSE(normalize_peer_url("a\u200db.example:11010"));
+  EXPECT_FALSE(normalize_peer_url(std::string(64, 'a') + ".example:11010"));
+}
+
 TEST(RemoteConnectPeerUrl, RejectsUnsupportedOrAmbiguousAddresses) {
   for (const auto peer : { "https://node.example:11010", "udp://user@node.example:11010",
                            "udp://node.example:0", "udp://node.example:65536",
@@ -292,6 +301,7 @@ TEST(RemoteConnectPeerUrl, CustomPeerPersistenceUsesNormalizedValue) {
   const auto saved = load_settings(false);
   ASSERT_TRUE(saved);
   EXPECT_EQ(saved->custom_peer, "udp://node.example:11010");
+  EXPECT_EQ(saved->peer, saved->custom_peer);
 }
 
 TEST(RemoteConnectPeerUrl, InvalidCustomPeerDoesNotChangeSavedSettings) {
@@ -618,7 +628,26 @@ INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment,
     return "HostConfirmation";
   });
 
-TEST(RemoteConnectService, LegacyPeerIsIgnoredWithoutCustomPeer) {
+TEST(RemoteConnectService, OnlyPreCatalogueFilesImportTheLegacyBinding) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  const auto path = appdata_directory / "remote-connect.json";
+  auto doc = nlohmann::json::parse(std::ifstream(path));
+  auto &provider = doc.at("providers").at("easytier");
+  for (const auto key : { "custom_peer", "custom_backup_peers", "saved_peers", "peer_names", "disabled_clients" }) {
+    provider.erase(key);
+  }
+  provider["peer"] = "TCP://LEGACY.example:011010";
+  std::ofstream(path) << doc;
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const std::vector<std::string> legacy { "tcp://legacy.example:11010" };
+  EXPECT_EQ(last_started_discovery_peers, legacy);
+  EXPECT_EQ(remote_connect::status().saved_peers, legacy);
+  ASSERT_EQ(set_custom_peer(""), settings_result_e::applied);
+  EXPECT_TRUE(load_settings(false)->peer.empty());
+  EXPECT_TRUE(load_settings(false)->saved_peers.empty());
+}
+
+TEST(RemoteConnectService, ExplicitEmptyBindingIgnoresLegacyPeer) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto saved = load_settings(false);
   ASSERT_TRUE(saved);
@@ -741,6 +770,46 @@ TEST(RemoteConnectService, PeerCatalogueCanContainMoreThanThreeWhileBindingStays
   EXPECT_FALSE(remote_connect::status().enabled);
   EXPECT_TRUE(remote_connect::status().custom_peers.empty());
   EXPECT_EQ(remote_connect::status().saved_peers.size(), 5U);
+}
+
+TEST(RemoteConnectPeerRequest, EveryWriteRequiresTheOriginalCatalogue) {
+  using confighttp::configuration::parse_remote_peer_request;
+  for (const auto body : { R"({"peer":"one.example:11010"})", R"({"peers":[]})",
+         R"({"peers":[],"boundPeers":[],"peerNames":{}})",
+         R"({"peers":[],"confirmStop":true})", R"({"peers":[],"expected":null})",
+         R"({"peers":[],"expected":{"peers":[],"boundPeers":[]}})" }) {
+    EXPECT_FALSE(parse_remote_peer_request(body)) << body;
+  }
+}
+
+TEST(RemoteConnectPeerRequest, ShorthandPreservesNamesAndChecksStopAndConflicts) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto state = remote_connect::status();
+  const std::map<std::string, std::string> names { { state.custom_peer, "Home" } };
+  ASSERT_EQ(set_peer_configuration(state.saved_peers, names, state.custom_peers), settings_result_e::applied);
+  const nlohmann::json base {
+    { "peers", state.saved_peers },
+    { "peerNames", names },
+    { "boundPeers", state.custom_peers },
+  };
+  const auto submit = [&](nlohmann::json input) {
+    input["expected"] = base;
+    const auto update = confighttp::configuration::parse_remote_peer_request(input.dump());
+    if (!update) return settings_result_e::invalid;
+    const auto &peers = update->peers;
+    return set_peer_configuration(peers.saved_peers, peers.peer_names, peers.bound_peers, update->expected, update->confirm_stop);
+  };
+  EXPECT_EQ(submit(base), settings_result_e::applied);
+  EXPECT_EQ(submit({ { "peer", "discovery.example:11010" } }), settings_result_e::applied);
+  EXPECT_EQ(remote_connect::status().peer_names, names);
+  nlohmann::json clear { { "peers", nlohmann::json::array() } };
+  EXPECT_EQ(submit(clear), settings_result_e::stop_confirmation_required);
+  EXPECT_TRUE(remote_connect::status().running);
+  clear["confirmStop"] = true;
+  EXPECT_EQ(submit(clear), settings_result_e::applied);
+  EXPECT_FALSE(remote_connect::status().running);
+  EXPECT_EQ(submit(clear), settings_result_e::peer_conflict);
 }
 
 TEST(RemoteConnectService, PeerEditorRejectsOutdatedCataloguesNamesAndBindingOrder) {
@@ -1042,6 +1111,28 @@ TEST(RemoteConnectService, PerDeviceRemoteAccessCanPauseAndResumeIndependently) 
   EXPECT_EQ(start_keys().back(), both_keys);
 }
 
+TEST(RemoteConnectService, AHostThatCannotEnforcePausesMustRejectTheSettings) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  const auto path = appdata_directory / "remote-connect.json";
+  auto document = nlohmann::json::parse(std::ifstream(path));
+  document.at("providers").at("easytier").erase("disabled_clients");
+  std::ofstream(path) << document;
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(set_device_enabled("phone", false), settings_result_e::applied);
+  document = nlohmann::json::parse(std::ifstream(path));
+  EXPECT_EQ(document.at("version"), 2);
+  ASSERT_TRUE(remote_connect::stop());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  EXPECT_TRUE(start_keys().back().empty());
+  ASSERT_EQ(set_device_enabled("phone", true), settings_result_e::applied);
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(path)).at("version"), 1);
+  EXPECT_EQ(start_keys().back(), std::vector<std::string> { std::string(64, '1') });
+  document.at("providers").at("easytier").erase("disabled_clients");
+  std::ofstream(path) << document;
+  EXPECT_FALSE(load_settings(false));
+}
+
 TEST(RemoteConnectService, UnpairDoesNotApplyOtherDevicesPendingDiskEdits) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
@@ -1105,6 +1196,21 @@ TEST(RemoteConnectService, UnpairRemovesOnlyTheRevokedDeviceFromPendingRetries) 
   const auto before = start_keys();
   ASSERT_EQ(reload_settings(), settings_result_e::applied);
   EXPECT_EQ(start_keys(), before);
+}
+
+TEST(RemoteConnectService, InvalidIdentityCannotPartiallySaveSwitchesAfterHostKeyLoss) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_TRUE(std::filesystem::remove(host_key_path()));
+  auto edited = *load_settings(false);
+  edited.network_name.clear();
+  ASSERT_TRUE(save_settings(edited));
+  EXPECT_EQ(set_device_enabled("phone", false), settings_result_e::invalid);
+  EXPECT_EQ(set_enabled(false), settings_result_e::invalid);
+  EXPECT_EQ(load_settings(false), edited);
+  EXPECT_TRUE(remote_connect::status().running);
+  EXPECT_EQ(start_keys().size(), 1u);
 }
 
 TEST(RemoteConnectService, DeviceToggleAppliesMatchingButUnappliedDiskEdits) {
@@ -1444,6 +1550,21 @@ TEST(RemoteConnectService, PauseUsesCredentialRefreshWithoutStoppingTheProcess) 
   runtime_stop_allowed = true;
 }
 
+TEST(RemoteConnectService, UnconfirmedKeyWithdrawalDoesNotDisableThePairing) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::close_failed);
+  EXPECT_TRUE(nvhttp::is_client_enabled("phone"));
+  EXPECT_EQ(start_keys().size(), 1u);
+  runtime_stop_allowed = true;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  EXPECT_FALSE(nvhttp::is_client_enabled("phone"));
+  EXPECT_TRUE(start_keys().back().empty());
+}
+
 TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({device("phone", 0x11, 0x43)})));
@@ -1452,7 +1573,11 @@ TEST(RemoteConnectService, FailedPairingWritePreservesCurrentAuthorization) {
   nvhttp::save_pairing_allowed = false;
   EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::update_failed);
   EXPECT_TRUE(nvhttp::is_client_enabled("phone"));
-  ASSERT_EQ(start_keys().size(), 1u);
+  const auto history = start_keys();
+  ASSERT_EQ(history.size(), 3u);
+  EXPECT_TRUE(history[1].empty());
+  EXPECT_EQ(history.back(), history.front());
+  EXPECT_EQ(runtime_start_calls.load(), 1);
 }
 
 TEST(RemoteConnectService, PairingUpdateUsesHotRefreshWithoutRestartingTheCore) {
@@ -1818,6 +1943,20 @@ TEST(RemoteConnectService, ReapplyingAfterFailedNetworkNameChangeStartsCoreOnlyO
   EXPECT_EQ(runtime_start_calls.load(), 2);
   EXPECT_EQ(last_started_network_name, "updated-network");
   EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { saved->custom_peer });
+}
+
+TEST(RemoteConnectService, StartupNormalizesBarePeerBeforeRemovingDuplicateBackups) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto saved = *load_settings(false);
+  saved.custom_backup_peers = { "udp://backup.example:11010" };
+  saved.saved_peers.push_back(saved.custom_backup_peers.front());
+  ASSERT_TRUE(save_settings(saved));
+  config::overrides["remote_connect_custom_peer"] = "BACKUP.example:011010";
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  EXPECT_EQ(last_started_discovery_peers, saved.custom_backup_peers);
+  EXPECT_EQ(load_settings(false), saved);
+  config::overrides["remote_connect_custom_peer"] = "backup.example:0";
+  EXPECT_FALSE(load_settings(false));
 }
 
 TEST(RemoteConnectService, EditingTheCatalogueKeepsTheCommandLinePeerOutOfSavedBindings) {

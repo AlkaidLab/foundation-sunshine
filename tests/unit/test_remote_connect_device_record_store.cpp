@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
@@ -136,6 +137,15 @@ TEST_F(DeviceRecordStoreTest, AnEmptyRecordRoundTrips) {
 
   ASSERT_EQ(loaded.status, device_record_store::load_status_e::loaded);
   EXPECT_TRUE(same_record(loaded.record, record_t {}));
+}
+
+TEST_F(DeviceRecordStoreTest, StableRecordsKeepTheArrayRequiredByOlderReaders) {
+  ASSERT_TRUE(device_record_store::store(path_, one_device_record()));
+  const auto document = nlohmann::json::parse(read_bytes(path_));
+  EXPECT_EQ(document.at("version"), 1);
+  EXPECT_EQ(document.at("revoked"), nlohmann::json::array());
+  ASSERT_EQ(document.at("devices").size(), 1u);
+  EXPECT_EQ(document.at("devices").front().at("id"), "phone");
 }
 
 // Every phase a crash can leave behind has to survive the round trip exactly,
