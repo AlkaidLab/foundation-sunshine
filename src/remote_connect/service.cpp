@@ -321,6 +321,17 @@ namespace remote_connect {
       return true;
     }
 
+    // Under service_mutex. A service core that this process failed to adopt
+    // still holds the old key set, and without a handle its state reads as
+    // stopped. Confirm that it is gone before a withdrawal is committed.
+    bool
+    untracked_core_gone_locked() {
+      std::string error;
+      const auto state = runtime.process_state(error);
+      return state == easytier::process_state_e::running || state == easytier::process_state_e::exited ||
+             close_for_refresh_locked();
+    }
+
     std::filesystem::path
     device_record_path() {
       return easytier::state_directory() / "remote-devices.json";
@@ -487,12 +498,7 @@ namespace remote_connect {
       if (!grants.empty()) {
         {
           std::lock_guard lock(service_mutex);
-          std::string error;
-          const auto state = runtime.process_state(error);
-          // A service core that this process failed to adopt still holds the
-          // old key set, and without a handle its state reads as stopped.
-          if (state != easytier::process_state_e::running && state != easytier::process_state_e::exited &&
-              !close_for_refresh_locked()) return false;
+          if (!untracked_core_gone_locked()) return false;
         }
         for (const auto &device : grants) {
           if (!authorizer->revoke(device.id).success) return false;
@@ -642,6 +648,10 @@ namespace remote_connect {
     // Withdraw before disabling, grant only after enabling. pairing_mutex
     // keeps enrollment and recovery from changing the key set in between.
     const bool withdrawing = changed && !enabled;
+    if (withdrawing) {
+      std::lock_guard lock(service_mutex);
+      if (!untracked_core_gone_locked()) return pairing_update_e::close_failed;
+    }
     if (withdrawing && !authorizer->apply_current(client_uuid).success) return pairing_update_e::close_failed;
     const auto saved = save();
     if (saved != pairing_update_e::success) {
@@ -1007,6 +1017,9 @@ namespace remote_connect {
     try {
       auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
       if (!candidate) return settings_result_e::invalid;
+      // The start error points at a reset when the subnet overlaps an active
+      // local network, so the reset has to choose a different address.
+      candidate->virtual_ip = random_virtual_ip();
       candidate->network_name = random_network_name();
       candidate->network_secret = random_hex(32);
       candidate->disabled_clients.clear();

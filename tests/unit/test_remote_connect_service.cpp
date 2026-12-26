@@ -107,6 +107,7 @@ namespace {
   bool runtime_refresh_allowed = true;
   std::atomic<bool> runtime_stop_allowed = true;
   bool runtime_exits_after_start = false;
+  std::string conflicting_virtual_ip;
   std::atomic<int> runtime_start_failures = 0;
   std::atomic<int> runtime_start_calls = 0;
   int runtime_start_attempts = 0;
@@ -234,6 +235,7 @@ namespace {
     runtime_refresh_allowed = true;
     runtime_stop_allowed = true;
     runtime_exits_after_start = false;
+    conflicting_virtual_ip.clear();
     runtime_start_failures.store(0);
     runtime_start_calls.store(0);
     runtime_start_attempts = 0;
@@ -335,8 +337,8 @@ namespace remote_connect::easytier {
   }
 
   bool
-  virtual_subnet_conflicts(const std::string &) {
-    return false;
+  virtual_subnet_conflicts(const std::string &virtual_ip) {
+    return !conflicting_virtual_ip.empty() && virtual_ip == conflicting_virtual_ip;
   }
 
   runtime_t::runtime_t():
@@ -1812,6 +1814,36 @@ TEST(RemoteConnectService, RevocationConfirmsCoreExitWhenNoCoreIsAdopted) {
   record = device_record_store::load(device_record_path()).record;
   EXPECT_EQ(record.phase, credential_transaction::phase_t::stable);
   EXPECT_FALSE(record.active.contains("phone"));
+}
+
+TEST(RemoteConnectService, DisablingAPairingConfirmsCoreExitWhenNoCoreIsAdopted) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  // The launch failed, so this process holds no handle while a service core
+  // may still run with the old key set.
+  runtime_start_failures.store(1);
+  ASSERT_EQ(start_if_enabled(), settings_result_e::retry_pending);
+  ASSERT_EQ(runtime_start_calls.load(), 0);
+  runtime_stop_allowed = false;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::close_failed);
+  EXPECT_TRUE(nvhttp::is_client_enabled("phone"));
+
+  runtime_stop_allowed = true;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  EXPECT_FALSE(nvhttp::is_client_enabled("phone"));
+}
+
+TEST(RemoteConnectService, ResetChoosesAnAddressOutsideTheConflictingSubnet) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto previous = load_settings(false)->virtual_ip;
+  ASSERT_FALSE(previous.empty());
+  // The start error points at a reset when the subnet overlaps an active local
+  // network, so the reset has to leave that subnet.
+  conflicting_virtual_ip = previous;
+  EXPECT_EQ(reset_network(), settings_result_e::applied);
+  EXPECT_NE(load_settings(false)->virtual_ip, previous);
 }
 
 TEST(RemoteConnectService, ExplicitApplyRejectsIncompleteFileAndKeepsActiveSession) {
