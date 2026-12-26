@@ -100,6 +100,7 @@ function add_debain_based_deps() {
     "libcurl4-openssl-dev"
     "libdrm-dev"  # KMS
     "libevdev-dev"
+    "libicu-dev"
     "libminiupnpc-dev"
     "libnotify-dev"
     "libnuma-dev"
@@ -160,6 +161,7 @@ function add_fedora_deps() {
     "libcurl-devel"
     "libdrm-devel"
     "libevdev-devel"
+    "libicu-devel"
     "libnotify-devel"
     "libX11-devel"  # X11
     "libxcb-devel"  # X11

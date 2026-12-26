@@ -27,9 +27,11 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <set>
 #include <sstream>
+#include <utility>
 #ifdef _WIN32
   #include "src/platform/windows/display_device/color_profile.h"
 #endif
@@ -463,6 +465,45 @@ namespace confighttp::clients {
     }
 
     void
+    updateRemoteAccess(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      if (!input.is_object() || input.size() != 2 || !input.contains("uuid") || !input["uuid"].is_string() ||
+          !input.contains("enabled") || !input["enabled"].is_boolean()) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+      const auto uuid = input["uuid"].get<std::string>();
+      if (uuid.empty() || uuid.size() > 64) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+
+      using enum remote_connect::settings_result_e;
+      const bool enabled = input["enabled"].get<bool>();
+      const auto result = remote_connect::set_device_enabled(uuid, enabled);
+      const auto state = remote_connect::status();
+      const bool saved = result == applied || result == retry_pending || result == credentials_required;
+      const auto access = std::find_if(state.devices.begin(), state.devices.end(), [&](const auto &device) { return device.uuid == uuid; });
+      send_response(response, json {
+                                { "status", result == applied },
+                                { "saved", saved },
+                                { "enabled", access != state.devices.end() && access->enabled },
+                                { "hostEnabled", state.enabled },
+                                { "running", state.running },
+                                { "applyPending", state.apply_pending },
+                                { "runtimeStateKnown", state.runtime_state_known },
+                                { "code", result == credentials_required ? "credentials_required" :
+                                          result == invalid              ? "invalid_device_or_settings" :
+                                          result == unavailable          ? "service_unavailable" :
+                                          result == retry_pending        ? "retry_pending" :
+                                                                           "" },
+                              });
+    }
+
+    void
     renameClient(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json")) return;
       if (!authenticate(response, request)) return;
@@ -508,6 +549,7 @@ namespace confighttp::clients {
     approveRemoteEnrollment(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json")) return;
       if (!authenticate(response, request)) return;
+      if (!require_local_panel_credential(response, request, "approving a remote enrollment")) return;
 
       const auto body = request->content.string();
       const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
@@ -528,11 +570,18 @@ namespace confighttp::clients {
       print_req(request);
       nlohmann::json named_certs = nvhttp::get_all_clients();
       const auto sessions = stream::session::get_all_sessions_info();
+      const auto remote_status = remote_connect::status();
       for (auto &client : named_certs) {
         if (!client.is_object()) continue;
         const auto uuid = client.value("uuid", std::string {});
         const auto name = client.value("name", std::string {});
         client["streaming"] = false;
+        if (const auto access = std::find_if(remote_status.devices.begin(), remote_status.devices.end(), [&](const auto &device) {
+              return device.uuid == uuid;
+            });
+          access != remote_status.devices.end()) {
+          client["remoteAccess"] = { { "enabled", access->enabled }, { "pending", remote_status.apply_pending } };
+        }
         if (const auto pending = remote_connect::pending_lan_approval(uuid)) {
           const auto id = remote_connect::format_lan_hex(pending->request_id);
           client["remoteEnrollment"] = { { "requestId", id }, { "code", id.substr(0, 8) } };
@@ -556,6 +605,21 @@ namespace confighttp::clients {
       }
       nlohmann::json output_tree;
       output_tree["named_certs"] = named_certs;
+      output_tree["remoteConnect"] = {
+        { "canApproveEnrollment", has_local_panel_credential(request) },
+        { "enabled", remote_status.enabled },
+        { "running", remote_status.running },
+        { "applyPending", remote_status.apply_pending },
+        { "runtimeStateKnown", remote_status.runtime_state_known },
+        { "runtimeAvailable", remote_status.runtime_available },
+        { "credentialsConfigured", remote_status.credentials_configured },
+        { "peerOverridden", remote_status.peer_overridden },
+        { "enabledOverridden", remote_status.enabled_overridden },
+        { "customPeer", remote_status.custom_peer },
+        { "customPeers", remote_status.custom_peers },
+        { "savedPeers", remote_status.saved_peers },
+        { "peerNames", remote_status.peer_names },
+      };
       output_tree["status"] = "true";
       send_response(response, output_tree);
     }
@@ -633,6 +697,7 @@ namespace confighttp::clients {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/rename$"]["POST"] = renameClient;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/clients/remote-access$"]["POST"] = updateRemoteAccess;
     server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = approveRemoteEnrollment;
   }
 

@@ -1586,6 +1586,7 @@ set(REMOTE_CONNECT_TEST_SOURCES
 add_executable(remote_connect_unit_tests
         ${REMOTE_CONNECT_TEST_SOURCES}
         ${CMAKE_SOURCE_DIR}/src/remote_connect/core_config.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/peer_url.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/credential_transaction.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/device_authorization.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/device_record_store.cpp
@@ -1596,9 +1597,11 @@ add_executable(remote_connect_unit_tests
         ${CMAKE_SOURCE_DIR}/src/remote_connect/protected_file.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/service.cpp)
 target_link_libraries(remote_connect_unit_tests PRIVATE
+        ${SUNSHINE_IDNA_LIBRARY}
         gtest_main Boost::asio Boost::beast Boost::log Boost::property_tree OpenSSL::Crypto
         enet nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
 target_compile_options(remote_connect_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+target_compile_definitions(remote_connect_unit_tests PRIVATE SUNSHINE_TESTS)
 set_target_properties(remote_connect_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
     target_link_libraries(remote_connect_unit_tests PRIVATE advapi32 iphlpapi ws2_32)

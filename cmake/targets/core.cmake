@@ -28,6 +28,27 @@ target_compile_options(alkaidlab_dns PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHIN
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES alkaidlab::dns)
 
+# Use the system IDNA implementation without requiring ICU DLLs on Windows.
+if(WIN32)
+    set(SUNSHINE_IDNA_LIBRARY normaliz)
+else()
+    find_package(ICU QUIET COMPONENTS uc)
+    if(NOT ICU_FOUND AND APPLE)
+        # Homebrew's icu4c is keg-only, so a fresh macOS build that follows the
+        # documentation does not have it on the default search path.
+        execute_process(COMMAND brew --prefix icu4c
+            OUTPUT_VARIABLE sunshine_brew_icu
+            RESULT_VARIABLE sunshine_brew_icu_result
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(sunshine_brew_icu_result EQUAL 0 AND EXISTS "${sunshine_brew_icu}")
+            set(ICU_ROOT "${sunshine_brew_icu}" CACHE PATH "ICU root directory")
+        endif()
+    endif()
+    find_package(ICU REQUIRED COMPONENTS uc)
+    set(SUNSHINE_IDNA_LIBRARY ICU::uc)
+endif()
+list(APPEND SUNSHINE_EXTERNAL_LIBRARIES ${SUNSHINE_IDNA_LIBRARY})
+
 if(WIN32)
     # RC needs no application/Boost include graph. A separate object target
     # also prevents windres preprocessing from exceeding cmd.exe's size limit.

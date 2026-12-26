@@ -27,7 +27,7 @@ namespace {
     config.udp_ports = { "47998", "47999", "48000", "48010" };
     config.network_name = "remote-network";
     config.network_secret = "remote-secret";
-    config.discovery_peers = { "udp://first.example:11010", "udp://second.example:11010" };
+    config.discovery_peers = { "udp://first.example:11010" };
     config.host_private_key = "cHJpdmF0ZQ==";
     config.host_public_key = "cHVibGlj";
     config.credential_file = "C:/Users/Someone/AppData/Roaming/Sunshine/remote-credentials.json";
@@ -87,11 +87,11 @@ TEST(RemoteConnectCoreConfig, ACredentialHoldsThePublicKeyAndNothingElseThatGran
   ASSERT_EQ(document.size(), 1u);
   const auto entry = document.at(key_a);
   EXPECT_EQ(entry.at("pubkey").get<std::string>(), key_a_base64);
-  EXPECT_FALSE(entry.contains("secret")) << "Sunshine never has a device's private key";
+  EXPECT_FALSE(entry.contains("secret")) << "EasyTier's credential file contains only client public keys";
   EXPECT_EQ(entry.at("groups"), nlohmann::json::array());
   EXPECT_FALSE(entry.at("allow_relay").get<bool>()) << "a device is not to be relayed";
   EXPECT_EQ(entry.at("allowed_proxy_cidrs"), nlohmann::json::array());
-  EXPECT_TRUE(entry.at("reusable").get<bool>());
+  EXPECT_FALSE(entry.at("reusable").get<bool>());
   EXPECT_EQ(entry.at("created_at_unix").get<std::int64_t>(), 1800000000);
   // 2100-01-01: long after any date this file is read on. The device record,
   // not time, decides whether a device is still authorized.
@@ -124,6 +124,8 @@ TEST(RemoteConnectCoreConfig, TheConfigTellsTheCoreToCheckDeviceKeys) {
   ASSERT_TRUE(rendered.has_value());
   const auto &config = *rendered;
 
+  EXPECT_TRUE(line_of(config, "latency_first = true").has_value());
+
   const auto first_table = first_table_of(config);
   ASSERT_NE(first_table, std::string::npos);
 
@@ -138,8 +140,8 @@ TEST(RemoteConnectCoreConfig, TheConfigTellsTheCoreToCheckDeviceKeys) {
 
   EXPECT_TRUE(line_of(config, "network_name = \"remote-network\"").has_value()) << config;
   EXPECT_TRUE(line_of(config, "network_secret = \"remote-secret\"").has_value()) << config;
-  EXPECT_NE(config.find("[[peer]]\nuri = \"udp://first.example:11010\"\n\n"
-                        "[[peer]]\nuri = \"udp://second.example:11010\"\n\n[flags]\n"), std::string::npos) << config;
+  EXPECT_NE(config.find("[[peer]]\nuri = \"udp://first.example:11010\"\n\n[flags]\n"), std::string::npos) << config;
+  EXPECT_EQ(config.find("[[peer]]", config.find("[[peer]]") + 1), std::string::npos) << config;
 
   // Only Sunshine's own ports.
   EXPECT_TRUE(line_of(config, "tcp_whitelist = [\"47984\", \"47989\", \"48010\"]").has_value()) << config;
@@ -157,6 +159,19 @@ TEST(RemoteConnectCoreConfig, TheConfigTellsTheCoreToCheckDeviceKeys) {
   EXPECT_TRUE(line_of(config, "disable_relay_data = true").has_value()) << config;
   EXPECT_TRUE(line_of(config, "enable_exit_node = false").has_value()) << config;
   EXPECT_TRUE(line_of(config, "proxy_forward_by_system = false").has_value()) << config;
+}
+
+TEST(RemoteConnectCoreConfig, WritesAtMostThreeDiscoveryPeers) {
+  auto config = example();
+  config.discovery_peers.push_back("udp://second.example:11010");
+  config.discovery_peers.push_back("tcp://third.example:11010");
+  const auto rendered = render_config(config, {});
+  ASSERT_TRUE(rendered);
+  EXPECT_NE(rendered->find("uri = \"udp://first.example:11010\""), std::string::npos);
+  EXPECT_NE(rendered->find("uri = \"udp://second.example:11010\""), std::string::npos);
+  EXPECT_NE(rendered->find("uri = \"tcp://third.example:11010\""), std::string::npos);
+  config.discovery_peers.push_back("udp://fourth.example:11010");
+  EXPECT_FALSE(render_config(config, {}).has_value());
 }
 
 TEST(RemoteConnectCoreConfig, StrictDataRequiresV1EvenWithoutEnrolledDevices) {
@@ -181,14 +196,45 @@ TEST(RemoteConnectCoreConfig, OnlyAuthorizedKeysCanCarryStrictData) {
   EXPECT_FALSE(render_config(example(), {key_a, "invalid"}).has_value());
 }
 
+TEST(RemoteConnectCoreConfig, LiveCredentialAdoptionOnlyAllowsTheStartupWildcardListToDiffer) {
+  auto value = example();
+  value.credential_reload_event = R"(Global\SunshineEasyTier-test-credentials)";
+  const auto empty = render_config(value, {});
+  const auto startup = render_config(value, {key_a, key_b});
+  const auto current = render_config(value, {key_b});
+  ASSERT_TRUE(empty && startup && current);
+  EXPECT_TRUE(matches_after_key_update(*startup, *current));
+  EXPECT_TRUE(matches_after_key_update(*empty, *current));
+  EXPECT_TRUE(matches_after_key_update(*current, *empty));
+  EXPECT_FALSE(matches_after_key_update(*startup + "[extra]\n", *current));
+  auto pinned = *startup;
+  pinned.replace(pinned.find("0:" + key_a), 1, "1");
+  EXPECT_FALSE(matches_after_key_update(pinned, *current));
+  value.discovery_peers = { "udp://changed.example:11010" };
+  const auto changed = render_config(value, {key_b});
+  ASSERT_TRUE(changed);
+  EXPECT_FALSE(matches_after_key_update(*startup, *changed));
+}
+
+TEST(RemoteConnectCoreConfig, AManuallySelectedLineDoesNotEnableLatencyFirst) {
+  auto value = example();
+  value.latency_first = false;
+  const auto rendered = render_config(value, {});
+  ASSERT_TRUE(rendered);
+  EXPECT_TRUE(line_of(*rendered, "latency_first = false").has_value());
+}
+
 TEST(RemoteConnectCoreConfig, EveryTopLevelSettingComesBeforeTheFirstTable) {
-  const auto rendered = render_config(example(), {});
+  auto value = example();
+  value.credential_reload_event = R"(Global\SunshineEasyTier-test-credentials)";
+  const auto rendered = render_config(value, {});
   ASSERT_TRUE(rendered.has_value());
   const auto &config = *rendered;
+  EXPECT_TRUE(line_of(config, R"(credential_reload_event = "Global\\SunshineEasyTier-test-credentials")").has_value());
 
   const auto first_table = first_table_of(config);
   ASSERT_NE(first_table, std::string::npos);
-  for (const auto *setting : { "instance_name", "hostname", "ipv4", "dhcp", "listeners", "exit_nodes", "routes", "proxy_network", "credential_file", "tcp_whitelist", "udp_whitelist" }) {
+  for (const auto *setting : { "instance_name", "hostname", "ipv4", "dhcp", "listeners", "exit_nodes", "routes", "proxy_network", "credential_file", "credential_reload_event", "tcp_whitelist", "udp_whitelist" }) {
     const auto position = config.find(std::string("\n") + setting + " = ");
     ASSERT_NE(position, std::string::npos) << setting << " is missing from the configuration";
     EXPECT_LT(position, first_table) << setting << " would end up inside a table";
