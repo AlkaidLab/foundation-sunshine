@@ -1005,23 +1005,31 @@ namespace remote_connect {
   reset_network() {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!accepting_settings) return settings_result_e::unavailable;
-    if (!ensure_devices_adopted()) return settings_result_e::invalid;
-    lan_enrollment.clear_approvals();
-    {
-      std::lock_guard lock(service_mutex);
-      if (!close_for_refresh_locked()) return settings_result_e::invalid;
-    }
-    for (const auto &device : authorizer->devices()) {
-      if (!authorizer->revoke(device.id).success) return settings_result_e::invalid;
+    // A startup override of the address would replace the one chosen here. The
+    // override is refused, and the replacement identity is generated, before
+    // anything is revoked.
+    const auto &overrides = config::startup_overrides();
+    if (const auto it = overrides.find("remote_connect_virtual_ip"); it != overrides.end() && !it->second.empty()) {
+      return settings_result_e::invalid;
     }
     try {
+      const auto virtual_ip = random_virtual_ip();
+      const auto network_name = random_network_name();
+      const auto network_secret = random_hex(32);
+      if (!ensure_devices_adopted()) return settings_result_e::invalid;
+      lan_enrollment.clear_approvals();
+      {
+        std::lock_guard lock(service_mutex);
+        if (!close_for_refresh_locked()) return settings_result_e::invalid;
+      }
+      for (const auto &device : authorizer->devices()) {
+        if (!authorizer->revoke(device.id).success) return settings_result_e::invalid;
+      }
       auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
       if (!candidate) return settings_result_e::invalid;
-      // The start error points at a reset when the subnet overlaps an active
-      // local network, so the reset has to choose a different address.
-      candidate->virtual_ip = random_virtual_ip();
-      candidate->network_name = random_network_name();
-      candidate->network_secret = random_hex(32);
+      candidate->virtual_ip = virtual_ip;
+      candidate->network_name = network_name;
+      candidate->network_secret = network_secret;
       candidate->disabled_clients.clear();
       if (!save_settings(*candidate)) {
         return settings_result_e::invalid;

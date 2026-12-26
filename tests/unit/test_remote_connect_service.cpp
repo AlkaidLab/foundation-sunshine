@@ -338,7 +338,8 @@ namespace remote_connect::easytier {
 
   bool
   virtual_subnet_conflicts(const std::string &virtual_ip) {
-    return !conflicting_virtual_ip.empty() && virtual_ip == conflicting_virtual_ip;
+    // "*" marks every candidate as overlapping an active local network.
+    return conflicting_virtual_ip == "*" || (!conflicting_virtual_ip.empty() && virtual_ip == conflicting_virtual_ip);
   }
 
   runtime_t::runtime_t():
@@ -1839,11 +1840,47 @@ TEST(RemoteConnectService, ResetChoosesAnAddressOutsideTheConflictingSubnet) {
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
   const auto previous = load_settings(false)->virtual_ip;
   ASSERT_FALSE(previous.empty());
+
   // The start error points at a reset when the subnet overlaps an active local
-  // network, so the reset has to leave that subnet.
-  conflicting_virtual_ip = previous;
+  // network. When every candidate overlaps one, the reset has to fail before
+  // it revokes any device.
+  conflicting_virtual_ip = "*";
+  EXPECT_EQ(reset_network(), settings_result_e::invalid);
+  EXPECT_EQ(load_settings(false)->virtual_ip, previous);
+  EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.contains("phone"));
+  EXPECT_TRUE(remote_connect::enabled());
+  EXPECT_EQ(runtime_start_calls.load(), 1);
+
+  conflicting_virtual_ip.clear();
   EXPECT_EQ(reset_network(), settings_result_e::applied);
   EXPECT_NE(load_settings(false)->virtual_ip, previous);
+}
+
+TEST(RemoteConnectService, ResetRefusesAStartupOverrideOfTheAddress) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  // The override would replace the address the reset chooses, so nothing may
+  // be revoked.
+  config::overrides["remote_connect_virtual_ip"] = "100.64.10.1";
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  EXPECT_EQ(reset_network(), settings_result_e::invalid);
+  EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.contains("phone"));
+  EXPECT_TRUE(remote_connect::enabled());
+}
+
+TEST(RemoteConnectService, ALegacyPeerOverrideRemainsThePrimaryBinding) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  // The pre-catalogue option named the binding peer. A host started with it
+  // keeps that peer as its primary binding.
+  config::overrides["remote_connect_peer"] = "node.example:11010";
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(last_started_discovery_peers.size(), 1U);
+  EXPECT_EQ(last_started_discovery_peers.front(), "udp://node.example:11010");
+  EXPECT_EQ(with_startup_overrides(*load_settings(false)).custom_peer, "udp://node.example:11010");
+
+  // The catalogue option names the binding more specifically and wins.
+  config::overrides["remote_connect_custom_peer"] = "tcp://other.example:11010";
+  EXPECT_EQ(with_startup_overrides(*load_settings(false)).custom_peer, "tcp://other.example:11010");
 }
 
 TEST(RemoteConnectService, ExplicitApplyRejectsIncompleteFileAndKeepsActiveSession) {

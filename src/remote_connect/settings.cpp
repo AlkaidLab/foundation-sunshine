@@ -155,9 +155,18 @@ namespace remote_connect {
         s.*member = it->second;
       }
     }
-    if (auto it = overrides.find("remote_connect_custom_peer"); it != overrides.end() && !it->second.empty()) {
+    const auto custom_peer = overrides.find("remote_connect_custom_peer");
+    const auto legacy_peer = overrides.find("remote_connect_peer");
+    if (legacy_peer != overrides.end() && !legacy_peer->second.empty() &&
+        (custom_peer == overrides.end() || custom_peer->second.empty())) {
+      // The pre-catalogue option named the binding peer. Keep it as the primary
+      // binding instead of discarding it as legacy metadata.
+      s.custom_peer = normalize_peer_url(legacy_peer->second).value_or(legacy_peer->second);
+      std::erase(s.custom_backup_peers, s.custom_peer);
+    }
+    if (custom_peer != overrides.end() && !custom_peer->second.empty()) {
       // Leave malformed overrides visible to valid() so loading fails closed.
-      s.custom_peer = normalize_peer_url(it->second).value_or(it->second);
+      s.custom_peer = normalize_peer_url(custom_peer->second).value_or(custom_peer->second);
       std::erase(s.custom_backup_peers, s.custom_peer);
     }
     return s;
