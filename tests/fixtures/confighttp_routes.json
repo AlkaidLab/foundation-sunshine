@@ -450,7 +450,19 @@
     "method": "POST"
   },
   {
+    "pattern": "^/api/clients/remote-access$",
+    "method": "POST"
+  },
+  {
     "pattern": "^/api/remote-connect/apply$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/enabled$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/custom-peer$",
     "method": "POST"
   },
   {

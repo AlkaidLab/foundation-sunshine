@@ -66,6 +66,11 @@ namespace remote_connect::easytier {
       std::string &error
     );
 
+    // Publish the replacement credential file and wait for the verified core
+    // to acknowledge its new key set. On failure the caller must stop the core.
+    bool
+    update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error);
+
     // Retains ownership and returns false unless process exit is confirmed.
     bool
     stop();

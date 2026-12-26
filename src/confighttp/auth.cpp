@@ -6,6 +6,7 @@
 
 #include "auth.h"
 #include "common.h"
+#include "credentials.h"
 #include "local_auth_token.h"
 #include "login_throttle.h"
 #include "session_store.h"
@@ -86,9 +87,6 @@ namespace confighttp {
       bool valid;
       std::optional<std::string_view> value;
     };
-
-    bool
-    credentials_exist();
 
     request_header_value_t
     get_single_request_header(const req_https_t &request, const std::string_view name) {
@@ -373,8 +371,6 @@ namespace confighttp {
       };
     }
 
-    std::mutex credentials_mutex;
-
     struct credential_snapshot_t {
       std::string username;
       std::string password;
@@ -385,12 +381,6 @@ namespace confighttp {
     snapshot_credentials() {
       std::lock_guard lock(credentials_mutex);
       return { config::sunshine.username, config::sunshine.password, config::sunshine.salt };
-    }
-
-    bool
-    credentials_exist() {
-      std::lock_guard lock(credentials_mutex);
-      return !config::sunshine.username.empty() && !config::sunshine.password.empty();
     }
 
     std::string
@@ -459,12 +449,6 @@ namespace confighttp {
       return request->header.find("x-forwarded-for") != request->header.end() ||
              request->header.find("forwarded") != request->header.end() ||
              request->header.find("x-real-ip") != request->header.end();
-    }
-
-    bool
-    has_local_panel_credential(const req_https_t &request) {
-      const auto token = get_single_request_header(request, local_auth_token::header_name);
-      return is_local(request) && token.valid && token.value && local_auth_token::matches(*token.value);
     }
 
     bool
@@ -1182,6 +1166,12 @@ load();
   }
 
   bool
+  has_local_panel_credential(const req_https_t &request) {
+    const auto token = get_single_request_header(request, local_auth_token::header_name);
+    return is_local(request) && token.valid && token.value && local_auth_token::matches(*token.value);
+  }
+
+  bool
   authorize_browser_request(resp_https_t response, req_https_t request) {
     // Sec-Fetch-Site semantics are defined by the Fetch Metadata specification
     // [lt3-w3c-fetch-metadata-20261107].
@@ -1299,6 +1289,20 @@ load();
     const auto client_address = request->remote_endpoint().address();
     std::ostringstream msg_stream;
     msg_stream << "Access denied when " << action << ". Only localhost requests are allowed. Client IP: " << client_address.to_string();
+    BOOST_LOG(warning) << msg_stream.str();
+    write_runtime_error(response, web::StatusCode::forbidden, 403, msg_stream.str());
+    return false;
+  }
+
+  bool
+  require_local_panel_credential(resp_https_t response, req_https_t request, const std::string &action) {
+    if (has_local_panel_credential(request)) {
+      return true;
+    }
+
+    const auto client_address = request->remote_endpoint().address();
+    std::ostringstream msg_stream;
+    msg_stream << "Access denied when " << action << ". Only the Control Panel on this computer is allowed. Client IP: " << client_address.to_string();
     BOOST_LOG(warning) << msg_stream.str();
     write_runtime_error(response, web::StatusCode::forbidden, 403, msg_stream.str());
     return false;

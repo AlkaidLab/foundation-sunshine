@@ -10,6 +10,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$maxSettingsBytes = 128KB
 
 # A batch file launched from PowerShell 7 can pass its module paths to 5.1.
 # Load the ACL, filesystem and JSON cmdlets shipped with the running engine.
@@ -74,7 +75,7 @@ function Read-StateJson([string]$Path) {
 }
 
 function Read-EasyTierSettings($Entry) {
-    if ($Entry.Length -gt 65536) { throw 'Remote connection configuration is too large.' }
+    if ($Entry.Length -gt $maxSettingsBytes) { throw 'Remote connection configuration is too large.' }
     $doc = Read-StateJson $Entry.FullName
     $provider = $doc.providers.easytier
     if ($doc.PSObject.Properties.Name -cnotcontains 'version' -or $doc.version -ne 1 -or
@@ -115,25 +116,19 @@ function Test-ReplaceableDefaults([string]$Path) {
     if (!$RecoverPortableDefaults -and !$RepairPermissions) { return }
     $entry = Get-PlainEntry $Path $false
     if (!$entry -or $entry.Length -gt 1024) { return }
-    # Match just the untouched file emitted by the host on its first start.
-    $defaults = @'
-{
-  "providers": {
-    "easytier": {
-      "enabled": false,
-      "network_name": "",
-      "network_secret": "",
-      "peer": "",
-      "profile": "",
-      "virtual_ip": ""
-    }
-  },
-  "version": 1
-}
-'@
-    $expected = ($defaults -creplace '\r\n', "`n") + "`n"
-    if ($entry.Length -ne $expected.Length) { return }
-    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path)) -cne $expected) { return }
+    # Only replace exact first-start files. Preserve edits, extra providers and
+    # unknown fields even when the EasyTier switch is off.
+    $defaults = @(
+        '{', '  "providers": {', '    "easytier": {',
+        '      "custom_backup_peers": [],', '      "custom_peer": "",', '      "disabled_clients": [],',
+        '      "enabled": false,', '      "network_name": "",', '      "network_secret": "",',
+        '      "peer": "",', '      "peer_names": {},', '      "profile": "",',
+        '      "saved_peers": [],', '      "virtual_ip": ""',
+        '    }', '  },', '  "version": 1', '}', ''
+    )
+    $previousDefaults = $defaults -cnotmatch '^      "(custom_backup_peers|custom_peer|disabled_clients|peer_names|saved_peers)":'
+    $contents = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Path))
+    if (!$contents.Equals($defaults -join "`n") -and !$contents.Equals($previousDefaults -join "`n")) { return }
     $directory = [IO.Path]::GetDirectoryName($Path)
     foreach ($name in 'remote-host-key.json','remote-devices.json','remote-connect.toml','remote-credentials.json') {
         if (Get-PlainEntry (Join-Path $directory $name) $false) { return }
@@ -243,7 +238,7 @@ function Import-LegacySettings([string]$Conf, [string]$Directory, [bool]$Replace
     }
     if (!$existing) {
         $json = @{version = 1; providers = @{easytier = $provider}} | ConvertTo-Json -Depth 4
-        if ($utf8.GetByteCount($json) -gt 65536) { throw 'Remote connection configuration is too large.' }
+        if ($utf8.GetByteCount($json) -gt $maxSettingsBytes) { throw 'Remote connection configuration is too large.' }
         Write-PrivateText $path $json ([bool]$replaceDefaults) $PortableUserSid
     }
     # If cleanup fails, the original stays available and the new JSON wins on retry.

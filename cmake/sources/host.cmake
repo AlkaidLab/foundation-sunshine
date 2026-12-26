@@ -230,13 +230,14 @@ set(SUNSHINE_HOST_SOURCES
     src/remote_connect/lan_access.cpp src/remote_connect/lan_access.h
     src/remote_connect/lan_enrollment.cpp src/remote_connect/lan_enrollment.h
     src/remote_connect/settings.cpp src/remote_connect/settings.h
+    src/remote_connect/peer_url.cpp src/remote_connect/peer_url.h
     src/remote_connect/protected_file.cpp src/remote_connect/protected_file.h
     src/remote_connect/service.cpp src/remote_connect/service.h
     src/remote_connect/types.h
 
     # src/confighttp
     src/confighttp/common.cpp src/confighttp/common.h
-    src/confighttp/auth.cpp src/confighttp/auth.h
+    src/confighttp/auth.cpp src/confighttp/auth.h src/confighttp/credentials.h
     src/confighttp/local_auth_token.cpp src/confighttp/local_auth_token.h
     src/confighttp/session_store.cpp src/confighttp/session_store.h
     src/confighttp/login_throttle.cpp src/confighttp/login_throttle.h

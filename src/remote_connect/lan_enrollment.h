@@ -3,7 +3,6 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -11,6 +10,8 @@
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include <boost/function.hpp>
 
 namespace remote_connect {
   using lan_bytes_t = std::array<std::uint8_t, 32>;
@@ -62,7 +63,7 @@ namespace remote_connect {
   class lan_enrollment_t {
   public:
     using clock_t = std::chrono::steady_clock;
-    using clock_source_t = std::function<clock_t::time_point()>;
+  using clock_source_t = boost::function<clock_t::time_point()>;
     lan_enrollment_t();
     explicit lan_enrollment_t(clock_source_t clock_source);
     ~lan_enrollment_t();

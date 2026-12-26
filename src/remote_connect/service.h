@@ -1,6 +1,8 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <stop_token>
@@ -13,18 +15,48 @@
 
 namespace remote_connect {
   // Serialize LAN registration with pairing disable/removal and core changes.
-  std::recursive_mutex &paired_enrollment_mutex();
+  std::recursive_mutex &
+  paired_enrollment_mutex();
 
   struct lan_enrollment_result_t {
     std::string network_name;
     std::string host_public_key;
+    std::string client_public_key;
+    std::string client_private_key;
     std::string host_virtual_ipv4;
     std::string client_virtual_ipv4;
     std::vector<std::string> discovery_peers;
+    bool latency_first = true;
     std::uint16_t http_port;
   };
 
-  std::optional<lan_challenge_t> issue_lan_challenge(const lan_client_identity_t &identity);
+  struct device_access_t {
+    std::string uuid;
+    bool enabled = true;
+  };
+
+  struct peer_configuration_t {
+    std::vector<std::string> saved_peers;
+    std::map<std::string, std::string> peer_names;
+    std::vector<std::string> bound_peers;
+  };
+
+  struct status_t {
+    bool enabled = false;
+    bool running = false;
+    bool apply_pending = false;
+    bool runtime_state_known = true;
+    bool runtime_available = false;
+    bool credentials_configured = false;
+    std::string custom_peer;
+    std::vector<std::string> saved_peers;
+    std::map<std::string, std::string> peer_names;
+    std::vector<std::string> custom_peers;
+    std::vector<device_access_t> devices;
+  };
+
+  std::optional<lan_challenge_t>
+  issue_lan_challenge(const lan_client_identity_t &identity);
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
@@ -35,15 +67,21 @@ namespace remote_connect {
   bool
   approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id);
 
-  enum class pairing_update_e { success, update_failed, close_failed, restore_failed };
+  enum class pairing_update_e { success,
+    update_failed,
+    close_failed,
+    restore_failed };
 
   // Temporarily disabling a GameStream pairing keeps its grant on disk.
-  pairing_update_e set_lan_pairing_enabled(const std::string &client_uuid, bool enabled);
+  pairing_update_e
+  set_lan_pairing_enabled(const std::string &client_uuid, bool enabled);
 
   // Called under paired_enrollment_mutex() before unpairing. A permanent
-  // removal revokes its EasyTier key rather than treating it as paused.
-  bool revoke_lan_pairing(std::string_view client_uuid);
-  bool revoke_all_lan_pairings();
+  // removal removes its EasyTier credential rather than treating it as paused.
+  bool
+  revoke_lan_pairing(std::string_view client_uuid);
+  bool
+  revoke_all_lan_pairings();
   // False means termination was not confirmed and the process remains owned.
   bool
   stop();
@@ -51,14 +89,44 @@ namespace remote_connect {
   void
   release_for_host_shutdown();
 
-  enum class settings_result_e { applied, retry_pending, invalid, unavailable };
-  settings_result_e start_if_enabled();
-  settings_result_e reload_settings();
-  void retry_failed_settings(std::stop_token stop);
+  enum class settings_result_e { applied,
+    retry_pending,
+    invalid,
+    peer_conflict,
+    stop_confirmation_required,
+    unavailable,
+    credentials_required };
+  settings_result_e
+  start_if_enabled();
+  settings_result_e
+  reload_settings();
+  settings_result_e
+  set_enabled(bool enabled);
+  settings_result_e
+  set_custom_peer(std::string peer);
+  settings_result_e
+  set_custom_peers(std::vector<std::string> peers);
+  settings_result_e
+  set_peer_configuration(std::vector<std::string> saved_peers, std::vector<std::string> bound_peers);
+  settings_result_e
+  set_peer_configuration(
+    std::vector<std::string> saved_peers, std::map<std::string, std::string> peer_names,
+    std::vector<std::string> bound_peers, const std::optional<peer_configuration_t> &expected = std::nullopt,
+    bool confirm_stop = false);
+  settings_result_e
+  set_device_enabled(std::string_view uuid, bool enabled);
+  // Revokes every device and replaces the network name and secret, so no device
+  // can connect until it is set up again.
+  settings_result_e
+  reset_network();
+  status_t
+  status();
+  void
+  retry_failed_settings(std::stop_token stop);
 
   // Read the monotonic clock again after a failed attempt to start its backoff.
   void
-  check_runtime(std::chrono::steady_clock::time_point (*clock)());
+    check_runtime(std::chrono::steady_clock::time_point (*clock)());
 
   void
   supervise_runtime(std::stop_token stop);

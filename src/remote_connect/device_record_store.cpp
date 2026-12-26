@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "protected_file.h"
+#include "host_key.h"
 
 namespace remote_connect::device_record_store {
   namespace {
@@ -24,8 +25,8 @@ namespace remote_connect::device_record_store {
     // Bumped only when the meaning of a stored field changes. A record written
     // by another version is reported as invalid rather than guessed at.
     constexpr std::int64_t record_version = 1;
-    // A record holds at most 2048 active and revoked devices, a few
-    // hundred bytes each; anything larger is not a record of this host.
+    // A record holds at most 1024 active devices, a few hundred bytes each;
+    // anything larger is not a record of this host.
     constexpr std::size_t max_file_bytes = 1024 * 1024;
 
     template<std::size_t N>
@@ -101,6 +102,9 @@ namespace remote_connect::device_record_store {
       out["id"] = device.id;
       out["easytier_public_key"] = to_hex(device.easytier_public_key);
       out["gamestream_certificate_sha256"] = to_hex(device.gamestream_certificate_sha256);
+      if (device.has_key_pair()) {
+        out["easytier_private_key"] = to_hex(device.easytier_private_key);
+      }
       return out;
     }
 
@@ -114,6 +118,16 @@ namespace remote_connect::device_record_store {
       if (!key || !certificate) return std::nullopt;
       device.easytier_public_key = *key;
       device.gamestream_certificate_sha256 = *certificate;
+      if (const auto private_key = value.find("easytier_private_key"); private_key != value.end()) {
+        if (!private_key->is_string()) return std::nullopt;
+        const auto decoded = from_hex<32>(private_key->get<std::string>());
+        if (!decoded) return std::nullopt;
+        device.easytier_private_key = *decoded;
+        if (device.has_key_pair()) {
+          const auto public_key = host_key::public_key_of(device.easytier_private_key);
+          if (!public_key || *public_key != device.easytier_public_key) return std::nullopt;
+        }
+      }
       return device;
     }
 
@@ -149,7 +163,6 @@ namespace remote_connect::device_record_store {
         record.phase = *phase;
 
         if (!devices_from(document.at("devices"), record.active)) return std::nullopt;
-        if (!devices_from(document.at("revoked"), record.tombstones)) return std::nullopt;
 
         const auto &candidate = document.at("candidate");
         if (!candidate.is_null()) {
@@ -181,18 +194,12 @@ namespace remote_connect::device_record_store {
         (void) id;
         active.push_back(device_json(device));
       }
-      nlohmann::json revoked = nlohmann::json::array();
-      for (const auto &[id, device] : record.tombstones) {
-        (void) id;
-        revoked.push_back(device_json(device));
-      }
 
       nlohmann::json document = nlohmann::json::object();
       document["version"] = record_version;
       document["revision"] = record.revision;
       document["phase"] = name_of(record.phase);
       document["devices"] = std::move(active);
-      document["revoked"] = std::move(revoked);
       document["candidate"] = record.candidate ? device_json(*record.candidate) : nlohmann::json();
       document["revoke_target"] = record.revoke_target ? nlohmann::json(*record.revoke_target) : nlohmann::json();
       document["transaction_id"] = to_hex(record.transaction_id);

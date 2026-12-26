@@ -68,7 +68,7 @@ namespace {
   bool
   same_record(const record_t &left, const record_t &right) {
     return left.revision == right.revision && left.phase == right.phase && left.active == right.active &&
-           left.tombstones == right.tombstones && left.candidate == right.candidate &&
+           left.candidate == right.candidate &&
            left.revoke_target == right.revoke_target && left.transaction_id == right.transaction_id &&
            left.last_transaction_id == right.last_transaction_id;
   }
@@ -241,14 +241,24 @@ TEST_F(DeviceRecordStoreTest, ADanglingRecordLinkIsUnreadable) {
 TEST_F(DeviceRecordStoreTest, ARecordFromAnotherVersionIsInvalidRatherThanGuessedAt) {
   const auto stored = read_bytes(path_);
   (void) stored;
-  write_bytes(path_, R"({"version":2,"revision":0,"phase":"stable","devices":[],"revoked":[],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"00000000000000000000000000000000"})");
+  write_bytes(path_, R"({"version":2,"revision":0,"phase":"stable","devices":[],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"00000000000000000000000000000000"})");
 
   EXPECT_EQ(device_record_store::load(path_).status, device_record_store::load_status_e::invalid);
 }
 
+// A record written before revocation stopped keeping a list still loads; the
+// devices it listed are simply not authorized.
+TEST_F(DeviceRecordStoreTest, ARevokedListWrittenEarlierIsIgnored) {
+  write_bytes(path_, R"({"version":1,"revision":4,"phase":"stable","devices":[],"revoked":[{"id":"phone","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000011","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000043"}],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})");
+
+  const auto loaded = device_record_store::load(path_);
+  ASSERT_EQ(loaded.status, device_record_store::load_status_e::loaded);
+  EXPECT_TRUE(loaded.record.active.empty());
+}
+
 TEST_F(DeviceRecordStoreTest, AWronglyTypedFieldIsInvalid) {
-  const std::string valid = R"({"version":1,"revision":0,"phase":"stable","devices":[],"revoked":[],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"00000000000000000000000000000000"})";
-  const std::string with_device = R"({"version":1,"revision":4,"phase":"stable","devices":[{"id":"phone","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000011","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000043"}],"revoked":[],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})";
+  const std::string valid = R"({"version":1,"revision":0,"phase":"stable","devices":[],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"00000000000000000000000000000000"})";
+  const std::string with_device = R"({"version":1,"revision":4,"phase":"stable","devices":[{"id":"phone","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000011","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000043"}],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})";
 
   struct replacement_t {
     std::string from;
@@ -268,7 +278,6 @@ TEST_F(DeviceRecordStoreTest, AWronglyTypedFieldIsInvalid) {
     { R"("transaction_id":"00000000000000000000000000000000")", R"("transaction_id":null)" },
     { R"("last_transaction_id":"00000000000000000000000000000000")", R"("last_transaction_id":"zz000000000000000000000000000000")" },
     { R"("last_transaction_id":"00000000000000000000000000000000")", },
-    { R"("devices":[],"revoked":[])", R"("revoked":[])" },
     { R"("version":1)", R"("version":"1")" },
     { R"("version":1)", R"("version":1.5)" },
     { R"("version":1)", },
@@ -308,25 +317,25 @@ TEST_F(DeviceRecordStoreTest, AWronglyTypedFieldIsInvalid) {
   }
 }
 
-// The reducer has invariants a file must satisfy too: one id, key or
-// certificate cannot be both active and revoked, and a stable record cannot
+// The reducer has invariants a file must satisfy too: two active devices
+// cannot share an id, a key or a certificate, and a stable record cannot
 // still carry a candidate.
 TEST_F(DeviceRecordStoreTest, ARecordTheReducerWouldRejectIsInvalid) {
   const std::string device_json = R"({"id":"phone","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000011","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000043"})";
   const std::string other_json = R"({"id":"tablet","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000022","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000044"})";
   const std::string head = R"({"version":1,"revision":4,"phase":"stable","devices":[)";
-  const std::string middle = R"(],"revoked":[)";
   const std::string tail = R"(],"candidate":)";
+  const std::string end = R"(,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})";
 
   const std::string texts[] {
-    // The same id in both lists.
-    head + device_json + middle + device_json + tail + R"(null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})",
+    // The same id twice.
+    head + device_json + "," + device_json + tail + "null" + end,
     // The same key under another id.
-    head + device_json + middle + R"({"id":"tablet","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000011","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000044"})" + tail + R"(null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})",
+    head + device_json + R"(,{"id":"tablet","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000011","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000044"})" + tail + "null" + end,
     // A candidate on a stable record.
-    head + middle + tail + device_json + R"(,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})",
+    head + tail + device_json + end,
     // A zero key.
-    R"({"version":1,"revision":4,"phase":"stable","devices":[{"id":"phone","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000000","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000043"}],"revoked":[],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})",
+    R"({"version":1,"revision":4,"phase":"stable","devices":[{"id":"phone","easytier_public_key":"0000000000000000000000000000000000000000000000000000000000000000","gamestream_certificate_sha256":"0000000000000000000000000000000000000000000000000000000000000043"}],"candidate":null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})",
   };
   for (const auto &text : texts) {
     write_bytes(path_, text);
@@ -334,7 +343,7 @@ TEST_F(DeviceRecordStoreTest, ARecordTheReducerWouldRejectIsInvalid) {
   }
 
   // Both devices, each with its own identity, are fine.
-  write_bytes(path_, head + device_json + "," + other_json + middle + tail + R"(null,"revoke_target":null,"transaction_id":"00000000000000000000000000000000","last_transaction_id":"07000000000000000000000000000000"})");
+  write_bytes(path_, head + device_json + "," + other_json + tail + "null" + end);
   const auto loaded = device_record_store::load(path_);
   ASSERT_EQ(loaded.status, device_record_store::load_status_e::loaded);
   EXPECT_EQ(loaded.record.active.size(), 2u);

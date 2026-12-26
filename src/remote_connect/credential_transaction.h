@@ -9,11 +9,16 @@
 namespace remote_connect::credential_transaction {
   using transaction_id_t = std::array<std::uint8_t, 16>;
   using public_key_t = std::array<std::uint8_t, 32>;
+  using private_key_t = std::array<std::uint8_t, 32>;
 
   struct device_t {
     std::string id;
     public_key_t easytier_public_key {};
     public_key_t gamestream_certificate_sha256 {};
+    // A zero value denotes a record created before host-side credential
+    // generation was enabled.
+    private_key_t easytier_private_key {};
+    bool has_key_pair() const { return easytier_private_key != private_key_t {}; }
     bool operator==(const device_t &) const = default;
   };
 
@@ -36,10 +41,6 @@ namespace remote_connect::credential_transaction {
     std::uint64_t revision = 0;
     phase_t phase = phase_t::stable;
     std::map<std::string, device_t> active;
-    // A revoked ID, EasyTier key and GameStream certificate fingerprint must
-    // never reappear. Re-enrollment currently requires fresh identities; this
-    // reducer has no tombstone-retirement operation.
-    std::map<std::string, device_t> tombstones;
     std::optional<device_t> candidate;
     std::optional<std::string> revoke_target;
     transaction_id_t transaction_id {};
@@ -48,6 +49,7 @@ namespace remote_connect::credential_transaction {
 
   enum class action_t {
     prepare_add,
+    issue_key_pair,
     prepare_revoke,
     add_verified,
     commit_add,
@@ -67,8 +69,8 @@ namespace remote_connect::credential_transaction {
   };
 
   // True when `record` is a well-formed record in a known phase: every device
-  // has a valid id and two distinct non-zero keys, tombstones and active
-  // devices never share an id, a key or a certificate, and the phase agrees
+  // has a valid id and two distinct non-zero keys, no two devices share an
+  // id, a key or a certificate, and the phase agrees
   // with the candidate and revoke target it carries. reduce() applies the same
   // check to whatever it is given, so a record read from storage should be
   // checked with this before anything is built on it.

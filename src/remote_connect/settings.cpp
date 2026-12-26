@@ -1,17 +1,25 @@
 #include "settings.h"
 #include "easytier.h"
+#include "peer_name.h"
+#include "peer_url.h"
 #include "protected_file.h"
 #include "src/config.h"
 
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/address_v4.hpp>
+#include <algorithm>
+#include <charconv>
+#include <cctype>
 #include <fstream>
+#include <iterator>
+#include <set>
 #include <vector>
 #include <nlohmann/json.hpp>
 
 namespace remote_connect {
   namespace {
     using json = nlohmann::json;
-    constexpr std::size_t max_size = 64 * 1024;
+    constexpr std::size_t max_size = 128 * 1024;
     const std::pair<const char *, std::string settings_t::*> fields[] = {
       {"virtual_ip", &settings_t::virtual_ip}, {"network_name", &settings_t::network_name},
       {"network_secret", &settings_t::network_secret}, {"peer", &settings_t::peer},
@@ -20,13 +28,47 @@ namespace remote_connect {
 
     auto path() { return easytier::state_directory() / "remote-connect.json"; }
 
-    bool valid(const settings_t &s) {
-      if (s.virtual_ip.empty()) {
-        return true;
+    bool valid(const settings_t &s, const settings_t &effective) {
+      std::set<std::string> clients;
+      for (const auto &id : s.disabled_clients) {
+        const bool valid_id = !id.empty() && id.size() <= 64 &&
+                              std::all_of(id.begin(), id.end(), [](unsigned char c) {
+                                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                       (c >= '0' && c <= '9') || c == '-' || c == '_';
+                              });
+        if (!valid_id || !clients.insert(id).second) return false;
       }
+      if (!effective.custom_peer.empty()) {
+        const auto normalized = normalize_peer_url(effective.custom_peer);
+        if (!normalized || *normalized != effective.custom_peer) return false;
+      }
+      if (s.custom_backup_peers.size() > 2 || (!s.custom_backup_peers.empty() && s.custom_peer.empty())) return false;
+      std::set<std::string> saved;
+      if (s.saved_peers.size() > max_saved_peers) return false;
+      for (const auto &peer : s.saved_peers) {
+        const auto normalized = normalize_peer_url(peer);
+        if (!normalized || *normalized != peer || !saved.insert(peer).second) return false;
+      }
+      std::set<std::string> peer_names;
+      for (const auto &[peer, name] : s.peer_names) {
+        if (!saved.contains(peer) || name.empty() || !valid_peer_name(name) ||
+            std::isspace(static_cast<unsigned char>(name.front())) || std::isspace(static_cast<unsigned char>(name.back())) ||
+            !peer_names.insert(peer_name_key(name)).second) return false;
+      }
+      std::set<std::string> peers;
+      if (!s.custom_peer.empty()) {
+        if (!saved.contains(s.custom_peer)) return false;
+        peers.insert(s.custom_peer);
+      }
+      for (const auto &peer : s.custom_backup_peers) {
+        const auto normalized = normalize_peer_url(peer);
+        if (!normalized || *normalized != peer || !saved.contains(peer) || !peers.insert(peer).second) return false;
+      }
+      if (effective.virtual_ip.empty()) return true;
       boost::system::error_code ec;
-      auto ip = boost::asio::ip::make_address_v4(s.virtual_ip, ec);
-      return !ec && ip.to_bytes()[3] == 1;
+      auto ip = boost::asio::ip::make_address_v4(effective.virtual_ip, ec);
+      if (ec || ip.to_bytes()[3] != 1) return false;
+      return true;
     }
 
     std::optional<json> read_document() {
@@ -56,8 +98,28 @@ namespace remote_connect {
       const auto &provider = doc.at("providers").at("easytier");
       s.easytier_enabled = provider.at("enabled").get<bool>();
       for (auto [key, member] : fields) provider.at(key).get_to(s.*member);
+      if (provider.contains("custom_peer")) provider.at("custom_peer").get_to(s.custom_peer);
+      if (provider.contains("custom_backup_peers")) {
+        if (!provider.at("custom_backup_peers").is_array()) return {};
+        provider.at("custom_backup_peers").get_to(s.custom_backup_peers);
+      }
+      if (provider.contains("saved_peers")) {
+        if (!provider.at("saved_peers").is_array()) return {};
+        provider.at("saved_peers").get_to(s.saved_peers);
+      } else {
+        if (!s.custom_peer.empty()) s.saved_peers.push_back(s.custom_peer);
+        s.saved_peers.insert(s.saved_peers.end(), s.custom_backup_peers.begin(), s.custom_backup_peers.end());
+      }
+      if (provider.contains("peer_names")) {
+        if (!provider.at("peer_names").is_object()) return {};
+        provider.at("peer_names").get_to(s.peer_names);
+      }
+      if (provider.contains("disabled_clients")) {
+        if (!provider.at("disabled_clients").is_array()) return {};
+        provider.at("disabled_clients").get_to(s.disabled_clients);
+      }
       const auto effective = with_startup_overrides(s);
-      if (!valid(effective)) {
+      if (!valid(s, effective)) {
         return {};
       }
       if ((s.virtual_ip.empty() || s.network_name.empty() || s.network_secret.empty()) &&
@@ -79,6 +141,10 @@ namespace remote_connect {
       if (auto it = overrides.find(std::string("remote_connect_") + key); it != overrides.end() && !it->second.empty()) {
         s.*member = it->second;
       }
+    }
+    if (auto it = overrides.find("remote_connect_custom_peer"); it != overrides.end() && !it->second.empty()) {
+      s.custom_peer = it->second;
+      std::erase(s.custom_backup_peers, s.custom_peer);
     }
     return s;
   }
@@ -160,6 +226,16 @@ namespace remote_connect {
       for (auto [key, member] : fields) {
         provider[key] = s.*member;
       }
+      provider["custom_peer"] = s.custom_peer;
+      provider["custom_backup_peers"] = s.custom_backup_peers;
+      auto saved_peers = s.saved_peers;
+      if (saved_peers.empty() && !s.custom_peer.empty()) {
+        saved_peers.push_back(s.custom_peer);
+        saved_peers.insert(saved_peers.end(), s.custom_backup_peers.begin(), s.custom_backup_peers.end());
+      }
+      provider["saved_peers"] = saved_peers;
+      provider["peer_names"] = s.peer_names;
+      provider["disabled_clients"] = s.disabled_clients;
       return read_settings(doc) && store_document(doc);
     } catch (const std::exception &) { return false; }
   }

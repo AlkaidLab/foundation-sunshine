@@ -12,6 +12,7 @@
 #include "src/confighttp.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
+#include "src/confighttp/credentials.h"
 #include "src/file_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -151,7 +152,7 @@ namespace confighttp::assets {
     getWelcomePage(resp_https_t response, req_https_t request) {
       // 如果已经有用户名，要求认证后才能访问（防止未授权访问）
       // 认证通过后重定向到首页，认证失败则拒绝访问
-      if (!config::sunshine.username.empty()) {
+      if (has_username()) {
         if (!authenticate(response, request)) {
           return;  // authenticate已经发送了401响应
         }

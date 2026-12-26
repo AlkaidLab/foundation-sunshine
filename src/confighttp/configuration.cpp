@@ -8,7 +8,6 @@
 #include "src/build_info.h"
 #include "src/config.h"
 #include "src/confighttp/apps.h"
-#include "src/globals.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
 #include "src/display_device/session.h"
@@ -16,21 +15,28 @@
 #include "src/display_device/vdd_settings.h"
 #include "src/doctor/doctor_os.h"
 #include "src/file_handler.h"
+#include "src/globals.h"
 #include "src/logging.h"
+#include "src/network.h"
 #include "src/nvenc/frame_budget.h"
 #include "src/nvhttp.h"
-#include "src/network.h"
 #include "src/platform/common.h"
-#include "src/settings_reset.h"
+
 #include "src/remote_connect/service.h"
+#include "src/remote_connect/settings.h"
+#include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
 #include "src/stream.h"
 #include "src/telemetry/telemetry.h"
 #include "src/utility.h"
 #include "src/video.h"
 #include <boost/property_tree/json_parser.hpp>
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <optional>
 #include <sstream>
+#include <utility>
 
 using namespace std::literals;
 using json = nlohmann::json;
@@ -54,13 +60,152 @@ namespace confighttp::configuration {
         case invalid:
           write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_settings" } });
           break;
+        case peer_conflict:
+          write_json(response, web::StatusCode::conflict, { { "status", false }, { "code", "peer_conflict" } });
+          break;
+        case stop_confirmation_required:
+          write_json(response, web::StatusCode::conflict, { { "status", false }, { "code", "stop_confirmation_required" } });
+          break;
         case retry_pending:
           write_json(response, web::StatusCode::service_unavailable, { { "status", false }, { "code", "retry_pending" } });
           break;
         case unavailable:
           write_json(response, web::StatusCode::service_unavailable, { { "status", false }, { "code", "service_unavailable" } });
           break;
+        case credentials_required:
+          write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "credentials_required" } });
+          break;
       }
+    }
+
+    void
+    setRemoteConnectEnabled(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json") || !authenticate(response, request)) return;
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      if (!input.is_object() || input.size() != 1 || !input.contains("enabled") || !input["enabled"].is_boolean()) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+
+      const bool enabled = input["enabled"].get<bool>();
+      using enum remote_connect::settings_result_e;
+      const auto before = remote_connect::status();
+      if (enabled && before.custom_peer.empty()) {
+        send_response(response, json { { "status", false }, { "code", "custom_peer_required" } });
+        return;
+      }
+      const auto result = remote_connect::set_enabled(enabled);
+      const bool saved = result == applied || result == retry_pending;
+      const auto state = remote_connect::status();
+      send_response(response, json {
+                                { "status", result == applied },
+                                { "saved", saved },
+                                { "enabled", state.enabled },
+                                { "running", state.running },
+                                { "applyPending", state.apply_pending },
+                                { "runtimeStateKnown", state.runtime_state_known },
+                                { "code", result == credentials_required ? "credentials_required" :
+                                          result == invalid              ? "invalid_settings" :
+                                          result == unavailable          ? "service_unavailable" :
+                                          result == retry_pending        ? "retry_pending" :
+                                                                           "" },
+                              });
+    }
+
+    bool
+    read_peers(const json &values, std::vector<std::string> &peers, std::size_t limit) {
+      if (!values.is_array() || values.size() > limit) return false;
+      for (const auto &peer : values) {
+        if (!peer.is_string()) return false;
+        peers.push_back(peer.get<std::string>());
+      }
+      return true;
+    }
+
+    bool
+    read_peer_configuration(const json &input, remote_connect::peer_configuration_t &configuration) {
+      if (!input.is_object() || !input.contains("peers") || !input.contains("boundPeers") ||
+          !read_peers(input["peers"], configuration.saved_peers, remote_connect::max_saved_peers) ||
+          !read_peers(input["boundPeers"], configuration.bound_peers, 3)) return false;
+      if (!input.contains("peerNames")) return input.size() == 2;
+      const auto &names = input["peerNames"];
+      if (input.size() != 3 || !names.is_object() || names.size() > remote_connect::max_saved_peers) return false;
+      for (const auto &[peer, name] : names.items()) {
+        if (!name.is_string()) return false;
+        configuration.peer_names.emplace(peer, name.get<std::string>());
+      }
+      return true;
+    }
+
+    void
+    setRemoteCustomPeer(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json") || !authenticate(response, request)) return;
+      const auto body = request->content.string();
+      // An editor can send both the replacement and its original catalogue.
+      auto input = body.size() <= 256 * 1024 ? json::parse(body, nullptr, false) : json();
+      remote_connect::peer_configuration_t peers;
+      std::optional<remote_connect::peer_configuration_t> expected;
+      bool confirm_stop = false;
+      if (input.contains("expected")) {
+        const auto &base = input["expected"];
+        if (!input.contains("peerNames") || !base.contains("peerNames") || !read_peer_configuration(base, expected.emplace())) {
+          write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+          return;
+        }
+        input.erase("expected");
+        if (input.contains("confirmStop")) {
+          if (!input["confirmStop"].is_boolean()) {
+            write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+            return;
+          }
+          confirm_stop = input["confirmStop"].get<bool>();
+          input.erase("confirmStop");
+        }
+      }
+      if (input.size() == 1 && input.contains("peer") && input["peer"].is_string()) {
+        peers.saved_peers.push_back(input["peer"].get<std::string>());
+        peers.bound_peers = peers.saved_peers;
+      }
+      else if (input.size() == 1 && input.contains("peers") && read_peers(input["peers"], peers.saved_peers, 3)) {
+        peers.bound_peers = peers.saved_peers;
+      }
+      else if (!read_peer_configuration(input, peers)) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+
+      const auto result = input.contains("peerNames")
+                            ? remote_connect::set_peer_configuration(std::move(peers.saved_peers), std::move(peers.peer_names), std::move(peers.bound_peers), expected, confirm_stop)
+                            : remote_connect::set_peer_configuration(std::move(peers.saved_peers), std::move(peers.bound_peers));
+      if (result == remote_connect::settings_result_e::stop_confirmation_required) {
+        write_json(response, web::StatusCode::conflict, { { "status", false }, { "code", "stop_confirmation_required" } });
+        return;
+      }
+      if (result == remote_connect::settings_result_e::peer_conflict) {
+        write_json(response, web::StatusCode::conflict, { { "status", false }, { "code", "peer_conflict" } });
+        return;
+      }
+      const bool saved = result == remote_connect::settings_result_e::applied ||
+                         result == remote_connect::settings_result_e::retry_pending ||
+                         result == remote_connect::settings_result_e::credentials_required;
+      const auto state = remote_connect::status();
+      send_response(response, json {
+                                { "status", result == remote_connect::settings_result_e::applied },
+                                { "saved", saved },
+                                { "peer", state.custom_peer },
+                                { "peers", state.saved_peers },
+                                { "peerNames", state.peer_names },
+                                { "boundPeers", state.custom_peers },
+                                { "enabled", state.enabled },
+                                { "running", state.running },
+                                { "applyPending", state.apply_pending },
+                                { "code", result == remote_connect::settings_result_e::invalid              ? "invalid_peer" :
+                                          result == remote_connect::settings_result_e::unavailable          ? "service_unavailable" :
+                                          result == remote_connect::settings_result_e::retry_pending        ? "apply_pending" :
+                                          result == remote_connect::settings_result_e::credentials_required ? "credentials_required" :
+                                                                                                               "" },
+                              });
     }
 
     void
@@ -542,6 +687,8 @@ namespace confighttp::configuration {
     server.resource["^/api/gamepad/config$"]["POST"] = saveGamepadConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;
     server.resource["^/api/remote-connect/apply$"]["POST"] = applyRemoteConnect;
+    server.resource["^/api/remote-connect/enabled$"]["POST"] = setRemoteConnectEnabled;
+    server.resource["^/api/remote-connect/custom-peer$"]["POST"] = setRemoteCustomPeer;
     server.resource["^/api/network/listeners$"]["GET"] = getListeners;
   }
 
