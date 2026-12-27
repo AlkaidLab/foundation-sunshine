@@ -6,12 +6,10 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -31,13 +29,11 @@
   #include <aclapi.h>
   #include <sddl.h>
   #include <shlobj.h>
-  #include <boost/process/v1/windows.hpp>
 
 #include "windows_service_job.h"
 #endif
 
 #include "core_config.h"
-#include "peer_url.h"
 #include "protected_file.h"
 #include "src/file_handler.h"
 #include "src/file_mapping/file_mapping_base64.h"
@@ -49,7 +45,6 @@
 #include "src/process.h"
 #include "src/rtsp.h"
 #include "src/stream.h"
-#include "src/utility.h"
 #include "src/uuid.h"
 
 using namespace std::literals;
@@ -537,159 +532,6 @@ namespace remote_connect::easytier {
   bool
   virtual_subnet_conflicts(const std::string &virtual_ip) {
     return virtual_subnet_conflicts_except(virtual_ip, {});
-  }
-
-  peer_probe_result_t
-  probe_peer(std::string peer) {
-    const auto normalized_peer = normalize_peer_url(peer);
-    if (!normalized_peer) {
-      return { false, "invalid_peer" };
-    }
-#ifndef _WIN32
-    (void) normalized_peer;
-    return { false, "runtime_unavailable" };
-#else
-    static std::mutex probe_mutex;
-    const std::unique_lock probe_lock(probe_mutex, std::try_to_lock);
-    if (!probe_lock.owns_lock()) {
-      return { false, "probe_failed" };
-    }
-
-    const auto executable = find_core();
-    const auto verified_files = executable.empty() ? nullptr : verify_core(executable);
-    if (!verified_files) {
-      return { false, "runtime_unavailable" };
-    }
-
-    const auto key_pair = host_key::generate();
-    const auto rpc_port = available_rpc_port();
-    if (!key_pair || !rpc_port) {
-      return { false, "probe_failed" };
-    }
-
-    const auto probe_id = uuid_util::uuid_t::generate().string();
-    const auto base_directory = state_directory();
-    if (!protected_file::ensure_directory(base_directory)) {
-      return { false, "probe_failed" };
-    }
-    const auto directory = base_directory / ("probe-" + probe_id);
-    std::error_code filesystem_error;
-    if (!std::filesystem::create_directory(directory, filesystem_error) || filesystem_error) {
-      return { false, "probe_failed" };
-    }
-    const auto cleanup = util::fail_guard([&] {
-      std::error_code ignored;
-      std::filesystem::remove_all(directory, ignored);
-    });
-
-    const auto config_path = directory / "probe.toml";
-    const auto key_base64 = [](const auto &key) {
-      return file_mapping::base64::encode(key.data(), key.size());
-    };
-    auto credential_file = file_handler::path_to_utf8(directory / "credentials.json");
-    std::replace(credential_file.begin(), credential_file.end(), '\\', '/');
-    core_config::config_t config {
-      .hostname = "Sunshine secure-mode probe",
-      .virtual_ip = "100.127.0.1",
-      .network_name = "sunshine-probe-" + probe_id,
-      .network_secret = "sunshine-probe-secret-" + probe_id,
-      .discovery_peers = { *normalized_peer },
-      .latency_first = false,
-      .host_private_key = key_base64(key_pair->private_key),
-      .host_public_key = key_base64(key_pair->public_key),
-      .credential_file = std::move(credential_file),
-    };
-    const auto config_text = core_config::render_config(config, {});
-    const auto credential_text = core_config::render_credentials({}, static_cast<std::int64_t>(std::time(nullptr)));
-    if (!config_text || !credential_text || !protected_file::store(config_path, *config_text) ||
-        !protected_file::store(directory / "credentials.json", *credential_text)) {
-      return { false, "probe_failed" };
-    }
-
-    namespace bp = boost::process::v1;
-    const auto environment = core_environment();
-    const boost::filesystem::path working_dir(executable.parent_path().native());
-    std::error_code launch_error;
-    bp::group process_group;
-    bp::pipe output;
-    bp::child process(
-      bp::exe = executable.native(),
-      bp::args = std::vector<std::wstring> {
-        L"--config-file", config_path.native(),
-        L"--no-tun", L"--no-listener", L"--disable-env-parsing",
-        L"--disable-udp-hole-punching", L"--disable-tcp-hole-punching",
-        L"--stun-servers", L"--stun-servers-v6",
-        L"--rpc-portal", L"127.0.0.1:" + std::to_wstring(*rpc_port),
-        L"--rpc-portal-whitelist", L"192.0.2.0/24",
-        L"--console-log-level", L"warn", L"--file-log-level", L"off",
-      },
-      process_group,
-      environment,
-      bp::start_dir(working_dir),
-      bp::windows::create_no_window,
-      bp::std_in < bp::null,
-      (bp::std_out & bp::std_err) > output,
-      launch_error);
-    if (launch_error || !process.valid()) {
-      return { false, "probe_failed" };
-    }
-    const auto stop = util::fail_guard([&] {
-      std::error_code ignored;
-      if (process.running(ignored)) {
-        process.terminate(ignored);
-      }
-      WaitForSingleObject(process.native_handle(), 1000);
-    });
-
-    // EasyTier's rolling file logger buffers writes. Read the connection
-    // result from the live console instead, without recording probe output.
-    const auto deadline = std::chrono::steady_clock::now() + 6s;
-    constexpr auto reconnect_event = "::connectivity::manual: manual reconnect task done "sv;
-    constexpr auto reconnect_result = " reconnect_result="sv;
-    std::array<char, 4096> buffer;
-    std::string pending;
-    bool handshake_closed = false;
-    while (std::chrono::steady_clock::now() < deadline) {
-      DWORD available = 0;
-      if (PeekNamedPipe(output.native_source(), nullptr, 0, nullptr, &available, nullptr) && available) {
-        const auto read = output.read(buffer.data(), std::min<std::size_t>(available, buffer.size()));
-        if (read == 0) {
-          return { false, "probe_failed" };
-        }
-        pending.append(buffer.data(), read);
-        std::size_t begin = 0;
-        for (auto newline = pending.find('\n'); newline != std::string::npos; newline = pending.find('\n', begin)) {
-          const auto line = std::string_view(pending).substr(begin, newline - begin);
-          begin = newline + 1;
-          const auto event = line.find(reconnect_event);
-          if (event == std::string_view::npos) {
-            continue;
-          }
-          const auto field = line.find(reconnect_result, event + reconnect_event.size());
-          if (field == std::string_view::npos) {
-            continue;
-          }
-          const auto result = line.substr(field + reconnect_result.size());
-          if (result == "Ok(())"sv || result == "Ok(())\r"sv) {
-            return { true, "success" };
-          }
-          handshake_closed |= result.starts_with("Err(wait response error: conn closed during wait handshake response"sv);
-        }
-        pending.erase(0, begin);
-        if (pending.size() > buffer.size()) {
-          pending.clear();
-        }
-        continue;
-      }
-      std::error_code status_error;
-      if (!process.running(status_error) || status_error) {
-        return { false, "probe_failed" };
-      }
-      std::this_thread::sleep_for(50ms);
-    }
-
-    return { false, handshake_closed ? "handshake_closed" : "unreachable" };
-#endif
   }
 
   struct runtime_t::state_t {
