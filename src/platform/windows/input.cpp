@@ -1427,6 +1427,13 @@ namespace platf {
   }
 
   void
+  sync_touchpad_button_state(client_input_raw_t *raw, std::uint8_t buttonState) {
+    for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
+      update_touchpad_button_state(raw->touchpadInfo[i].touchInfo.pointerInfo, buttonState);
+    }
+  }
+
+  void
   update_touchpad_frame_timestamps(client_input_raw_t *raw) {
     auto timestampMs = GetTickCount();
     if (!timestampMs) {
@@ -1498,12 +1505,19 @@ namespace platf {
         raw->touchpadInfo[i].touchInfo.touchMask = TOUCH_MASK_NONE;
       }
       update_touchpad_frame_timestamps(raw);
-      inject_synthetic_pointer_input(raw->global, raw->touchpad, raw->touchpadInfo, raw->activeTouchpadSlots);
+      bool rejectSucceeded = true;
+      if (!inject_synthetic_pointer_input(raw->global, raw->touchpad, raw->touchpadInfo, raw->activeTouchpadSlots)) {
+        rejectSucceeded = false;
+        auto err = GetLastError();
+        BOOST_LOG(warning) << "Failed to reject virtual touchpad input before cancel all: "sv << err;
+      }
 
       // 再注入一帧 CANCEL（CANCELED，不含 CONFIDENCE）抬起全部触点。
       for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
         populate_touchpad_pointer_info(raw->touchpadInfo[i].touchInfo.pointerInfo, LI_TOUCH_EVENT_CANCEL_ALL, 0.0f, 0.0f, raw->touchpadWidthHimetric, raw->touchpadHeightHimetric);
-        raw->touchpadInfo[i].touchInfo.pointerInfo.ButtonChangeType = POINTER_CHANGE_NONE;
+        if (rejectSucceeded) {
+          raw->touchpadInfo[i].touchInfo.pointerInfo.ButtonChangeType = POINTER_CHANGE_NONE;
+        }
         raw->touchpadInfo[i].touchInfo.touchMask = TOUCH_MASK_NONE;
       }
       update_touchpad_frame_timestamps(raw);
@@ -1703,6 +1717,7 @@ namespace platf {
     }
 
     if (touchpad.eventType == LI_TOUCH_EVENT_CANCEL_ALL) {
+      sync_touchpad_button_state(raw, touchpad.buttonState);
       cancel_all_active_touchpad(raw);
       return;
     }
@@ -1757,9 +1772,7 @@ namespace platf {
     }
 
     if (hasCancelAll) {
-      for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
-        update_touchpad_button_state(raw->touchpadInfo[i].touchInfo.pointerInfo, touchpad.buttonState);
-      }
+      sync_touchpad_button_state(raw, touchpad.buttonState);
       cancel_all_active_touchpad(raw);
       return;
     }
