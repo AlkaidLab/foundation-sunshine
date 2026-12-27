@@ -1157,7 +1157,6 @@ namespace remote_connect {
     status_t result;
     if (snapshot) {
       result = *snapshot;
-    }
     } else {
       result.enabled = enabled();
     }
