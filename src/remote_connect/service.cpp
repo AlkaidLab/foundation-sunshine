@@ -457,14 +457,22 @@ namespace remote_connect {
     bool
     restart_with_current_pairings(start_reason_e reason) {
       const bool initial_start = reason == start_reason_e::startup;
-      if (!enabled()) return true;
+      if (!enabled()) {
+        return true;
+      }
       if (reason == start_reason_e::on_demand) {
-        if (!restore_pending && !running_host_key) return true;
-        if (retry_at) return false;
+        if (!restore_pending && !running_host_key) {
+          return true;
+        }
+        if (retry_at) {
+          return false;
+        }
       }
       if (reason != start_reason_e::required_restart && !restore_pending && running_host_key) {
         std::string error;
-        if (runtime.running(error)) return true;
+        if (runtime.running(error)) {
+          return true;
+        }
         // The child can exit after launch returns. Preserve the restore
         // intent across stop_locked() clearing its old public key.
         restore_pending = true;
@@ -507,7 +515,9 @@ namespace remote_connect {
         std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
       }
       if (!grants.empty()) {
-        if (!untracked_core_gone_locked()) return false;
+        if (!untracked_core_gone_locked()) {
+          return false;
+        }
         for (const auto &device : grants) {
           if (!authorizer->revoke(device.id).success) {
             // A failed acknowledgement can follow a durable withdrawal.
@@ -529,8 +539,12 @@ namespace remote_connect {
         }
       }
       remove_revoked(disk_settings);
-      if (settings) remove_revoked(*settings);
-      if (retry_settings) remove_revoked(*retry_settings);
+      if (settings) {
+        remove_revoked(*settings);
+      }
+      if (retry_settings) {
+        remove_revoked(*retry_settings);
+      }
       publish_status_locked();
       restart_with_current_pairings(start_reason_e::on_demand);
       return true;
@@ -544,9 +558,13 @@ namespace remote_connect {
   issue_lan_challenge(const lan_client_identity_t &identity) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) {
+      return std::nullopt;
+    }
     std::string ignored;
-    if (!enabled() || !runtime.running(ignored)) return std::nullopt;
+    if (!enabled() || !runtime.running(ignored)) {
+      return std::nullopt;
+    }
     return lan_enrollment.issue(identity);
   }
 
@@ -556,9 +574,13 @@ namespace remote_connect {
     if (new_approval_id) new_approval_id->clear();
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) {
+      return std::nullopt;
+    }
     std::string ignored;
-    if (!enabled() || !runtime.running(ignored)) return std::nullopt;
+    if (!enabled() || !runtime.running(ignored)) {
+      return std::nullopt;
+    }
     auto candidate = lan_enrollment.complete(identity, challenge, client_public_key, proof);
     if (!candidate) return std::nullopt;
     // Pairing mutations and this commit use the same outer lock. Both the
@@ -590,8 +612,12 @@ namespace remote_connect {
     publish_status_locked();
     if (!authorized.success) return std::nullopt;
     lan_enrollment.clear_approvals(identity.uuid);
-    if (!restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
-    if (!enabled() || !running_host_key || !runtime.running(ignored)) return std::nullopt;
+    if (!restart_with_current_pairings(start_reason_e::on_demand)) {
+      return std::nullopt;
+    }
+    if (!enabled() || !running_host_key || !runtime.running(ignored)) {
+      return std::nullopt;
+    }
     const auto &host_ip = settings->virtual_ip;
     const auto last_dot = host_ip.rfind('.');
     if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
@@ -636,15 +662,21 @@ namespace remote_connect {
     if (!remote_connect::enabled() || !ensure_devices_adopted()) {
       // Keep LAN permissions editable while remote access is unavailable.
       // Startup will still require the exact enabled pairing for every key.
-      if (changed && !stop_locked()) return pairing_update_e::close_failed;
+      if (changed && !stop_locked()) {
+        return pairing_update_e::close_failed;
+      }
       return save();
     }
     if (!authorizer->device(client_uuid)) return save();
     // Withdraw before disabling, grant only after enabling. pairing_mutex
     // keeps enrollment and recovery from changing the key set in between.
     const bool withdrawing = changed && !enabled;
-    if (withdrawing && !untracked_core_gone_locked()) return pairing_update_e::close_failed;
-    if (withdrawing && !authorizer->apply_current(client_uuid).success) return pairing_update_e::close_failed;
+    if (withdrawing && !untracked_core_gone_locked()) {
+      return pairing_update_e::close_failed;
+    }
+    if (withdrawing && !authorizer->apply_current(client_uuid).success) {
+      return pairing_update_e::close_failed;
+    }
     const auto saved = save();
     if (saved != pairing_update_e::success) {
       if (withdrawing) {
@@ -720,8 +752,12 @@ namespace remote_connect {
     replace_settings_locked(std::nullopt);
     restore_pending = false;
     retry_at.reset();
-    if (!stop_locked()) return false;
-    if (network_identity_overridden()) return false;
+    if (!stop_locked()) {
+      return false;
+    }
+    if (network_identity_overridden()) {
+      return false;
+    }
     const auto matching_settings = [&]() -> std::optional<settings_t> {
       auto latest = load_settings(false);
       if (!latest || !latest->reset_pending || latest->virtual_ip != committed.virtual_ip || latest->network_name != committed.network_name ||
@@ -787,7 +823,9 @@ namespace remote_connect {
       replace_settings_locked(std::move(next));
       return settings_result_e::applied;
     }
-    if (clears_network_identity_locked(next)) return settings_result_e::invalid;
+    if (clears_network_identity_locked(next)) {
+      return settings_result_e::invalid;
+    }
     // A replacement Sunshine can inherit a core even before it reads its settings.
     const bool changed = settings && !same_runtime;
     if ((changed || !next.easytier_enabled) && !stop_for_settings_locked()) {
@@ -796,7 +834,9 @@ namespace remote_connect {
     }
     disk_settings = on_disk;
     replace_settings_locked(std::move(next));
-    if (!enabled()) return settings_result_e::applied;
+    if (!enabled()) {
+      return settings_result_e::applied;
+    }
     if (!ensure_devices_adopted()) {
       BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
     }
@@ -834,7 +874,13 @@ namespace remote_connect {
     }
     auto candidate = load_settings(startup, pending_defaults ? &*pending_defaults : nullptr);
     if (!candidate) {
-      if (startup) stop_locked();
+      if (startup) {
+        stop_locked();
+        // Startup can fail before any settings are accepted. The stored
+        // grants must still be listed, so publish a snapshot that only
+        // reads the device record.
+        publish_status_locked();
+      }
       return settings_result_e::invalid;
     }
     pending_defaults.reset();
@@ -1078,14 +1124,18 @@ namespace remote_connect {
         result->devices.push_back({ id, std::find(disabled.begin(), disabled.end(), id) == disabled.end() });
       };
       if (devices_adopted && authorizer->ready()) {
-        for (const auto &device : authorizer->devices()) add_device(device.id);
+        for (const auto &device : authorizer->devices()) {
+          add_device(device.id);
+        }
       }
       else if (accepting_settings) {
         // A paused host may never have adopted the stored grants. Listing
         // them must not trigger a credential refresh or process shutdown.
         const auto stored = device_record_store::load(device_record_path());
         if (stored.status == device_record_store::load_status_e::loaded) {
-          for (const auto &[id, device] : stored.record.active) add_device(id);
+          for (const auto &[id, device] : stored.record.active) {
+            add_device(id);
+          }
         }
       }
       published_status.store(std::move(result));
@@ -1097,8 +1147,12 @@ namespace remote_connect {
     std::unique_lock lock(pairing_mutex, std::try_to_lock);
     const auto snapshot = published_status.load();
     status_t result;
-    if (snapshot) result = *snapshot;
-    else result.enabled = enabled();
+    if (snapshot) {
+      result = *snapshot;
+    }
+    else {
+      result.enabled = enabled();
+    }
     if (!lock) {
       result.apply_pending = true;
       result.runtime_state_known = false;
@@ -1111,7 +1165,9 @@ namespace remote_connect {
       result.runtime_state_known = state != easytier::process_state_e::unknown;
       // Include external catalogue edits for the editor's optimistic check.
       if (accepting_settings) {
-        if (const auto saved = load_settings(false)) set_catalogue(result, *saved);
+        if (const auto saved = load_settings(false)) {
+          set_catalogue(result, *saved);
+        }
       }
       lock.unlock();
     }
@@ -1149,25 +1205,37 @@ namespace remote_connect {
     // A foreground change owns the runtime. The supervisor can check again
     // on its next tick instead of queuing behind a slow process operation.
     std::unique_lock pairing_lock(pairing_mutex, std::try_to_lock);
-    if (!pairing_lock || retry_settings) return;
+    if (!pairing_lock || retry_settings) {
+      return;
+    }
     const auto now = clock();
-    if (!enabled() || (!running_host_key && !restore_pending)) return;
+    if (!enabled() || (!running_host_key && !restore_pending)) {
+      return;
+    }
     std::string error;
     const auto state = runtime.process_state(error);
     if (state == easytier::process_state_e::running && !restore_pending) {
-      if (!healthy_since) healthy_since = now;
-      if (now - *healthy_since >= 60s) retry_delay = first_retry_delay;
+      if (!healthy_since) {
+        healthy_since = now;
+      }
+      if (now - *healthy_since >= 60s) {
+        retry_delay = first_retry_delay;
+      }
       return;
     }
     healthy_since.reset();
     // A failed query does not establish that the current core has exited.
-    if (state == easytier::process_state_e::unknown) return;
+    if (state == easytier::process_state_e::unknown) {
+      return;
+    }
     restore_pending = true;
     if (!retry_at) {
       schedule_recovery_locked(now);
       return;
     }
-    if (now < *retry_at) return;
+    if (now < *retry_at) {
+      return;
+    }
 
     // Read current pairings on each attempt and confirm the previous job has
     // exited before starting another core.

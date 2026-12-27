@@ -63,8 +63,12 @@ namespace nvhttp {
   }
 
   void invalidate_recent_pairings(std::optional<std::string_view> uuid) {
-    if (uuid) recently_paired_clients.erase(std::string(*uuid));
-    else recently_paired_clients.clear();
+    if (uuid) {
+      recently_paired_clients.erase(std::string(*uuid));
+    }
+    else {
+      recently_paired_clients.clear();
+    }
   }
 
   bool set_client_enabled(const std::string &uuid, bool enabled) {
@@ -417,7 +421,9 @@ namespace remote_connect::easytier {
 
   bool
   runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error) {
-    if (refresh_wait) refresh_wait->wait();
+    if (refresh_wait) {
+      refresh_wait->wait();
+    }
     error.clear();
     if (!runtime_refresh_allowed) {
       error = "Credential reload was not acknowledged";
@@ -434,7 +440,9 @@ namespace remote_connect::easytier {
 
   bool
   runtime_t::stop() {
-    if (stop_wait) stop_wait->wait();
+    if (stop_wait) {
+      stop_wait->wait();
+    }
     if (!runtime_stop_allowed.load()) return false;
     state_->running = false;
     state_->launched = false;
@@ -2004,6 +2012,24 @@ TEST(RemoteConnectService, PollingDuringUnconfirmedRevocationDoesNotRestartTheCo
   EXPECT_TRUE(restored.running);
   EXPECT_TRUE(restored.devices.empty());
   EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, InvalidStartupSettingsStillListTheStoredGrants) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  const auto previous_starts = runtime_start_calls.load();
+
+  EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
+  const auto state = remote_connect::status();
+  EXPECT_FALSE(state.enabled);
+  EXPECT_FALSE(state.running);
+  ASSERT_EQ(state.devices.size(), 1u);
+  EXPECT_EQ(state.devices.front().uuid, "phone");
+  EXPECT_TRUE(state.devices.front().enabled);
+  EXPECT_EQ(runtime_start_calls.load(), previous_starts);
+  // Listing must not adopt the record or start recovery for it.
+  EXPECT_EQ(device_record_store::load(device_record_path()).status, device_record_store::load_status_e::loaded);
 }
 
 TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) {

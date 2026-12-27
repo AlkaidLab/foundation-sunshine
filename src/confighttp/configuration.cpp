@@ -114,7 +114,9 @@ namespace confighttp::configuration {
 
     void
     testRemoteConnectPeer(resp_https_t response, req_https_t request) {
-      if (!check_content_type(response, request, "application/json") || !authenticate(response, request)) return;
+      if (!check_content_type(response, request, "application/json") || !authenticate(response, request)) {
+        return;
+      }
       const auto body = request->content.string();
       const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
       if (!input.is_object() || input.size() != 1 || !input.contains("peer") || !input["peer"].is_string() ||
@@ -125,8 +127,8 @@ namespace confighttp::configuration {
 
       const auto result = remote_connect::easytier::probe_peer(input["peer"].get<std::string>());
       write_json(response, result.code == "invalid_peer" ? web::StatusCode::bad_request : web::StatusCode::ok, {
-        { "status", result.supported },
-        { "supported", result.supported },
+        { "status", result.secure_mode_supported },
+        { "secure_mode_supported", result.secure_mode_supported },
         { "code", result.code },
       });
     }

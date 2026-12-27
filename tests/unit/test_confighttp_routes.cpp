@@ -219,7 +219,7 @@ TEST_F(ConfigHttpRoutes, RemotePeerTestRequiresAuthenticationAndAValidAddress) {
   const auto unsupported = client->request("POST", path, R"({"peer":"https://node.example:11010"})", headers);
   ASSERT_EQ(unsupported->status_code, "400 Bad Request");
   const auto result = nlohmann::json::parse(unsupported->content.string());
-  EXPECT_EQ(result["supported"], false);
+  EXPECT_EQ(result["secure_mode_supported"], false);
   EXPECT_EQ(result["code"], "invalid_peer");
 }
 

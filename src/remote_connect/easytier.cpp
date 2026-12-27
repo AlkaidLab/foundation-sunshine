@@ -542,26 +542,36 @@ namespace remote_connect::easytier {
   peer_probe_result_t
   probe_peer(std::string peer) {
     const auto normalized_peer = normalize_peer_url(peer);
-    if (!normalized_peer) return { false, "invalid_peer" };
+    if (!normalized_peer) {
+      return { false, "invalid_peer" };
+    }
 #ifndef _WIN32
     (void) normalized_peer;
     return { false, "runtime_unavailable" };
 #else
     static std::mutex probe_mutex;
     const std::unique_lock probe_lock(probe_mutex, std::try_to_lock);
-    if (!probe_lock.owns_lock()) return { false, "probe_failed" };
+    if (!probe_lock.owns_lock()) {
+      return { false, "probe_failed" };
+    }
 
     const auto executable = find_core();
     const auto verified_files = executable.empty() ? nullptr : verify_core(executable);
-    if (!verified_files) return { false, "runtime_unavailable" };
+    if (!verified_files) {
+      return { false, "runtime_unavailable" };
+    }
 
     const auto key_pair = host_key::generate();
     const auto rpc_port = available_rpc_port();
-    if (!key_pair || !rpc_port) return { false, "probe_failed" };
+    if (!key_pair || !rpc_port) {
+      return { false, "probe_failed" };
+    }
 
     const auto probe_id = uuid_util::uuid_t::generate().string();
     const auto base_directory = state_directory();
-    if (!protected_file::ensure_directory(base_directory)) return { false, "probe_failed" };
+    if (!protected_file::ensure_directory(base_directory)) {
+      return { false, "probe_failed" };
+    }
     const auto directory = base_directory / ("probe-" + probe_id);
     std::error_code filesystem_error;
     if (!std::filesystem::create_directory(directory, filesystem_error) || filesystem_error) {
@@ -620,10 +630,14 @@ namespace remote_connect::easytier {
       bp::std_in < bp::null,
       (bp::std_out & bp::std_err) > output,
       launch_error);
-    if (launch_error || !process.valid()) return { false, "probe_failed" };
+    if (launch_error || !process.valid()) {
+      return { false, "probe_failed" };
+    }
     const auto stop = util::fail_guard([&] {
       std::error_code ignored;
-      if (process.running(ignored)) process.terminate(ignored);
+      if (process.running(ignored)) {
+        process.terminate(ignored);
+      }
       WaitForSingleObject(process.native_handle(), 1000);
     });
 
@@ -639,26 +653,38 @@ namespace remote_connect::easytier {
       DWORD available = 0;
       if (PeekNamedPipe(output.native_source(), nullptr, 0, nullptr, &available, nullptr) && available) {
         const auto read = output.read(buffer.data(), std::min<std::size_t>(available, buffer.size()));
-        if (read == 0) return { false, "probe_failed" };
+        if (read == 0) {
+          return { false, "probe_failed" };
+        }
         pending.append(buffer.data(), read);
         std::size_t begin = 0;
         for (auto newline = pending.find('\n'); newline != std::string::npos; newline = pending.find('\n', begin)) {
           const auto line = std::string_view(pending).substr(begin, newline - begin);
           begin = newline + 1;
           const auto event = line.find(reconnect_event);
-          if (event == std::string_view::npos) continue;
+          if (event == std::string_view::npos) {
+            continue;
+          }
           const auto field = line.find(reconnect_result, event + reconnect_event.size());
-          if (field == std::string_view::npos) continue;
+          if (field == std::string_view::npos) {
+            continue;
+          }
           const auto result = line.substr(field + reconnect_result.size());
-          if (result == "Ok(())"sv || result == "Ok(())\r"sv) return { true, "success" };
+          if (result == "Ok(())"sv || result == "Ok(())\r"sv) {
+            return { true, "success" };
+          }
           handshake_closed |= result.starts_with("Err(wait response error: conn closed during wait handshake response"sv);
         }
         pending.erase(0, begin);
-        if (pending.size() > buffer.size()) pending.clear();
+        if (pending.size() > buffer.size()) {
+          pending.clear();
+        }
         continue;
       }
       std::error_code status_error;
-      if (!process.running(status_error) || status_error) return { false, "probe_failed" };
+      if (!process.running(status_error) || status_error) {
+        return { false, "probe_failed" };
+      }
       std::this_thread::sleep_for(50ms);
     }
 
