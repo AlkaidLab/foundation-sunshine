@@ -1150,6 +1150,21 @@ namespace remote_connect {
     }
   }  // namespace
 
+  std::optional<connector_status::target_t>
+  active_connector_target() {
+    std::unique_lock lock(pairing_mutex, std::try_to_lock);
+    if (!lock || !accepting_settings || !settings || !settings->easytier_enabled ||
+        retry_settings || restore_pending || stop_pending || settings->custom_peer.empty()) {
+      return std::nullopt;
+    }
+    const auto pid = runtime.running_process_id();
+    if (!pid) {
+      return std::nullopt;
+    }
+    // The editor may be showing a different, unapplied catalogue on disk.
+    return connector_status::target_t {pid, discovery_peers(settings->custom_peer, settings->custom_backup_peers)};
+  }
+
   status_t
   status() {
     std::unique_lock lock(pairing_mutex, std::try_to_lock);

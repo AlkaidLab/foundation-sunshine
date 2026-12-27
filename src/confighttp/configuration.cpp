@@ -24,7 +24,6 @@
 #include "src/platform/common.h"
 
 #include "src/remote_connect/connector_status.h"
-#include "src/remote_connect/easytier.h"
 #include "src/remote_connect/service.h"
 #include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
@@ -36,7 +35,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
-#include <cstdint>
 #include <sstream>
 #include <utility>
 
@@ -205,13 +203,14 @@ namespace confighttp::configuration {
         { "known", false },
         { "peers", json::array() },
       };
-      const auto state = remote_connect::status();
-      if (state.enabled && state.running) {
-        const auto snapshot = remote_connect::connector_status::load(
-          remote_connect::easytier::state_directory() / "connectors.json", state.custom_peers);
-        if (snapshot) {
+      const auto target = remote_connect::active_connector_target();
+      if (target) {
+        // Never hold the pairing lock across IPC. Discard a reply from a
+        // core that was stopped or replaced while the query was in flight.
+        const auto snapshot = remote_connect::connector_status::query(*target);
+        if (snapshot && remote_connect::active_connector_target() == target) {
           output["known"] = true;
-          for (const auto &peer : snapshot->peers) {
+          for (const auto &peer : *snapshot) {
             output["peers"].push_back(json {
               { "peer", peer.peer },
               { "state", peer.state },
@@ -220,7 +219,7 @@ namespace confighttp::configuration {
           }
         }
       }
-      send_response(response, output);
+      write_json(response, web::StatusCode::ok, output);
     }
 
     void

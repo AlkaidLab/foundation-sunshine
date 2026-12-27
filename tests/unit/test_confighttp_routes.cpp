@@ -209,7 +209,9 @@ TEST_F(ConfigHttpRoutes, RemoteConnectPeersRequiresAuthenticationAndReportsNoSna
   EXPECT_EQ(response->status_code, "401 Unauthorized");
   // Remote access is off in this fixture, so there is no core to describe the peers.
   const auto authorized = client->request("GET", "/api/remote-connect/peers", "", { { "Authorization", authorization() } });
-  EXPECT_EQ(authorized->status_code, "200 OK");
+  ASSERT_EQ(authorized->status_code, "200 OK");
+  ASSERT_TRUE(authorized->header.contains("Cache-Control"));
+  EXPECT_EQ(authorized->header.find("Cache-Control")->second, "no-store");
   const auto body = nlohmann::json::parse(authorized->content.string());
   EXPECT_EQ(body["status"], true);
   EXPECT_EQ(body["known"], false);

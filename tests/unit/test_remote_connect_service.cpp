@@ -375,6 +375,11 @@ namespace remote_connect::easytier {
     return runtime_available;
   }
 
+  std::uint32_t
+  runtime_t::running_process_id() const {
+    return state_->running && !runtime_query_fails ? 123 : 0;
+  }
+
   process_state_e
   runtime_t::process_state(std::string &error) {
     if (runtime_query_fails && state_->running) {
@@ -524,9 +529,14 @@ TEST(RemoteConnectService, StartupPeerAllowsReenablingWithoutSavingTheTemporaryA
     EXPECT_FALSE(remote_connect::status().running);
     EXPECT_TRUE(remote_connect::status().peer_overridden);
     EXPECT_TRUE(remote_connect::status().custom_peers.empty());
+    EXPECT_FALSE(active_connector_target());
     ASSERT_EQ(set_enabled(true), settings_result_e::applied);
     EXPECT_TRUE(remote_connect::status().running);
     EXPECT_EQ(last_started_discovery_peers, std::vector<std::string> { "udp://node.example:11010" });
+    const auto target = active_connector_target();
+    ASSERT_TRUE(target);
+    EXPECT_EQ(target->bound_peers, last_started_discovery_peers);
+    EXPECT_EQ(target->process_id, 123u);
     EXPECT_EQ(load_settings(false), saved);
   }
 }
@@ -1461,6 +1471,7 @@ TEST(RemoteConnectService, StatusRemainsReadableDuringCredentialRefreshAndStop) 
       EXPECT_EQ(state.custom_peer, "udp://discovery.example:11010");
       EXPECT_EQ(state.devices.size(), 1u);
       EXPECT_TRUE(remote_connect::enabled());
+      EXPECT_FALSE(active_connector_target());
       EXPECT_FALSE(pending_lan_approval("phone"));
       check_runtime_at(std::chrono::steady_clock::now());
     }

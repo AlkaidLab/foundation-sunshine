@@ -282,8 +282,7 @@ namespace remote_connect::easytier {
       return locked;
     }
 
-    // The environment the core runs with. Inherited ET_* overrides could
-    // change the peer, RPC or security settings, so none is passed on.
+    // Drop inherited ET_* overrides before enabling the local status channel.
     boost::process::v1::environment
     core_environment() {
       boost::process::v1::environment environment = boost::this_process::environment();
@@ -294,6 +293,8 @@ namespace remote_connect::easytier {
             boost::istarts_with(name, "SUNSHINE_SERVICE_EASYTIER_")) excluded_variables.push_back(name);
       }
       for (const auto &name : excluded_variables) environment.erase(name);
+      // Older pinned cores ignore this opt-in and still start normally.
+      environment["ET_CONNECTOR_STATUS_PIPE"] = "true";
       return environment;
     }
 
@@ -561,6 +562,16 @@ namespace remote_connect::easytier {
     return !find_core().empty();
   }
 
+  std::uint32_t
+  runtime_t::running_process_id() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return GetProcessId(state_->process.get());
+    }
+#endif
+    return 0;
+  }
+
   process_state_e
   runtime_t::process_state(std::string &error) {
 #ifdef _WIN32
@@ -691,8 +702,6 @@ namespace remote_connect::easytier {
 
     const auto executable_utf8 = file_handler::path_to_utf8(executable);
     const auto config_utf8 = file_handler::path_to_utf8(config_path());
-    // The core reports the connection state of every bound peer in this file.
-    const auto status_utf8 = file_handler::path_to_utf8(config_path().parent_path() / "connectors.json");
     // The core's CLI splits this option at commas even inside an argv value.
     if (config_utf8.find(',') != std::string::npos) {
       error = "The EasyTier configuration path contains a comma";
@@ -731,9 +740,6 @@ namespace remote_connect::easytier {
       error = "Unable to create the EasyTier credential reload event";
       return false;
     }
-    // Only a status file written by the core launched here describes it.
-    std::error_code status_error;
-    std::filesystem::remove(config_path().parent_path() / "connectors.json", status_error);
     if (!write_config(*configuration, *credentials, *verified_files)) {
       error = "Unable to write or protect the EasyTier configuration";
       return false;
@@ -743,7 +749,7 @@ namespace remote_connect::easytier {
     // binding. Select a concrete loopback port and deny loopback RPC clients.
     const std::string command = "\"" + executable_utf8 + "\" --config-file \"" + config_utf8 +
                                 "\" --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
-                                " --rpc-portal-whitelist 192.0.2.0/24 --connector-status-file \"" + status_utf8 + "\""
+                                " --rpc-portal-whitelist 192.0.2.0/24"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
     // The service job is only available to the verified bundled runtime.

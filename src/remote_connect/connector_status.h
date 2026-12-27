@@ -1,33 +1,32 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace remote_connect::connector_status {
-  // What the core last reported about one bound peer.
+  struct target_t {
+    std::uint32_t process_id;
+    std::vector<std::string> bound_peers;
+
+    bool operator==(const target_t &) const = default;
+  };
+
   struct peer_state_t {
-    // The bound peer, as the caller listed it.
     std::string peer;
-    // connected, connecting or disconnected; unknown when the file does not
-    // describe the peer or names a state this host does not know.
     std::string state;
-    // The core's reason for a disconnected peer, when it gave one.
     std::optional<std::string> error;
   };
 
-  struct snapshot_t {
-    // One entry per bound peer, in the order the caller listed them.
-    std::vector<peer_state_t> peers;
-  };
+  using snapshot_t = std::vector<peer_state_t>;
 
-  // Reads the connector status file the EasyTier core writes. Returns nullopt
-  // when the file is missing, unreadable, larger than 64 KiB, or not shaped
-  // like a status file. The owner removes the file before launching a core,
-  // so a file that exists describes the running core. Only `bound_peers` are
-  // reported; an entry for any other peer is ignored.
+  // Only report active bindings, in the order applied to the running core.
   std::optional<snapshot_t>
-  load(const std::filesystem::path &file, const std::vector<std::string> &bound_peers);
+  parse(std::string_view reply, const std::vector<std::string> &bound_peers);
+
+  // One local read from the verified core. A busy or older core may have no reply.
+  std::optional<snapshot_t>
+  query(const target_t &target);
 }  // namespace remote_connect::connector_status

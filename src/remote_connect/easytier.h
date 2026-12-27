@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -37,6 +38,10 @@ namespace remote_connect::easytier {
 
     bool
     available() const;
+
+    // Zero if the owned process is absent, exiting, or rolling back.
+    std::uint32_t
+    running_process_id() const;
 
     process_state_e
     process_state(std::string &error);

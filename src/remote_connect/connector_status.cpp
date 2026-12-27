@@ -1,149 +1,135 @@
 #include "connector_status.h"
 
-#include "peer_url.h"
-
-#include <cstddef>
-#include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <map>
-#include <optional>
-#include <string>
-#include <string_view>
-#include <system_error>
-#include <utility>
-#include <vector>
+#include <algorithm>
+#include <array>
 
 #include <nlohmann/json.hpp>
 
+#ifdef _WIN32
+  #include "windows_service_job.h"
+#endif
+
+#include "peer_url.h"
+
 namespace remote_connect::connector_status {
   namespace {
-    // The core writes a few bytes per connector; a larger file is not one it wrote.
-    constexpr std::uint64_t max_file_bytes = 64 * 1024;
+    constexpr std::size_t max_reply_bytes = 4096;
 
-    // The url crate writes the empty path of a udp:// or tcp:// URL as "/".
-    std::string_view
-    without_trailing_slash(std::string_view url) {
-      if (!url.empty() && url.back() == '/') {
-        url.remove_suffix(1);
-      }
-      return url;
-    }
-
-    // The file's contents, or nullopt when it is missing, is not a regular
-    // file, cannot be read, or is larger than the core would ever write.
+#ifdef _WIN32
     std::optional<std::string>
-    read_file(const std::filesystem::path &file) {
-      std::error_code error;
-      const bool regular = std::filesystem::is_regular_file(file, error);
-      if (error || !regular) {
+    read_reply(std::uint32_t process_id) {
+      using windows_service_job::handle_t;
+
+      const auto name = LR"(\\.\pipe\EasyTier-Connectors-v1-)" + std::to_wstring(process_id);
+      const auto file = CreateFileW(name.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS, nullptr);
+      if (file == INVALID_HANDLE_VALUE) {
         return std::nullopt;
       }
-      const auto size = std::filesystem::file_size(file, error);
-      if (error || size > max_file_bytes) {
+      handle_t pipe(file, CloseHandle);
+      ULONG server_pid = 0;
+      if (!GetNamedPipeServerProcessId(pipe.get(), &server_pid) || server_pid != process_id) {
         return std::nullopt;
       }
-      std::ifstream in(file, std::ios::binary);
-      if (!in.is_open()) {
+
+      handle_t ready(CreateEventW(nullptr, TRUE, FALSE, nullptr), CloseHandle);
+      if (!ready) {
         return std::nullopt;
       }
-      std::string contents;
-      char buffer[4096];
-      while (in.read(buffer, sizeof buffer) || in.gcount() > 0) {
-        contents.append(buffer, static_cast<std::size_t>(in.gcount()));
-        // The core may be rewriting the file while it is read.
-        if (contents.size() > max_file_bytes) {
+      // A single newline terminates the JSON reply. Bound the whole exchange,
+      // including partial reads, and drain cancelled I/O before freeing the buffer.
+      const auto deadline = GetTickCount64() + 500;
+      std::array<char, max_reply_bytes> buffer;
+      std::size_t used = 0;
+      while (used < buffer.size()) {
+        OVERLAPPED operation {};
+        operation.hEvent = ready.get();
+        DWORD count = 0;
+        if (!ReadFile(pipe.get(), buffer.data() + used, static_cast<DWORD>(buffer.size() - used), &count, &operation)) {
+          if (GetLastError() != ERROR_IO_PENDING) {
+            return std::nullopt;
+          }
+          const auto now = GetTickCount64();
+          if (now >= deadline || WaitForSingleObject(ready.get(), static_cast<DWORD>(deadline - now)) != WAIT_OBJECT_0) {
+            CancelIoEx(pipe.get(), &operation);
+            GetOverlappedResult(pipe.get(), &operation, &count, TRUE);
+            return std::nullopt;
+          }
+          if (!GetOverlappedResult(pipe.get(), &operation, &count, FALSE)) {
+            return std::nullopt;
+          }
+        }
+        if (count == 0) {
           return std::nullopt;
         }
+        used += count;
+        if (buffer[used - 1] == '\n') {
+          return std::string(buffer.data(), used);
+        }
       }
-      if (in.bad()) {
-        return std::nullopt;
-      }
-      return contents;
+      return std::nullopt;
     }
-
-    // What the core said about one connector.
-    struct connector_t {
-      std::string state;
-      std::optional<std::string> error;
-    };
-
-    // Fills `into` with the connectors of the document by normalized peer
-    // URL. Returns false unless the document is shaped the way the core writes
-    // it, so that none of it is trusted. The first entry for a peer stands.
-    bool
-    connectors_from(const nlohmann::json &document, std::map<std::string, connector_t> &into) {
-      const auto connectors = document.find("connectors");
-      if (connectors == document.end() || !connectors->is_array()) {
-        return false;
-      }
-      for (const auto &entry : *connectors) {
-        if (!entry.is_object()) {
-          return false;
-        }
-        const auto url = entry.find("url");
-        const auto status = entry.find("status");
-        const auto error = entry.find("error");
-        if (url == entry.end() || status == entry.end() || error == entry.end()) {
-          return false;
-        }
-        if (!url->is_string() || !status->is_string()) {
-          return false;
-        }
-        if (!error->is_null() && !error->is_string()) {
-          return false;
-        }
-        // An entry whose URL is not a supported peer describes no bound peer.
-        const auto peer = normalize_peer_url(without_trailing_slash(url->get<std::string>()));
-        if (!peer) {
-          continue;
-        }
-        connector_t connector;
-        connector.state = status->get<std::string>();
-        // A state this host does not know is reported as unknown rather than guessed at.
-        if (connector.state != "connected" && connector.state != "connecting" && connector.state != "disconnected") {
-          connector.state = "unknown";
-        }
-        if (error->is_string()) {
-          connector.error = error->get<std::string>();
-        }
-        into.try_emplace(*peer, std::move(connector));
-      }
-      return true;
-    }
+#endif
   }  // namespace
 
   std::optional<snapshot_t>
-  load(const std::filesystem::path &file, const std::vector<std::string> &bound_peers) {
-    const auto contents = read_file(file);
-    if (!contents) {
+  parse(std::string_view reply, const std::vector<std::string> &bound_peers) {
+    if (reply.size() > max_reply_bytes) {
       return std::nullopt;
     }
-    const auto document = nlohmann::json::parse(*contents, nullptr, false);
-    if (document.is_discarded() || !document.is_object()) {
+    const auto entries = nlohmann::json::parse(reply, nullptr, false);
+    if (!entries.is_array()) {
       return std::nullopt;
     }
-
-    std::map<std::string, connector_t> reported;
-    if (!connectors_from(document, reported)) {
-      return std::nullopt;
-    }
-
-    snapshot_t snapshot;
-    snapshot.peers.reserve(bound_peers.size());
+    snapshot_t peers;
     for (const auto &peer : bound_peers) {
-      peer_state_t state;
-      state.peer = peer;
-      // A bound peer the file does not describe is unknown.
-      state.state = "unknown";
-      const auto key = normalize_peer_url(peer);
-      const auto found = key ? reported.find(*key) : reported.end();
-      if (found != reported.end()) {
-        state.state = found->second.state;
-        state.error = found->second.error;
-      }
-      snapshot.peers.push_back(std::move(state));
+      peers.push_back({peer, "unknown", std::nullopt});
     }
-    return snapshot;
+    for (const auto &entry : entries) {
+      const auto url = entry.find("url");
+      const auto status = entry.find("status");
+      const auto error = entry.find("error");
+      if (url == entry.end() || !url->is_string() || status == entry.end() || !status->is_string() ||
+          (error != entry.end() && !error->is_null() && !error->is_string())) {
+        return std::nullopt;
+      }
+      std::string_view address = url->get_ref<const std::string &>();
+      if (address.ends_with('/')) {
+        address.remove_suffix(1);
+      }
+      const auto normalized = normalize_peer_url(address);
+      if (!normalized) {
+        continue;
+      }
+      const auto peer = std::ranges::find(peers, *normalized, &peer_state_t::peer);
+      if (peer == peers.end()) {
+        continue;
+      }
+      if (peer->state != "unknown") {
+        return std::nullopt;
+      }
+      if (*status == "connected") {
+        peer->state = "connected";
+      } else if (*status == "connecting" || *status == "disconnected") {
+        peer->state = status->get<std::string>();
+        if (error != entry.end() &&
+            (*error == "handshake_closed" || *error == "timeout" || *error == "refused" || *error == "other")) {
+          peer->error = error->get<std::string>();
+        }
+      }
+    }
+    return peers;
+  }
+
+  std::optional<snapshot_t>
+  query(const target_t &target) {
+#ifdef _WIN32
+    if (const auto reply = read_reply(target.process_id)) {
+      return parse(*reply, target.bound_peers);
+    }
+#else
+    (void) target;
+#endif
+    return std::nullopt;
   }
 }  // namespace remote_connect::connector_status
