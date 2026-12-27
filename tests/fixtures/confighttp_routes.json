@@ -466,10 +466,6 @@
     "method": "POST"
   },
   {
-    "pattern": "^/api/remote-connect/test-peer$",
-    "method": "POST"
-  },
-  {
     "pattern": "^/api/network/listeners$",
     "method": "GET"
   },
