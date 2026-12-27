@@ -59,6 +59,9 @@ namespace remote_connect {
     std::condition_variable_any retry_changed;
     bool accepting_settings = false;
     bool restore_pending = false;
+    // A startup with unreadable settings could not confirm that the previous
+    // core exited. The supervisor keeps retrying the stop until it is gone.
+    bool stop_pending = false;
     std::optional<steady_clock::time_point> retry_at;
     std::optional<steady_clock::time_point> healthy_since;
     auto retry_delay = first_retry_delay;
@@ -324,6 +327,7 @@ namespace remote_connect {
       if (runtime.stop()) {
         running_host_key.reset();
         last_error.clear();
+        stop_pending = false;
         return true;
       }
       last_error = "Unable to confirm EasyTier process exit";
@@ -708,6 +712,7 @@ namespace remote_connect {
     ++retry_generation;
     retry_changed.notify_all();
     restore_pending = false;
+    stop_pending = false;
     retry_at.reset();
     healthy_since.reset();
     retry_delay = first_retry_delay;
@@ -875,7 +880,10 @@ namespace remote_connect {
     auto candidate = load_settings(startup, pending_defaults ? &*pending_defaults : nullptr);
     if (!candidate) {
       if (startup) {
-        stop_locked();
+        // A core left by the previous instance must not keep serving its old
+        // key set while the settings cannot be read. If its exit cannot be
+        // confirmed, the supervisor retries the stop.
+        stop_pending = !stop_locked();
         // Startup can fail before any settings are accepted. The stored
         // grants must still be listed, so publish a snapshot that only
         // reads the device record.
@@ -1150,14 +1158,14 @@ namespace remote_connect {
     if (snapshot) {
       result = *snapshot;
     }
-    else {
+    } else {
       result.enabled = enabled();
     }
     if (!lock) {
       result.apply_pending = true;
       result.runtime_state_known = false;
     } else {
-      result.apply_pending = retry_settings.has_value() || restore_pending;
+      result.apply_pending = retry_settings.has_value() || restore_pending || stop_pending;
       result.runtime_available = runtime.available();
       std::string state_error;
       const auto state = runtime.process_state(state_error);
@@ -1209,6 +1217,22 @@ namespace remote_connect {
       return;
     }
     const auto now = clock();
+    if (stop_pending) {
+      // Nothing may start until the previous core is confirmed gone, so this
+      // does not depend on the enabled switch.
+      if (retry_at && now < *retry_at) {
+        return;
+      }
+      retry_at.reset();
+      if (stop_locked()) {
+        retry_delay = first_retry_delay;
+        return;
+      }
+      retry_at = now + retry_delay;
+      BOOST_LOG(warning) << "Retrying EasyTier shutdown in " << retry_delay.count() << " seconds";
+      retry_delay = std::min(retry_delay * 2, 60s);
+      return;
+    }
     if (!enabled() || (!running_host_key && !restore_pending)) {
       return;
     }

@@ -2017,8 +2017,15 @@ TEST(RemoteConnectService, PollingDuringUnconfirmedRevocationDoesNotRestartTheCo
 TEST(RemoteConnectService, InvalidStartupSettingsStillListTheStoredGrants) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  // Earlier tests leave enabled settings behind, and the startup snapshot
+  // falls back to them. Establish the disabled baseline through the API.
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(remote_connect::set_enabled(false), settings_result_e::applied);
   std::ofstream(appdata_directory / "remote-connect.json") << "{";
   const auto previous_starts = runtime_start_calls.load();
+  const auto before = device_record_store::load(device_record_path());
+  ASSERT_EQ(before.status, device_record_store::load_status_e::loaded);
+  ASSERT_TRUE(remote_connect::stop());
 
   EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
   const auto state = remote_connect::status();
@@ -2029,7 +2036,35 @@ TEST(RemoteConnectService, InvalidStartupSettingsStillListTheStoredGrants) {
   EXPECT_TRUE(state.devices.front().enabled);
   EXPECT_EQ(runtime_start_calls.load(), previous_starts);
   // Listing must not adopt the record or start recovery for it.
-  EXPECT_EQ(device_record_store::load(device_record_path()).status, device_record_store::load_status_e::loaded);
+  const auto after = device_record_store::load(device_record_path());
+  ASSERT_EQ(after.status, device_record_store::load_status_e::loaded);
+  EXPECT_EQ(after.record.revision, before.record.revision);
+  EXPECT_EQ(after.record.phase, before.record.phase);
+  EXPECT_EQ(after.record.active, before.record.active);
+  EXPECT_EQ(after.record.candidate, before.record.candidate);
+  EXPECT_EQ(after.record.revoke_target, before.record.revoke_target);
+}
+
+TEST(RemoteConnectService, UnconfirmedStopAfterInvalidStartupIsRetriedByTheSupervisor) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(remote_connect::set_enabled(false), settings_result_e::applied);
+  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  ASSERT_TRUE(remote_connect::stop());
+  // The previous instance's core is still running and its exit is not confirmed.
+  runtime_stop_allowed = false;
+  EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::status().apply_pending);
+
+  const auto now = std::chrono::steady_clock::now();
+  check_runtime_at(now);
+  check_runtime_at(now + 1s);
+  EXPECT_TRUE(remote_connect::status().apply_pending);
+
+  runtime_stop_allowed = true;
+  check_runtime_at(now + 2s);
+  EXPECT_FALSE(remote_connect::status().apply_pending);
+  EXPECT_FALSE(remote_connect::enabled());
 }
 
 TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) {

@@ -167,6 +167,7 @@ namespace confighttp::configuration {
                                 { "enabled", state.enabled },
                                 { "running", state.running },
                                 { "applyPending", state.apply_pending },
+                                { "runtimeStateKnown", state.runtime_state_known },
                                 { "code", result == remote_connect::settings_result_e::invalid              ? "invalid_peer" :
                                           result == remote_connect::settings_result_e::unavailable          ? "service_unavailable" :
                                           result == remote_connect::settings_result_e::retry_pending        ? "apply_pending" :
