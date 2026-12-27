@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -61,6 +62,15 @@ namespace nvhttp {
     return is_client_enabled(uuid) && recently_paired_clients.erase(uuid) != 0;
   }
 
+  void invalidate_recent_pairings(std::optional<std::string_view> uuid) {
+    if (uuid) {
+      recently_paired_clients.erase(std::string(*uuid));
+    }
+    else {
+      recently_paired_clients.clear();
+    }
+  }
+
   bool set_client_enabled(const std::string &uuid, bool enabled) {
     if (!paired_certificates.contains(uuid)) return false;
     if (is_client_enabled(uuid) == enabled) return true;
@@ -106,6 +116,18 @@ namespace {
   bool runtime_query_fails = false;
   bool runtime_refresh_allowed = true;
   std::atomic<bool> runtime_stop_allowed = true;
+  // Hold a simulated core operation until the test has polled the public API.
+  struct runtime_wait_t {
+    std::promise<void> entered;
+    std::promise<void> resume;
+
+    void wait() {
+      entered.set_value();
+      EXPECT_EQ(resume.get_future().wait_for(5s), std::future_status::ready);
+    }
+  };
+  runtime_wait_t *refresh_wait = nullptr;
+  runtime_wait_t *stop_wait = nullptr;
   bool runtime_exits_after_start = false;
   std::string conflicting_virtual_ip;
   std::atomic<int> runtime_start_failures = 0;
@@ -399,6 +421,9 @@ namespace remote_connect::easytier {
 
   bool
   runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error) {
+    if (refresh_wait) {
+      refresh_wait->wait();
+    }
     error.clear();
     if (!runtime_refresh_allowed) {
       error = "Credential reload was not acknowledged";
@@ -415,6 +440,9 @@ namespace remote_connect::easytier {
 
   bool
   runtime_t::stop() {
+    if (stop_wait) {
+      stop_wait->wait();
+    }
     if (!runtime_stop_allowed.load()) return false;
     state_->running = false;
     state_->launched = false;
@@ -680,10 +708,23 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   EXPECT_FALSE(std::filesystem::exists(host_key_path()));
   EXPECT_EQ(runtime_start_calls.load(), previous_starts);
   ASSERT_TRUE(host_key::store(host_key_path(), *saved_key));
+  // Re-pairing with the same certificate leaves a fresh permission even
+  // though the existing credential did not need it.
+  nvhttp::recently_paired_clients = { identity.uuid, "tablet" };
   ASSERT_TRUE(revoke_lan_pairing(identity.uuid));
   EXPECT_EQ(runtime_start_calls.load(), previous_starts);
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
   EXPECT_TRUE(start_keys().back().empty());
+
+  // A failed GameStream unpair leaves the certificate enabled.
+  const auto after_revoke = issue_lan_challenge(identity);
+  ASSERT_TRUE(after_revoke);
+  enroll(*after_revoke, retry);
+  EXPECT_FALSE(retry);
+  EXPECT_TRUE(pending_lan_approval(identity.uuid));
+  EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+  EXPECT_TRUE(start_keys().back().empty());
+  EXPECT_TRUE(nvhttp::consume_recent_pairing("tablet"));
 }
 
 INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment,
@@ -1167,7 +1208,9 @@ TEST(RemoteConnectService, ResetNetworkRotatesCredentialsAndRevokesDevices) {
   ASSERT_EQ(last_started_network_name, "remote-network");
   ASSERT_EQ(start_keys().back().size(), 1U);
 
+  nvhttp::recently_paired_clients = { "phone", "tablet" };
   ASSERT_EQ(reset_network(), settings_result_e::applied);
+  EXPECT_TRUE(nvhttp::recently_paired_clients.empty());
 
   EXPECT_NE(last_started_network_name, "remote-network");
   EXPECT_TRUE(valid_generated_network_name(last_started_network_name));
@@ -1397,6 +1440,51 @@ TEST(RemoteConnectService, SavingMatchingPeerAppliesAnUnappliedDiskEditOnce) {
   EXPECT_EQ(remote_connect::status().custom_peer, edited->custom_peer);
   ASSERT_EQ(set_custom_peer(edited->custom_peer), settings_result_e::applied);
   EXPECT_EQ(runtime_start_calls.load(), 2);
+}
+
+TEST(RemoteConnectService, StatusRemainsReadableDuringCredentialRefreshAndStop) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+
+  const auto check_during = [](runtime_wait_t *&hook, auto change) {
+    runtime_wait_t wait;
+    hook = &wait;
+    auto writer = std::async(std::launch::async, change);
+    const auto entered = wait.entered.get_future().wait_for(5s);
+    if (entered == std::future_status::ready) {
+      // These calls must complete before the writer can finish.
+      const auto state = remote_connect::status();
+      EXPECT_TRUE(state.apply_pending);
+      EXPECT_FALSE(state.runtime_state_known);
+      EXPECT_FALSE(state.running);
+      EXPECT_EQ(state.custom_peer, "udp://discovery.example:11010");
+      EXPECT_EQ(state.devices.size(), 1u);
+      EXPECT_TRUE(remote_connect::enabled());
+      EXPECT_FALSE(pending_lan_approval("phone"));
+      check_runtime_at(std::chrono::steady_clock::now());
+    }
+    wait.resume.set_value();
+    writer.wait();
+    hook = nullptr;
+    EXPECT_EQ(entered, std::future_status::ready);
+    EXPECT_EQ(writer.get(), settings_result_e::applied);
+  };
+
+  check_during(refresh_wait, [] { return set_device_enabled("phone", false); });
+  const auto paused = remote_connect::status();
+  EXPECT_TRUE(paused.running);
+  EXPECT_FALSE(paused.apply_pending);
+  ASSERT_EQ(paused.devices.size(), 1u);
+  EXPECT_FALSE(paused.devices.front().enabled);
+  EXPECT_TRUE(start_keys().back().empty());
+
+  check_during(stop_wait, [] { return set_enabled(false); });
+  const auto stopped = remote_connect::status();
+  EXPECT_TRUE(stopped.runtime_state_known);
+  EXPECT_FALSE(stopped.apply_pending);
+  EXPECT_FALSE(stopped.running);
+  EXPECT_FALSE(remote_connect::enabled());
 }
 
 TEST(RemoteConnectService, PendingHotSwitchReportsDesiredPermissionsUntilRestartCompletes) {
@@ -1656,7 +1744,9 @@ TEST(RemoteConnectService, RevokeAllRestartsOnlyAfterEveryGrantIsRemoved) {
   })));
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
   runtime_refresh_allowed = false;
+  nvhttp::recently_paired_clients = { "phone", "tablet" };
   ASSERT_TRUE(revoke_all_lan_pairings());
+  EXPECT_TRUE(nvhttp::recently_paired_clients.empty());
   EXPECT_EQ(runtime_start_attempts, 2);
   EXPECT_TRUE(start_keys().back().empty());
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
@@ -1895,6 +1985,86 @@ TEST(RemoteConnectService, RevocationFailsWhenProcessCannotBeConfirmedStopped) {
   const auto updated_settings = load_settings(false);
   ASSERT_TRUE(updated_settings);
   EXPECT_TRUE(updated_settings->disabled_clients.empty());
+}
+
+TEST(RemoteConnectService, PollingDuringUnconfirmedRevocationDoesNotRestartTheCore) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(revoke_lan_pairing("phone"));
+  runtime_stop_allowed = true;
+
+  // The withdrawal is already on disk. Only the recovery worker should
+  // finish the interrupted transaction and replace the old runtime.
+  const auto pending = remote_connect::status();
+  EXPECT_TRUE(pending.apply_pending);
+  EXPECT_TRUE(pending.running);
+  EXPECT_TRUE(pending.devices.empty());
+  EXPECT_EQ(device_record_store::load(device_record_path()).record.phase, credential_transaction::phase_t::revoke_pending);
+
+  const auto now = std::chrono::steady_clock::now();
+  check_runtime_at(now);
+  check_runtime_at(now + 2s);
+  const auto restored = remote_connect::status();
+  EXPECT_FALSE(restored.apply_pending);
+  EXPECT_TRUE(restored.running);
+  EXPECT_TRUE(restored.devices.empty());
+  EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, InvalidStartupSettingsStillListTheStoredGrants) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  // Earlier tests leave enabled settings behind, and the startup snapshot
+  // falls back to them. Establish the disabled baseline through the API.
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(remote_connect::set_enabled(false), settings_result_e::applied);
+  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  const auto previous_starts = runtime_start_calls.load();
+  const auto before = device_record_store::load(device_record_path());
+  ASSERT_EQ(before.status, device_record_store::load_status_e::loaded);
+  ASSERT_TRUE(remote_connect::stop());
+
+  EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
+  const auto state = remote_connect::status();
+  EXPECT_FALSE(state.enabled);
+  EXPECT_FALSE(state.running);
+  ASSERT_EQ(state.devices.size(), 1u);
+  EXPECT_EQ(state.devices.front().uuid, "phone");
+  EXPECT_TRUE(state.devices.front().enabled);
+  EXPECT_EQ(runtime_start_calls.load(), previous_starts);
+  // Listing must not adopt the record or start recovery for it.
+  const auto after = device_record_store::load(device_record_path());
+  ASSERT_EQ(after.status, device_record_store::load_status_e::loaded);
+  EXPECT_EQ(after.record.revision, before.record.revision);
+  EXPECT_EQ(after.record.phase, before.record.phase);
+  EXPECT_EQ(after.record.active, before.record.active);
+  EXPECT_EQ(after.record.candidate, before.record.candidate);
+  EXPECT_EQ(after.record.revoke_target, before.record.revoke_target);
+}
+
+TEST(RemoteConnectService, UnconfirmedStopAfterInvalidStartupIsRetriedByTheSupervisor) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(remote_connect::set_enabled(false), settings_result_e::applied);
+  std::ofstream(appdata_directory / "remote-connect.json") << "{";
+  ASSERT_TRUE(remote_connect::stop());
+  // The previous instance's core is still running and its exit is not confirmed.
+  runtime_stop_allowed = false;
+  EXPECT_EQ(start_if_enabled(), settings_result_e::invalid);
+  EXPECT_TRUE(remote_connect::status().apply_pending);
+
+  const auto now = std::chrono::steady_clock::now();
+  check_runtime_at(now);
+  check_runtime_at(now + 1s);
+  EXPECT_TRUE(remote_connect::status().apply_pending);
+
+  runtime_stop_allowed = true;
+  check_runtime_at(now + 2s);
+  EXPECT_FALSE(remote_connect::status().apply_pending);
+  EXPECT_FALSE(remote_connect::enabled());
 }
 
 TEST(RemoteConnectService, IncompleteRevocationRechecksCoreExitWhenGrantIsGone) {

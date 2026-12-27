@@ -1129,6 +1129,16 @@ namespace nvhttp {
     return true;
   }
 
+  void
+  invalidate_recent_pairings(std::optional<std::string_view> uuid) {
+    std::unique_lock lock { client_state_mutex };
+    for (auto &client : client_root.named_devices) {
+      if (!uuid || client.uuid == *uuid) {
+        client.fresh_pairing_until = {};
+      }
+    }
+  }
+
   bool
   set_client_enabled(const std::string &uuid, bool enabled) {
     std::lock_guard mutation_lock { client_mutation_mutex };

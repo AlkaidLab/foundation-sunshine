@@ -130,6 +130,32 @@ TEST_F(PairingPolicy, FailedUnpairPersistencePutsTheClientBackAndReportsFailure)
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
 }
 
+TEST_F(PairingPolicy, FailedUnpairDoesNotRestoreRevokedEnrollmentPermission) {
+  nvhttp::add_paired_client_for_test("First", first.x509, {});
+  nvhttp::add_paired_client_for_test("Second", second.x509, {});
+  nvhttp::invalidate_recent_pairings("first");
+  ASSERT_TRUE(std::filesystem::create_directory(directory / "state.json.tmp"));
+  ASSERT_EQ(nvhttp::unpair_client("first"), -1);
+  ASSERT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_FALSE(nvhttp::consume_recent_pairing("first"));
+  EXPECT_TRUE(nvhttp::consume_recent_pairing("second"));
+
+  nvhttp::add_paired_client_for_test("First", first.x509, {});
+  EXPECT_TRUE(nvhttp::consume_recent_pairing("first"));
+  EXPECT_FALSE(nvhttp::consume_recent_pairing("first"));
+}
+
+TEST_F(PairingPolicy, InvalidatingAllEnrollmentPermissionsPreservesPairings) {
+  nvhttp::add_paired_client_for_test("First", first.x509, {});
+  nvhttp::add_paired_client_for_test("Second", second.x509, {});
+  nvhttp::invalidate_recent_pairings(std::nullopt);
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_TRUE(nvhttp::is_client_enabled("second"));
+  EXPECT_FALSE(nvhttp::consume_recent_pairing("first"));
+  EXPECT_FALSE(nvhttp::consume_recent_pairing("second"));
+}
+
 TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
   const auto first_session = nvhttp::pairing::session_authorization("first");
   const auto second_session = nvhttp::pairing::session_authorization("second");
