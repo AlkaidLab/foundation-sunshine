@@ -26,6 +26,17 @@ namespace remote_connect::easytier {
   bool
   virtual_subnet_conflicts(const std::string &virtual_ip);
 
+  struct peer_probe_result_t {
+    bool supported = false;
+    std::string code;
+  };
+
+  // Starts a short-lived, secure-mode EasyTier instance without a listener or
+  // virtual network interface and checks the supplied discovery peer. The
+  // probe never changes the active remote-connection runtime or its settings.
+  peer_probe_result_t
+  probe_peer(std::string peer);
+
   class runtime_t {
   public:
     runtime_t();

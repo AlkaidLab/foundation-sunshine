@@ -290,6 +290,10 @@ namespace nvhttp {
   bool
   consume_recent_pairing(const std::string &uuid);
 
+  // Invalidate automatic remote enrollment for one pairing or all pairings.
+  void
+  invalidate_recent_pairings(std::optional<std::string_view> uuid);
+
   /**
    * @brief Merge request evidence into the family record of one paired client.
    *

@@ -24,6 +24,7 @@
 #include "src/platform/common.h"
 
 #include "src/remote_connect/service.h"
+#include "src/remote_connect/easytier.h"
 #include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
 #include "src/stream.h"
@@ -109,6 +110,25 @@ namespace confighttp::configuration {
                                           result == retry_pending        ? "retry_pending" :
                                                                            "" },
                               });
+    }
+
+    void
+    testRemoteConnectPeer(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json") || !authenticate(response, request)) return;
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      if (!input.is_object() || input.size() != 1 || !input.contains("peer") || !input["peer"].is_string() ||
+          input["peer"].get<std::string>().empty()) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_peer" } });
+        return;
+      }
+
+      const auto result = remote_connect::easytier::probe_peer(input["peer"].get<std::string>());
+      write_json(response, result.code == "invalid_peer" ? web::StatusCode::bad_request : web::StatusCode::ok, {
+        { "status", result.supported },
+        { "supported", result.supported },
+        { "code", result.code },
+      });
     }
 
     void
@@ -634,6 +654,7 @@ namespace confighttp::configuration {
     server.resource["^/api/remote-connect/apply$"]["POST"] = applyRemoteConnect;
     server.resource["^/api/remote-connect/enabled$"]["POST"] = setRemoteConnectEnabled;
     server.resource["^/api/remote-connect/custom-peer$"]["POST"] = setRemoteCustomPeer;
+    server.resource["^/api/remote-connect/test-peer$"]["POST"] = testRemoteConnectPeer;
     server.resource["^/api/network/listeners$"]["GET"] = getListeners;
   }
 

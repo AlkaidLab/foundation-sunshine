@@ -203,6 +203,26 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(body["code"], "unauthenticated");
 }
 
+TEST_F(ConfigHttpRoutes, RemotePeerTestRequiresAuthenticationAndAValidAddress) {
+  auto client = connect();
+  constexpr auto path = "/api/remote-connect/test-peer";
+  web::CaseInsensitiveMultimap headers { { "Content-Type", "application/json" } };
+
+  const auto unauthenticated = client->request("POST", path, R"({"peer":"udp://node.example:11010"})", headers);
+  EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized");
+
+  headers.emplace("Authorization", authorization());
+  const auto invalid = client->request("POST", path, R"({"peer":42})", headers);
+  EXPECT_EQ(invalid->status_code, "400 Bad Request");
+  EXPECT_EQ(nlohmann::json::parse(invalid->content.string())["code"], "invalid_peer");
+
+  const auto unsupported = client->request("POST", path, R"({"peer":"https://node.example:11010"})", headers);
+  ASSERT_EQ(unsupported->status_code, "400 Bad Request");
+  const auto result = nlohmann::json::parse(unsupported->content.string());
+  EXPECT_EQ(result["supported"], false);
+  EXPECT_EQ(result["code"], "invalid_peer");
+}
+
 TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
   const auto old_origin = http::origin_web_ui_allowed;
   auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });
