@@ -18,6 +18,7 @@
 #include "src/gpu_driver_guard.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/rtsp.h"
 #include "src/video.h"
 
 #include <atomic>
@@ -43,6 +44,15 @@ namespace confighttp::gpu_driver_guard {
       return ::gpu_guard::status_json(::gpu_guard::g_guard.load(), ::gpu_guard::get_probe(), mark, installed, notices());
     }
 
+    // Called under the encoder probe mutex. A skipped or unstarted worker
+    // must leave the persisted crash-loop protection intact.
+    bool
+    begin_retry() {
+      if (rtsp_stream::session_busy()) return false;
+      if (auto *guard = ::gpu_guard::g_guard.load()) guard->request_retry();
+      return true;
+    }
+
     /// The encoder check the person asked for, on a thread of its own (a driver call that does not return must not hold the request or the exit).
     void
     start_retry_probe() {
@@ -56,15 +66,17 @@ namespace confighttp::gpu_driver_guard {
         std::thread([] {
           crash::watched_thread_t watch("encoder-probe", 120000);
           crash::busy_scope_t busy(watch.slot);
-          bool failed = true;
+          auto result = ::gpu_guard::probe_e::failed;
           try {
             BOOST_LOG(info) << "Encoder check asked for from the interface"sv;
-            failed = video::probe_encoders() != 0;
+            const auto probe = video::probe_encoders(std::nullopt, begin_retry);
+            if (probe == video::probe_skipped) result = ::gpu_guard::probe_e::skipped;
+            else if (probe == 0) result = ::gpu_guard::probe_e::done;
           }
           catch (...) {
             BOOST_LOG(error) << "The encoder check ended with an exception"sv;
           }
-          ::gpu_guard::set_probe(failed ? ::gpu_guard::probe_e::failed : ::gpu_guard::probe_e::done);
+          ::gpu_guard::set_probe(result);
           crash::gpu_driver::set_phase(crash::gpu_driver::phase_e::idle);
           running.store(false);
         }).detach();
@@ -95,7 +107,10 @@ namespace confighttp::gpu_driver_guard {
         if (mark && !key.empty() && key == mark->key()) notices().dismiss(mark->key());
       }
       else if (action == "retry") {
-        if (auto *guard = ::gpu_guard::g_guard.load()) guard->request_retry();
+        if (rtsp_stream::session_busy()) {
+          write_json_error(response, web::StatusCode::conflict, "Stop streaming before retrying the encoder probe");
+          return;
+        }
         start_retry_probe();
       }
       else {

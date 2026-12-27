@@ -86,6 +86,12 @@ namespace rtsp_stream {
           return launch_ticket_register_e::client_busy;
         }
 
+        // A retry reuses the display prepared for the pending handshake.
+        const auto &previous = *same_client->session;
+        if (previous.owns_resume_display && session->require_same_instance && !session->privacy_lease &&
+            session->matches_instance(previous.appid, previous.app_instance)) {
+          session->owns_resume_display = true;
+        }
         same_client->session = std::move(session);
         same_client->state = launch_ticket_state_e::pending;
         same_client->claim_count = 0;

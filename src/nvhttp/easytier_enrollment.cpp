@@ -4,14 +4,13 @@
  */
 #include "easytier_enrollment.h"
 
-#include <iterator>
 #include <string>
 #include <unordered_set>
 
 #include "src/config.h"
 #include "src/remote_connect/lan_access.h"
-#include "src/tray/tray_state.h"
 #include "src/remote_connect/service.h"
+#include "src/tray/tray_state.h"
 
 namespace nvhttp::easytier_enrollment {
   namespace {
@@ -102,6 +101,7 @@ namespace nvhttp::easytier_enrollment {
     headers.emplace("X-EasyTier-Enrollment-Approval", "1");
     write_json(response, StatusCode::ok, {
                                            { "version", 1 },
+                                           { "peer_list_version", 1 },
                                            { "challenge", remote_connect::format_lan_hex(issued->challenge) },
                                            { "host_ephemeral_public_key", remote_connect::format_lan_hex(issued->host_ephemeral_public_key) },
                                          },
@@ -165,18 +165,17 @@ namespace nvhttp::easytier_enrollment {
     }
 
     const auto &peers = result->discovery_peers;
-    auto headers = response_headers;
-    for (auto peer = std::next(peers.begin()); peer != peers.end(); ++peer) {
-      headers.emplace("X-EasyTier-Discovery-Peer", *peer);
-    }
-    write_json(response, StatusCode::ok, {
+    json response_body {
       { "version", 1 },
       { "network_name", result->network_name },
       { "host_public_key", result->host_public_key },
+      { "client_public_key", result->client_public_key },
+      { "client_private_key", result->client_private_key },
       { "host_virtual_ipv4", result->host_virtual_ipv4 },
       { "client_virtual_ipv4", result->client_virtual_ipv4 },
-      { "discovery_peer", peers.front() },
+      { "discovery_peers", peers },
       { "http_port", result->http_port },
-    }, headers);
+    };
+    write_json(response, StatusCode::ok, response_body);
   }
 }  // namespace nvhttp::easytier_enrollment

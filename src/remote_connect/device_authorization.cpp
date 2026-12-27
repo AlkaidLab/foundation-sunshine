@@ -67,11 +67,11 @@ namespace remote_connect {
   }
 
   std::vector<std::string>
-  device_authorizer_t::active_keys_locked() const {
+  device_authorizer_t::active_keys_locked(std::string_view exclude) const {
     std::vector<std::string> keys;
     keys.reserve(record_.active.size());
     for (const auto &[id, device] : record_.active) {
-      (void) id;
+      if (id == exclude) continue;
       if (!effects_.permits || effects_.permits(device)) {
         keys.push_back(core_config::key_hex(device.easytier_public_key));
       }
@@ -90,6 +90,14 @@ namespace remote_connect {
   device_authorizer_t::ready() const {
     std::lock_guard lock(mutex_);
     return usable_ && record_.phase == phase_t::stable;
+  }
+
+  authorization_result_t
+  device_authorizer_t::apply_current(std::string_view exclude) {
+    std::lock_guard lock(mutex_);
+    if (!usable_ || record_.phase != phase_t::stable) return failure(unavailable_error);
+    if (!apply_locked(active_keys_locked(exclude))) return failure("The runtime did not accept the current device authorization set");
+    return { true, {} };
   }
 
   bool
@@ -147,38 +155,41 @@ namespace remote_connect {
     return out;
   }
 
-  authorization_result_t
-  device_authorizer_t::authorize_proven_lan(const proven_lan_device_t &candidate) {
+  std::optional<device_t>
+  device_authorizer_t::device(const std::string &id) const {
     std::lock_guard lock(mutex_);
-    if (!usable_) return failure(unavailable_error);
-    if (record_.phase != phase_t::stable) return failure(unfinished_error);
-    const device_t device { candidate.identity().uuid, candidate.public_key(), candidate.identity().certificate_sha256 };
-    if (!valid_device_id(device.id)) return failure("Invalid paired client identity");
-    const auto existing = record_.active.find(device.id);
-    if (existing != record_.active.end()) {
-      return existing->second == device ? authorization_result_t {true, {}} :
-                                        failure("The paired client is already registered with a different key");
-    }
-    // Address assignment is deterministic, but two certificates can hash to
-    // the same octet. Never authorize a second owner of that virtual address.
-    for (const auto &[id, authorized] : record_.active) {
-      (void) id;
-      if (lan_client_octet(authorized.gamestream_certificate_sha256) ==
-          lan_client_octet(device.gamestream_certificate_sha256)) {
-        return failure("The remote virtual address conflicts with an existing device");
-      }
-    }
-    return authorize_device_locked(device);
+    const auto found = record_.active.find(id);
+    if (found == record_.active.end()) return std::nullopt;
+    return found->second;
   }
 
   authorization_result_t
-  device_authorizer_t::authorize_device_locked(const device_t &device) {
+  device_authorizer_t::authorize_proven_lan(
+    const proven_lan_device_t &candidate, const credential_transaction::device_t &device) {
+    std::lock_guard lock(mutex_);
+    if (!usable_) return failure(unavailable_error);
+    if (record_.phase != phase_t::stable) return failure(unfinished_error);
+    if (!device.has_key_pair() || !valid_device_id(device.id) || device.id != candidate.identity().uuid ||
+        device.gamestream_certificate_sha256 != candidate.identity().certificate_sha256) {
+      return failure("The enrollment credential does not match the paired client");
+    }
+    const auto existing = record_.active.find(device.id);
+    if (existing != record_.active.end() && existing->second == device) return {true, {}};
+
+    // Two certificates can hash to the same virtual address.
+    for (const auto &[id, authorized] : record_.active) {
+      if (id != device.id && lan_client_octet(authorized.gamestream_certificate_sha256) ==
+                              lan_client_octet(device.gamestream_certificate_sha256)) {
+        return failure("The remote virtual address conflicts with an existing device");
+      }
+    }
     if (!start_transaction_locked()) return failure("Unable to start an authorization transaction");
-    const bool added = step_locked(action_t::prepare_add, device) && step_locked(action_t::add_verified) &&
-                       step_locked(action_t::commit_add);
+    const bool added = existing != record_.active.end()
+                         ? step_locked(action_t::issue_key_pair, device)
+                         : step_locked(action_t::prepare_add, device) && step_locked(action_t::add_verified) && step_locked(action_t::commit_add);
     if (!added) {
       return failure(
-        usable_ ? "The device was not authorized: its id, key or certificate is already enrolled or was revoked"
+        usable_ ? "The device was not authorized: its id, key or certificate is already enrolled"
                 : "The device record could not be stored; the device was not authorized"
       );
     }

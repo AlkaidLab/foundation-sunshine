@@ -158,21 +158,68 @@ try {
     [IO.File]::WriteAllText($targetJson, $oldJson)
     Invoke-Migration
     if ([IO.File]::ReadAllText($conf) -ne '') { throw 'Cleanup failed after fixing the disk address' }
+    $atLimit = $oldJson.PadRight(128KB)
+    [IO.File]::WriteAllText($targetJson, $atLimit + ' ')
+    [IO.File]::WriteAllText($conf, $legacy)
+    Assert-MigrationFails
+    if ([IO.File]::ReadAllText($conf) -cne $legacy) { throw 'Lost settings after oversized JSON' }
+    [IO.File]::WriteAllText($targetJson, $atLimit)
+    Invoke-Migration
+    if ([IO.File]::ReadAllText($conf) -ne '' -or [IO.File]::ReadAllText($targetJson) -cne $atLimit) {
+        throw 'Migration should accept the same 128 KiB limit as the host'
+    }
     # Match the host's UTF-8 JSON serialization, including indentation and LF.
-    $defaults = @(
+    $previousDefaults = @(
         '{', '  "providers": {', '    "easytier": {', '      "enabled": false,', '      "network_name": "",',
         '      "network_secret": "",', '      "peer": "",', '      "profile": "",', '      "virtual_ip": ""',
         '    }', '  },', '  "version": 1', '}', ''
     ) -join "`n"
+    $defaults = @'
+{
+  "providers": {
+    "easytier": {
+      "custom_backup_peers": [],
+      "custom_peer": "",
+      "disabled_clients": [],
+      "enabled": false,
+      "network_name": "",
+      "network_secret": "",
+      "peer": "",
+      "peer_names": {},
+      "profile": "",
+      "saved_peers": [],
+      "virtual_ip": ""
+    }
+  },
+  "version": 1
+}
+'@
+    $defaults = $defaults.Replace("`r`n", "`n") + "`n"
+    $paused = $defaults.Replace('"version": 1', '"version": 2').Replace('"disabled_clients": []', '"disabled_clients": ["phone"]')
+    [IO.File]::WriteAllText($targetJson, $paused)
+    [IO.File]::WriteAllText($conf, $legacy)
+    Invoke-Migration
+    if ([IO.File]::ReadAllText($targetJson) -cne $paused -or [IO.File]::ReadAllText($conf) -ne '') {
+        throw 'Lost paused devices during migration'
+    }
+    [IO.File]::WriteAllText($targetJson, $paused.Replace('"disabled_clients"', '"unknown"'))
+    [IO.File]::WriteAllText($conf, $legacy)
+    Assert-MigrationFails
+    if ([IO.File]::ReadAllText($conf) -cne $legacy) { throw 'Accepted a missing pause list' }
     $recoverPortable = $true
-    foreach ($case in 'standalone','conf-only','customized','new-state','rollback') {
+    foreach ($case in 'standalone','previous-version','conf-only','customized','saved-nodes','new-state','rollback') {
         $config = Join-Path $root $case
         $target = Join-Path $config 'remote_connect'
         [void][IO.Directory]::CreateDirectory($target)
         $source = Join-Path $config 'remote-connect.json'
         $targetJson = Join-Path $target 'remote-connect.json'
         $conf = Join-Path $config 'sunshine.conf'
-        $current = if ($case -eq 'customized') { $defaults.Replace('"network_secret": ""', '"network_secret": " "') } else { $defaults }
+        $current = switch ($case) {
+            'previous-version' { $previousDefaults }
+            'customized' { $defaults.Replace('"network_secret": ""', '"network_secret": " "') }
+            'saved-nodes' { $defaults.Replace('"saved_peers": []', '"saved_peers": ["udp://node.example:11010"]') }
+            default { $defaults }
+        }
         [IO.File]::WriteAllText($targetJson, $current)
         if ($case -eq 'conf-only') {
             [IO.File]::WriteAllText($conf, 'remote_connect_enabled = on')
@@ -186,7 +233,7 @@ try {
             $lock = [IO.File]::OpenRead($state)
             try { Assert-MigrationFails } finally { $lock.Dispose() }
         }
-        if ($case -in 'customized','new-state','rollback') {
+        if ($case -in 'customized','saved-nodes','new-state','rollback') {
             if ($case -ne 'rollback') { Assert-MigrationFails }
             if (($case -ne 'rollback' -and [IO.File]::ReadAllText($targetJson) -cne $current) -or [IO.File]::Exists("$targetJson.before-migration") -or
                 [IO.File]::ReadAllText($source) -cne $oldJson) { throw "Lost settings in $case" }

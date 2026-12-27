@@ -59,7 +59,7 @@ namespace video {
 
     /* See video::config_t declaration for details */
     /* dynamicRange values:
-       0 = SDR 8-bit
+       0 = SDR (8-bit by default, optional 10-bit)
        1 = HDR 10-bit with PQ (ST 2084)
        2 = HDR 10-bit with HLG (ARIB STD-B67) */
 
@@ -99,21 +99,7 @@ namespace video {
 
     colorspace.full_range = (config.encoderCscMode & 0x1);
 
-    switch (config.dynamicRange) {
-      case 0:
-        colorspace.bit_depth = 8;
-        break;
-
-      case 1:  // HDR PQ
-      case 2:  // HDR HLG
-        colorspace.bit_depth = 10;
-        break;
-
-      default:
-        BOOST_LOG(error) << "Unknown dynamicRange value, falling back to 10-bit color depth";
-        colorspace.bit_depth = 10;
-        break;
-    }
+    colorspace.bit_depth = config.effective_bit_depth();
 
     if (colorspace.colorspace == colorspace_e::bt2020sdr && colorspace.bit_depth != 10) {
       BOOST_LOG(error) << "BT.2020 SDR colorspace expects 10-bit color depth, falling back to Rec. 709";

@@ -39,7 +39,7 @@ namespace {
       std::size_t size = shared.size();
       if (!client || !host || !ctx || EVP_PKEY_derive_init(ctx.get()) != 1 || EVP_PKEY_derive_set_peer(ctx.get(), host.get()) != 1 ||
           EVP_PKEY_derive(ctx.get(), shared.data(), &size) != 1 || size != shared.size()) throw std::runtime_error("Unable to derive test key");
-      constexpr char label[] = "SUNSHINE-VPLUS-LAN-ENROLL-V1";
+    constexpr char label[] = "SUNSHINE-VPLUS-LAN-ENROLL-V1";
       std::vector<std::uint8_t> transcript(label, label + sizeof(label));
       transcript.insert(transcript.end(), challenge.challenge.begin(), challenge.challenge.end());
       transcript.insert(transcript.end(), challenge.host_ephemeral_public_key.begin(), challenge.host_ephemeral_public_key.end());

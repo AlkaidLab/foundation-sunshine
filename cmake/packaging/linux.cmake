@@ -34,12 +34,14 @@ set(CPACK_RPM_USER_FILELIST "%caps(cap_sys_admin+p) ${SUNSHINE_EXECUTABLE_PATH}"
 
 # Dependencies
 set(CPACK_DEB_COMPONENT_INSTALL ON)
+string(REGEX MATCH "^[0-9]+" _icu_major "${ICU_VERSION}")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             ${CPACK_DEB_PLATFORM_PACKAGE_DEPENDS} \
             libcap2, \
             libcurl4, \
             libdrm2, \
             libevdev2, \
+            libicu${_icu_major}, \
             libnuma1, \
             libopus0, \
             libpulse0, \
@@ -55,6 +57,7 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             libcurl >= 7.0, \
             libdrm >= 2.4.97, \
             libevdev >= 1.5.6, \
+            libicu, \
             libopusenc >= 0.2.1, \
             libva >= 2.14.0, \
             libwayland-client >= 1.20.0, \

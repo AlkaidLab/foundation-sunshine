@@ -10,6 +10,7 @@ namespace remote_connect {
     std::string network_name;
     std::string network_secret;
     std::vector<std::string> discovery_peers;
+    bool latency_first = true;
   };
 
 }  // namespace remote_connect
