@@ -23,6 +23,8 @@
 #include "src/nvhttp.h"
 #include "src/platform/common.h"
 
+#include "src/remote_connect/connector_status.h"
+#include "src/remote_connect/easytier.h"
 #include "src/remote_connect/service.h"
 #include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
@@ -34,6 +36,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <sstream>
 #include <utility>
 
@@ -191,6 +194,35 @@ namespace confighttp::configuration {
       }
       send_response(response, output);
     }
+
+    void
+    getRemoteConnectPeers(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) {
+        return;
+      }
+      json output {
+        { "status", true },
+        { "known", false },
+        { "peers", json::array() },
+      };
+      const auto state = remote_connect::status();
+      if (state.enabled && state.running) {
+        const auto snapshot = remote_connect::connector_status::load(
+          remote_connect::easytier::state_directory() / "connectors.json", state.custom_peers);
+        if (snapshot) {
+          output["known"] = true;
+          for (const auto &peer : snapshot->peers) {
+            output["peers"].push_back(json {
+              { "peer", peer.peer },
+              { "state", peer.state },
+              { "error", peer.error ? json(*peer.error) : json(nullptr) },
+            });
+          }
+        }
+      }
+      send_response(response, output);
+    }
+
     void
     getConfig(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
@@ -635,6 +667,7 @@ namespace confighttp::configuration {
     server.resource["^/api/remote-connect/apply$"]["POST"] = applyRemoteConnect;
     server.resource["^/api/remote-connect/enabled$"]["POST"] = setRemoteConnectEnabled;
     server.resource["^/api/remote-connect/custom-peer$"]["POST"] = setRemoteCustomPeer;
+    server.resource["^/api/remote-connect/peers$"]["GET"] = getRemoteConnectPeers;
     server.resource["^/api/network/listeners$"]["GET"] = getListeners;
   }
 

@@ -691,6 +691,8 @@ namespace remote_connect::easytier {
 
     const auto executable_utf8 = file_handler::path_to_utf8(executable);
     const auto config_utf8 = file_handler::path_to_utf8(config_path());
+    // The core reports the connection state of every bound peer in this file.
+    const auto status_utf8 = file_handler::path_to_utf8(config_path().parent_path() / "connectors.json");
     // The core's CLI splits this option at commas even inside an argv value.
     if (config_utf8.find(',') != std::string::npos) {
       error = "The EasyTier configuration path contains a comma";
@@ -729,6 +731,9 @@ namespace remote_connect::easytier {
       error = "Unable to create the EasyTier credential reload event";
       return false;
     }
+    // Only a status file written by the core launched here describes it.
+    std::error_code status_error;
+    std::filesystem::remove(config_path().parent_path() / "connectors.json", status_error);
     if (!write_config(*configuration, *credentials, *verified_files)) {
       error = "Unable to write or protect the EasyTier configuration";
       return false;
@@ -738,7 +743,7 @@ namespace remote_connect::easytier {
     // binding. Select a concrete loopback port and deny loopback RPC clients.
     const std::string command = "\"" + executable_utf8 + "\" --config-file \"" + config_utf8 +
                                 "\" --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
-                                " --rpc-portal-whitelist 192.0.2.0/24"
+                                " --rpc-portal-whitelist 192.0.2.0/24 --connector-status-file \"" + status_utf8 + "\""
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
     // The service job is only available to the verified bundled runtime.
