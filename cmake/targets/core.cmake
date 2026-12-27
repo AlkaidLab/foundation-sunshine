@@ -26,7 +26,18 @@ target_include_directories(alkaidlab_dns PUBLIC "${PROJECT_SOURCE_DIR}")
 target_compile_features(alkaidlab_dns PUBLIC cxx_std_23)
 target_compile_options(alkaidlab_dns PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 
-list(APPEND SUNSHINE_EXTERNAL_LIBRARIES alkaidlab::dns)
+add_library(alkaidlab_crypto_manifest STATIC
+        "${PROJECT_SOURCE_DIR}/src/crypto/manifest/manifest.cpp"
+        "${PROJECT_SOURCE_DIR}/src/crypto/manifest/manifest.h")
+add_library(alkaidlab::crypto::manifest ALIAS alkaidlab_crypto_manifest)
+target_link_libraries(alkaidlab_crypto_manifest PUBLIC OpenSSL::Crypto)
+
+target_link_libraries(alkaidlab_crypto_manifest PRIVATE sunshine_project_options sunshine_coverage)
+target_include_directories(alkaidlab_crypto_manifest PUBLIC "${PROJECT_SOURCE_DIR}")
+target_compile_features(alkaidlab_crypto_manifest PUBLIC cxx_std_23)
+target_compile_options(alkaidlab_crypto_manifest PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+
+list(APPEND SUNSHINE_EXTERNAL_LIBRARIES alkaidlab::dns alkaidlab::crypto::manifest)
 
 # Use the system IDNA implementation without requiring ICU DLLs on Windows.
 if(WIN32)
