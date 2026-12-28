@@ -57,18 +57,6 @@ namespace nvhttp::pairing_pending {
         return true;
       }
 
-      bool
-      would_allow(const std::string &address, std::chrono::steady_clock::time_point now) const {
-        const auto entry = attempts.find(address);
-        if (entry == attempts.end()) {
-          return true;
-        }
-        if (now - entry->second.second > std::chrono::seconds(creation_window_seconds)) {
-          return true;
-        }
-        return entry->second.first < max_creations_per_window;
-      }
-
       void
       cleanup(std::chrono::steady_clock::time_point now) {
         for (auto entry = attempts.begin(); entry != attempts.end();) {
@@ -365,20 +353,24 @@ namespace nvhttp::pairing_pending {
 
   add_result_e
   add(pair_session_t session, std::string_view device_name,
-    const std::string &source_address, response_t &response) {
+    const std::string &source_address, const std::string &retry_id, response_t &response) {
     std::lock_guard lock { mutex };
     const auto now_steady = std::chrono::steady_clock::now();
     purge_expired_locked(now_steady);
     creation_limiter.cleanup(now_steady);
 
+    // A rejection or expiry can race the lookup. Never replace a different
+    // request or revive a cancelled one. A retry reuses its slot but still
+    // counts against the per-source creation limit.
+    const bool retry = !retry_id.empty();
+    if (retry && !entries.contains(retry_id)) return add_result_e::superseded;
     std::size_t per_address = 0;
     for (const auto &[id, entry] : entries) {
       if (entry.source_address == source_address) {
         ++per_address;
       }
     }
-    if (entries.size() >= max_pending_requests ||
-        per_address >= max_pending_requests_per_address ||
+    if ((!retry && (entries.size() >= max_pending_requests || per_address >= max_pending_requests_per_address)) ||
         !creation_limiter.allow(source_address, now_steady)) {
       return add_result_e::rate_limited;
     }
@@ -405,6 +397,10 @@ namespace nvhttp::pairing_pending {
 
     const auto request_id = entry.request_id;
     entries.emplace(request_id, std::move(entry));
+    if (retry) {
+      auto previous = entries.extract(retry_id);
+      send_xml(previous.mapped().response, 400, "Pairing request superseded");
+    }
     refresh_indicator_locked();
     notify_changed_locked();
 
@@ -420,43 +416,21 @@ namespace nvhttp::pairing_pending {
     return add_result_e::added;
   }
 
-  bool
-  can_add(const std::string &source_address) {
+  pending_match_t
+  match(const pair_session_t &session, const std::string &source_address) {
     std::lock_guard lock { mutex };
     const auto now = std::chrono::steady_clock::now();
     purge_expired_locked(now);
-
-    std::size_t per_address = 0;
-    for (const auto &[id, entry] : entries) {
-      if (entry.source_address == source_address) {
-        ++per_address;
-      }
-    }
-    return entries.size() < max_pending_requests &&
-           per_address < max_pending_requests_per_address &&
-           creation_limiter.would_allow(source_address, now);
-  }
-
-  bool
-  conflicts_with_pending(const pair_session_t &session, const std::string &source_address) {
-    std::lock_guard lock { mutex };
-    const auto now = std::chrono::steady_clock::now();
-    purge_expired_locked(now);
-    for (auto it = entries.begin(); it != entries.end(); ++it) {
-      auto &entry = it->second;
+    for (auto &[id, entry] : entries) {
       const auto &client = entry.session.client;
-      if (client.uniqueID != session.client.uniqueID) {
-        continue;
-      }
+      if (client.uniqueID != session.client.uniqueID) continue;
       if (entry.source_address == source_address && client.cert == session.client.cert &&
           entry.response.has_left() && entry.response.left()->read_ended()) {
-        send_xml(entry.response, 400, "Pairing request superseded");
-        erase_locked(it);
-        return false;
+        return { false, id };
       }
-      return true;
+      return { true, {} };
     }
-    return false;
+    return {};
   }
 
   void

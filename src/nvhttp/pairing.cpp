@@ -374,7 +374,8 @@ namespace nvhttp {
           pair_session_t sess;
           sess.client.uniqueID = uniqID;
           sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
-          if (pairing_pending::conflicts_with_pending(sess, client_ip)) {
+          const auto pending = pairing_pending::match(sess, client_ip);
+          if (pending.conflict) {
             BOOST_LOG(warning) << "Rejecting duplicate pairing request with the same uniqueid";
             tree.put("root.<xmlattr>.status_code", 409);
             tree.put("root.<xmlattr>.status_message", "A pairing request with this uniqueid is already waiting for PIN entry");
@@ -383,9 +384,9 @@ namespace nvhttp {
           }
 
           // The Foundation extension sends clientname; standard Moonlight (macOS Enhanced among them) sends devicename.
-          last_pair_name = client_family::pairing_device_name(get_arg(args, "clientname", ""), get_arg(args, "devicename", ""));
-          if (last_pair_name.empty()) {
-            last_pair_name = "Named Zako";
+          auto pair_name = client_family::pairing_device_name(get_arg(args, "clientname", ""), get_arg(args, "devicename", ""));
+          if (pair_name.empty()) {
+            pair_name = "Named Zako";
           }
 
           // Evidence is recorded, never trusted as identity. Headers go in
@@ -400,10 +401,19 @@ namespace nvhttp {
           }
 
           BOOST_LOG(verbose) << "Client certificate bytes: " << sess.client.cert.size();
+          sess.async_insert_pin.salt = get_arg(args, "salt", "");
+          if (sess.async_insert_pin.salt.size() < 32) {
+            tree.put("root.<xmlattr>.status_code", 400);
+            tree.put("root.<xmlattr>.status_message", "Salt too short");
+            tree.put("root.paired", 0);
+            return;
+          }
           auto ptr = map_id_sess.insert_or_assign(sess.client.uniqueID, std::move(sess)).first;
 
-          ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
-          if (config::sunshine.flags[config::flag::PIN_STDIN]) {
+          // Retrying an existing PIN prompt must not consume a newly armed QR PIN.
+          const bool retry = !pending.retry_id.empty();
+          if (!retry && config::sunshine.flags[config::flag::PIN_STDIN]) {
+            last_pair_name = pair_name;
             std::string pin;
 
             std::cout << "Please insert pin: "sv;
@@ -417,8 +427,9 @@ namespace nvhttp {
           else {
             auto remote_addr = request->remote_endpoint().address();
             auto nettype = net::from_address(remote_addr.to_string());
-            auto preset = (nettype == net::net_e::PC || nettype == net::net_e::LAN) ? consume_preset_pin() : std::string {};
+            auto preset = !retry && (nettype == net::net_e::PC || nettype == net::net_e::LAN) ? consume_preset_pin() : std::string {};
             if (!preset.empty()) {
+              last_pair_name = pair_name;
               BOOST_LOG(info) << "Using preset PIN for QR code pairing with device_bytes="
                               << pairing_pending::sanitize_device_name(last_pair_name).size()
                               << " from " << remote_addr.to_string();
@@ -429,25 +440,23 @@ namespace nvhttp {
               return;
             }
             else {
-              if (!pairing_pending::can_add(client_ip)) {
-                BOOST_LOG(warning) << "Pairing pending request rate limited for IP: " << client_ip;
-                tree.put("root.<xmlattr>.status_code", 429);
-                tree.put("root.<xmlattr>.status_message", "Too many pending pairing requests. Try again later.");
-                tree.put("root.paired", 0);
-                remove_session(ptr->second);
-                return;
-              }
-
               pairing_pending::response_t pending_response = std::move(response);
               fg.disable();
               // While waiting, the pending entry exclusively owns the handshake.
               auto waiting = map_id_sess.extract(ptr);
               const auto add_result = pairing_pending::add(
                 std::move(waiting.mapped()),
-                last_pair_name,
+                pair_name,
                 client_ip,
+                pending.retry_id,
                 pending_response);
-              if (add_result == pairing_pending::add_result_e::rate_limited) {
+              if (add_result == pairing_pending::add_result_e::added) {
+                last_pair_name = std::move(pair_name);
+              }
+              else if (add_result == pairing_pending::add_result_e::superseded) {
+                pairing_pending::send_xml(pending_response, 409, "Pairing request is no longer pending");
+              }
+              else {
                 pairing_pending::send_xml(
                   pending_response,
                   429,

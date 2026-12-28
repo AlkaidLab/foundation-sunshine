@@ -21,6 +21,7 @@ namespace nvhttp::pairing_pending {
   enum class add_result_e {
     added,
     rate_limited,
+    superseded,
   };
 
   struct taken_t {
@@ -32,19 +33,22 @@ namespace nvhttp::pairing_pending {
 
   /// Add a pending request. The response is moved only when the request is
   /// accepted, so a rate-limited caller can still write its own error.
-  bool
-  can_add(const std::string &source_address);
-
   add_result_e
   add(
     pair_session_t session,
     std::string_view device_name,
     const std::string &source_address,
+    const std::string &retry_id,
     response_t &response);
 
-  /// A retry from the same peer may supersede a read-ended HTTP request.
-  bool
-  conflicts_with_pending(const pair_session_t &session, const std::string &source_address);
+  struct pending_match_t {
+    bool conflict = false;
+    std::string retry_id;
+  };
+
+  /// Identify a possible retry without withdrawing the original request.
+  pending_match_t
+  match(const pair_session_t &session, const std::string &source_address);
 
   /// Remove by client uniqueid. The waiting client receives a 400 if it is
   /// still pending.
