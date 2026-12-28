@@ -796,7 +796,7 @@ namespace remote_connect::easytier {
     // binding. Select a concrete loopback port and admit only loopback RPC
     // clients: the connector status read goes through this portal.
     const std::string command = "\"" + executable_utf8 + "\" --config-file \"" + config_utf8 +
-                                "\" --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
+                                "\" --rpc-mode connector --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
                                 " --rpc-portal-whitelist 127.0.0.1/32"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
