@@ -8,6 +8,10 @@
     "method": "GET"
   },
   {
+    "pattern": "^/remote-connect/?$",
+    "method": "GET"
+  },
+  {
     "pattern": "^/apps/?$",
     "method": "GET"
   },

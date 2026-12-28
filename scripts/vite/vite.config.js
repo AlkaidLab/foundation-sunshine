@@ -92,6 +92,7 @@ export default defineConfig({
         login: resolve(assetsSrcPath, 'login.html'),
         password: resolve(assetsSrcPath, 'password.html'),
         pin: resolve(assetsSrcPath, 'pin.html'),
+        'remote-connect': resolve(assetsSrcPath, 'pin.html'),
         troubleshooting: resolve(assetsSrcPath, 'troubleshooting.html'),
         welcome: resolve(assetsSrcPath, 'welcome.html'),
       },

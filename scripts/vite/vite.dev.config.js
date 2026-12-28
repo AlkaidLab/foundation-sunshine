@@ -32,7 +32,7 @@ function htmlExtensionMiddleware(htmlFiles) {
 }
 
 // 需要支持的html页面
-const htmlPages = ['apps', 'downloads', 'config', 'index', 'password', 'pin', 'troubleshooting', 'welcome']
+const htmlPages = ['apps', 'downloads', 'config', 'index', 'password', 'pin', 'remote-connect', 'troubleshooting', 'welcome']
 
 // 代理配置复用函数
 function createProxyLogger(prefix, target, rewritePath) {
@@ -296,7 +296,7 @@ export default defineConfig(({ mode }) => {
       ],
     },
     plugins: [
-      vue(),
+      vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }),
       mkcert(),
       ViteEjsPlugin({
         header,

@@ -123,6 +123,11 @@ namespace confighttp::assets {
       getHtmlPage(response, request, "pin.html");
     }
 
+      void
+      getRemoteConnectPage(resp_https_t response, req_https_t request) {
+        getHtmlPage(response, request, "pin.html");
+      }
+
     void
     getAppsPage(resp_https_t response, req_https_t request) {
       getHtmlPage(response, request, "apps.html");
@@ -480,6 +485,7 @@ namespace confighttp::assets {
   register_routes(https_server_t &server) {
     server.resource["^/$"]["GET"] = getIndexPage;
     server.resource["^/pin/?$"]["GET"] = getPinPage;
+    server.resource["^/remote-connect/?$"]["GET"] = getRemoteConnectPage;
     server.resource["^/apps/?$"]["GET"] = getAppsPage;
     server.resource["^/downloads/?$"]["GET"] = getDownloadsPage;
     server.resource["^/config/?$"]["GET"] = getConfigPage;

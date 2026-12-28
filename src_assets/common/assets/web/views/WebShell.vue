@@ -124,6 +124,7 @@ const MAnnouncementPage = lazy(() => import('foundation-ui/vue/MAnnouncementPage
 const VIEWS = {
   home: lazy(() => import('./Home.vue')),
   pin: lazy(() => import('./Pin.vue')),
+  'remote-connect': lazy(() => import('./RemoteConnect.vue')),
   apps: lazy(() => import('./Apps.vue')),
   config: lazy(() => import('./Config.vue')),
   downloads: lazy(() => import('./Downloads.vue')),
@@ -186,6 +187,7 @@ const SUPPORTING = {}
 const PAGES = {
   home: { rail: 'overview', path: '/', list: false },
   pin: { rail: 'stream', path: '/pin', icon: 'devices', tone: 'tertiary', label: 'navbar.clients' },
+  'remote-connect': { rail: 'stream', path: '/remote-connect', icon: 'hub', tone: 'secondary', label: 'connections.remote_access_title' },
   apps: { rail: 'stream', path: '/apps', icon: 'apps', tone: 'secondary', label: 'navbar.applications' },
   downloads: { rail: 'stream', path: '/downloads', icon: 'download', tone: 'success', label: 'resource_card.client_downloads' },
   config: { rail: 'config', path: '/config', icon: 'tune', tone: 'primary', label: 'navbar.configuration' },
@@ -296,7 +298,7 @@ registerPending({ t, te, locale: uiLocale.value, embedded })
 const embeddedId = ref(idFromPath(window.location.pathname))
 // The control panel keeps ONE frame for the pages of the Web (a new frame per address was a new document: html, scripts, mount, first paint, 136 to 151 ms on the real host). It tells the frame the page by a message and the frame
 // swaps the view; the address is replaced (never pushed: Back is the panel's) so that a reload of the frame lands on the same page. At idle the chunks of the other framed pages are loaded, so the swap finds them in memory.
-const FRAMED_IDS = ['pin', 'apps', 'config', 'downloads', 'password']
+const FRAMED_IDS = ['pin', 'remote-connect', 'apps', 'config', 'downloads', 'password']
 if (embedded) {
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.data?.type !== 'foundation-frame-go' || typeof event.data.path !== 'string') return
