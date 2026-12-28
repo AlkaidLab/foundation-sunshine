@@ -190,6 +190,42 @@ test('a changed binding order invalidates an open unbind-all confirmation', asyn
   assert.equal(posts.length, 0)
 })
 
+test('names are compared like the host compares them: ASCII case folds, other letters stay distinct', async (t) => {
+  const { pin, draft, host } = await openDraft(t)
+  host.settings = { ...base, peerNames: { [first]: 'Home', [second]: 'É' } }
+  await pin.refreshClients()
+  await nextTick()
+  const [, accentUpper] = draft.nodeDraft.value
+  assert.deepEqual(draft.nodeDraft.value.map((node) => node.name), ['Home', 'É', ''])
+
+  draft.openAddNode()
+  draft.newNodeAddress.value = 'fourth.example:11010'
+  draft.newNodeName.value = 'é'
+  assert.equal(draft.newNodeNameError.value, '', 'é is distinct from É')
+  draft.addSingleNode()
+  const accentLower = draft.nodeDraft.value[3]
+  assert.equal(accentLower.name, 'é')
+
+  // The catalogue side used to fold all of Unicode, so é clashed with É on another node.
+  draft.editNode(accentLower)
+  draft.editingNodeAddress.value = 'udp://fourth.example:11011'
+  assert.equal(draft.editingNodeNameError.value, '')
+  draft.saveEditedNode()
+  assert.equal(draft.editingNodeKey.value, null)
+  assert.equal(draft.nodeDraft.value[3].peer, 'udp://fourth.example:11011')
+
+  draft.openAddNode()
+  draft.newNodeAddress.value = 'fifth.example:11010'
+  draft.newNodeName.value = 'hOmE'
+  assert.equal(draft.newNodeNameError.value, 'connections.remote_custom_duplicate_name', 'ASCII case still folds')
+  draft.addSingleNode()
+  assert.equal(draft.nodeDraft.value.length, 4, 'a duplicate name is not added')
+
+  draft.editNode(accentUpper)
+  draft.editingNodeName.value = 'home'
+  assert.equal(draft.editingNodeNameError.value, 'connections.remote_custom_duplicate_name')
+})
+
 test('save sends the original snapshot and the next confirmed save uses the newly saved base', async (t) => {
   const { draft, posts, onSaved } = await openDraft(t)
   const conflictChanged = t.mock.fn()

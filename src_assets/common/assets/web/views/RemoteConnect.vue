@@ -39,7 +39,7 @@
               <template v-else>
                 <MButton v-if="boundIndex(node.peer) > 0" variant="tonal" size="sm" icon="flag" :aria-label="$t('connections.remote_custom_make_primary')" :data-tip="$t('connections.remote_custom_make_primary')" :disabled="remoteConnectSaving" @click="makePrimary(node.key)" />
                 <MButton variant="tonal" size="sm" :selected="isBound(node.peer)" :disabled="remoteConnectSaving || (!isBound(node.peer) && boundPeersDraft.length >= 3)" @update:selected="(selected) => selected ? bindNode(node.key) : unbindNode(node.key)">{{ $t(isBound(node.peer) ? 'connections.remote_custom_unbind' : 'connections.remote_custom_bind') }}</MButton>
-                <MButton variant="text" size="sm" icon="edit" :aria-label="$t('connections.remote_custom_edit')" :data-tip="$t('connections.remote_custom_edit')" :disabled="remoteConnectSaving" @click="editNode(node)" />
+                <MButton variant="text" size="sm" icon="edit" :aria-label="$t('connections.remote_custom_edit')" :data-tip="$t('connections.remote_custom_edit')" :disabled="remoteConnectSaving || editingNodeKey !== null" @click="editNode(node)" />
                 <MButton variant="text" size="sm" icon="delete" :aria-label="$t('connections.remote_custom_remove')" :data-tip="$t('connections.remote_custom_remove')" :disabled="remoteConnectSaving" @click="removeNode(node.key)" />
               </template>
             </div>

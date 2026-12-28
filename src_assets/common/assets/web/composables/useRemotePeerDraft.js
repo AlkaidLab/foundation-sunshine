@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef, watch } from 'vue'
-import { normalizeEasyTierPeer, parseEasyTierPeerCandidates, peerCatalogueChanged } from '../utils/easyTierPeer.js'
+import { normalizeEasyTierPeer, parseEasyTierPeerCandidates, peerCatalogueChanged, peerNameKey } from '../utils/easyTierPeer.js'
 
 export const MAX_SAVED_NODES = 128
 
@@ -73,8 +73,8 @@ export function useRemotePeerDraft(pin, t, onSaved) {
     const name = value.trim()
     if (!name) return ''
     if ([...name].length > 48 || /[\u0000-\u001f\u007f]/u.test(name)) return t('connections.remote_custom_invalid_name')
-    const normalizedName = name.replace(/[A-Z]/g, (character) => character.toLowerCase())
-    const duplicate = nodeDraft.value.some((node) => node.key !== currentKey && node.name.trim().toLowerCase() === normalizedName)
+    const normalizedName = peerNameKey(name)
+    const duplicate = nodeDraft.value.some((node) => node.key !== currentKey && peerNameKey(node.name) === normalizedName)
     return duplicate ? t('connections.remote_custom_duplicate_name') : ''
   }
 

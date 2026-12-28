@@ -65,17 +65,17 @@ export function useRemotePeerStatus(pin, boundPeersDraft) {
       results.value = new Map()
       return
     }
-    if (saving || state === previous) {
+    // A finished save resumes the read its start cancelled, even when the host snapshot is unchanged.
+    const resumed = wasSaving && !saving
+    if (saving || (state === previous && !resumed)) {
       return
     }
     const started = previous && (!previous.enabled || !previous.running || previous.applyPending ||
       previous.customPeers.length !== state.customPeers.length ||
       previous.customPeers.some((peer, i) => peer !== state.customPeers[i]))
-    if (wasSaving && !started && results.value.size) {
-      return
-    }
 
-    results.value = new Map()
+    // A resumed read keeps the previous results on screen until the new answer arrives.
+    if (!resumed) results.value = new Map()
     const controller = new AbortController()
     const { signal } = controller
     let retryTimer

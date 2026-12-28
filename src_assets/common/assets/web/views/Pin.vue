@@ -363,14 +363,14 @@ const {
   clearNodesConfirm, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
 } = useRemotePeerDraft(pin, t, () => say(t('connections.remote_custom_saved')))
 const remoteConnectStatus = computed(() => {
-  if (!remoteConnectLoaded.value) return t(loading.value ? '_common.loading' : 'connections.remote_access_unavailable')
+  if (!remoteConnectLoaded.value) return t(loading.value ? 'pin.loading' : 'connections.remote_access_unavailable')
   if (remoteConnect.value.applyPending) return t('connections.remote_access_starting')
   if (!remoteConnect.value.runtimeStateKnown) return t('connections.remote_access_state_unknown')
   if (!remoteConnect.value.enabled) return ''
   return remoteConnect.value.running ? t('connections.remote_status_process_running') : t('connections.remote_access_starting')
 })
 const remoteConnectSummary = computed(() => {
-  if (!remoteConnectLoaded.value) return t(loading.value ? '_common.loading' : 'connections.remote_access_unavailable')
+  if (!remoteConnectLoaded.value) return t(loading.value ? 'pin.loading' : 'connections.remote_access_unavailable')
   if (remoteConnect.value.peerOverridden) return remoteConnectStatus.value || t('connections.remote_access_peer_override')
   const savedCount = remoteConnect.value.savedPeers?.length || remoteConnect.value.customPeers?.length || 0
   if (!savedCount) return t('connections.remote_status_not_configured')

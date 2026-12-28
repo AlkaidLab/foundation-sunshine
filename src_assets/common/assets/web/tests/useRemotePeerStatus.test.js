@@ -175,7 +175,7 @@ test('unknown can be rechecked once after startup or application, never on an or
   assert.equal(peerStatuses.value.size, 0)
 })
 
-test('an applied address replaces the in-flight query, a name-only edit does not trigger a read', async (t) => {
+test('an applied address replaces the in-flight query, a name-only save keeps the result and reads again', async (t) => {
   const old = Promise.withResolvers()
   const { api, draft, requests, peerStatuses, peerFailure, tick } = await openPage(t, { read: () => old.promise })
   draft.editNode(draft.nodeDraft.value[0])
@@ -197,8 +197,48 @@ test('an applied address replaces the in-flight query, a name-only edit does not
   draft.saveEditedNode()
   await draft.saveNodeDraft()
   await tick(3000)
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 3, 'the finished save reads the unchanged list again')
   assert.equal(peerStatuses.value.get(peer).key, 'connections.remote_peer_connected')
+})
+
+test('a failed save resumes the read its start cancelled and fills the results', async (t) => {
+  const old = Promise.withResolvers()
+  const { api, draft, requests, pin, peerStatuses } = await openPage(t, { read: () => old.promise })
+  assert.equal(requests.length, 1)
+  assert.equal(peerStatuses.value.size, 0)
+  const snapshot = pin.remoteConnect.value
+  globalThis.fetch.mock.mockImplementationOnce(() => Response.json({ status: false, saved: false, code: 'invalid_settings' }))
+  api.read = () => reply({ peer: first, state: 'connected' })
+  draft.editNode(draft.nodeDraft.value[0])
+  draft.editingNodeName.value = 'Updated'
+  draft.saveEditedNode()
+  await draft.saveNodeDraft()
+  await flush()
+  assert.equal(requests[0].signal.aborted, true, 'starting the save retires the first read')
+  assert.equal(pin.remoteConnect.value, snapshot, 'the failed save leaves the host snapshot unchanged')
+  assert.equal(requests.length, 2, 'the finished save reads again')
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
+})
+
+test('a finished save reschedules the follow-up read of a connecting peer', async (t) => {
+  const { draft, requests, peerStatuses, tick } = await openPage(t, {
+    read: () => reply({ peer: first, state: 'connecting', error: null }),
+  })
+  assert.equal(requests.length, 1)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connecting')
+  draft.editNode(draft.nodeDraft.value[0])
+  draft.editingNodeName.value = 'Updated'
+  draft.saveEditedNode()
+  await draft.saveNodeDraft()
+  await flush()
+  assert.equal(requests.length, 2, 'the finished save reads the unchanged list again')
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connecting')
+  await tick(2999)
+  assert.equal(requests.length, 2)
+  await tick(1)
+  assert.equal(requests.length, 3, 'the follow-up is scheduled again')
+  await tick(30000)
+  assert.equal(requests.length, 3, 'still a single follow-up')
 })
 
 test('a failed query clears stale failures without diagnosing a node or retrying', async (t) => {

@@ -5,6 +5,9 @@ export const peerCatalogueChanged = (nodes, savedPeers, savedNames) =>
   nodes.length !== savedPeers.length || nodes.some(({ peer, name }, index) =>
     peer !== savedPeers[index] || name.trim() !== (savedNames[peer] ?? ''))
 
+// The host (peer_name.h) compares names by folding ASCII upper case only.
+export const peerNameKey = (name) => name.trim().replace(/[A-Z]/g, (character) => character.toLowerCase())
+
 const validHostname = (hostname) => {
   const mapped = hostname.replace(/[\u3002\uff0e\uff61]/g, '.')
   const input = mapped.endsWith('.') ? mapped.slice(0, -1) : mapped

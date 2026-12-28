@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { hostData } from './hostData.js'
 import { apiJson, apiPostJson } from '../utils/apiFetch.js'
-import { normalizeEasyTierPeer } from '../utils/easyTierPeer.js'
+import { normalizeEasyTierPeer, peerNameKey } from '../utils/easyTierPeer.js'
 
 const EDITABLE_CLIENT_FIELDS = ['name', 'hdrProfile', 'deviceSize', 'hdrBrightnessMode', 'hdrBrightnessMaxNits', 'hdrBrightnessMinNits', 'hdrBrightnessMaxFullFrameNits']
 
@@ -266,7 +266,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
       const name = inputName.trim()
       if (!name) continue
       const nameLength = [...name].length
-      const normalizedName = name.replace(/[A-Z]/g, (character) => character.toLowerCase())
+      const normalizedName = peerNameKey(name)
       if (nameLength > 48 || /[\u0000-\u001f\u007f]/u.test(name) || usedNames.has(normalizedName)) {
         showRemoteMessage(translate(usedNames.has(normalizedName) ? 'connections.remote_custom_duplicate_name' : 'connections.remote_custom_invalid_name'))
         return false
