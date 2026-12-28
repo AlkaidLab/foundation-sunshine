@@ -25,37 +25,6 @@ export const SUPPORTED = SUPPORTED_LOCALES;
 export const localeChoice = ref(LOCALE_SYSTEM);
 export const activeLocale = ref('en');
 let webI18n = null;
-
-// Development-only diagnostics for invalid vue-i18n calls. Keep the original
-// exception behavior, but record enough context to identify the caller.
-function installI18nDiagnostics(i18n) {
-    if (!import.meta.env?.DEV || !i18n?.global || i18n.global.__sunshineI18nDiagnostics) return;
-    const composer = i18n.global;
-    const original = composer.t.bind(composer);
-    const serialize = (value) => {
-        try {
-            return typeof value === 'string' ? value : JSON.stringify(value);
-        } catch {
-            return String(value);
-        }
-    };
-    composer.t = (...args) => {
-        try {
-            return original(...args);
-        } catch (error) {
-            console.error('[web-i18n] translation failed', {
-                code: error?.code,
-                message: error?.message,
-                locale: String(composer.locale?.value || ''),
-                route: `${window.location.pathname}${window.location.hash}`,
-                args: args.map(serialize),
-                stack: error?.stack,
-            });
-            throw error;
-        }
-    };
-    composer.__sunshineI18nDiagnostics = true;
-}
 // Development uses the library's eager registry. The production build loads its locale alongside the WebUI JSON.
 export const prepareComponentTexts = (locale) => componentTexts.loadLocale?.(locale);
 
@@ -161,7 +130,6 @@ export default async function() {
         globalInjection: true, // 允许在模板中使用 $t
         warnHtmlMessage: false, // 禁用 HTML 消息警告（因为我们使用 v-html 来渲染受信任的翻译内容）
     })
-    installI18nDiagnostics(i18n)
     webI18n = i18n;
     // 主机语言的后台刷新只在没有用户偏好的情况下生效：读实时偏好而非启动快照，否则启动后选了语言仍会被主机值覆盖（显式选了"跟随系统"时同样跳过——系统语言优先于主机）
     if (revalidate) revalidate.then((fresh) => { if (fresh && fresh !== hostLocale && !readLocalePref()) applyLocale(fresh); });
