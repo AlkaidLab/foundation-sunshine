@@ -87,6 +87,7 @@ import { kept, SETTLE_CAP_MS } from '../composables/homeKept.js'
 import { SPONSORS, sponsorUrl } from '../config/sponsors.js'
 import { configureHomeActions, deviceIconFor } from '../utils/homeData.js'
 import { openExternalUrl } from '../utils/helpers.js'
+import { FOUNDATION_REPOSITORY_URL, requestFoundationStar } from '../utils/githubStarSupport.js'
 import { getImagePreviewUrl } from '../utils/imageUtils.js'
 import { ds4HintOf } from '../utils/gamepadHint.js'
 import { apiFetch, apiJson, apiPostJson } from '../utils/apiFetch.js'
@@ -408,7 +409,7 @@ function onAction(a) {
     case 'runtime-bitrate': runtimeBitrate(a.value); break
     case 'runtime-host-audio': setHostAudio(a.value); break
     case 'ds5-tune': ds5Tune(a.value); break
-    case 'sponsor': { const target = SPONSORS.find((x) => x.id === a.value); if (a.value === 'star') window.open('https://github.com/AlkaidLab/foundation-sunshine', '_blank', 'noopener,noreferrer'); else if (target) window.open(sponsorUrl(target, locale.value), '_blank', 'noopener,noreferrer'); else sponsorSheet.value = true; break }
+    case 'sponsor': { const target = SPONSORS.find((x) => x.id === a.value); if (a.value === 'star') supportDeveloper(); else if (target) window.open(sponsorUrl(target, locale.value), '_blank', 'noopener,noreferrer'); else sponsorSheet.value = true; break }
     default: break
   }
 }
@@ -457,13 +458,22 @@ const showSponsors = hasOpened(sponsorSheet)
 const supportSections = computed(() => [
   { title: t('home.dash.sponsor'), items: SPONSORS.map((x) => ({ id: x.id, icon: 'favorite', title: x.label, url: sponsorUrl(x, locale.value) })) },
   { items: [
-    { id: 'star', icon: 'star', title: t('home.dash.star'), url: 'https://github.com/AlkaidLab/foundation-sunshine' },
+    { id: 'star', icon: 'star', title: t('home.dash.star'), url: FOUNDATION_REPOSITORY_URL },
     { id: 'qq', icon: 'groups', title: t('home.dash.qq'), url: 'https://qm.qq.com/q/AfMQoyKrkc' },
     { id: 'more', icon: 'public', title: t('home.dash.more_resources') },
   ] },
 ])
+const supportDeveloper = async () => {
+  const result = await requestFoundationStar({
+    open: (url) => window.open(url, '_blank', 'noopener,noreferrer'),
+  })
+  if (result.kind === 'starred') say(`${result.account} · ${result.repository} · public · ${t('_common.success')} ${t('home.dash.star')}`)
+  else if (result.kind === 'opened') say(`${result.account} · ${result.repository} · public`)
+  else if (result.kind === 'error') say(t('_common.error'))
+}
 const onSupportOpen = (item) => {
   if (item.id === 'more') { sponsorSheet.value = false; linksSheet.value = true; return }
+  if (item.id === 'star') { supportDeveloper(); return }
   window.open(item.url, '_blank', 'noopener,noreferrer')
 }
 const stopAsk = ref(false)
