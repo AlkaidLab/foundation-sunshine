@@ -386,7 +386,14 @@ namespace system_tray {
 
     if (msgboxID == IDYES) {
       BOOST_LOG(info) << "Resetting display device config from system tray"sv;
-      display_device::session_t::get().reset_persistence();
+      using result_e = display_device::session_t::reset_result_e;
+      const auto result = display_device::session_t::get().reset_persistence();
+      if (result != result_e::completed) {
+        const bool pending = result == result_e::pending;
+        const auto &key = pending ? system_tray_i18n::KEY_RESET_DISPLAY_PENDING : system_tray_i18n::KEY_RESET_DISPLAY_BLOCKED;
+        const auto detail = system_tray_i18n::utf8_to_wstring(system_tray_i18n::get_localized_string(key));
+        MessageBoxW(nullptr, detail.c_str(), title.c_str(), MB_OK | (pending ? MB_ICONINFORMATION : MB_ICONWARNING));
+      }
     }
     else {
       BOOST_LOG(info) << "User cancelled resetting display device config"sv;

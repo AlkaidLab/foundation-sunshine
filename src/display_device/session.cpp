@@ -58,7 +58,10 @@ namespace display_device {
               if (!keep_alive) break;
               if (rotation_retry && std::chrono::steady_clock::now() >= rotation_due) {
                 if (rotation_retry()) rotation_retry = nullptr;
-                else rotation_due = std::chrono::steady_clock::now() + this->timeout_duration;
+                else {
+                  rotation_interval = std::min(rotation_interval * 2, std::chrono::seconds { 60 });
+                  rotation_due = std::chrono::steady_clock::now() + rotation_interval;
+                }
               }
               if (next_wake_up_time) {
                 // Timer has just been started, or we have waited for the required amount of time.
@@ -131,6 +134,7 @@ namespace display_device {
     void
     retry_rotation(std::function<bool()> retry) {
       rotation_retry = std::move(retry);
+      rotation_interval = timeout_duration;
       rotation_due = std::chrono::steady_clock::now() + timeout_duration;
       wake_up_thread();
     }
@@ -149,6 +153,7 @@ namespace display_device {
     std::chrono::seconds timeout_duration { 5 }; /**< A retry time for the timer. */
     std::function<bool()> retry_function; /**< Function to be executed until it succeeds. */
     std::function<bool()> rotation_retry;
+    std::chrono::seconds rotation_interval {};
     std::chrono::steady_clock::time_point rotation_due {};
 
     std::condition_variable sleep_cv; /**< Condition variable for waking up thread. */
@@ -449,7 +454,9 @@ namespace display_device {
         !capture.pin(*selected.target, selected.display_request_alive)) return std::nullopt;
     display->owner = selected.display_request_alive;
     const bool result = rotations.rotate(selected.display_request_alive, *display, angle);
-    if (display->stale || !selected.display_request_alive->load()) return std::nullopt;
+    // Once Windows accepted the change, a concurrent stop owns cleanup and
+    // cannot retroactively turn the successful write into a conflict.
+    if (!result && (display->stale || !selected.display_request_alive->load())) return std::nullopt;
     return result;
   }
 
@@ -461,12 +468,9 @@ namespace display_device {
 
   void
   session_t::retry_rotations() {
-    timer->retry_rotation([this, remaining = 20]() mutable {
+    timer->retry_rotation([this]() {
       if (w_utils::is_user_session_locked()) return false;
-      if (rotations.resume(w_utils::rotation_by_id)) return true;
-      if (--remaining > 0) return false;
-      BOOST_LOG(warning) << "Display rotation still pending after unlock; retrying at the next display change";
-      return true;
+      return rotations.resume(w_utils::rotation_by_id);
     });
   }
 #endif
@@ -1339,7 +1343,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  bool
+  session_t::reset_result_e
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1347,27 +1351,27 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return true;
+      return reset_result_e::pending;
     }
     // A previous session may still be waiting for Windows to accept the saved layout.
     // The restore path removes that baseline only after a successful revert.
     if (settings.load_privacy_baseline()) {
       restore_state_impl(revert_reason_e::persistence_reset);
-      return true;
+      return pending_restore_ ? reset_result_e::pending : reset_result_e::completed;
     }
     auto resume_rotation = util::fail_guard([this]() {
       if (!rotations.resume(w_utils::rotation_by_id)) retry_rotations();
     });
     if (!rotations.suspend(w_utils::rotation_by_id)) {
       BOOST_LOG(warning) << "Cannot reset display settings while a temporary rotation is inaccessible";
-      return false;
+      return reset_result_e::blocked;
     }
 #endif
     settings.reset_persistence();
     cancel_deferred_restore();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
-    return true;
+    return reset_result_e::completed;
   }
 
   void

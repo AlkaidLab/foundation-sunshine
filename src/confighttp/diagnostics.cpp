@@ -341,7 +341,12 @@ namespace confighttp::diagnostics {
         response->write(data.str());
       });
 
-      outputTree.put("status", display_device::session_t::get().reset_persistence());
+      using result_e = display_device::session_t::reset_result_e;
+      const auto result = display_device::session_t::get().reset_persistence();
+      outputTree.put("status", result == result_e::completed);
+      outputTree.put("pending", result == result_e::pending);
+      if (result == result_e::pending) outputTree.put("message", "Waiting for the original display layout to be restored.");
+      if (result == result_e::blocked) outputTree.put("error", "Cannot suspend the current rotation. Unlock the host and retry.");
     }
 
     void

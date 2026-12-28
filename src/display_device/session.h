@@ -197,9 +197,11 @@ namespace display_device {
     void
     cancel_deferred_restore();
 
+    enum class reset_result_e { completed, pending, blocked };
+
     /**
      * @brief Reset the persistence and currently held initial display state.
-     * @return False if an inaccessible temporary rotation prevented a safe reset.
+     * @return Whether the reset completed, awaits layout recovery, or could not safely start.
      *
      * This is normally used to get out of the "broken" state where the algorithm wants
      * to restore the initial display state and refuses start the stream in most cases.
@@ -227,7 +229,7 @@ namespace display_device {
      * }
      * ```
      */
-    bool
+    reset_result_e
     reset_persistence();
 
     /**

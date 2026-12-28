@@ -43,6 +43,8 @@ namespace system_tray_i18n {
   extern const std::string KEY_RESET_DISPLAY_DEVICE_CONFIG;
   extern const std::string KEY_RESET_DISPLAY_CONFIRM_TITLE;
   extern const std::string KEY_RESET_DISPLAY_CONFIRM_MSG;
+  extern const std::string KEY_RESET_DISPLAY_PENDING;
+  extern const std::string KEY_RESET_DISPLAY_BLOCKED;
   extern const std::string KEY_RESTART;
   extern const std::string KEY_QUIT;
   
