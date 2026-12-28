@@ -275,6 +275,15 @@ Enjoying it? Leave a Star. Not that we were checking or anything.
 | :---: | :---: | :---: | :---: |
 | [qiin2333](https://github.com/qiin2333) | [Yundi339](https://github.com/Yundi339) | [ShadowLemoon](https://github.com/ShadowLemoon) | [skyhua0224](https://github.com/skyhua0224) |
 
+## Infrastructure sponsors
+
+<a href="https://cubepath.com/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/cubepath-dark.png">
+  <img src="../../assets/readme/cubepath-light.png" alt="CubePath" width="168">
+</picture></a>
+
+Thanks to CubePath for supporting Foundation Sunshine's EasyTier handshake-node pilot. **Hosted on CubePath.**
+
 ## Other contributors
 
 Thanks to everyone contributing code, testing, and maintenance to Foundation and upstream Sunshine.
