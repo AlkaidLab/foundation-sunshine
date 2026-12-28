@@ -1737,6 +1737,9 @@
       "qq": "Grupo de QQ",
       "sponsor": "Patrocinador",
       "star": "Dar una estrella en GitHub",
+      "star_copy_manual": "No se pudo copiar. Copia manualmente el enlace seleccionado.",
+      "star_open_anyway": "Abrir de todos modos",
+      "star_open_failed": "No se pudo abrir GitHub. Copia el enlace y ábrelo en el navegador.",
       "starred_cli": "La cuenta de GitHub CLI ya ha marcado este repositorio con una estrella.",
       "title": "Resumen"
     },

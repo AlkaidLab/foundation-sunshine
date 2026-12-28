@@ -1737,6 +1737,9 @@
       "qq": "QQ grubu",
       "sponsor": "Sponsor",
       "star": "GitHub'da yıldız ver",
+      "star_copy_manual": "Kopyalama başarısız oldu. Seçili bağlantıyı elle kopyalayın.",
+      "star_open_anyway": "Yine de aç",
+      "star_open_failed": "GitHub açılamadı. Bağlantıyı kopyalayıp tarayıcınızda açın.",
       "starred_cli": "GitHub CLI hesabı bu depoya zaten yıldız vermiş.",
       "title": "Genel bakış"
     },

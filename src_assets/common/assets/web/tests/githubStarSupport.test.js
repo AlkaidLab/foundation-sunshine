@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FOUNDATION_REPOSITORY_URL, requestFoundationStar } from '../utils/githubStarSupport.js'
+import { FOUNDATION_REPOSITORY_URL, openFoundationRepository, requestFoundationStar } from '../utils/githubStarSupport.js'
 
 const url = 'https://github.com/AlkaidLab/foundation-sunshine'
 const local = new URL('http://127.0.0.1:48090/')
@@ -61,4 +61,20 @@ test('rejected or refused external opens are errors and never retried automatica
     assert.equal(await requestFoundationStar(win), 'error')
     assert.equal(win.calls.length, 2)
   }
+})
+
+test('open anyway after a CLI match opens only the fixed repository without another check', async () => {
+  const win = panel(() => true)
+  assert.equal(await requestFoundationStar(win), 'starred')
+  assert.equal(await openFoundationRepository(win), 'requested')
+  assert.deepEqual(win.calls, [['check_foundation_star'], ['open_external_url', { url }]])
+})
+
+test('open anyway respects native refusal and never falls back to a browser popup', async () => {
+  const win = panel(() => true, () => false)
+  let popups = 0
+  win.open = () => { popups++ }
+  assert.equal(await openFoundationRepository(win), 'error')
+  assert.deepEqual(win.calls, [['open_external_url', { url }]])
+  assert.equal(popups, 0)
 })

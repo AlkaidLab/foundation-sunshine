@@ -20,16 +20,24 @@ async function checkedStar(invoke, timeoutMs) {
   }
 }
 
-export async function requestFoundationStar(win = globalThis.window, timeoutMs = 4000) {
-  const invoke = win?.__TAURI__?.core?.invoke
-  const local = typeof invoke === 'function' && win.location?.protocol === 'http:' &&
-    win.location.hostname === '127.0.0.1' && !!win.location.port
-  if (local && await checkedStar(invoke, timeoutMs) === true) return 'starred'
+function panelInvoke(win) {
+  if (win?.location?.protocol !== 'http:' || win.location.hostname !== '127.0.0.1' || !win.location.port) return null
+  const invoke = win.__TAURI__?.core?.invoke
+  return typeof invoke === 'function' ? invoke : null
+}
 
+export async function requestFoundationStar(win = globalThis.window, timeoutMs = 4000) {
+  const invoke = panelInvoke(win)
+  if (invoke && await checkedStar(invoke, timeoutMs) === true) return 'starred'
+  return openFoundationRepository(win)
+}
+
+// An explicit "open anyway" must not ask the CLI again or bypass an IPC refusal.
+export async function openFoundationRepository(win = globalThis.window) {
   try {
     // Keep the browser call synchronous with the click. With noopener even a
     // successful window.open can return null, so only report explicit errors.
-    if (local) await openExternalUrl(FOUNDATION_REPOSITORY_URL, win)
+    if (panelInvoke(win)) await openExternalUrl(FOUNDATION_REPOSITORY_URL, win)
     else win.open(FOUNDATION_REPOSITORY_URL, '_blank', 'noopener,noreferrer')
     return 'requested'
   } catch {

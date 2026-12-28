@@ -1737,6 +1737,9 @@
       "qq": "Skupina QQ",
       "sponsor": "Sponzor",
       "star": "Hvězdička na GitHubu",
+      "star_copy_manual": "Kopírování se nezdařilo. Zkopírujte vybraný odkaz ručně.",
+      "star_open_anyway": "Přesto otevřít",
+      "star_open_failed": "GitHub se nepodařilo otevřít. Zkopírujte odkaz a otevřete ho v prohlížeči.",
       "starred_cli": "Účet v GitHub CLI už tomuto repozitáři dal hvězdičku.",
       "title": "Přehled"
     },
