@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -37,6 +38,16 @@ namespace remote_connect::easytier {
 
     bool
     available() const;
+
+    // The loopback management portal of the running core, for the connector
+    // status read. Zero if the process is absent, exiting, or rolling back.
+    std::uint16_t
+    rpc_port() const;
+
+    // The process id of the running core, for telling a replaced core apart
+    // from the one that was queried. Zero under the same conditions.
+    std::uint32_t
+    process_id() const;
 
     process_state_e
     process_state(std::string &error);

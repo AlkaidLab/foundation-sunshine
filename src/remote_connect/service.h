@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "connector_status.h"
 #include "credential_transaction.h"
 #include "lan_enrollment.h"
 #include "types.h"
@@ -125,6 +126,8 @@ namespace remote_connect {
   reset_network();
   status_t
   status();
+  std::optional<connector_status::target_t>
+  active_connector_target();
   void
   retry_failed_settings(std::stop_token stop);
 

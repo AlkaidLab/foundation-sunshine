@@ -8,6 +8,10 @@
     "method": "GET"
   },
   {
+    "pattern": "^/remote-connect/?$",
+    "method": "GET"
+  },
+  {
     "pattern": "^/apps/?$",
     "method": "GET"
   },
@@ -464,6 +468,10 @@
   {
     "pattern": "^/api/remote-connect/custom-peer$",
     "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/peers$",
+    "method": "GET"
   },
   {
     "pattern": "^/api/network/listeners$",

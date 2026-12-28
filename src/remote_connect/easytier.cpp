@@ -282,8 +282,7 @@ namespace remote_connect::easytier {
       return locked;
     }
 
-    // The environment the core runs with. Inherited ET_* overrides could
-    // change the peer, RPC or security settings, so none is passed on.
+    // Drop inherited ET_* overrides before the launch sets its own.
     boost::process::v1::environment
     core_environment() {
       boost::process::v1::environment environment = boost::this_process::environment();
@@ -451,6 +450,38 @@ namespace remote_connect::easytier {
       }
       return found;
     }
+
+    // The management portal is the only listener the core binds on loopback;
+    // its configured listeners bind every interface. A core continued from an
+    // earlier host did not pass its portal on, so the table is where it is
+    // read back. Zero when there is none or the answer would be ambiguous.
+    std::uint16_t
+    loopback_listener_port(DWORD process_id) {
+      DWORD size = 0;
+      const auto table_class = TCP_TABLE_OWNER_PID_LISTENER;
+      auto error = GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, table_class, 0);
+      if (size == 0 || (error != ERROR_INSUFFICIENT_BUFFER && error != NO_ERROR)) {
+        return 0;
+      }
+      std::vector<std::uint8_t> buffer(size);
+      if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, table_class, 0) != NO_ERROR) {
+        return 0;
+      }
+      const auto *table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID *>(buffer.data());
+      std::uint16_t found = 0;
+      for (DWORD index = 0; index < table->dwNumEntries; ++index) {
+        const auto &row = table->table[index];
+        if (row.dwOwningPid != process_id || row.dwLocalAddr != htonl(INADDR_LOOPBACK)) {
+          continue;
+        }
+        const auto port = ntohs(static_cast<u_short>(row.dwLocalPort));
+        if (found && found != port) {
+          return 0;
+        }
+        found = port;
+      }
+      return found;
+    }
 #else
     fs::path
     find_core() {
@@ -542,6 +573,7 @@ namespace remote_connect::easytier {
     handle_t process {nullptr, CloseHandle};
     handle_t credential_reload_event {nullptr, CloseHandle};
     handle_t credential_applied_event {nullptr, CloseHandle};
+    std::uint16_t rpc_port = 0;
     std::chrono::steady_clock::time_point observed_since;
     bool exit_logged = false;
     bool rollback_pending = false;
@@ -559,6 +591,26 @@ namespace remote_connect::easytier {
   bool
   runtime_t::available() const {
     return !find_core().empty();
+  }
+
+  std::uint16_t
+  runtime_t::rpc_port() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return state_->rpc_port;
+    }
+#endif
+    return 0;
+  }
+
+  std::uint32_t
+  runtime_t::process_id() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return GetProcessId(state_->process.get());
+    }
+#endif
+    return 0;
   }
 
   process_state_e
@@ -660,6 +712,12 @@ namespace remote_connect::easytier {
         if (verified && verified->credentials && runtime_configuration_matches(*configuration, authorized_client_keys, ready) &&
             !virtual_subnet_conflicts_except(enrollment.virtual_ip, std::wstring(device_name.begin(), device_name.end())) &&
             WaitForSingleObject(running.get(), 0) == WAIT_TIMEOUT) {
+          // A continued core keeps the portal it was started with, which no
+          // host has on record. Recover it so the node status stays readable.
+          state_->rpc_port = loopback_listener_port(GetProcessId(running.get()));
+          if (!state_->rpc_port) {
+            BOOST_LOG(warning) << "The continued EasyTier core exposes no single loopback management listener; node status stays unavailable until it restarts";
+          }
           state_->process = std::move(running);
           state_->verified_files = std::move(verified);
           state_->credential_reload_event = std::move(reload);
@@ -735,10 +793,11 @@ namespace remote_connect::easytier {
     }
 
     // EasyTier translates port zero to its fixed discovery range before
-    // binding. Select a concrete loopback port and deny loopback RPC clients.
+    // binding. Select a concrete loopback port and admit only loopback RPC
+    // clients: the connector status read goes through this portal.
     const std::string command = "\"" + executable_utf8 + "\" --config-file \"" + config_utf8 +
-                                "\" --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
-                                " --rpc-portal-whitelist 192.0.2.0/24"
+                                "\" --rpc-mode connector --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
+                                " --rpc-portal-whitelist 127.0.0.1/32"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
     // The service job is only available to the verified bundled runtime.
@@ -755,6 +814,7 @@ namespace remote_connect::easytier {
     // Retain the handles and file locks until stop() confirms rollback.
     state_->process.reset(child.process);
     state_->job = std::move(job);
+    state_->rpc_port = *rpc_port;
     state_->verified_files = std::move(verified_files);
     state_->credential_reload_event = std::move(reload_event);
     state_->credential_applied_event = std::move(applied_event);

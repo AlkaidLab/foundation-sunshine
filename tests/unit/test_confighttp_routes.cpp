@@ -203,6 +203,22 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(body["code"], "unauthenticated");
 }
 
+TEST_F(ConfigHttpRoutes, RemoteConnectPeersRequiresAuthenticationAndReportsNoSnapshotWhileNotRunning) {
+  auto client = connect();
+  const auto response = client->request("GET", "/api/remote-connect/peers");
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+  // Remote access is off in this fixture, so there is no core to describe the peers.
+  const auto authorized = client->request("GET", "/api/remote-connect/peers", "", { { "Authorization", authorization() } });
+  ASSERT_EQ(authorized->status_code, "200 OK");
+  ASSERT_TRUE(authorized->header.contains("Cache-Control"));
+  EXPECT_EQ(authorized->header.find("Cache-Control")->second, "no-store");
+  const auto body = nlohmann::json::parse(authorized->content.string());
+  EXPECT_EQ(body["status"], true);
+  EXPECT_EQ(body["known"], false);
+  ASSERT_TRUE(body["peers"].is_array());
+  EXPECT_TRUE(body["peers"].empty());
+}
+
 TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
   const auto old_origin = http::origin_web_ui_allowed;
   auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });

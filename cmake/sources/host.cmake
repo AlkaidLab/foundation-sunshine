@@ -221,6 +221,7 @@ set(SUNSHINE_HOST_SOURCES
     src/streaming/frame_rate_tracker.h
 
     # src/remote_connect
+    src/remote_connect/connector_status.cpp src/remote_connect/connector_status.h
     src/remote_connect/core_config.cpp src/remote_connect/core_config.h
     src/remote_connect/credential_transaction.cpp src/remote_connect/credential_transaction.h
     src/remote_connect/device_authorization.cpp src/remote_connect/device_authorization.h

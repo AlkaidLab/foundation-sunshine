@@ -47,6 +47,7 @@ namespace remote_connect {
     std::atomic<std::shared_ptr<const status_t>> published_status;
     lan_enrollment_t lan_enrollment;
     easytier::runtime_t runtime;
+    std::uint64_t core_generation = 0;  // Guarded by pairing_mutex across starts and adoptions.
     std::string last_error;
     std::optional<host_key::public_key_t> running_host_key;
     std::optional<settings_t> settings;
@@ -313,6 +314,7 @@ namespace remote_connect {
         last_error
       );
       if (started) {
+        ++core_generation;
         running_host_key = host_key.public_key;
         restore_pending = false;
         retry_at.reset();
@@ -1022,8 +1024,15 @@ namespace remote_connect {
     // A direct binding request can explicitly apply an edit already on disk.
     // An editor that kept its original bindings only changed the catalogue.
     const bool apply_bindings = bindings_changed || (!expected && !catalogue_changed && !bindings_accepted);
-    if (expected && bindings_changed && primary.empty() && !confirm_stop && target_settings_locked().easytier_enabled) {
-      return settings_result_e::stop_confirmation_required;
+    if (apply_bindings && primary.empty()) {
+      // A forced switch and a forced peer together would immediately undo the stop.
+      const auto effective = with_startup_overrides(settings_t {});
+      if (effective.easytier_enabled && !effective.custom_peer.empty()) {
+        return settings_result_e::startup_override;
+      }
+      if (expected && !confirm_stop && target_settings_locked().easytier_enabled) {
+        return settings_result_e::stop_confirmation_required;
+      }
     }
 
     // Keep an unbound legacy host off, but count a temporary startup peer
@@ -1149,6 +1158,21 @@ namespace remote_connect {
       published_status.store(std::move(result));
     }
   }  // namespace
+
+  std::optional<connector_status::target_t>
+  active_connector_target() {
+    std::unique_lock lock(pairing_mutex, std::try_to_lock);
+    if (!lock || !accepting_settings || !settings || !settings->easytier_enabled ||
+        retry_settings || restore_pending || stop_pending || settings->custom_peer.empty()) {
+      return std::nullopt;
+    }
+    const auto port = runtime.rpc_port();
+    if (!port) {
+      return std::nullopt;
+    }
+    // The editor may be showing a different, unapplied catalogue on disk.
+    return connector_status::target_t {port, discovery_peers(settings->custom_peer, settings->custom_backup_peers), runtime.process_id(), core_generation};
+  }
 
   status_t
   status() {
