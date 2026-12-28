@@ -193,7 +193,7 @@ namespace nvhttp::apps {
     log_request(request);
 
     try {
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       const auto app_id = get_arg(args, "appid");
       const auto type_it = args.find("type");
       const auto type = type_it == args.end() ? std::string { "poster" } : type_it->second;
@@ -321,7 +321,7 @@ namespace nvhttp::apps {
   exec_super_cmd(resp_https_t response, req_https_t request) {
     log_request(request);
 
-    auto args = request->parse_query_string();
+    auto args = request->parse_query_string_ci();
     auto cmdId = get_arg(args, "cmdId", "");
     proc::proc.run_menu_cmd(cmdId);
 

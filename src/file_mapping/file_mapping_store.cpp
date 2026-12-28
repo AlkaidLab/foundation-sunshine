@@ -12,10 +12,10 @@
 #include <string_view>
 #include <system_error>
 
-#include "file_mapping_base64.h"
 #include "file_mapping_rpc.h"
 #include "src/config.h"
 #include "src/file_handler.h"
+#include "src/http/types.h"
 
 namespace file_mapping_store {
   namespace {
@@ -338,13 +338,19 @@ namespace file_mapping_store {
 
   std::string
   serialize_config_value(const std::vector<file_mapping::mapping_t> &mappings) {
-    return "base64:" + file_mapping::base64::encode(serialize_config_json(mappings));
+    return "base64:" + web::encode_base64(serialize_config_json(mappings));
   }
 
   bool
   persist_to_config(const store_t &store) {
-    auto mappings = store.snapshot();
-    const auto serialized = serialize_config_value(mappings);
+    std::string serialized;
+    try {
+      serialized = serialize_config_value(store.snapshot());
+    }
+    catch (const std::exception &) {
+      // The HTTP caller restores its previous snapshot on a failed save.
+      return false;
+    }
     if (serialized == "base64:") {
       return false;
     }

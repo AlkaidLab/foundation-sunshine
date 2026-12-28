@@ -36,7 +36,7 @@
 #include "core_config.h"
 #include "protected_file.h"
 #include "src/file_handler.h"
-#include "src/file_mapping/file_mapping_base64.h"
+#include "src/http/types.h"
 #include "src/logging.h"
 #include "src/network.h"
 #include "src/nvhttp.h"
@@ -319,8 +319,8 @@ namespace remote_connect::easytier {
       config.network_secret = enrollment.network_secret;
       config.discovery_peers = enrollment.discovery_peers;
       config.latency_first = enrollment.latency_first;
-      config.host_private_key = file_mapping::base64::encode(host_key.private_key.data(), host_key.private_key.size());
-      config.host_public_key = file_mapping::base64::encode(host_key.public_key.data(), host_key.public_key.size());
+      config.host_private_key = web::encode_base64(host_key.private_key);
+      config.host_public_key = web::encode_base64(host_key.public_key);
       config.credential_file = std::move(credential_text);
       config.credential_reload_event.assign(reload_event.begin(), reload_event.end());
       config.device_name = device_name;

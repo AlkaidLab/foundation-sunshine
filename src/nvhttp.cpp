@@ -515,7 +515,7 @@ namespace nvhttp {
         "uniqueid"sv,
         "useVdd"sv,
       };
-      auto query_params = request->parse_query_string();
+      auto query_params = request->parse_query_string_ci();
       http_util::append_allowed_request_log_fields(
         log_stream,
         ", PARAMS: "sv,
@@ -584,7 +584,7 @@ namespace nvhttp {
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
       const auto client_uuid = request->client_uuid;
       if (!client_uuid.empty()) {
-        auto observation = make_family_observation(request->parse_query_string(), request->header);
+        auto observation = make_family_observation(request->parse_query_string_ci(), request->header);
         observation.now = 0;
         observe_client_family(client_uuid, observation);
       }
@@ -592,7 +592,7 @@ namespace nvhttp {
 
     int pair_status = 0;
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       auto clientID = args.find("uniqueid"s);
 
       if (clientID != std::end(args)) {
@@ -927,7 +927,7 @@ namespace nvhttp {
       return;
     }
 
-    start_app_locked(host_audio, request, request->parse_query_string(), tree, need_to_restore_display_state, false);
+    start_app_locked(host_audio, request, request->parse_query_string_ci(), tree, need_to_restore_display_state, false);
   }
 
   void
@@ -967,7 +967,7 @@ namespace nvhttp {
       return;
     }
 
-    auto args = request->parse_query_string();
+    auto args = request->parse_query_string_ci();
     if (
       args.find("rikey"s) == std::end(args) ||
       args.find("rikeyid"s) == std::end(args)) {

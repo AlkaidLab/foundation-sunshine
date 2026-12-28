@@ -1117,6 +1117,24 @@ TEST_F(SessionAuthRoutes, PasswordChangeRotatesSessionIdentifier) {
   EXPECT_EQ(json::parse(old_session_check->content.string())["authenticated"], false);
 }
 
+TEST_F(SessionAuthRoutes, RevokeAllAcceptsLegacyCaseAndRequiresOneExplicitFlag) {
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+  const web::CaseInsensitiveMultimap headers {
+    { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf }
+  };
+  for (const auto *query : { "", "?all=0", "?all=0&ALL=1" }) {
+    EXPECT_EQ(client->request("DELETE", std::string("/api/auth/sessions") + query, "", headers)->status_code, "400 Bad Request");
+  }
+  const auto revoked = client->request("DELETE", "/api/auth/sessions?ALL=1", "", headers);
+  ASSERT_EQ(revoked->status_code, "200 OK");
+  EXPECT_EQ(json::parse(revoked->content.string())["revoked"], 1);
+  EXPECT_NE(cookie_line(*revoked, cookie_name("session")).find("Max-Age=0"), std::string::npos);
+  EXPECT_EQ(client->request("GET", "/api/auth/sessions", "", headers)->status_code, "401 Unauthorized");
+}
+
 TEST_F(SessionAuthRoutes, CookieAuthenticatedStateChangeRequiresCsrfHeader) {
   auto client = connect();
   const auto response = login(*client, "route-user", "route-password");

@@ -1599,6 +1599,7 @@ add_executable(remote_connect_unit_tests
         ${CMAKE_SOURCE_DIR}/src/remote_connect/protected_file.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/service.cpp)
 target_link_libraries(remote_connect_unit_tests PRIVATE
+        sunshine_http
         ${SUNSHINE_IDNA_LIBRARY}
         gtest_main Boost::asio Boost::beast Boost::log Boost::property_tree OpenSSL::Crypto
         enet nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
