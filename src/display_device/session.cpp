@@ -157,7 +157,7 @@ namespace display_device {
       auto &session = session_t::get();
       std::lock_guard lock { session.mutex };
       // A locked console may still need its last active path at next startup.
-      if (session.pending_restore_ && session.settings.load_privacy_baseline()) return;
+      if (session.settings.load_exclusive_baseline()) return;
 #endif
       vdd_utils::destroy_vdd_monitor_nolog();
     }
@@ -437,10 +437,10 @@ namespace display_device {
       }
       restore_state_impl();
     }
-    else if (pending_restore_ && settings.load_privacy_baseline()) {
+    else if (pending_restore_ && settings.load_exclusive_baseline()) {
       restore_state_impl();
     }
-    if (pending_restore_ && settings.load_privacy_baseline()) {
+    if (pending_restore_ && settings.load_exclusive_baseline()) {
       return { configure_result_t::result_e::privacy_screen_fail,
         "Windows has not restored the previous physical display layout.",
         "Unlock the host and reconnect after the original displays are available." };
@@ -525,8 +525,10 @@ namespace display_device {
     // 在创建 VDD 可能使 Windows 自动激活显示器、Sunshine 应用目标布局之前保存拓扑。
     if (should_prepare_vdd) {
 #ifdef _WIN32
-      if (exclusive_vdd_off) {
-        if (!settings.save_privacy_baseline()) {
+      // VDD creation, identity changes and SETMODES can all change the live
+      // desktop. Persist the original outputs even if a VDD already exists.
+      if (will_disable_physical_displays || exclusive_vdd_off) {
+        if (!settings.save_exclusive_baseline()) {
           return { configure_result_t::result_e::privacy_screen_fail,
             "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
         }
@@ -545,10 +547,7 @@ namespace display_device {
                               "有待恢复的设置，保留原有初始拓扑");
         cancel_pending_display_retry();
       }
-      else if (vdd_already_exists) {
-        BOOST_LOG(debug) << "VDD already exists, skipping initial topology save (topology may be corrupted)";
-      }
-      else if (!is_system_rdp_vdd_session) {
+      else if (!vdd_already_exists && !is_system_rdp_vdd_session && !settings.has_persistent_data()) {
         pending_vdd_.initial_topology = get_current_topology();
         BOOST_LOG(debug) << "Pre-saved initial topology before VDD creation: " << to_string(*pending_vdd_.initial_topology);
       }
@@ -1269,7 +1268,7 @@ namespace display_device {
     }
     // A previous session may still be waiting for Windows to accept the saved layout.
     // The restore path removes that baseline only after a successful revert.
-    if (settings.load_privacy_baseline()) {
+    if (settings.load_exclusive_baseline()) {
       restore_state_impl(revert_reason_e::persistence_reset);
       return;
     }
@@ -1289,18 +1288,12 @@ namespace display_device {
     // the VDD. The layer itself is pass-through, but registration must remain
     // scoped to the stream that requested HDR on a Zako display.
     platf::vulkan_hdr_bridge::disable();
-    const bool abandoned = reason == revert_reason_e::abandoned_handshake;
-    if (settings.load_privacy_baseline() || (abandoned && settings.has_persistent_data())) {
-      // During exclusive capture the VDD can be the only active Windows path.
-      // Removing it first can leave CCD with no active source from which to restore.
+    if (settings.load_exclusive_baseline()) {
+      // The same persisted operation protects HTTP rollback, retries, shutdown
+      // and crash recovery. The settings layer retires the VDD only after CCD
+      // confirms an original output is back.
       const auto revert = [this, reason]() {
-        if (settings.is_changing_settings_going_to_fail() || !settings.revert_settings(reason, true)) return false;
-        if (!config::video.vdd_keep_enabled) {
-          const auto vdd = find_device_by_friendlyname(ZAKO_NAME);
-          const auto active = get_device_ids_from_topology(get_current_topology());
-          if (!vdd.empty() && !active.empty() && !active.contains(vdd)) destroy_vdd_monitor();
-        }
-        return true;
+        return !settings.is_changing_settings_going_to_fail() && settings.revert_settings(reason);
       };
       if (revert()) {
         stop_timer_and_clear_vdd_state();

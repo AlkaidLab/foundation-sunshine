@@ -53,26 +53,111 @@ namespace display_device {
 
   }  // namespace
 
-  bool
-  display_restore_state_t::handshake_restore_ready(const std::string &vdd_name) const {
-    const auto devices = enum_available_devices_checked();
-    if (!devices) return false;
+  void
+  to_json(nlohmann::json &json, const display_restore_state_t &data) {
+    json = {
+      { "topology", data.topology },
+      { "original_primary_display", data.original_primary_display },
+      { "original_modes", data.original_modes },
+      { "original_hdr_states", data.original_hdr_states },
+    };
+    // Keep the original key so an older host can still recognize the protected layout.
+    if (!data.exclusive_primary.empty()) json["privacy_primary"] = data.exclusive_primary;
+    if (data.vdd_cleanup_pending) json["vdd_cleanup_pending"] = true;
+  }
 
-    // A headless host may have started with just the VDD. Missing devices,
-    // however, are not evidence that the original desktop was headless.
-    bool had_other_output = false;
-    for (const auto &id : get_device_ids_from_topology(topology.initial)) {
-      const auto device = devices->find(id);
-      if (device != devices->end() && device->second.friendly_name == vdd_name) continue;
-      had_other_output = true;
-      if (device != devices->end() && device->second.device_state != device_state_e::inactive) return true;
+  void
+  from_json(const nlohmann::json &json, display_restore_state_t &data) {
+    json.at("topology").get_to(data.topology);
+    json.at("original_primary_display").get_to(data.original_primary_display);
+    json.at("original_modes").get_to(data.original_modes);
+    json.at("original_hdr_states").get_to(data.original_hdr_states);
+    data.exclusive_primary = json.value("privacy_primary", std::string {});
+    data.vdd_cleanup_pending = !data.exclusive_primary.empty() && json.value("vdd_cleanup_pending", false);
+  }
+
+  bool
+  display_restore_state_t::capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name) {
+    // Windows can change the active paths between the two CCD reads. Never
+    // commit a partial desktop or replace a previous baseline with the VDD.
+    const auto active = get_device_ids_from_topology(live);
+    std::string primary;
+    bool has_original = false;
+    for (const auto &[id, device] : devices) {
+      if (active.contains(id) != (device.device_state != device_state_e::inactive)) return false;
+      if (primary.empty() && device.device_state == device_state_e::primary) primary = id;
+      if (active.contains(id) && device.friendly_name != vdd_name) has_original = true;
     }
-    return !had_other_output;
+    if (primary.empty() || !std::ranges::all_of(active, [&](const auto &id) { return devices.contains(id); })) return false;
+    const auto previous = get_device_ids_from_topology(topology.initial);
+    const bool vdd_only = previous.size() == 1 && devices.contains(*previous.begin()) &&
+                          devices.at(*previous.begin()).friendly_name == vdd_name;
+    if (previous.empty() || vdd_only) {
+      if (!has_original) return true;  // A VDD-only desktop has no physical layout to protect.
+      topology.initial = live;
+      exclusive_primary = primary;
+    }
+    topology.modified = live;
+    if (exclusive_primary.empty()) {
+      const auto initial_ids = get_device_ids_from_topology(topology.initial);
+      const bool saved_primary_available = initial_ids.contains(original_primary_display) && devices.contains(original_primary_display);
+      exclusive_primary = saved_primary_available ? original_primary_display : primary;
+    }
+    original_primary_display.clear();
+    return true;
+  }
+
+  bool
+  display_restore_state_t::restore_exclusive(const std::string &vdd_name, bool keep_vdd,
+    const std::function<bool()> &restore_layout, const std::function<bool()> &save_progress,
+    const std::function<bool()> &remove_vdd) {
+    if (!vdd_cleanup_pending) {
+      // A crash between the switch and apply_config leaves both saved layouts
+      // equal. Only the current CCD layout tells us what must be undone.
+      if (is_topology_the_same(topology.initial, topology.modified)) {
+        const auto live = get_current_topology();
+        if (live.empty()) return false;
+        topology.modified = live;
+      }
+      if (!restore_layout()) return false;
+    }
+
+    // One checked read covers both the original display and the VDD. An
+    // unrelated hotplug or a failed query cannot authorize removal.
+    const auto initial = get_device_ids_from_topology(topology.initial);
+    const auto original_active = [&](const device_info_map_t &devices) {
+      return std::ranges::any_of(devices, [&](const auto &entry) {
+        const auto &[id, device] = entry;
+        return initial.contains(id) && device.friendly_name != vdd_name && device.device_state != device_state_e::inactive;
+      });
+    };
+    const auto is_vdd = [&](const auto &entry) { return entry.second.friendly_name == vdd_name; };
+    const auto devices = enum_available_devices_checked();
+    if (!devices || devices->empty()) return false;
+    const auto vdd = std::ranges::find_if(*devices, is_vdd);
+    // Older physical-screen snapshots may contain only a headless VDD.
+    if (vdd != devices->end() && initial.size() == 1 && initial.contains(vdd->first)) return true;
+    if (!original_active(*devices) || (!keep_vdd && vdd != devices->end() && vdd->second.device_state != device_state_e::inactive)) {
+      // Hotplug can undo the successful switch while cleanup is pending.
+      vdd_cleanup_pending = false;
+      return false;
+    }
+    if (keep_vdd || vdd == devices->end()) return true;
+    if (!vdd_cleanup_pending) {
+      vdd_cleanup_pending = true;
+      if (!save_progress()) {
+        vdd_cleanup_pending = false;
+        return false;
+      }
+    }
+    if (!remove_vdd()) return false;
+    const auto remaining = enum_available_devices_checked();
+    return remaining && original_active(*remaining) && std::ranges::none_of(*remaining, is_vdd);
   }
 
   void
   display_restore_state_t::replace_vdd_id(const std::string &old_id, const std::string &new_id) {
-    if (privacy_primary == old_id) privacy_primary = new_id;
+    if (exclusive_primary == old_id) exclusive_primary = new_id;
     if (original_primary_display == old_id) original_primary_display = new_id;
     // Replace in initial topology
     for (auto &group : topology.initial) {
@@ -101,15 +186,18 @@ namespace display_device {
 
   display_restore_result_t
   restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified) {
-    if (!data.privacy_primary.empty() && !data.original_primary_display.empty()) {
-      // Earlier privacy snapshots also stored this in the working topology.
+    if (!data.exclusive_primary.empty() && !data.original_primary_display.empty()) {
+      // Earlier exclusive snapshots also stored this in the working topology.
       // It can only be made primary after re-enabling its physical output.
       data.original_primary_display.clear();
       data_modified = true;
     }
-    const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
+    // An interrupted preparation can leave the original extended layout
+    // unchanged, including a temporary VDD that still needs deactivating.
+    const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified) ||
+                                  (!data.exclusive_primary.empty() && !is_topology_the_same(data.topology.initial, restore_topology.initial));
     const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
-    if (!topology_changed && !restore_settings && data.privacy_primary.empty()) {
+    if (!topology_changed && !restore_settings && data.exclusive_primary.empty()) {
       return {};
     }
 
@@ -204,10 +292,10 @@ namespace display_device {
       }
     }
     // The original primary may only become active after reinstating the initial topology.
-    const bool privacy_restore = !data.privacy_primary.empty();
-    auto &saved_primary = privacy_restore ? data.privacy_primary : data.original_primary_display;
+    const bool exclusive_restore = !data.exclusive_primary.empty();
+    auto &saved_primary = exclusive_restore ? data.exclusive_primary : data.original_primary_display;
     if (result.success && !saved_primary.empty() &&
-        (!privacy_restore || get_device_ids_from_topology(restore_topology.initial).contains(saved_primary))) {
+        (!exclusive_restore || get_device_ids_from_topology(restore_topology.initial).contains(saved_primary))) {
       const bool primary_active = get_device_ids_from_topology(result.active_topology).contains(saved_primary);
       if (!primary_active) {
         BOOST_LOG(info) << "Skipping saved primary absent from the restored topology: " << saved_primary;
@@ -216,8 +304,8 @@ namespace display_device {
         result.success = false;
         return result;
       }
-      // Keep privacy metadata until the caller finishes the full restore.
-      if (!privacy_restore) {
+      // Keep exclusive metadata until the caller finishes the full restore.
+      if (!exclusive_restore) {
         saved_primary.clear();
         data_modified = true;
       }
