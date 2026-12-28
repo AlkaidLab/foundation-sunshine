@@ -6,7 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "src/file_mapping/file_mapping_base64.h"
+#include "src/http/types.h"
 
 namespace remote_connect::core_config {
   namespace {
@@ -99,7 +99,7 @@ namespace remote_connect::core_config {
     for (std::size_t index = 0; index < keys.size(); ++index) {
       const auto &bytes = keys[index];
       nlohmann::json entry = nlohmann::json::object();
-      entry["pubkey"] = file_mapping::base64::encode(bytes.data(), bytes.size());
+      entry["pubkey"] = web::encode_base64(bytes);
       entry["groups"] = nlohmann::json::array();
       entry["allow_relay"] = false;
       entry["allowed_proxy_cidrs"] = nlohmann::json::array();

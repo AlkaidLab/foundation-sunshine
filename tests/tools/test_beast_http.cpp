@@ -5,6 +5,7 @@
 #include "src/crypto.h"
 #include "src/http/client.h"
 #include "src/http/server.h"
+#include "src/http/types.h"
 #include "src/logging.h"
 #include <atomic>
 #include <boost/asio/ssl.hpp>
@@ -111,6 +112,48 @@ namespace {
     }
   };
 }  // namespace
+
+TEST(HttpBase64, StandardVectorsRoundTripAndUrlEncodingOmitsPadding) {
+  constexpr std::string_view vectors[] { "", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy" };
+  constexpr std::string_view input = "foobar";
+  for (size_t n = 0; n <= input.size(); ++n) {
+    const auto bytes = input.substr(0, n);
+    EXPECT_EQ(web::encode_base64(bytes), vectors[n]);
+    EXPECT_EQ(web::decode_base64(vectors[n]), bytes);
+    const auto unpadded = vectors[n].substr(0, vectors[n].find('='));
+    EXPECT_EQ(web::encode_base64url(bytes), unpadded);
+    EXPECT_EQ(web::decode_base64url(unpadded), bytes);
+    EXPECT_EQ(web::decode_base64url(vectors[n]), bytes);
+  }
+}
+
+TEST(HttpBase64, BinaryDataAndUrlAlphabet) {
+  const unsigned char bytes[] { 0xfb, 0xff, 0x00, 0xff };
+  const std::string input(reinterpret_cast<const char *>(bytes), sizeof(bytes));
+  EXPECT_EQ(web::encode_base64(bytes), "+/8A/w==");
+  EXPECT_EQ(web::encode_base64(input), "+/8A/w==");
+  EXPECT_EQ(web::decode_base64("+/8A/w=="), input);
+  EXPECT_EQ(web::encode_base64url(input), "-_8A_w");
+  EXPECT_EQ(web::decode_base64url("-_8A_w"), input);
+  EXPECT_EQ(web::decode_base64url("-_8A_w=="), input);
+}
+
+TEST(HttpBase64, UrlRejectsInvalidAlphabetPaddingAndUnusedBits) {
+  for (const auto *value : { "=", "====", "A", "A===", "Zg=", "Zg===", "Z=g=", "Zm9v=", "+/8A", "/w==", "+w", "Zm 8", "Zg\n", "Zh", "Zh==", "Zm9", "Zm9=" }) {
+    EXPECT_THROW(web::decode_base64url(value), std::invalid_argument) << value;
+  }
+  EXPECT_THROW(web::decode_base64url(std::string_view("Zg\0=", 4)), std::invalid_argument);
+}
+
+TEST(HttpBase64, UrlRoundTripsAllOctetsWithEachPaddingLength) {
+  std::string data;
+  for (unsigned i = 0; i < 256; ++i) {
+    data += static_cast<char>(i);
+    const auto encoded = web::encode_base64url(data);
+    EXPECT_EQ(encoded.find_first_of("+/="), std::string::npos);
+    EXPECT_EQ(web::decode_base64url(encoded), data);
+  }
+}
 
 TEST_F(BeastHttp, PlainHttpRoutesAndQueryValuesUseTheSameApplicationInterface) {
   plain = std::make_unique<web::Server<web::HTTP>>();

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <map>
 #include <regex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -39,8 +40,20 @@ namespace web {
   parse_query(std::string_view query);
   std::string
   status_code(StatusCode status);
+  // RFC 4648 section 4. Both overloads accept arbitrary bytes, including NUL.
+  std::string
+  encode_base64(std::span<const unsigned char> bytes);
+  std::string
+  encode_base64(std::string_view value);
   std::string
   decode_base64(std::string_view value);
+  // RFC 4648 section 5, without trailing padding.
+  std::string
+  encode_base64url(std::string_view value);
+  // Accept canonical Base64URL with or without the full trailing padding.
+  // Malformed input throws std::invalid_argument.
+  std::string
+  decode_base64url(std::string_view value);
 
   class Content: public std::istringstream {
   public:

@@ -150,7 +150,6 @@ set(SUNSHINE_HOST_SOURCES
     src/file_mapping/file_mapping_ws_server.cpp src/file_mapping/file_mapping_ws_server.h
     src/file_mapping/service.cpp src/file_mapping/service.h
     src/file_mapping/config_http.cpp src/file_mapping/config_http.h
-    src/file_mapping/file_mapping_base64.h
 
     # src/remote_usb
     src/remote_usb/loopback_usbip_bridge.cpp src/remote_usb/loopback_usbip_bridge.h
