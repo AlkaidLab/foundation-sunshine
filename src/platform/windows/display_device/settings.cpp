@@ -874,7 +874,9 @@ namespace display_device {
     if (!devices) return unavailable;
     persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
     if (!snapshot.capture_exclusive_baseline(topology, *devices, ZAKO_NAME, explicit_privacy)) return unavailable;
-    if (snapshot.exclusive_primary.empty()) return baseline_result_e::ready;
+    // A nonempty, consistent VDD-only desktop predates this request. Its
+    // sole output must not be retired by an abandoned handshake.
+    if (snapshot.exclusive_primary.empty()) return baseline_result_e::existing_vdd_only;
     if (!save_settings(filepath, snapshot)) return baseline_result_e::failed;
     persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
     return baseline_result_e::ready;

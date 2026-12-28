@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "src/logging_severity.h"
-#include "src/display_device/session.h"
+#include "src/display_device/configure_result.h"
 #include "src/platform/windows/display_device/settings_restore.h"
 
 boost::log::sources::severity_logger<int> info;
@@ -67,7 +67,7 @@ namespace display_device {
   }
 
   TEST(DisplayPreparation, OnlyOptionalSettingsCanProbeWhileDeferred) {
-    using result_t = session_t::configure_result_t;
+    using result_t = display_configure_result_t;
     using code = result_t::result_e;
     const result_t baseline { code::baseline_pending };
     EXPECT_TRUE(baseline.retryable());

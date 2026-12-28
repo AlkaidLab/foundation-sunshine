@@ -522,6 +522,7 @@ namespace display_device {
       should_prepare_vdd && !is_system_rdp_vdd_session &&
       parsed_config->vdd_prep == parsed_config_t::vdd_prep_e::display_off;
 
+    bool owns_exclusive_rollback = will_disable_physical_displays;
     // 在创建 VDD 可能使 Windows 自动激活显示器、Sunshine 应用目标布局之前保存拓扑。
     if (should_prepare_vdd) {
 #ifdef _WIN32
@@ -529,6 +530,9 @@ namespace display_device {
       // desktop. Persist the original outputs even if a VDD already exists.
       if (will_disable_physical_displays || exclusive_vdd_off) {
         const auto baseline = settings.save_exclusive_baseline(exclusive_vdd_off);
+        if (baseline == settings_t::baseline_result_e::existing_vdd_only) {
+          owns_exclusive_rollback = false;
+        }
         if (baseline == settings_t::baseline_result_e::deferred) {
           // A usable encoder says nothing about whether the requested
           // exclusive desktop was applied. NVHTTP retries before probing.
@@ -595,7 +599,7 @@ namespace display_device {
     current_device_prep = parsed_config->device_prep;
     current_vdd_prep = parsed_config->vdd_prep;
     current_use_vdd = parsed_config->use_vdd;
-    exclusive_vdd_prepared_ = will_disable_physical_displays;
+    exclusive_vdd_prepared_ = owns_exclusive_rollback;
 
     if (is_system_rdp_vdd_session) {
       // SYSTEM 服务可以在 RDP 会话中创建 VDD，但此时 Windows 无法提供
