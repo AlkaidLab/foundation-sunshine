@@ -150,8 +150,13 @@ POST /api/pin remains unchanged and accepts the same optional id.
   response; the API itself does not create entries.
 - At most twelve pending entries are created per source address in a rolling
   60-second window.
-- A second getservercert with the same client uniqueid receives 409
-  instead of replacing the waiting session.
+- A second getservercert with the same client uniqueid receives 409 while
+  the first request is waiting. After a plain HTTP peer closes its sending
+  side, a retry from the same address with the same client certificate may
+  replace that request. It reuses the slot and gets a fresh request ID.
+  If creation is rate limited, the original request can still receive its PIN.
+- The host closes the connection after the pairing XML. A pipelined request
+  does not cancel that response and is not processed on this connection.
 - Logs contain only a short request-id prefix, the device-name byte length and
   the source address. Client certificate bytes are not logged.
 

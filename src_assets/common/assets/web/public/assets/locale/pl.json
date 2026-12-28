@@ -1503,6 +1503,7 @@
     "pairing": "Parowanie…",
     "pending_restart": "Konfiguracja zapisana. Uruchom ponownie Sunshine, aby zastosować oczekujące zmiany.",
     "permission_saved": "Zaktualizowano uprawnienie do połączenia.",
+    "pin_choose_device": "Wybierz urządzenie, na którym wyświetla się PIN.",
     "pin_help": "Wybierz ten host w kliencie, a następnie wpisz wyświetlony w kliencie czterocyfrowy PIN.",
     "proposed": "Proponowane ustawienia nasłuchiwania",
     "remote_access_allowed": "To urządzenie ma zezwolenie na bezpośredni dostęp zdalny.",

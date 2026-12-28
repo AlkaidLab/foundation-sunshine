@@ -800,3 +800,17 @@ test('refreshClients merges runtime HDR status and initializes automatic default
     globalThis.fetch = originalFetch
   }
 })
+
+test('the PIN form never posts without a confirmed request ID', async t => {
+  const sent = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    sent.push([url, JSON.parse(options.body)])
+    return jsonResponse({ status: true })
+  })
+  const form = usePin()
+  assert.equal(await form.pairClient('1234', 'TV', 'request-id'), true)
+  assert.equal(await form.pairClient('1234', 'TV'), false)
+  assert.deepEqual(sent, [
+    ['/api/pin', { pin: '1234', name: 'TV', id: 'request-id' }],
+  ])
+})

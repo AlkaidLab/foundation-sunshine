@@ -1503,6 +1503,7 @@
     "pairing": "Parar…",
     "pending_restart": "Konfigurationen har sparats. Starta om Sunshine för att tillämpa väntande ändringar.",
     "permission_saved": "Anslutningsbehörigheten har uppdaterats.",
+    "pin_choose_device": "Välj enheten som visar PIN-koden.",
     "pin_help": "Välj den här värden i klienten och ange sedan den fyrsiffriga PIN-kod som klienten visar.",
     "proposed": "Föreslagna lyssningsinställningar",
     "remote_access_allowed": "Direkt fjärråtkomst är tillåten för den här enheten.",

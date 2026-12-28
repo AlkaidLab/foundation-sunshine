@@ -34,7 +34,8 @@ namespace web {
     using Completion = std::function<void(const error_code &)>;
     struct ResponseChannel {
       std::function<void(std::string, Completion, bool, bool)> send;
-      std::function<void()> begin_stream;
+      std::function<void(bool)> begin_stream;
+      std::function<bool()> read_ended;
       std::function<bool()> closed;
       std::function<void()> abort;
       std::function<void(std::shared_ptr<FileResponse>)> send_file;
@@ -72,7 +73,17 @@ namespace web {
       void
       begin_stream() {
         close_connection_after_response = true;
-        channel.begin_stream();
+        channel.begin_stream(false);
+      }
+      // A deferred HTTP response may still be delivered after a TCP FIN.
+      void
+      begin_deferred_response() {
+        close_connection_after_response = true;
+        channel.begin_stream(true);
+      }
+      bool
+      read_ended() const {
+        return channel.read_ended();
       }
       void
       send(Completion callback = {});

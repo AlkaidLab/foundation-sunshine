@@ -1503,6 +1503,7 @@
     "pairing": "Párování…",
     "pending_restart": "Konfigurace byla uložena. Restartujte Sunshine, aby se čekající změny projevily.",
     "permission_saved": "Oprávnění k připojení bylo aktualizováno.",
+    "pin_choose_device": "Vyberte zařízení, na kterém se zobrazuje PIN.",
     "pin_help": "Vyberte tohoto hostitele v klientovi a zadejte čtyřmístný PIN, který klient zobrazí.",
     "proposed": "Navrhované nastavení naslouchání",
     "remote_access_allowed": "Toto zařízení má povolený přímý vzdálený přístup.",

@@ -1503,6 +1503,7 @@
     "pairing": "Appairage…",
     "pending_restart": "Configuration enregistrée. Redémarrez Sunshine pour appliquer les changements en attente.",
     "permission_saved": "Autorisation de connexion mise à jour.",
+    "pin_choose_device": "Sélectionnez l’appareil qui affiche le PIN.",
     "pin_help": "Sélectionnez cet hôte dans votre client, puis saisissez le PIN à quatre chiffres affiché par le client.",
     "proposed": "Paramètres d’écoute proposés",
     "remote_access_allowed": "L’accès direct à distance est autorisé pour cet appareil.",

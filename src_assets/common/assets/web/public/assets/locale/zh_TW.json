@@ -1503,6 +1503,7 @@
     "pairing": "正在配對…",
     "pending_restart": "設定已儲存，等待重新啟動 Sunshine 後生效。",
     "permission_saved": "連線權限已更新。",
+    "pin_choose_device": "請選擇正在顯示 PIN 的裝置。",
     "pin_help": "在用戶端選擇這台主機，再輸入用戶端顯示的 4 位 PIN。",
     "proposed": "預計套用的監聽設定",
     "remote_access_allowed": "此裝置已獲准使用遠端連線。",

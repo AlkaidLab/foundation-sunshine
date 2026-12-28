@@ -1503,6 +1503,7 @@
     "pairing": "Pairing…",
     "pending_restart": "Configuration saved. Restart Sunshine to apply the pending changes.",
     "permission_saved": "Connection permission updated.",
+    "pin_choose_device": "Select the device that is showing the PIN.",
     "pin_help": "Select this host in your client, then enter the four-digit PIN shown by the client.",
     "proposed": "Proposed listener settings",
     "remote_access_allowed": "Remote direct access is allowed for this device.",

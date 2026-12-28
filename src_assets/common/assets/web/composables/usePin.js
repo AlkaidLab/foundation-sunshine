@@ -485,10 +485,11 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     }
   }
 
-  const pairClient = async (pin, name) => {
+  const pairClient = async (pin, name, id) => {
     clientError.value = ''
+    if (!id) return false
     try {
-      const data = await apiPostJson('/api/pin', { pin, name })
+      const data = await apiPostJson('/api/pin', { pin, name, id })
       if (!isSuccessfulStatus(data.status)) throw new Error(data.error || 'Pairing failed')
       return true
     } catch (error) {
@@ -501,7 +502,6 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     try {
       const data = await hostData.refresh('config')
       config.value = data
-      pairingDeviceName.value = data.pair_name ?? ''
     } catch (error) {
       console.error('Failed to load config:', error)
     }

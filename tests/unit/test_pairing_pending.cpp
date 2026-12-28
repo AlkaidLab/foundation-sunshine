@@ -23,14 +23,18 @@
 #include <vector>
 
 
+#include <boost/asio.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
 
 #include "src/config.h"
 #include "src/confighttp/pairing.h"
 #include "src/crypto.h"
+#include "src/globals.h"
+#include "src/tray/tray_state.h"
 #include "src/nvhttp.h"
 #include "src/nvhttp/pairing.h"
+#include "src/nvhttp/pairing_pending.h"
 #include "src/utility.h"
 
 namespace {
@@ -187,6 +191,35 @@ namespace {
       return *pair_requests.back();
     }
 
+    void
+    startSocketPair(boost::asio::ip::tcp::socket &socket, const std::string &following = {}) {
+      socket.connect({ boost::asio::ip::address_v4::loopback(), pair_port });
+      const std::string query = "GET /pair?uniqueid=retry&clientcert=3000&salt=00112233445566778899aabbccddeeff"
+                                "&phrase=getservercert&clientname=Phone HTTP/1.1\r\nHost: localhost\r\n\r\n";
+      boost::asio::write(socket, boost::asio::buffer(query + following));
+    }
+
+    void
+    expectPinXml(boost::asio::ip::tcp::socket &socket, const std::string &id) {
+      ASSERT_TRUE(nvhttp::pin_for_pending_request(id, "1234", "Phone"));
+      std::string data;
+      boost::system::error_code ec;
+      boost::asio::read(socket, boost::asio::dynamic_buffer(data), ec);
+      EXPECT_EQ(ec, boost::asio::error::eof);
+      EXPECT_NE(data.find("status_code=\"200\""), std::string::npos);
+      EXPECT_EQ(data.find("HTTP/1.", 1), std::string::npos);
+    }
+
+    bool
+    waitForReadEnd(const std::string &id) {
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (nvhttp::pairing_pending::read_ended_for_test(id)) return true;
+        std::this_thread::sleep_for(10ms);
+      }
+      return false;
+    }
+
     bool
     waitForPendingCount(std::size_t expected, std::chrono::milliseconds timeout = 5s) {
       const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -254,6 +287,133 @@ TEST_F(PairingPending, ListsSanitisesAndPinsOneRequest) {
   EXPECT_EQ(empty_status, "200 OK");
   EXPECT_EQ(empty_body["pending"], false);
   EXPECT_TRUE(empty_body["requests"].empty());
+}
+
+TEST_F(PairingPending, DisconnectedPinWaitCanRetryWithoutLosingAnotherRequest) {
+  auto &other = startPair("other", "Other");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto other_id = nvhttp::get_pending_pair_requests().requests.front().id;
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket socket(context);
+  startSocketPair(socket);
+  ASSERT_TRUE(waitForPendingCount(2));
+  const auto old = nvhttp::get_pending_pair_requests().requests.back().id;
+  socket.set_option(boost::asio::socket_base::linger(true, 0));
+  socket.close();
+  ASSERT_TRUE(waitForPendingCount(1, 2s));
+  auto &retried = startPair("retry", "Phone");
+  ASSERT_TRUE(waitForPendingCount(2));
+  EXPECT_FALSE(nvhttp::pin_for_pending_request(old, "1234", "Phone"));
+  const auto fresh = nvhttp::get_pending_pair_requests().requests.back().id;
+  EXPECT_TRUE(nvhttp::pin_for_pending_request(fresh, "1234", "Phone"));
+  expectPairStatus(retried, 200);
+  EXPECT_TRUE(nvhttp::reject_pending_pair_request(other_id));
+  expectPairStatus(other, 403);
+}
+
+TEST_F(PairingPending, ResetClearsTrayWithoutPollingThePendingList) {
+  task_pool.start(1);
+  auto stop_pool = util::fail_guard([]() {
+    task_pool.stop();
+    task_pool.join();
+  });
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket socket(context);
+  startSocketPair(socket);
+  ASSERT_TRUE(waitForPendingCount(1));
+  ASSERT_TRUE(tray_state::get().pairing_pending);
+  socket.set_option(boost::asio::socket_base::linger(true, 0));
+  socket.close();
+  const auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (tray_state::get().pairing_pending && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_FALSE(tray_state::get().pairing_pending);
+  EXPECT_TRUE(nvhttp::get_pending_pair_requests().requests.empty());
+  // A stale protocol session would still accept a follow-up by uniqueid.
+  web::Client<web::HTTP> client("127.0.0.1:" + std::to_string(pair_port), false);
+  const auto result = client.request("GET", "/pair?uniqueid=retry&clientchallenge=00");
+  EXPECT_NE(result->content.string().find("Invalid uniqueid"), std::string::npos);
+}
+
+TEST_F(PairingPending, HttpHalfCloseStillReceivesThePinResponse) {
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket socket(context);
+  startSocketPair(socket);
+  socket.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto pending = nvhttp::get_pending_pair_requests();
+  ASSERT_EQ(pending.requests.size(), 1u);
+  ASSERT_TRUE(waitForReadEnd(pending.requests.front().id));
+  expectPinXml(socket, pending.requests.front().id);
+}
+
+TEST_F(PairingPending, PipelinedInputDoesNotCancelTheFirstReply) {
+  const std::string next = "GET /serverinfo HTTP/1.1\r\nHost: localhost\r\n\r\n";
+  for (const bool together : { true, false }) {
+    boost::asio::io_context context;
+    boost::asio::ip::tcp::socket socket(context);
+    startSocketPair(socket, together ? next : "");
+    ASSERT_TRUE(waitForPendingCount(1));
+    const auto id = nvhttp::get_pending_pair_requests().requests.front().id;
+    if (!together) boost::asio::write(socket, boost::asio::buffer(next));
+    socket.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+    ASSERT_TRUE(waitForReadEnd(id));
+    expectPinXml(socket, id);
+  }
+}
+
+TEST_F(PairingPending, RateLimitedRetryPreservesTheHalfClosedRequest) {
+  // Exercise the queue's creation limit independently of the outer attempt limit.
+  auto restore = util::fail_guard([previous = config::nvhttp.pair_max_attempts] {
+    config::nvhttp.pair_max_attempts = previous;
+  });
+  config::nvhttp.pair_max_attempts = 0;
+  for (int i = 0; i < 11; ++i) {
+    auto &pair = startPair("prior-" + std::to_string(i), "Prior");
+    ASSERT_TRUE(waitForPendingCount(1));
+    ASSERT_TRUE(nvhttp::reject_pending_pair_request(nvhttp::get_pending_pair_requests().requests.front().id));
+    expectPairStatus(pair, 403);
+  }
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket socket(context);
+  startSocketPair(socket);
+  socket.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto original = nvhttp::get_pending_pair_requests();
+  const auto id = original.requests.front().id;
+  ASSERT_TRUE(waitForReadEnd(id));
+  auto &retry = startPair("retry", "Replacement");
+  expectPairStatus(retry, 429);
+  const auto pending = nvhttp::get_pending_pair_requests();
+  ASSERT_EQ(pending.requests.size(), 1u);
+  EXPECT_EQ(pending.generation, original.generation);
+  EXPECT_EQ(pending.requests.front().id, id);
+  EXPECT_EQ(pending.requests.front().device_name, "Phone");
+  expectPinXml(socket, id);
+}
+
+TEST_F(PairingPending, GracefulCloseAllowsSameClientToRetryWithANewRequestId) {
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket socket(context);
+  startSocketPair(socket);
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto old = nvhttp::get_pending_pair_requests().requests.front().id;
+  socket.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  ASSERT_TRUE(waitForReadEnd(old));
+  socket.close();
+  auto &retried = startPair("retry", "Phone");
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto pending = nvhttp::get_pending_pair_requests();
+    if (pending.requests.size() == 1 && pending.requests.front().id != old) break;
+    std::this_thread::sleep_for(10ms);
+  }
+  EXPECT_FALSE(nvhttp::pin_for_pending_request(old, "1234", "Phone"));
+  const auto pending = nvhttp::get_pending_pair_requests();
+  ASSERT_EQ(pending.requests.size(), 1u);
+  ASSERT_TRUE(nvhttp::pin_for_pending_request(pending.requests.front().id, "1234", "Phone"));
+  expectPairStatus(retried, 200);
 }
 
 TEST_F(PairingPending, ExpiresWithTheSessionTimeout) {

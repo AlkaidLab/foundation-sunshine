@@ -72,10 +72,12 @@
       </template>
     </ConfirmDialog>
     <MSnackbar v-model="notice" :message="noticeText" />
+    <PinTargetDialog ref="pinTarget" :locale="String(locale)" />
   </div>
 </template>
 
 <script setup>
+import PinTargetDialog from '../components/PinTargetDialog.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createHostLayoutStore, coverKnown, heroArtReady, firstImage, micIsReady, startupProblems, MStartupProblems, MDriverGuardNotice, MBanner, MButton, MIcon, MIconButton, MPage, MSheet, MSnackbar, MHomeDash, MAnnouncementStrip, useAnnouncements, useGuideCard, buildHomeModel, buildStartSteps, buildCards, useJourneyHome, useReleaseAssets, useStarCard, useSystemInfo, reachProblemOf, registeredComponentStatus, guideCardData, downloadCardData, sponsorCardData, GUIDE_TARGET, homeTexts, parseErrorLog, parseSessionLog } from 'foundation-ui/vue'
@@ -445,10 +447,13 @@ const journey = useJourneyHome({ storageKey: 'web-home', assetsOf: releases.asse
 // the star card: due after the first pairing or the first stream; while a stream runs the star of the client in use, otherwise the host and the sponsor entry; 以后再说 hides it until the next stream
 const star = useStarCard({ storageKey: 'web-home', triggered: () => journey.done.value || sessionSeen.value, paired: () => shellLive.clients.value?.list?.length || 0, streaming: () => !!session.value })
 // the PIN typed on the pairing card goes to the host like the pairing sheet sends it
+const pinTarget = ref(null)
 async function pairPin(pin) {
   if (!/^\d{4}$/.test(String(pin || ''))) return
   try {
-    const response = await apiFetch('/api/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: String(pin), name: T.value.pairDefaultName }) })
+    const id = await pinTarget.value.choose()
+    if (!id) return
+    const response = await apiFetch('/api/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: String(pin), name: T.value.pairDefaultName, id }) })
     const data = await response.json()
     say(String(data.status) === 'true' ? T.value.pairSent : T.value.pairFailed)
   } catch { say(T.value.pairFailed) }

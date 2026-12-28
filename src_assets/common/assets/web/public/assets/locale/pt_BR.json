@@ -1503,6 +1503,7 @@
     "pairing": "Pareando…",
     "pending_restart": "Configuração salva. Reinicie o Sunshine para aplicar as alterações pendentes.",
     "permission_saved": "Permissão de conexão atualizada.",
+    "pin_choose_device": "Selecione o dispositivo que está exibindo o PIN.",
     "pin_help": "Selecione este host no cliente e insira o PIN de quatro dígitos exibido pelo cliente.",
     "proposed": "Configurações de escuta propostas",
     "remote_access_allowed": "O acesso remoto direto está autorizado para este dispositivo.",
