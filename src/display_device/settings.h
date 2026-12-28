@@ -10,6 +10,16 @@
 
 namespace display_device {
 
+  // An exclusive snapshot may be discarded manually only for an idle,
+  // ordinary VDD. Explicit protection always requires a verified restore.
+  enum class exclusive_reset_e { busy, restore, discard };
+
+  constexpr exclusive_reset_e
+  exclusive_reset_action(bool session_busy, bool ordinary_vdd) {
+    if (session_busy) return exclusive_reset_e::busy;
+    return ordinary_vdd ? exclusive_reset_e::discard : exclusive_reset_e::restore;
+  }
+
   /**
    * @brief Reason for reverting display settings.
    * @note Used to distinguish different scenarios when reverting settings.

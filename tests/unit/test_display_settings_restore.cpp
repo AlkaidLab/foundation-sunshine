@@ -4,6 +4,7 @@
 
 #include "src/logging_severity.h"
 #include "src/display_device/configure_result.h"
+#include "src/display_device/settings.h"
 #include "src/platform/windows/display_device/settings_restore.h"
 
 boost::log::sources::severity_logger<int> info;
@@ -169,6 +170,35 @@ namespace display_device {
     EXPECT_TRUE(run());
     EXPECT_EQ(calls, "restore ");
     EXPECT_TRUE(display_api.available_devices->contains("dummy"));
+  }
+
+  TEST_F(ExclusiveRestore, OnlyOriginalVddDeterminesLeaseRecoveryRegardlessOfEnumerationOrder) {
+    for (const auto extra : { "aaa", "zzz" }) {
+      SCOPED_TRACE(extra);
+      saved.topology = { dummy_only, dummy_only };
+      saved.exclusive_primary = "dummy";
+      display_api.current_topology = dummy_only;
+      display_api.available_devices = device_info_map_t {
+        { "dummy", { "DISPLAY1", "VDD", device_state_e::primary } },
+        { extra, { "DISPLAY2", "VDD", device_state_e::inactive } }
+      };
+      calls.clear();
+      EXPECT_TRUE(run());
+      auto &devices = *display_api.available_devices;
+      devices.at("dummy").device_state = device_state_e::inactive;
+      devices.at(extra).device_state = device_state_e::primary;
+      EXPECT_FALSE(run());
+      devices.erase("dummy");
+      EXPECT_FALSE(run());
+      EXPECT_EQ(calls, "restore restore restore ");
+    }
+  }
+
+  TEST(DisplayPersistence, BusyResetIsRejectedWithoutChangingIdleResetPolicy) {
+    EXPECT_EQ(exclusive_reset_action(true, true), exclusive_reset_e::busy);
+    EXPECT_EQ(exclusive_reset_action(true, false), exclusive_reset_e::busy);
+    EXPECT_EQ(exclusive_reset_action(false, true), exclusive_reset_e::discard);
+    EXPECT_EQ(exclusive_reset_action(false, false), exclusive_reset_e::restore);
   }
 
   TEST_F(ExclusiveRestore, OriginalActiveVddReturnsWithTheDesktopEvenWhenNonresident) {

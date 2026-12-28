@@ -141,10 +141,13 @@ namespace display_device {
     if (!devices || devices->empty()) return false;
     const auto initial = get_device_ids_from_topology(topology.initial);
     const auto is_vdd = [&](const auto &entry) { return entry.second.friendly_name == vdd_name; };
-    const auto vdd = std::ranges::find_if(*devices, is_vdd);
-    // An explicit privacy lease can protect an existing VDD-only desktop.
-    if (vdd != devices->end() && initial.size() == 1 && initial.contains(vdd->first)) {
-      return vdd->second.device_state != device_state_e::inactive;
+    // A privacy lease may protect a VDD-only desktop. Another Zako entry
+    // sorting first says nothing about the state of that original output.
+    if (initial.size() == 1) {
+      const auto original = devices->find(*initial.begin());
+      if (original != devices->end() && is_vdd(*original)) {
+        return original->second.device_state != device_state_e::inactive;
+      }
     }
     const bool restored = std::ranges::any_of(*devices, [&](const auto &entry) {
       return initial.contains(entry.first) && !is_vdd(entry) && entry.second.device_state != device_state_e::inactive;
@@ -153,6 +156,7 @@ namespace display_device {
 
     // The desktop is usable. Never schedule another removal or gate the next
     // stream on the driver retiring an inactive display.
+    const auto vdd = std::ranges::find_if(*devices, is_vdd);
     if (!keep_vdd && vdd != devices->end() && vdd->second.device_state == device_state_e::inactive &&
         !initial.contains(vdd->first) && get_device_ids_from_topology(topology.modified).contains(vdd->first) &&
         std::ranges::count_if(*devices, is_vdd) == 1 && !remove_vdd()) {

@@ -334,6 +334,14 @@ namespace confighttp::diagnostics {
 
       print_req(request);
 
+      if (!display_device::session_t::get().reset_persistence()) {
+        write_json(response, web::StatusCode::conflict, {
+          { "status", false },
+          { "error", "Display settings are in use. Retry when the session is idle." }
+        });
+        return;
+      }
+
       pt::ptree outputTree;
       auto g = util::fail_guard([&]() {
         std::ostringstream data;
@@ -341,7 +349,6 @@ namespace confighttp::diagnostics {
         response->write(data.str());
       });
 
-      display_device::session_t::get().reset_persistence();
       outputTree.put("status", true);
     }
 

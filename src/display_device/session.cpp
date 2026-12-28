@@ -1269,7 +1269,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  void
+  bool
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1277,15 +1277,17 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return;
+      return true;
     }
-    // A previous session may still be waiting for Windows to accept the saved layout.
-    // The restore path removes that baseline only after a successful revert.
     if (settings.load_exclusive_baseline()) {
-      if (rtsp_stream::session_busy()) return;
-      if (!settings.has_ordinary_vdd_baseline()) {
-        restore_state_impl(revert_reason_e::persistence_reset);
-        return;
+      switch (exclusive_reset_action(rtsp_stream::session_busy(), settings.has_ordinary_vdd_baseline())) {
+        case exclusive_reset_e::busy:
+          return false;
+        case exclusive_reset_e::restore:
+          restore_state_impl(revert_reason_e::persistence_reset);
+          return true;
+        case exclusive_reset_e::discard:
+          break;
       }
     }
 #endif
@@ -1293,6 +1295,7 @@ namespace display_device {
     deferred_restore_.clear();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
+    return true;
   }
 
   void
