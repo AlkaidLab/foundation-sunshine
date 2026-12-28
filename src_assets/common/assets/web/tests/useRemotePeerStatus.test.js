@@ -136,21 +136,25 @@ test('only applied bindings display results and share a warning, even when the d
   assert.equal(peerFailureKey.value, 'connections.remote_peer_failure_hint')
 })
 
-test('unknown can be rechecked once after startup or application, never on an ordinary read', async (t) => {
+test('startup and application wait silently for one follow-up, ordinary reads do not retry unknown states', async (t) => {
   const { api, host, requests, pin, draft, peerStatuses, peerFailure, tick } = await openPage(t, { enabled: false })
   api.read = () => Response.json({ status: true, known: false, peers: [] })
   await pin.setRemoteConnectEnabled(true)
   await flush()
   assert.equal(requests.length, 1)
-  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_access_state_unknown')
+  assert.equal(peerStatuses.value.size, 0)
   assert.equal(peerFailure.value, false)
+  api.read = () => reply({ peer: first, state: 'connected' })
   await tick(3000)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
   await tick(30000)
   assert.equal(requests.length, 2)
+  api.read = () => Response.json({ status: true, known: false, peers: [] })
   await pin.refreshClients()
   await flush()
   await tick(30000)
   assert.equal(requests.length, 3)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
 
   host.applyPending = true
   draft.bindNode(draft.nodeDraft.value[1].key)
@@ -163,15 +167,68 @@ test('unknown can be rechecked once after startup or application, never on an or
   await pin.refreshClients()
   await flush()
   assert.equal(peerStatuses.value.has(first), false, 'missing from the applied list')
-  assert.equal(peerStatuses.value.get(second).key, 'connections.remote_access_state_unknown')
+  assert.equal(peerStatuses.value.has(second), false)
+  api.read = () => reply({ peer: second, state: 'connected' })
   await tick(3000)
   assert.equal(requests.length, 5)
+  assert.equal(peerStatuses.value.get(second).key, 'connections.remote_peer_connected')
 
   host.runtimeStateKnown = false
   draft.unbindNode(draft.nodeDraft.value[0].key)
   await draft.saveNodeDraft()
   await tick(3000)
   assert.equal(requests.length, 5)
+  assert.equal(peerStatuses.value.size, 0)
+})
+
+test('a queued connection does not report a failure before EasyTier has tried it', async (t) => {
+  const { api, peerStatuses, peerFailure, requests, tick } = await openPage(t, {
+    read: () => reply({ peer: first, state: 'disconnected', error: null }),
+  })
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connecting')
+  assert.equal(peerFailure.value, false)
+  api.read = () => reply({ peer: first, state: 'connected' })
+  await tick(3000)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
+  assert.equal(requests.length, 2)
+})
+
+test('refresh keeps a confirmed connection through unreadable replies until EasyTier reports failure', async (t) => {
+  const { api, pin, peerStatuses, peerFailure, peerFailureKey, tick } = await openPage(t)
+  const connected = peerStatuses.value.get(first)
+  const pending = Promise.withResolvers()
+  api.read = () => pending.promise
+  await pin.refreshClients()
+  await flush()
+  assert.equal(peerStatuses.value.get(first), connected)
+  pending.resolve(reply({ peer: first, state: 'unknown' }))
+  await flush()
+  assert.equal(peerStatuses.value.get(first), connected)
+  api.read = () => Response.json({ status: false }, { status: 503 })
+  await pin.refreshClients()
+  await flush()
+  assert.equal(peerStatuses.value.get(first), connected)
+  api.read = ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+  await pin.refreshClients()
+  await flush()
+  await tick(5000)
+  assert.equal(peerStatuses.value.get(first), connected)
+  assert.equal(peerFailure.value, false)
+  api.read = () => reply({ peer: first, state: 'disconnected', error: 'refused' })
+  await pin.refreshClients()
+  await flush()
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_disconnected')
+  assert.equal(peerFailure.value, true)
+  assert.equal(peerFailureKey.value, 'connections.remote_peer_failure_refused')
+})
+
+test('a changed binding starts with no cached connection even when a peer is reused', async (t) => {
+  const { api, pin, host, peerStatuses } = await openPage(t)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
+  host.customPeers = [second, first]
+  api.read = () => Response.json({ status: true, known: false, peers: [] })
+  await pin.refreshClients()
+  await flush()
   assert.equal(peerStatuses.value.size, 0)
 })
 
@@ -251,13 +308,13 @@ test('a failed query clears stale failures without diagnosing a node or retrying
   api.read = () => Response.json({ status: false }, { status: 503 })
   await pin.refreshClients()
   await flush()
-  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_access_state_unknown')
+  assert.equal(peerStatuses.value.size, 0)
   assert.equal(peerFailure.value, false)
   await tick(30000)
   assert.equal(requests.length, 2)
 })
 
-test('a request the host never answers settles as unknown without a follow-up', async (t) => {
+test('a request the host never answers leaves the badge hidden without a follow-up', async (t) => {
   const { requests, pin, peerStatuses, peerFailure, tick } = await openPage(t, {
     read: (options) => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')))),
   })
@@ -266,7 +323,7 @@ test('a request the host never answers settles as unknown without a follow-up', 
   await tick(4999)
   assert.equal(peerStatuses.value.size, 0)
   await tick(1)
-  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_access_state_unknown')
+  assert.equal(peerStatuses.value.size, 0)
   assert.equal(peerFailure.value, false)
   await tick(30000)
   assert.equal(requests.length, 1)

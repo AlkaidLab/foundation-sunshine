@@ -130,7 +130,7 @@
               @update:model-value="setRemoteConnectEnabled"
             />
           </MGroup>
-          <MFooter>{{ remoteConnectStatus }}</MFooter>
+          <MFooter v-if="remoteConnectStatus">{{ remoteConnectStatus }}</MFooter>
         </MSection>
         <MSection :title="$t('connections.remote_custom_title')">
           <template #action>
@@ -364,8 +364,10 @@ const {
 } = useRemotePeerDraft(pin, t, () => say(t('connections.remote_custom_saved')))
 const remoteConnectStatus = computed(() => {
   if (!remoteConnectLoaded.value) return t(loading.value ? 'pin.loading' : 'connections.remote_access_unavailable')
+  if (!remoteConnect.value.runtimeStateKnown) {
+    return ''
+  }
   if (remoteConnect.value.applyPending) return t('connections.remote_access_starting')
-  if (!remoteConnect.value.runtimeStateKnown) return t('connections.remote_access_state_unknown')
   if (!remoteConnect.value.enabled) return ''
   return remoteConnect.value.running ? t('connections.remote_status_process_running') : t('connections.remote_access_starting')
 })

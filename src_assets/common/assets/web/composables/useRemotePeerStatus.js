@@ -5,7 +5,6 @@ const connected = { key: 'connections.remote_peer_connected', tone: 'ok' }
 const connecting = { key: 'connections.remote_peer_connecting', tone: 'info', pending: true }
 const retrying = { ...connecting, tone: 'warn', lastFailure: true, failed: true }
 const disconnected = { key: 'connections.remote_peer_disconnected', tone: 'error', failed: true }
-const unknown = { key: 'connections.remote_access_state_unknown', tone: 'neutral' }
 const readTimeoutMs = 5000
 // The hint follows the failure code the host reported, most specific first.
 const failureKeys = {
@@ -17,10 +16,11 @@ const genericFailureKey = 'connections.remote_peer_failure_hint'
 
 function peerStatus(entry) {
   switch (entry?.state) {
-    case 'connected': return { ...connected, failure: null }
-    case 'connecting': return { ...(entry.error ? retrying : connecting), failure: entry.error || null }
-    case 'disconnected': return { ...disconnected, failure: entry.error || null }
-    default: return unknown
+    case 'connected': return connected
+    case 'connecting': return entry.error ? { ...retrying, failure: entry.error } : connecting
+    // EasyTier also reports disconnected while the first attempt is queued.
+    case 'disconnected': return entry.error ? { ...disconnected, failure: entry.error } : connecting
+    default: return null
   }
 }
 
@@ -60,61 +60,74 @@ export function useRemotePeerStatus(pin, boundPeersDraft) {
   // usePin replaces the snapshot only for an accepted list or save response.
   // Starting a refresh or save invalidates both the read and its one follow-up.
   watch([host, visible, loading, remoteConnectSaving], ([state, shown, refreshing, saving], [previous, , , wasSaving], onCleanup) => {
-    if (!shown || refreshing || !state?.enabled || !state.running || !state.runtimeStateKnown ||
+    if (!shown || !state?.enabled || !state.running || !state.runtimeStateKnown ||
         state.applyPending || !state.customPeers.length) {
       results.value = new Map()
       return
     }
     // A finished save resumes the read its start cancelled, even when the host snapshot is unchanged.
     const resumed = wasSaving && !saving
-    if (saving || (state === previous && !resumed)) {
+    if (refreshing || saving || (state === previous && !resumed)) {
       return
     }
     const started = previous && (!previous.enabled || !previous.running || previous.applyPending ||
+      !previous.runtimeStateKnown || previous.peerOverridden !== state.peerOverridden ||
       previous.customPeers.length !== state.customPeers.length ||
       previous.customPeers.some((peer, i) => peer !== state.customPeers[i]))
 
-    // A resumed read keeps the previous results on screen until the new answer arrives.
-    if (!resumed) results.value = new Map()
+    if (started) {
+      results.value = new Map()
+    }
     const controller = new AbortController()
     const { signal } = controller
     let retryTimer
     let deadlineTimer
+    let retired = false
     onCleanup(() => {
+      retired = true
       controller.abort()
       clearTimeout(retryTimer)
       clearTimeout(deadlineTimer)
     })
 
-    const needsFollowUp = () => [...peerStatuses.value.values()].some((status) =>
-      status.pending || (started && status.key === unknown.key))
+    // An empty badge during startup can still need one follow-up.
+    const pendingPeers = []
+    const needsFollowUp = () => pendingPeers.some((peer) => boundPeersDraft.value.includes(peer))
 
     async function read(allowRetry) {
-      if (signal.aborted || document.hidden || (!allowRetry && !needsFollowUp())) {
+      if (retired || document.hidden || (!allowRetry && !needsFollowUp())) {
         return
       }
       // The host bounds its own read. This only retires a request it never answered.
-      let expired = false
-      deadlineTimer = setTimeout(() => {
-        expired = true
-        controller.abort()
-      }, readTimeoutMs)
+      deadlineTimer = setTimeout(() => controller.abort(), readTimeoutMs)
       const data = await apiJson('/api/remote-connect/peers', { cache: 'no-store', signal }).catch(() => null)
       clearTimeout(deadlineTimer)
-      if (!expired && (signal.aborted || document.hidden)) {
+      if (retired || document.hidden) {
         return
       }
-      const known = data?.status === true && data.known === true && Array.isArray(data.peers)
+      const answered = !signal.aborted && data?.status === true
+      const known = answered && data.known === true && Array.isArray(data.peers)
       const next = new Map()
       for (const peer of state.customPeers) {
         const entry = known && data.peers.find((item) => item?.peer === peer)
-        // A known list is authoritative, including when a startup override is in use.
-        if (entry || (!known && !state.peerOverridden)) {
-          next.set(peer, peerStatus(entry))
+        // With a startup override, saved peers may be absent from the applied list.
+        if (known && !entry) {
+          continue
+        }
+        const status = peerStatus(entry)
+        if (status) {
+          next.set(peer, status)
+        } else if (results.value.get(peer) === connected) {
+          // An unreadable snapshot says nothing about the last confirmed connection.
+          next.set(peer, connected)
+        }
+        const awaitingStartup = started && !status && (known || !state.peerOverridden)
+        if (allowRetry && (status?.pending || awaitingStartup)) {
+          pendingPeers.push(peer)
         }
       }
       results.value = next
-      if (allowRetry && data?.status === true && needsFollowUp()) {
+      if (allowRetry && answered && needsFollowUp()) {
         retryTimer = setTimeout(() => read(false), 3000)
       }
     }

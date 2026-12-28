@@ -51,7 +51,7 @@
         <div v-if="nodeDraftDirty && !nodeDraftConflict" class="pin-peer-list__footer"><MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton><MButton variant="filled" :loading="remoteConnectSaving" :disabled="!nodeDraftCanSave" @click="saveNodeDraft">{{ $t(remoteConnect.enabled && boundPeersDirty ? 'connections.remote_custom_save_apply' : 'connections.remote_custom_save_draft') }}</MButton></div>
       </MSection>
       <MSection :title="`③ ${$t('connections.remote_access_title')}`">
-        <template #action><MChip :tone="remoteServiceStatus.tone" :icon="remoteServiceStatus.icon" role="status">{{ $t(remoteServiceStatus.key) }}</MChip></template>
+        <template #action><MChip v-if="remoteServiceStatus" :tone="remoteServiceStatus.tone" :icon="remoteServiceStatus.icon" role="status">{{ $t(remoteServiceStatus.key) }}</MChip></template>
         <MGroup><MSwitchItem :model-value="remoteConnect.enabled" :title="$t('connections.remote_access_enable')" :info="$t(remoteSwitchInfo)" :disabled="remoteSwitchDisabled" @update:model-value="setRemoteConnectEnabled" /></MGroup>
       </MSection>
       <MSection :title="`④ ${$t('connections.title')}`">
@@ -103,11 +103,14 @@ const securityOpen = ref(false)
 const helpSteps = computed(() => t('connections.remote_help_steps').split(/\r?\n/).map((step) => step.replace(/^\d+\.\s*/, '').trim()).filter(Boolean))
 const securityNotes = computed(() => t('connections.remote_help_security').split(/\r?\n/).map((item) => item.replace(/^•\s*/, '').trim()).filter(Boolean))
 const remoteServiceStatus = computed(() => {
+  if (!remoteConnectLoaded.value || !remoteConnect.value.runtimeStateKnown) {
+    return null
+  }
   if (!remoteConnect.value.enabled) {
     return { key: 'connections.remote_service_off', tone: 'neutral', icon: 'power_settings_new' }
   }
-  if (remoteConnect.value.applyPending || !remoteConnect.value.runtimeStateKnown || !remoteConnect.value.running) {
-    return { key: remoteConnect.value.runtimeStateKnown ? 'connections.remote_access_starting' : 'connections.remote_access_state_unknown', tone: 'warn', icon: 'sync' }
+  if (remoteConnect.value.applyPending || !remoteConnect.value.running) {
+    return { key: 'connections.remote_access_starting', tone: 'warn', icon: 'sync' }
   }
   return { key: 'connections.remote_service_started', tone: 'ok', icon: 'check_circle' }
 })
