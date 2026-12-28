@@ -2468,6 +2468,8 @@ namespace rtsp_stream {
       return;
     }
 
+    // A control-only connection does not take ownership of the video layout.
+    if (!session.control_only) display_device::session_t::get().cancel_handshake_restore();
     live_lease_guard.disable();
     session.stream_announce_payload = std::move(announce_payload);
     session.endpoint_auto_refresh = config.endpoint_auto_refresh;

@@ -65,6 +65,25 @@ namespace display_device {
     return modes;
   }
 
+  TEST_F(DisplaySettingsRestore, AbandonedHandshakeRequiresAnActiveOriginalOutputBeforeRetiringVdd) {
+    display_restore_state_t saved { { extended, dummy_only } };
+    EXPECT_FALSE(saved.handshake_restore_ready("VDD"));
+    display_api.available_devices = device_info_map_t {
+      { "dummy", { "DISPLAY1", "VDD", device_state_e::primary } },
+      { "monitor", { "DISPLAY2", "Panel", device_state_e::inactive } },
+      { "other", { "DISPLAY3", "Unrelated", device_state_e::active } }
+    };
+    EXPECT_FALSE(saved.handshake_restore_ready("VDD"));
+    display_restore_state_t headless { { dummy_only, dummy_only } };
+    EXPECT_TRUE(headless.handshake_restore_ready("VDD"));
+    display_api.available_devices->at("monitor").device_state = device_state_e::active;
+    EXPECT_TRUE(saved.handshake_restore_ready("VDD"));
+    display_api.available_devices->at("monitor").device_state = device_state_e::primary;
+    EXPECT_TRUE(saved.handshake_restore_ready("VDD"));
+    display_api.available_devices->erase("monitor");
+    EXPECT_FALSE(saved.handshake_restore_ready("VDD"));
+  }
+
   TEST_F(DisplaySettingsRestore, CompletingDeferredBaselinePreservesFirstModeAndAddsSecondDisplay) {
     device_display_mode_map_t baseline { { "dummy", mode } };
     display_api.live_modes = { { "dummy", { { 800, 600 }, { 60, 1 } } }, { "monitor", { { 3840, 2160 }, { 120, 1 } } } };

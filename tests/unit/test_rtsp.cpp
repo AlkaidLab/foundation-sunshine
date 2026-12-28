@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 
+#include "src/display_device/deferred_restore.h"
 #include "src/encoder_snapshot.h"
 #include "src/launch_session_manager.h"
 #include "src/rtsp.h"
@@ -35,6 +36,77 @@ namespace {
     return session;
   }
 }  // namespace
+
+TEST(DisplayHandshake, NoRtspRequestLeavesAnExclusiveRollbackAfterExplicitOrImplicitExpiry) {
+  using namespace rtsp_stream;
+  const auto now = launch_session_manager_t::clock_t::now();
+  for (bool implicit : { false, true }) {
+    launch_session_manager_t tickets;
+    display_device::deferred_restore_t restore;
+    restore.watch_handshake();
+    ASSERT_EQ(tickets.register_session(make_session(1, "cert", "peer"), 10s, now), launch_ticket_register_e::accepted);
+    EXPECT_EQ(tickets.size(now + 9999ms), 1u);
+    if (implicit) {
+      EXPECT_EQ(tickets.size(now + 10s), 0u);
+    }
+    EXPECT_EQ(tickets.prune(now + 10s), implicit ? 0u : 1u);
+    const auto request = restore.load();
+    ASSERT_TRUE(request && request->handshake);
+    EXPECT_TRUE(restore.discard(request));
+    EXPECT_FALSE(restore.discard(request));
+  }
+}
+
+TEST(DisplayHandshake, FailedClaimAndRetryKeepRollbackUntilVideoTakesOver) {
+  using namespace rtsp_stream;
+  const auto now = launch_session_manager_t::clock_t::now();
+  launch_session_manager_t tickets;
+  display_device::deferred_restore_t restore;
+  restore.watch_handshake();
+  const auto request = restore.load();
+  ASSERT_EQ(tickets.register_session(make_session(1, "cert", "peer"), 10s, now), launch_ticket_register_e::accepted);
+  ASSERT_TRUE(tickets.claim_plaintext("peer", now + 1s));
+  ASSERT_TRUE(tickets.release(1, 10s, now + 2s));
+  EXPECT_EQ(tickets.prune(now + 10s), 0u);
+  ASSERT_EQ(tickets.register_session(make_session(2, "cert", "peer"), 10s, now + 11s), launch_ticket_register_e::replaced);
+  restore.paused();  // An earlier stream finished joining during the new handshake.
+  EXPECT_EQ(restore.load(), request);
+  ASSERT_TRUE(tickets.claim_plaintext("peer", now + 11s));
+  restore.cancel_handshake();
+  EXPECT_FALSE(restore.load());
+  EXPECT_FALSE(restore.discard(request));
+}
+
+TEST(DisplayHandshake, EarlierWorkerCannotConsumeAnotherPreparationOrARealSessionExit) {
+  display_device::deferred_restore_t restore;
+  restore.watch_handshake();
+  const auto previous = restore.load();
+  restore.watch_handshake();
+  EXPECT_FALSE(restore.discard(previous));
+  restore.defer();
+  const auto ended = restore.load();
+  restore.watch_handshake();
+  restore.defer("obsolete");
+  restore.cancel_handshake();
+  EXPECT_EQ(restore.load(), ended);
+  restore.paused();
+  EXPECT_FALSE(restore.load());
+}
+
+TEST(DisplayHandshake, StaleGuardedResumeRetainsItsInstanceCheck) {
+  display_device::deferred_restore_t restore;
+  restore.watch_handshake();
+  restore.defer("old-instance");
+  auto stale = restore.load();
+  ASSERT_TRUE(stale);
+  EXPECT_EQ(stale->stopped_instance, "old-instance");
+  restore.cancel_handshake();
+  EXPECT_EQ(restore.load(), stale);
+  restore.watch_handshake();
+  EXPECT_FALSE(restore.discard(stale));
+  restore.clear();
+  EXPECT_FALSE(restore.load());
+}
 
 TEST(LaunchSessionManager, ControlOnlyDepthRequestDoesNotPinCapture) {
   auto session = make_session(1, "cert-a", "192.0.2.10");

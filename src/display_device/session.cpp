@@ -201,6 +201,7 @@ namespace display_device {
     current_device_prep.reset();
     current_vdd_prep.reset();
     current_use_vdd.reset();
+    exclusive_vdd_prepared_ = false;
     // 常驻或无头保护会留下 VDD，它之后的首次 HDR 提交仍需要强制项，
     // 新建标记留到 VDD 显示配置成功应用时再清除。
     pending_vdd_.clear(false);
@@ -588,6 +589,7 @@ namespace display_device {
     current_device_prep = parsed_config->device_prep;
     current_vdd_prep = parsed_config->vdd_prep;
     current_use_vdd = parsed_config->use_vdd;
+    exclusive_vdd_prepared_ = will_disable_physical_displays;
 
     if (is_system_rdp_vdd_session) {
       // SYSTEM 服务可以在 RDP 会话中创建 VDD，但此时 Windows 无法提供
@@ -1195,13 +1197,18 @@ namespace display_device {
   }
 
   void
+  session_t::watch_exclusive_handshake() {
+    std::lock_guard lock { mutex };
+    // Explicit physical screen protection already restores on last lease release.
+#ifdef _WIN32
+    if (privacy_.configured()) return;
+#endif
+    if (exclusive_vdd_prepared_) deferred_restore_.watch_handshake();
+  }
+
+  void
   session_t::defer_restore(std::string stopped_instance) {
-    auto request = std::make_shared<const std::string>(std::move(stopped_instance));
-    auto pending = deferred_restore_.load();
-    // A stale ticket must never narrow an ordinary session's restore request.
-    while (!pending || !pending->empty()) {
-      if (deferred_restore_.compare_exchange_weak(pending, request)) return;
-    }
+    deferred_restore_.defer(std::move(stopped_instance));
   }
 
   void
@@ -1211,26 +1218,28 @@ namespace display_device {
 
     // Match launch lock order. Only the background worker waits for the application.
     std::unique_lock<std::recursive_mutex> owner;
-    if (!request->empty()) {
-      owner = proc::proc.lock_stopped_instance(*request);
+    if (!request->stopped_instance.empty()) {
+      owner = proc::proc.lock_stopped_instance(request->stopped_instance);
       if (!owner) {
-        deferred_restore_.compare_exchange_strong(request, nullptr);
+        deferred_restore_.discard(request);
         return;
       }
     }
 
     std::lock_guard lock { mutex };
-    if (deferred_restore_.load() != request) return;
 #ifdef _WIN32
     if (privacy_.acquire()) return;
 #endif
-    if (rtsp_stream::session_busy()) return;
-    restore_state_impl();
+    if (rtsp_stream::session_busy() || !deferred_restore_.discard(request)) return;
+    if (request->handshake) {
+      BOOST_LOG(info) << "Exclusive VDD handshake ended without a video session; restoring the desktop";
+    }
+    restore_state_impl(request->handshake ? revert_reason_e::abandoned_handshake : revert_reason_e::stream_ended);
   }
 
   void
   session_t::cancel_deferred_restore() {
-    deferred_restore_.store(nullptr);
+    deferred_restore_.paused();
   }
 
 #ifdef _WIN32
@@ -1266,21 +1275,22 @@ namespace display_device {
     }
 #endif
     settings.reset_persistence();
-    cancel_deferred_restore();
+    deferred_restore_.clear();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
   }
 
   void
   session_t::restore_state_impl(revert_reason_e reason) {
-    cancel_deferred_restore();
+    deferred_restore_.clear();
 #ifdef _WIN32
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing
     // the VDD. The layer itself is pass-through, but registration must remain
     // scoped to the stream that requested HDR on a Zako display.
     platf::vulkan_hdr_bridge::disable();
-    if (settings.load_privacy_baseline()) {
+    const bool abandoned = reason == revert_reason_e::abandoned_handshake;
+    if (settings.load_privacy_baseline() || (abandoned && settings.has_persistent_data())) {
       // During exclusive capture the VDD can be the only active Windows path.
       // Removing it first can leave CCD with no active source from which to restore.
       const auto revert = [this, reason]() {

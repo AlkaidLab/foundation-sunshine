@@ -1282,7 +1282,7 @@ namespace display_device {
 
   bool
   settings_t::revert_settings(revert_reason_e reason, bool skip_vdd_destroy) {
-    static const char *reason_strs[] = { "串流结束", "拓扑切换", "配置清理", "重置持久化" };
+    static const char *reason_strs[] = { "串流结束", "拓扑切换", "配置清理", "重置持久化", "独占显示握手中断" };
     const char *reason_str = reason_strs[static_cast<int>(reason)];
     BOOST_LOG(info) << "正在恢复显示设备设置 (原因: " << reason_str << ")";
 
@@ -1303,6 +1303,10 @@ namespace display_device {
         persistent_data->topology.modified = live;
       }
       bool success = try_revert_settings(*persistent_data, data_updated, skip_vdd_destroy);
+      if (success && reason == revert_reason_e::abandoned_handshake && !persistent_data->handshake_restore_ready(ZAKO_NAME)) {
+        BOOST_LOG(warning) << "Waiting for an original display to become active after the interrupted handshake";
+        success = false;
+      }
       if (!success) {
         if (data_updated) {
           save_settings(filepath, *persistent_data);  // Best effort; retain remaining restore state for retry.

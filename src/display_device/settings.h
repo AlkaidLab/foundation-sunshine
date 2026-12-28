@@ -18,7 +18,8 @@ namespace display_device {
     stream_ended,      /**< Reverting after stream ended (normal cleanup). */
     topology_switch,   /**< Reverting before topology switch during config application. */
     config_cleanup,    /**< Cleaning up when no modifications are needed. */
-    persistence_reset  /**< Resetting persistence data. */
+    persistence_reset, /**< Resetting persistence data. */
+    abandoned_handshake  /**< Exclusive VDD prepared but no video session started. */
   };
 
   /**

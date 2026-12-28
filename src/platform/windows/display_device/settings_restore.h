@@ -35,6 +35,9 @@ namespace display_device {
     hdr_state_map_t original_hdr_states;
     std::string privacy_primary;  // Restore after the original physical outputs are active again.
 
+    // Do not retire the last live source until Windows reports an original output.
+    bool handshake_restore_ready(const std::string &vdd_name) const;
+
     void replace_vdd_id(const std::string &old_id, const std::string &new_id);
   };
 

@@ -53,6 +53,23 @@ namespace display_device {
 
   }  // namespace
 
+  bool
+  display_restore_state_t::handshake_restore_ready(const std::string &vdd_name) const {
+    const auto devices = enum_available_devices_checked();
+    if (!devices) return false;
+
+    // A headless host may have started with just the VDD. Missing devices,
+    // however, are not evidence that the original desktop was headless.
+    bool had_other_output = false;
+    for (const auto &id : get_device_ids_from_topology(topology.initial)) {
+      const auto device = devices->find(id);
+      if (device != devices->end() && device->second.friendly_name == vdd_name) continue;
+      had_other_output = true;
+      if (device != devices->end() && device->second.device_state != device_state_e::inactive) return true;
+    }
+    return !had_other_output;
+  }
+
   void
   display_restore_state_t::replace_vdd_id(const std::string &old_id, const std::string &new_id) {
     if (privacy_primary == old_id) privacy_primary = new_id;
