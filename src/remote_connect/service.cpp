@@ -1157,12 +1157,12 @@ namespace remote_connect {
         retry_settings || restore_pending || stop_pending || settings->custom_peer.empty()) {
       return std::nullopt;
     }
-    const auto pid = runtime.running_process_id();
-    if (!pid) {
+    const auto port = runtime.rpc_port();
+    if (!port) {
       return std::nullopt;
     }
     // The editor may be showing a different, unapplied catalogue on disk.
-    return connector_status::target_t {pid, discovery_peers(settings->custom_peer, settings->custom_backup_peers)};
+    return connector_status::target_t {port, discovery_peers(settings->custom_peer, settings->custom_backup_peers)};
   }
 
   status_t

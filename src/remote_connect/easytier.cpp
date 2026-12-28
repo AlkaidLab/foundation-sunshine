@@ -282,7 +282,7 @@ namespace remote_connect::easytier {
       return locked;
     }
 
-    // Drop inherited ET_* overrides before enabling the local status channel.
+  // Drop inherited ET_* overrides before the launch sets its own.
     boost::process::v1::environment
     core_environment() {
       boost::process::v1::environment environment = boost::this_process::environment();
@@ -293,8 +293,6 @@ namespace remote_connect::easytier {
             boost::istarts_with(name, "SUNSHINE_SERVICE_EASYTIER_")) excluded_variables.push_back(name);
       }
       for (const auto &name : excluded_variables) environment.erase(name);
-      // Older pinned cores ignore this opt-in and still start normally.
-      environment["ET_CONNECTOR_STATUS_PIPE"] = "true";
       return environment;
     }
 
@@ -543,6 +541,7 @@ namespace remote_connect::easytier {
     handle_t process {nullptr, CloseHandle};
     handle_t credential_reload_event {nullptr, CloseHandle};
     handle_t credential_applied_event {nullptr, CloseHandle};
+    std::uint16_t rpc_port = 0;
     std::chrono::steady_clock::time_point observed_since;
     bool exit_logged = false;
     bool rollback_pending = false;
@@ -562,11 +561,11 @@ namespace remote_connect::easytier {
     return !find_core().empty();
   }
 
-  std::uint32_t
-  runtime_t::running_process_id() const {
+  std::uint16_t
+  runtime_t::rpc_port() const {
 #ifdef _WIN32
     if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
-      return GetProcessId(state_->process.get());
+      return state_->rpc_port;
     }
 #endif
     return 0;
@@ -746,10 +745,11 @@ namespace remote_connect::easytier {
     }
 
     // EasyTier translates port zero to its fixed discovery range before
-    // binding. Select a concrete loopback port and deny loopback RPC clients.
+    // binding. Select a concrete loopback port and admit only loopback RPC
+    // clients: the connector status read goes through this portal.
     const std::string command = "\"" + executable_utf8 + "\" --config-file \"" + config_utf8 +
                                 "\" --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
-                                " --rpc-portal-whitelist 192.0.2.0/24"
+                                " --rpc-portal-whitelist 127.0.0.1/32"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
     // The service job is only available to the verified bundled runtime.
@@ -766,6 +766,7 @@ namespace remote_connect::easytier {
     // Retain the handles and file locks until stop() confirms rollback.
     state_->process.reset(child.process);
     state_->job = std::move(job);
+    state_->rpc_port = *rpc_port;
     state_->verified_files = std::move(verified_files);
     state_->credential_reload_event = std::move(reload_event);
     state_->credential_applied_event = std::move(applied_event);

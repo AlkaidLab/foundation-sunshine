@@ -40,6 +40,7 @@
 
 #include "test_temp_paths.h"
 
+boost::log::sources::severity_logger<int> verbose;
 boost::log::sources::severity_logger<int> warning;
 boost::log::sources::severity_logger<int> error;
 boost::log::sources::severity_logger<int> info;
@@ -375,9 +376,9 @@ namespace remote_connect::easytier {
     return runtime_available;
   }
 
-  std::uint32_t
-  runtime_t::running_process_id() const {
-    return state_->running && !runtime_query_fails ? 123 : 0;
+  std::uint16_t
+  runtime_t::rpc_port() const {
+    return state_->running && !runtime_query_fails ? 15888 : 0;
   }
 
   process_state_e
@@ -536,7 +537,7 @@ TEST(RemoteConnectService, StartupPeerAllowsReenablingWithoutSavingTheTemporaryA
     const auto target = active_connector_target();
     ASSERT_TRUE(target);
     EXPECT_EQ(target->bound_peers, last_started_discovery_peers);
-    EXPECT_EQ(target->process_id, 123u);
+    EXPECT_EQ(target->rpc_port, 15888u);
     EXPECT_EQ(load_settings(false), saved);
   }
 }

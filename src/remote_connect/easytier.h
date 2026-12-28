@@ -39,9 +39,10 @@ namespace remote_connect::easytier {
     bool
     available() const;
 
-    // Zero if the owned process is absent, exiting, or rolling back.
-    std::uint32_t
-    running_process_id() const;
+    // The loopback management portal of the owned core, for the connector
+    // status read. Zero if the process is absent, exiting, or rolling back.
+    std::uint16_t
+    rpc_port() const;
 
     process_state_e
     process_state(std::string &error);

@@ -205,12 +205,13 @@ namespace confighttp::configuration {
       };
       const auto target = remote_connect::active_connector_target();
       if (target) {
-        // Never hold the pairing lock across IPC. Discard a reply from a
-        // core that was stopped or replaced while the query was in flight.
-        const auto snapshot = remote_connect::connector_status::query(*target);
-        if (snapshot && remote_connect::active_connector_target() == target) {
+        // Never hold the pairing lock across the portal read. Discard a reply
+        // from a core that was stopped or replaced while it was in flight.
+        const auto result = remote_connect::connector_status::query(*target);
+        if (result.failure == remote_connect::connector_status::failure_e::none &&
+            remote_connect::active_connector_target() == target) {
           output["known"] = true;
-          for (const auto &peer : *snapshot) {
+          for (const auto &peer : result.peers) {
             output["peers"].push_back(json {
               { "peer", peer.peer },
               { "state", peer.state },
