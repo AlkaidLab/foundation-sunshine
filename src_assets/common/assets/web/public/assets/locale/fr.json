@@ -2174,6 +2174,7 @@
     "reopen_setup_wizard_error": "Échec de la réouverture de l'assistant de configuration",
     "reset_display_device_desc_windows": "Si Sunshine est bloqué en essayant de restaurer les paramètres de périphérique d'affichage modifiés, vous pouvez réinitialiser les paramètres et procéder à la restauration manuelle de l'état d'affichage.\nCela peut se produire pour diverses raisons : le périphérique n'est plus disponible, a été branché sur un port différent, etc.",
     "reset_display_device_error_windows": "Erreur lors de la réinitialisation de la persistance !",
+    "reset_display_device_pending_windows": "Réinitialisation demandée. En attente du rétablissement de la disposition initiale des écrans.",
     "reset_display_device_success_windows": "Réinitialisation de la persistance réussie !",
     "reset_display_device_windows": "Réinitialiser la mémoire d'affichage",
     "restart_sunshine": "Redémarrer Sunshine",

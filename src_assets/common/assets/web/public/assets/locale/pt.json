@@ -2174,6 +2174,7 @@
     "reopen_setup_wizard_error": "Erro ao reabrir o assistente de configuração",
     "reset_display_device_desc_windows": "Se o Sunshine estiver preso a tentar restaurar as configurações alteradas do dispositivo de exibição, pode repor as configurações e prosseguir para restaurar o estado do ecrã manualmente.\nIsto pode acontecer por vários motivos: o dispositivo já não está disponível, foi ligado a uma porta diferente, etc.",
     "reset_display_device_error_windows": "Erro ao resetar a persistência!",
+    "reset_display_device_pending_windows": "Reposição solicitada. A aguardar o restauro da disposição original dos ecrãs.",
     "reset_display_device_success_windows": "Sucesso na reposição da persistência!",
     "reset_display_device_windows": "Repor memória de visualização",
     "restart_sunshine": "Reiniciar o Sunshine",

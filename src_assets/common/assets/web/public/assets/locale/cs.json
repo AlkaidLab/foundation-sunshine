@@ -2174,6 +2174,7 @@
     "reopen_setup_wizard_error": "Chyba při opětovném otevření průvodce nastavením",
     "reset_display_device_desc_windows": "Pokud Sunshine uvázl při pokusu o obnovení změněných nastavení zobrazovacího zařízení, můžete nastavení resetovat a pokračovat v ruční obnově stavu displeje.\nK tomu může dojít z různých důvodů: zařízení již není k dispozici, bylo připojeno k jinému portu atd.",
     "reset_display_device_error_windows": "Chyba při resetování trvalosti!",
+    "reset_display_device_pending_windows": "Obnovení bylo vyžádáno. Čeká se na návrat k původnímu uspořádání displejů.",
     "reset_display_device_success_windows": "Úspěšné resetování trvalosti!",
     "reset_display_device_windows": "Resetovat paměť displeje",
     "restart_sunshine": "Restartovat Sunshine",
