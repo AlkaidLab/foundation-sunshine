@@ -1737,6 +1737,7 @@
       "qq": "Grupo de QQ",
       "sponsor": "Patrocinador",
       "star": "Dar una estrella en GitHub",
+      "starred_cli": "La cuenta de GitHub CLI ya ha marcado este repositorio con una estrella.",
       "title": "Resumen"
     },
     "dropped": "fotogramas descartados",

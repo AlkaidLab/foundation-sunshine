@@ -1737,6 +1737,7 @@
       "qq": "Grupo do QQ",
       "sponsor": "Patrocinar",
       "star": "Dar estrela no GitHub",
+      "starred_cli": "A conta do GitHub CLI já atribuiu uma estrela a este repositório.",
       "title": "Visão geral"
     },
     "dropped": "quadros perdidos",

@@ -1737,6 +1737,7 @@
       "qq": "QQ-grupp",
       "sponsor": "Sponsra",
       "star": "Stjärnmärk på GitHub",
+      "starred_cli": "Kontot i GitHub CLI har redan stjärnmärkt det här kodförrådet.",
       "title": "Överblick"
     },
     "dropped": "tappade bildrutor",

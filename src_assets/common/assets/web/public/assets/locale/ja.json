@@ -1737,6 +1737,7 @@
       "qq": "QQ グループ",
       "sponsor": "スポンサー",
       "star": "GitHub でスター",
+      "starred_cli": "GitHub CLI のアカウントでは、このリポジトリにスターを付けています。",
       "title": "概要"
     },
     "dropped": "ドロップしたフレーム",

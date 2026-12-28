@@ -1724,6 +1724,7 @@
       "qq": "QQ group",
       "sponsor": "Sponsor",
       "star": "Star on GitHub",
+      "starred_cli": "The GitHub CLI account has already starred this repository.",
       "title": "Overview"
     },
     "dropped": "frames dropped",

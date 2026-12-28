@@ -1,60 +1,38 @@
-export const FOUNDATION_REPOSITORY = 'AlkaidLab/foundation-sunshine'
-export const FOUNDATION_REPOSITORY_URL = `https://github.com/${FOUNDATION_REPOSITORY}`
+import { openExternalUrl } from './helpers.js'
 
-const isTrustedDesktop = (environment) => Boolean(
-  environment?.tauriInternals && environment?.bridge
-  && typeof environment.bridge.check === 'function',
-)
+export const FOUNDATION_REPOSITORY_URL = 'https://github.com/AlkaidLab/foundation-sunshine'
 
-const sameRepository = (value) => value === FOUNDATION_REPOSITORY
-
-const normalize = (value) => {
-  if (!value || !sameRepository(value.repository) || typeof value.account !== 'string') return null
-  return {
-    account: value.account,
-    repository: value.repository,
-    public: value.public === true,
-    starred: value.starred === true,
-    reason: typeof value.reason === 'string' ? value.reason : '',
-  }
-}
-
-const withTimeout = (promise, timeoutMs) => Promise.race([
-  promise,
-  new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-])
-
-export const desktopEnvironment = (root = globalThis) => ({
-  tauriInternals: root?.__TAURI_INTERNALS__,
-  bridge: root?.__FOUNDATION_DESKTOP_GITHUB__,
-})
-
-// The native panel may provide this bridge. It is deliberately absent from the Web UI.
-// The bridge owns the `gh` invocation and must return only public repository/account data.
-export async function checkFoundationStar({ root = globalThis, timeoutMs = 4000 } = {}) {
-  const environment = desktopEnvironment(root)
-  if (!isTrustedDesktop(environment)) return { kind: 'web' }
+// Only the panel's loopback frame can ask. The panel ACL enforces the exact
+// bound port and window. No account, command arguments or URLs cross this API.
+async function checkedStar(invoke, timeoutMs) {
+  let timer
   try {
-    const result = normalize(await withTimeout(
-      Promise.resolve(environment.bridge.check({ repository: FOUNDATION_REPOSITORY })),
-      timeoutMs,
-    ))
-    if (!result) return { kind: 'error', reason: 'invalid-or-timeout' }
-    if (!result.public) return { kind: 'error', reason: result.reason || 'private-repository' }
-    return result.starred ? { kind: 'starred', ...result } : { kind: 'ready', ...result }
-  } catch (error) {
-    return { kind: 'error', reason: error?.code || error?.message || 'check-failed' }
+    const status = await Promise.race([
+      invoke('check_foundation_star'),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs) }),
+    ])
+    return typeof status === 'boolean' ? status : null
+  } catch {
+    // Older panels, missing gh and permission failures leave the link usable.
+    return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
-// A fresh check is made for every explicit click. This prevents a stale account result
-// from authorizing a different account after GitHub has been switched in the browser.
-export async function requestFoundationStar({ root = globalThis, open = () => {}, timeoutMs = 4000 } = {}) {
-  const status = await checkFoundationStar({ root, timeoutMs })
-  if (status.kind === 'starred') return status
-  if (status.kind === 'ready' || status.kind === 'web') {
-    open(FOUNDATION_REPOSITORY_URL)
-    return status.kind === 'ready' ? { ...status, kind: 'opened' } : status
+export async function requestFoundationStar(win = globalThis.window, timeoutMs = 4000) {
+  const invoke = win?.__TAURI__?.core?.invoke
+  const local = typeof invoke === 'function' && win.location?.protocol === 'http:' &&
+    win.location.hostname === '127.0.0.1' && !!win.location.port
+  if (local && await checkedStar(invoke, timeoutMs) === true) return 'starred'
+
+  try {
+    // Keep the browser call synchronous with the click. With noopener even a
+    // successful window.open can return null, so only report explicit errors.
+    if (local) await openExternalUrl(FOUNDATION_REPOSITORY_URL, win)
+    else win.open(FOUNDATION_REPOSITORY_URL, '_blank', 'noopener,noreferrer')
+    return 'requested'
+  } catch {
+    return 'error'
   }
-  return status
 }

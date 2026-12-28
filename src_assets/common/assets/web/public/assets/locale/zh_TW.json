@@ -1739,6 +1739,7 @@
       "qq": "QQ 交流群",
       "sponsor": "贊助",
       "star": "在 GitHub 點 Star",
+      "starred_cli": "本機 GitHub CLI 帳號已為此儲存庫加星號。",
       "title": "概覽"
     },
     "dropped": "影格被捨棄",

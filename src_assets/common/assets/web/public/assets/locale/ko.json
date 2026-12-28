@@ -1737,6 +1737,7 @@
       "qq": "QQ 그룹",
       "sponsor": "스폰서",
       "star": "GitHub에서 별 주기",
+      "starred_cli": "GitHub CLI 계정으로 이미 이 저장소에 별표를 추가했습니다.",
       "title": "개요"
     },
     "dropped": "프레임 드롭",

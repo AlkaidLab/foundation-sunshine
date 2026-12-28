@@ -1737,6 +1737,7 @@
       "qq": "Grupa QQ",
       "sponsor": "Sponsor",
       "star": "Gwiazdka na GitHubie",
+      "starred_cli": "Konto GitHub CLI już przyznało gwiazdkę temu repozytorium.",
       "title": "Przegląd"
     },
     "dropped": "porzuconych klatek",

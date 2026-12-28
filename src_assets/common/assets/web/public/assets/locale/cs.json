@@ -1737,6 +1737,7 @@
       "qq": "Skupina QQ",
       "sponsor": "Sponzor",
       "star": "Hvězdička na GitHubu",
+      "starred_cli": "Účet v GitHub CLI už tomuto repozitáři dal hvězdičku.",
       "title": "Přehled"
     },
     "dropped": "zahozených snímků",

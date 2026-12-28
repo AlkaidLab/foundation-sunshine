@@ -463,13 +463,17 @@ const supportSections = computed(() => [
     { id: 'more', icon: 'public', title: t('home.dash.more_resources') },
   ] },
 ])
-const supportDeveloper = async () => {
-  const result = await requestFoundationStar({
-    open: (url) => window.open(url, '_blank', 'noopener,noreferrer'),
-  })
-  if (result.kind === 'starred') say(`${result.account} · ${result.repository} · public · ${t('_common.success')} ${t('home.dash.star')}`)
-  else if (result.kind === 'opened') say(`${result.account} · ${result.repository} · public`)
-  else if (result.kind === 'error') say(t('_common.error'))
+let checkingStar = false
+async function supportDeveloper() {
+  if (checkingStar) return
+  checkingStar = true
+  try {
+    const result = await requestFoundationStar()
+    if (result === 'starred') say(t('home.dash.starred_cli'))
+    else if (result === 'error') say(t('_common.error'))
+  } finally {
+    checkingStar = false
+  }
 }
 const onSupportOpen = (item) => {
   if (item.id === 'more') { sponsorSheet.value = false; linksSheet.value = true; return }

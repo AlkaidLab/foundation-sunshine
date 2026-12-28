@@ -1739,7 +1739,8 @@
       "pad_saved": "手柄类型已保存，客户端下次创建手柄时生效。",
       "qq": "QQ 交流群",
       "sponsor": "赞助",
-      "star": "在 GitHub 点 Star"
+      "star": "在 GitHub 点 Star",
+      "starred_cli": "本机 GitHub CLI 账号已为此仓库点过 Star。"
     },
     "during_stream": "串流时显示",
     "edit": "编辑",

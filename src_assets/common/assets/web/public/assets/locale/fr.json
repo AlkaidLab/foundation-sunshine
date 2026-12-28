@@ -1737,6 +1737,7 @@
       "qq": "Groupe QQ",
       "sponsor": "Sponsor",
       "star": "Mettre une étoile sur GitHub",
+      "starred_cli": "Le compte GitHub CLI a déjà attribué une étoile à ce dépôt.",
       "title": "Aperçu"
     },
     "dropped": "images perdues",

@@ -1737,6 +1737,7 @@
       "qq": "QQ-Gruppe",
       "sponsor": "Sponsor",
       "star": "Auf GitHub mit Stern markieren",
+      "starred_cli": "Das GitHub-CLI-Konto hat diesem Repository bereits einen Stern gegeben.",
       "title": "Übersicht"
     },
     "dropped": "verworfene Frames",

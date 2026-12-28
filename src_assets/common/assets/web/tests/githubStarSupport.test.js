@@ -1,49 +1,64 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FOUNDATION_REPOSITORY, checkFoundationStar, requestFoundationStar } from '../utils/githubStarSupport.js'
+import { FOUNDATION_REPOSITORY_URL, requestFoundationStar } from '../utils/githubStarSupport.js'
 
-const desktop = (check) => ({ __TAURI_INTERNALS__: {}, __FOUNDATION_DESKTOP_GITHUB__: { check } })
+const url = 'https://github.com/AlkaidLab/foundation-sunshine'
+const local = new URL('http://127.0.0.1:48090/')
+function panel(check, open = () => true) {
+  const calls = []
+  const invoke = async (...args) => {
+    calls.push(args)
+    return args[0] === 'check_foundation_star' ? check() : open()
+  }
+  return { calls, location: local, __TAURI__: { core: { invoke } } }
+}
 
-test('remote Web has no access to a local gh bridge', async () => {
-  let called = false
-  const result = await checkFoundationStar({ root: { __FOUNDATION_DESKTOP_GITHUB__: { check: () => { called = true } } } })
-  assert.deepEqual(result, { kind: 'web' })
-  assert.equal(called, false)
+test('Web opens the fixed URL in the click turn without accessing a local bridge', async () => {
+  const calls = []
+  const win = {
+    location: new URL('https://example.org/'),
+    __FOUNDATION_DESKTOP_GITHUB__: { check: () => assert.fail('legacy bridge') },
+    open: (...args) => { calls.push(args); return null },
+  }
+  const pending = requestFoundationStar(win)
+  assert.deepEqual(calls, [[url, '_blank', 'noopener,noreferrer']])
+  assert.equal(await pending, 'requested')
+  assert.equal(FOUNDATION_REPOSITORY_URL, url)
 })
 
-test('a public already-starred repository is read-only', async () => {
-  const result = await requestFoundationStar({
-    root: desktop(async ({ repository }) => ({ repository, account: 'sunny', public: true, starred: true })),
-    open: () => assert.fail('already-starred account must not open a write flow'),
-  })
-  assert.equal(result.kind, 'starred')
-  assert.equal(result.account, 'sunny')
+test('a non-panel origin cannot request local verification', async () => {
+  const win = panel(() => true)
+  win.location = new URL('https://example.org/')
+  win.open = () => null
+  assert.equal(await requestFoundationStar(win), 'requested')
+  assert.deepEqual(win.calls, [])
 })
 
-test('an explicit click rechecks the fixed repository and opens only GitHub', async () => {
-  const opened = []
-  const result = await requestFoundationStar({
-    root: desktop(async ({ repository }) => ({ repository, account: 'sunny', public: true, starred: false })),
-    open: (url) => opened.push(url),
-  })
-  assert.equal(result.kind, 'opened')
-  assert.deepEqual(opened, [`https://github.com/${FOUNDATION_REPOSITORY}`])
+test('the CLI status is read afresh on each click and never authorizes a write', async () => {
+  const statuses = [true, false]
+  const win = panel(() => statuses.shift())
+  assert.equal(await requestFoundationStar(win), 'starred')
+  assert.deepEqual(win.calls, [['check_foundation_star']])
+  assert.equal(await requestFoundationStar(win), 'requested')
+  assert.deepEqual(win.calls.slice(1), [['check_foundation_star'], ['open_external_url', { url }]])
 })
 
-test('account changes and failures never open a non-GitHub destination', async () => {
-  const opened = []
-  const result = await requestFoundationStar({
-    root: desktop(async () => ({ repository: 'AlkaidLab/other-repository', account: 'other', public: true, starred: false })),
-    open: (url) => opened.push(url),
-  })
-  assert.equal(result.kind, 'error')
-  assert.deepEqual(opened, [])
+test('old panel, permission errors, malformed values and timeout preserve the link', async () => {
+  for (const check of [
+    () => { throw Error('not allowed') }, () => null, () => undefined,
+    () => 'true', () => ({ starred: true, url: 'https://example.org/' }),
+    () => new Promise(() => {}),
+  ]) {
+    const win = panel(check)
+    assert.equal(await requestFoundationStar(win, 10), 'requested')
+    assert.deepEqual(win.calls, [['check_foundation_star'], ['open_external_url', { url }]])
+  }
 })
 
-test('a slow bridge is treated as a failure', async () => {
-  const result = await checkFoundationStar({
-    root: desktop(() => new Promise(() => {})),
-    timeoutMs: 5,
-  })
-  assert.deepEqual(result, { kind: 'error', reason: 'invalid-or-timeout' })
+test('rejected or refused external opens are errors and never retried automatically', async () => {
+  for (const open of [() => false, () => { throw Error('refused') }]) {
+    const win = panel(() => false, open)
+    assert.equal(await requestFoundationStar(win), 'error')
+    assert.equal(win.calls.length, 2)
+  }
 })

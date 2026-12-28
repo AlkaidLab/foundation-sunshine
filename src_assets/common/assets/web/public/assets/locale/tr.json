@@ -1737,6 +1737,7 @@
       "qq": "QQ grubu",
       "sponsor": "Sponsor",
       "star": "GitHub'da yıldız ver",
+      "starred_cli": "GitHub CLI hesabı bu depoya zaten yıldız vermiş.",
       "title": "Genel bakış"
     },
     "dropped": "düşen kare",
