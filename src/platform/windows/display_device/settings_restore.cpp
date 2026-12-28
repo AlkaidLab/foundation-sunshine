@@ -64,8 +64,6 @@ namespace display_device {
     // Keep the original key so an older host can still recognize the protected layout.
     if (!data.exclusive_primary.empty()) json["privacy_primary"] = data.exclusive_primary;
     if (data.ordinary_vdd) json["ordinary_vdd"] = true;
-    if (data.vdd_cleanup_pending) json["vdd_cleanup_pending"] = true;
-    if (!data.cleanup_vdd_id.empty()) json["cleanup_vdd_id"] = data.cleanup_vdd_id;
   }
 
   void
@@ -77,8 +75,6 @@ namespace display_device {
     data.exclusive_primary = json.value("privacy_primary", std::string {});
     // Legacy snapshots belong to explicit physical-screen protection.
     data.ordinary_vdd = !data.exclusive_primary.empty() && json.value("ordinary_vdd", false);
-    data.vdd_cleanup_pending = !data.exclusive_primary.empty() && json.value("vdd_cleanup_pending", false);
-    data.cleanup_vdd_id = json.value("cleanup_vdd_id", std::string {});
   }
 
   bool
@@ -131,69 +127,38 @@ namespace display_device {
   }
 
   bool
-  display_restore_state_t::restore_exclusive(const std::string &vdd_name, vdd_cleanup_e cleanup,
-    const std::function<bool()> &restore_layout, const std::function<bool()> &save_progress,
-    const std::function<bool()> &remove_vdd) {
-    const auto initial = get_device_ids_from_topology(topology.initial);
-    const auto original_active = [&](const device_info_map_t &devices) {
-      return std::ranges::any_of(devices, [&](const auto &entry) {
-        const auto &[id, device] = entry;
-        return initial.contains(id) && device.friendly_name != vdd_name && device.device_state != device_state_e::inactive;
-      });
-    };
-    const auto is_vdd = [&](const auto &entry) { return entry.second.friendly_name == vdd_name; };
-    if (!vdd_cleanup_pending) {
-      // A failed handoff can send cleanup back to layout restoration.
-      // If the target has since departed, leave the new desktop alone.
-      if (!cleanup_vdd_id.empty()) {
-        const auto live = enum_available_devices_checked();
-        if (!live) return false;
-        if (!live->contains(cleanup_vdd_id) && original_active(*live)) return true;
-      }
-      // A crash between the switch and apply_config leaves both saved layouts
-      // equal. Only the current CCD layout tells us what must be undone.
-      if (is_topology_the_same(topology.initial, topology.modified)) {
-        const auto live = get_current_topology();
-        if (live.empty()) return false;
-        topology.modified = live;
-      }
-      if (!restore_layout()) return false;
+  display_restore_state_t::restore_exclusive(const std::string &vdd_name, bool keep_vdd,
+    const std::function<bool()> &restore_layout, const std::function<bool()> &remove_vdd) {
+    // A crash before apply_config can leave the original and working layouts identical.
+    if (is_topology_the_same(topology.initial, topology.modified)) {
+      const auto live = get_current_topology();
+      if (live.empty()) return false;
+      topology.modified = live;
     }
+    if (!restore_layout()) return false;
 
-    // One checked read covers both the original display and the VDD. An
-    // unrelated hotplug or a failed query cannot authorize removal.
     const auto devices = enum_available_devices_checked();
     if (!devices || devices->empty()) return false;
+    const auto initial = get_device_ids_from_topology(topology.initial);
+    const auto is_vdd = [&](const auto &entry) { return entry.second.friendly_name == vdd_name; };
     const auto vdd = std::ranges::find_if(*devices, is_vdd);
-    // Older physical-screen snapshots may contain only a headless VDD.
-    if (vdd != devices->end() && initial.size() == 1 && initial.contains(vdd->first)) return true;
-    // DESTROYMONITOR has no target parameter. A tray-created replacement may
-    // share the same friendly name. Never switch it off on a subsequent retry.
-    if (vdd != devices->end()) {
-      if (std::ranges::count_if(*devices, is_vdd) != 1) return false;
-      const bool replacement = cleanup_vdd_id.empty() ?
-                                 vdd_cleanup_pending && !get_device_ids_from_topology(topology.modified).contains(vdd->first) :
-                                 vdd->first != cleanup_vdd_id;
-      if (replacement) return original_active(*devices);
+    // An explicit privacy lease can protect an existing VDD-only desktop.
+    if (vdd != devices->end() && initial.size() == 1 && initial.contains(vdd->first)) {
+      return vdd->second.device_state != device_state_e::inactive;
     }
-    const bool temporary = vdd != devices->end() && !keep_vdd_in_topology(*devices, vdd_name, cleanup == vdd_cleanup_e::keep);
-    if (!original_active(*devices) || (temporary && vdd->second.device_state != device_state_e::inactive)) {
-      // Hotplug can undo the successful switch while cleanup is pending.
-      vdd_cleanup_pending = false;
-      return false;
+    const bool restored = std::ranges::any_of(*devices, [&](const auto &entry) {
+      return initial.contains(entry.first) && !is_vdd(entry) && entry.second.device_state != device_state_e::inactive;
+    });
+    if (!restored) return false;
+
+    // The desktop is usable. Never schedule another removal or gate the next
+    // stream on the driver retiring an inactive display.
+    if (!keep_vdd && vdd != devices->end() && vdd->second.device_state == device_state_e::inactive &&
+        !initial.contains(vdd->first) && get_device_ids_from_topology(topology.modified).contains(vdd->first) &&
+        std::ranges::count_if(*devices, is_vdd) == 1 && !remove_vdd()) {
+      BOOST_LOG(warning) << "Desktop restored, but the temporary VDD could not be removed";
     }
-    if (!temporary || cleanup == vdd_cleanup_e::handoff) return true;
-    if (!vdd_cleanup_pending || cleanup_vdd_id.empty()) {
-      cleanup_vdd_id = vdd->first;
-      vdd_cleanup_pending = true;
-      if (!save_progress()) {
-        vdd_cleanup_pending = false;
-        return false;
-      }
-    }
-    if (!remove_vdd()) return false;
-    const auto remaining = enum_available_devices_checked();
-    return remaining && original_active(*remaining) && std::ranges::none_of(*remaining, is_vdd);
+    return true;
   }
 
   void

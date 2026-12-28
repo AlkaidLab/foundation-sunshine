@@ -341,7 +341,8 @@ namespace confighttp::diagnostics {
         response->write(data.str());
       });
 
-      outputTree.put("status", display_device::session_t::get().reset_persistence());
+      display_device::session_t::get().reset_persistence();
+      outputTree.put("status", true);
     }
 
     void

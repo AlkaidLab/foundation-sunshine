@@ -440,7 +440,7 @@ namespace display_device {
     else if (pending_restore_ && settings.load_exclusive_baseline()) {
       restore_state_impl();
     }
-    if (pending_restore_ && settings.load_exclusive_baseline() && !release_pending_vdd_cleanup()) {
+    if (pending_restore_ && settings.load_exclusive_baseline()) {
       return { configure_result_t::result_e::privacy_screen_fail,
         "Windows has not restored the previous physical display layout.",
         "Unlock the host and reconnect after the original displays are available." };
@@ -530,7 +530,7 @@ namespace display_device {
       // desktop. Persist the original outputs even if a VDD already exists.
       if (will_disable_physical_displays || exclusive_vdd_off) {
         const auto baseline = settings.save_exclusive_baseline(exclusive_vdd_off);
-        if (baseline == settings_t::baseline_result_e::existing_vdd_only) {
+        if (baseline == settings_t::baseline_result_e::no_original) {
           owns_exclusive_rollback = false;
         }
         if (baseline == settings_t::baseline_result_e::deferred) {
@@ -893,35 +893,9 @@ namespace display_device {
     return vdd_utils::create_vdd_monitor(vdd_identifier, vdd_utils::hdr_brightness_t { 1000.0f, 0.001f, 1000.0f }, physical_size);
   }
 
-#ifdef _WIN32
-  bool
-  session_t::release_pending_vdd_cleanup() {
-    if (!settings.release_vdd_cleanup()) return false;
-    // Retire the old retry before another owner can reuse even the same device ID.
-    stop_timer_and_clear_vdd_state();
-    return true;
-  }
-#endif
-
   bool
   session_t::create_vdd_monitor_noninteractive() {
-    std::lock_guard lock { mutex };
-#ifdef _WIN32
-    // Dialogs and queued tray actions can outlive their original device check.
-    // Never replace a stream-owned layout or an unverified recovery snapshot.
-    if (privacy_.configured() || vdd_utils::is_display_on()) return false;
-    if (settings.load_exclusive_baseline() && (!pending_restore_ || !release_pending_vdd_cleanup())) {
-      return false;
-    }
-#endif
-    if (!vdd_utils::create_vdd_monitor_noninteractive()) return false;
-
-    // A cold headless launch has no physical snapshot. The tray now owns
-    // its replacement, even if the old launch ticket has not expired yet.
-    // Cover both sides of ticket publication without dropping a session exit.
-    exclusive_vdd_prepared_ = false;
-    deferred_restore_.cancel_handshake();
-    return true;
+    return vdd_utils::create_vdd_monitor_noninteractive();
   }
 
   bool
@@ -940,8 +914,7 @@ namespace display_device {
 
   bool
   session_t::toggle_display_power() {
-    // The interactive prompts must not hold the display mutex.
-    return vdd_utils::toggle_display_power([this] { return create_vdd_monitor_noninteractive(); });
+    return vdd_utils::toggle_display_power();
   }
 
   session_t::vdd_mode_update_e
@@ -1296,7 +1269,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  bool
+  void
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1304,23 +1277,22 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return false;
+      return;
     }
+    // A previous session may still be waiting for Windows to accept the saved layout.
+    // The restore path removes that baseline only after a successful revert.
     if (settings.load_exclusive_baseline()) {
-      if (rtsp_stream::session_busy()) return false;
-      // Explicit protection (including legacy snapshots) requires a verified
-      // restore. An idle user can discard a permanently disconnected ordinary desktop.
+      if (rtsp_stream::session_busy()) return;
       if (!settings.has_ordinary_vdd_baseline()) {
         restore_state_impl(revert_reason_e::persistence_reset);
-        return !pending_restore_;
+        return;
       }
     }
 #endif
-    if (!settings.reset_persistence()) return false;
+    settings.reset_persistence();
     deferred_restore_.clear();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
-    return true;
   }
 
   void

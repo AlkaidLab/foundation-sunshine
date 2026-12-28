@@ -124,18 +124,13 @@ namespace display_device {
     };
     nlohmann::json persisted = saved;
     std::string calls;
-    bool write_ok = true;
     bool remove_ok = true;
 
-    bool run(vdd_cleanup_e cleanup = vdd_cleanup_e::remove) {
-      return saved.restore_exclusive("VDD", cleanup, [&]() {
+    bool run(bool keep = false) {
+      return saved.restore_exclusive("VDD", keep, [&]() {
         calls += "restore ";
         bool changed = false;
         return restore_display_settings(saved, saved.topology, changed).success;
-      }, [&]() {
-        calls += "save ";
-        if (write_ok) persisted = saved;
-        return write_ok;
       }, [&]() {
         calls += "remove ";
         if (remove_ok) display_api.available_devices->erase("dummy");
@@ -151,14 +146,13 @@ namespace display_device {
     ASSERT_TRUE(before.capture_exclusive_baseline(monitor_only, initial, "VDD", true));
     persisted = before;
     ASSERT_EQ(persisted.at("privacy_primary"), "monitor");
-    ASSERT_FALSE(persisted.contains("vdd_cleanup_pending"));
     ASSERT_FALSE(persisted.contains("ordinary_vdd"));
     saved = persisted.get<display_restore_state_t>();
     display_api.current_topology = dummy_only;
     display_api.available_devices = desktop;
     ASSERT_TRUE(run());
     EXPECT_EQ(display_api.current_topology, monitor_only);
-    EXPECT_EQ(calls, "restore save remove ");
+    EXPECT_EQ(calls, "restore remove ");
   }
 
   TEST_F(ExclusiveRestore, PrivacyLeaseReleasePreservesTheOnlyPreexistingOutput) {
@@ -246,143 +240,29 @@ namespace display_device {
     EXPECT_EQ(calls, "restore restore restore ");
     display_api.available_devices->at("monitor").device_state = device_state_e::active;
     EXPECT_TRUE(run());
-    EXPECT_EQ(calls, "restore restore restore restore save remove ");
+    EXPECT_EQ(calls, "restore restore restore restore remove ");
   }
 
-  TEST_F(ExclusiveRestore, FailedRemovalRetriesOnlyCleanupAcrossRestart) {
+  TEST_F(ExclusiveRestore, RemovalFailureDoesNotKeepTheDesktopRestorePending) {
     display_api.available_devices = desktop;
     remove_ok = false;
-    EXPECT_FALSE(run());
-    EXPECT_EQ(calls, "restore save remove ");
-    saved = persisted.get<display_restore_state_t>();
-    ASSERT_TRUE(saved.vdd_cleanup_pending);
-    display_api.available_devices.reset();
-    EXPECT_FALSE(run());
-    EXPECT_EQ(calls, "restore save remove ");
-    display_api.available_devices = desktop;
-    remove_ok = true;
     EXPECT_TRUE(run());
-    EXPECT_EQ(calls, "restore save remove remove ");
+    EXPECT_EQ(calls, "restore remove ");
+    EXPECT_TRUE(display_api.available_devices->contains("dummy"));
   }
 
-  TEST_F(ExclusiveRestore, NewOwnerCanTakeOverFailedCleanupWithoutAnotherRemoval) {
+  TEST_F(ExclusiveRestore, CleanupSkipsResidentActiveAndUnrelatedDevices) {
     display_api.available_devices = desktop;
-    remove_ok = false;
-    ASSERT_FALSE(run());
-    saved = persisted.get<display_restore_state_t>();
-    ASSERT_TRUE(saved.vdd_cleanup_pending);
-    display_api.available_devices.reset();
-    EXPECT_FALSE(run(vdd_cleanup_e::handoff));
-    display_api.available_devices = desktop;
-    EXPECT_TRUE(run(vdd_cleanup_e::handoff));
-    EXPECT_EQ(calls, "restore save remove ");
-  }
-
-  TEST_F(ExclusiveRestore, ReplacementIsNotTheCleanupTargetEvenWhenItHasTheSameName) {
-    display_api.available_devices = desktop;
-    remove_ok = false;
-    ASSERT_FALSE(run());
-    ASSERT_EQ(persisted.at("cleanup_vdd_id"), "dummy");
-    auto &devices = *display_api.available_devices;
-    devices.erase("dummy");
-    devices.emplace("tray", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
-    for (const auto state : { device_state_e::inactive, device_state_e::active }) {
-      saved = persisted.get<display_restore_state_t>();
-      devices.at("tray").device_state = state;
-      EXPECT_TRUE(run());
-      EXPECT_EQ(calls, "restore save remove ");
-    }
-  }
-
-  TEST_F(ExclusiveRestore, HandoffCannotAdoptReactivatedTemporaryVdd) {
-    display_api.available_devices = desktop;
-    remove_ok = false;
-    ASSERT_FALSE(run());
-    display_api.available_devices->at("dummy").device_state = device_state_e::active;
-    EXPECT_FALSE(run(vdd_cleanup_e::handoff));
-    EXPECT_FALSE(saved.vdd_cleanup_pending);
-    EXPECT_EQ(calls, "restore save remove ");
-    display_api.available_devices = desktop;
-    remove_ok = true;
-    EXPECT_TRUE(run());
-    EXPECT_EQ(calls, "restore save remove restore save remove ");
-  }
-
-  TEST_F(ExclusiveRestore, ReplacementAfterAFailedHandoffDoesNotReplayTheOldLayout) {
-    display_api.available_devices = desktop;
-    remove_ok = false;
-    ASSERT_FALSE(run());
+    EXPECT_TRUE(run(true));
     auto &devices = *display_api.available_devices;
     devices.at("dummy").device_state = device_state_e::active;
-    ASSERT_FALSE(run(vdd_cleanup_e::handoff));
+    EXPECT_TRUE(run());
+    devices.at("dummy").device_state = device_state_e::inactive;
+    devices.emplace("other", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
+    EXPECT_TRUE(run());
     devices.erase("dummy");
-    devices.emplace("tray", device_info_t { "DISPLAY3", "VDD", device_state_e::active });
     EXPECT_TRUE(run());
-    EXPECT_EQ(calls, "restore save remove ");
-  }
-
-  TEST_F(ExclusiveRestore, AmbiguousDeviceIdentityCannotAuthorizeUntargetedRemoval) {
-    display_api.available_devices = desktop;
-    display_api.available_devices->emplace("other", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
-    EXPECT_FALSE(run());
-    EXPECT_EQ(calls, "restore ");
-  }
-
-  TEST_F(ExclusiveRestore, LegacyPendingCleanupDoesNotRemoveUnknownReplacement) {
-    display_api.available_devices = desktop;
-    persisted["vdd_cleanup_pending"] = true;
-    saved = persisted.get<display_restore_state_t>();
-    auto &devices = *display_api.available_devices;
-    devices.erase("dummy");
-    devices.emplace("tray", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
-    EXPECT_TRUE(run());
-    EXPECT_TRUE(calls.empty());
-  }
-
-  TEST_F(ExclusiveRestore, HandoffRefusesAnUnrelatedReplacementDisplay) {
-    display_api.available_devices = desktop;
-    remove_ok = false;
-    ASSERT_FALSE(run());
-    display_api.available_devices->erase("monitor");
-    display_api.available_devices->emplace("other", device_info_t { "DISPLAY3", "Other", device_state_e::primary });
-    EXPECT_FALSE(run(vdd_cleanup_e::handoff));
-    EXPECT_FALSE(saved.vdd_cleanup_pending);
-    EXPECT_EQ(calls, "restore save remove ");
-  }
-
-  TEST_F(ExclusiveRestore, CleanupVerifiesDepartureAndHandlesLostAcknowledgement) {
-    display_api.available_devices = desktop;
-    EXPECT_FALSE(saved.restore_exclusive("VDD", vdd_cleanup_e::remove, [] { return true; }, [] { return true; }, [] { return true; }));
-    display_api.available_devices->erase("dummy");
-    EXPECT_TRUE(run());
-    EXPECT_TRUE(calls.empty());
-  }
-
-  TEST_F(ExclusiveRestore, NeverRemoveAnActiveOrResidentVddOrProceedAfterFailedSave) {
-    display_api.available_devices = desktop;
-    display_api.available_devices->at("dummy").device_state = device_state_e::active;
-    EXPECT_FALSE(run());
-    EXPECT_TRUE(run(vdd_cleanup_e::keep));
-    EXPECT_EQ(calls, "restore restore ");
-    display_api.available_devices = desktop;
-    write_ok = false;
-    EXPECT_FALSE(run());
-    EXPECT_EQ(calls, "restore restore restore save ");
-    EXPECT_FALSE(saved.vdd_cleanup_pending);
-  }
-
-  TEST_F(ExclusiveRestore, HotplugDuringCleanupRechecksOriginalBeforeAnotherRemoval) {
-    display_api.available_devices = desktop;
-    remove_ok = false;
-    EXPECT_FALSE(run());
-    display_api.available_devices->erase("monitor");
-    EXPECT_FALSE(run());
-    EXPECT_FALSE(saved.vdd_cleanup_pending);
-    EXPECT_EQ(calls, "restore save remove ");
-    display_api.available_devices = desktop;
-    remove_ok = true;
-    EXPECT_TRUE(run());
-    EXPECT_EQ(calls, "restore save remove restore save remove ");
+    EXPECT_EQ(calls, "restore restore restore restore ");
   }
 
   TEST_F(DisplaySettingsRestore, CompletingDeferredBaselinePreservesFirstModeAndAddsSecondDisplay) {

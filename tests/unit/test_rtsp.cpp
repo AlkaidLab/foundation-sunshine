@@ -116,23 +116,6 @@ TEST(DisplayHandshake, JoiningStreamPausesWithBothAnEarlierExitAndANewHandshakeP
   }
 }
 
-TEST(DisplayHandshake, TrayReplacementInvalidatesAnOldWorkerButKeepsIndependentExit) {
-  display_device::deferred_restore_t restore;
-  for (bool exiting : { false, true }) {
-    restore.watch_handshake();
-    if (exiting) restore.defer();
-    const auto old_worker = restore.load();
-    restore.cancel_handshake();
-    EXPECT_FALSE(restore.discard(old_worker));
-    const auto remaining = restore.load();
-    ASSERT_EQ(static_cast<bool>(remaining), exiting);
-    if (remaining) {
-      EXPECT_TRUE(remaining->session_exit());
-      EXPECT_FALSE(remaining->handshake());
-    }
-  }
-}
-
 TEST(DisplayHandshake, StaleGuardedResumeRetainsItsInstanceCheck) {
   display_device::deferred_restore_t restore;
   restore.watch_handshake();

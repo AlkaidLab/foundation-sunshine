@@ -178,7 +178,7 @@ namespace display_device {
      * The user then accepts that Sunshine is not able to restore the state and "agrees" to
      * do it manually.
      *
-     * @returns True once persistence is cleared and retries have stopped.
+     * @note This also stops the retry timer.
      *
      * EXAMPLES:
      * ```cpp
@@ -195,7 +195,7 @@ namespace display_device {
      * }
      * ```
      */
-    bool
+    void
     reset_persistence();
 
     /**
@@ -308,10 +308,6 @@ namespace display_device {
 
     std::shared_ptr<std::atomic_bool>
     start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image, std::string &failure);
-
-    // Called under mutex by both stream and tray display owners.
-    bool
-    release_pending_vdd_cleanup();
 
     void
     stop_privacy_screen();

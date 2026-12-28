@@ -502,11 +502,8 @@ namespace tray_http {
           return action_error("Display device config cannot reset while a VDD action is in progress or cooling down");
         }
         BOOST_LOG(info) << "Resetting display device config from GUI tray"sv;
-        const bool reset = display_device::session_t::get().reset_persistence();
+        display_device::session_t::get().reset_persistence();
         update_tray_vdd_state();
-        if (!reset) {
-          return action_error("Display reset did not complete. Check for active streams or a pending restore and see the host log.");
-        }
         return action_success("Display device config reset");
       }
 

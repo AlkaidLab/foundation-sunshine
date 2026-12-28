@@ -208,7 +208,6 @@ namespace display_device {
 
     /**
      * @brief Reset the persistence and currently held initial display state.
-     * @returns False if the saved file could not be removed, even when no data was loaded.
      * @see session_t::reset_persistence for more details.
      *
      * EXAMPLES:
@@ -230,7 +229,7 @@ namespace display_device {
      * }
      * ```
      */
-    bool
+   void
     reset_persistence();
 
     /**
@@ -242,10 +241,9 @@ namespace display_device {
 
 #ifdef _WIN32
     // Persist before Windows can move the primary or reassign outputs during VDD creation.
-    enum class baseline_result_e { ready, existing_vdd_only, deferred, failed };
+    enum class baseline_result_e { ready, no_original, deferred, failed };
     baseline_result_e save_exclusive_baseline(bool explicit_privacy);
     bool load_exclusive_baseline();
-    bool release_vdd_cleanup();
     bool has_ordinary_vdd_baseline() const;
 #endif
 
