@@ -59,8 +59,9 @@
         <MButton variant="danger" icon="logout" @click="confirmLogout">{{ $t('troubleshooting.logout') }}</MButton>
       </template>
     </ConfirmDialog>
+    <PinTargetDialog ref="pinTarget" :locale="String(uiLocale)" />
     <MConnectDialog v-if="showConnectDialog" v-model="connect.open.value" v-model:tab="connect.tab.value" v-model:os="connect.os.value" :assets-of="connect.assetsOf" :version-of="connect.versionOf" :locale="String(uiLocale)" :qr="connect.matrix" :pair-qr="connect.pairQr" :count="hostClients.length" :latest="hostClients.length ? hostClients[hostClients.length - 1].name : ''" :close-label="$t('_common.close')"
-      @pair-pin="(e) => connect.pairPin(e.pin)" @pair-qr-begin="connect.qrBegin()" @pair-qr-stop="connect.qrStop()" @open-url="(u) => openExternalUrl(u).catch(() => {})" @open-downloads="() => { connect.open.value = false; jumpNav.go('downloads') }" />
+      @pair-pin="onConnectPin" @pair-qr-begin="connect.qrBegin()" @pair-qr-stop="connect.qrStop()" @open-url="(u) => openExternalUrl(u).catch(() => {})" @open-downloads="() => { connect.open.value = false; jumpNav.go('downloads') }" />
     <MPairPrompt :requests="pairing.requests.value" :locale="String(uiLocale)" @submit="onPairSubmit" @reject="(id) => pairing.reject(id)" @install="connect.show('install')" />
     <PendingHosts />
     <WebDialogHost />
@@ -82,6 +83,7 @@ import { canOpenBigScreen, openBigScreenOnHost } from '../composables/openBigScr
 import ShellUtils from '../components/layout/ShellUtils.vue'
 import { streamTimerTexts } from './streamTimerTexts.js'
 import PendingHosts from '../components/layout/PendingHosts.vue'
+import PinTargetDialog from '../components/PinTargetDialog.vue'
 import WebDialogHost from '../components/layout/WebDialogHost.vue'
 import { registerPending } from '../composables/pendingSources.js'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
@@ -530,8 +532,22 @@ const connectNotice = ref('')
 // short results go to the one snackbar of the window
 watch(connectNotice, (message) => { if (message) { useNotify().snack(message); connectNotice.value = '' } })
 const jsonOf = async (path, init) => (await apiFetch(path, init)).json()
+// The shared form passes only PIN and name. Bind its POST to the confirmed
+// request for the duration of this submission, including timeout handling.
+let connectRequestId = ''
 const connect = useConnectDialog({
-  hostApi: { getJson: (path) => jsonOf(path), postJson: async (path, body) => { const r = await apiFetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (path === '/api/pin' && !r.ok) throw failing(r); return r.json() } },
+  hostApi: {
+    getJson: path => jsonOf(path),
+    postJson: async (path, body) => {
+      if (path === '/api/pin') {
+        if (!connectRequestId) throw new Error('Missing pairing request')
+        body = { ...body, id: connectRequestId }
+      }
+      const r = await apiFetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      if (path === '/api/pin' && !r.ok) throw failing(r)
+      return r.json()
+    },
+  },
   render: (url) => QRCode.toDataURL(url, { width: 280, margin: 2, color: { dark: '#000000', light: '#ffffff' } }),
   matrix: (text) => QRCode.create(text, { errorCorrectionLevel: 'M' }).modules,
   say: (kind, reason) => {
@@ -550,6 +566,16 @@ const pairingApi = {
 }
 const onPairingArrive = (list) => { if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') for (const r of list) new Notification(connectTexts(String(uiLocale.value)).pendingTitle.replace('{name}', r.device_name)) }
 const pairing = createPairingPending({ hostApi: pairingApi, onArrive: onPairingArrive })
+const pinTarget = ref(null)
+async function onConnectPin({ pin, name }) {
+  if (connectRequestId) return
+  try {
+    const id = await pinTarget.value.choose()
+    if (!id || connectRequestId) return
+    connectRequestId = id
+    try { await connect.pairPin(pin, name) } finally { connectRequestId = '' }
+  } catch { connectNotice.value = connectT.value.pinNetwork }
+}
 const onPairSubmit = async (e) => { const ok = await pairing.submit(e.id, e.pin, e.name); connectNotice.value = ok ? connectT.value.pinSent : connectT.value.pinFailed }
 onMounted(() => { if (!embedded) pairing.start() })
 onBeforeUnmount(() => pairing.stop())

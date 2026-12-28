@@ -801,7 +801,7 @@ test('refreshClients merges runtime HDR status and initializes automatic default
   }
 })
 
-test('the PIN form posts the selected pending ID while legacy submissions omit it', async t => {
+test('the PIN form never posts without a confirmed request ID', async t => {
   const sent = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     sent.push([url, JSON.parse(options.body)])
@@ -809,9 +809,8 @@ test('the PIN form posts the selected pending ID while legacy submissions omit i
   })
   const form = usePin()
   assert.equal(await form.pairClient('1234', 'TV', 'request-id'), true)
-  assert.equal(await form.pairClient('1234', 'TV'), true)
+  assert.equal(await form.pairClient('1234', 'TV'), false)
   assert.deepEqual(sent, [
     ['/api/pin', { pin: '1234', name: 'TV', id: 'request-id' }],
-    ['/api/pin', { pin: '1234', name: 'TV' }],
   ])
 })

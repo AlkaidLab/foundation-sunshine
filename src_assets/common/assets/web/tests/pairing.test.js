@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { nextPinKey, pairingPadAction } from '../utils/pinNavigation.js'
+import { navigatePin, nextPinKey, pairingPadAction } from '../utils/pinNavigation.js'
 import { brightnessErrors, canSaveDevice, canSubmitPairing, clientState, pinTarget } from '../utils/pairing.js'
 
 const fields = [{ key: 'peak', min: 1, max: 10000 }, { key: 'min', min: 0, max: 100 }]
@@ -54,6 +54,34 @@ test('directional PIN navigation skips disabled delete and the empty keypad cell
   assert.equal(nextPinKey(6, 'ArrowDown', true), 9)
   assert.equal(nextPinKey(10, 'ArrowLeft', false), 10)
   assert.equal(nextPinKey(10, 'ArrowUp', true), 7)
+})
+
+test('vertical navigation treats the name field and its nested input as one stop', () => {
+  let focused
+  const control = name => ({
+    focus() { focused = name },
+    getClientRects: () => [1],
+    classList: { contains: cls => name === 'field' && cls === 'm-field' },
+    closest: () => null,
+    contains: () => false,
+  })
+  const input = control('input')
+  const field = { ...control('field'), contains: el => el === input, querySelector: () => input }
+  const before = control('before')
+  const after = control('after')
+  const currentTarget = { querySelectorAll: selector => selector === '.m-pin__key' ? [] : [before, field, after] }
+  const move = (target, key) => navigatePin({ currentTarget, target, key, preventDefault() {} })
+  move(input, 'ArrowDown')
+  assert.equal(focused, 'after')
+  move(input, 'ArrowUp')
+  assert.equal(focused, 'before')
+  move(before, 'ArrowDown')
+  assert.equal(focused, 'input')
+  move(control('outside'), 'ArrowDown')
+  assert.equal(focused, 'input')
+  field.querySelector = () => null
+  move(after, 'ArrowUp')
+  assert.equal(focused, 'field')
 })
 
 test('D-pad overrides stick drift and a held stick must return toward centre', () => {

@@ -487,6 +487,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
 
   const pairClient = async (pin, name, id) => {
     clientError.value = ''
+    if (!id) return false
     try {
       const data = await apiPostJson('/api/pin', { pin, name, id })
       if (!isSuccessfulStatus(data.status)) throw new Error(data.error || 'Pairing failed')

@@ -249,6 +249,7 @@ namespace web::detail {
     std::string certificate_sha256;
     tcp::endpoint remote, local;
     std::atomic_bool closed { false };
+    std::atomic_bool read_ended { false };
     bool streaming = false, probe_pending = false, finishing = false;
     net::steady_timer response_timer;
     std::array<char, 1> probe {};
@@ -499,10 +500,12 @@ namespace web::detail {
           }
           if (!accepted) write->complete(net::error::operation_aborted);
         },
-        [self] {
+        [self](bool deferred) {
           std::lock_guard lock(self->owner->setup_mutex);
-          if (!self->closed && !self->owner->stopping) net::post(self->stream.get_executor(), [self] { self->begin_stream(); });
+          if (!self->closed && !self->owner->stopping)
+            net::post(self->stream.get_executor(), [self, deferred] { self->begin_stream(deferred); });
         },
+        [self] { return bool(self->read_ended); },
         [self] { return bool(self->closed) || bool(self->owner->stopping); },
         [self] {
           std::lock_guard lock(self->owner->setup_mutex);
@@ -524,18 +527,20 @@ namespace web::detail {
       }
     }
     void
-    begin_stream() {
+    begin_stream(bool deferred) {
       if (closed || streaming) return;
       streaming = true;
-      response_timer.cancel();
-      if (buffer.size()) return close();  // SSE does not admit pipelined requests.
+      response_timer.cancel();  // Long-lived responses enforce their own deadline.
+      if (buffer.size()) return close();  // This response owns the connection.
       beast::get_lowest_layer(stream).expires_never();
       probe_pending = true;
       auto self = this->shared_from_this();
-      stream.async_read_some(net::buffer(probe), [self](error_code ec, auto) {
+      stream.async_read_some(net::buffer(probe), [self, deferred](error_code ec, auto) {
         self->probe_pending = false;
         if (self->finishing && !self->closed)
           self->shutdown();
+        else if (deferred && !Tls && ec == net::error::eof)
+          self->read_ended = true;  // The peer can still read our response.
         else
           self->close(ec ? ec : net::error::operation_aborted);
       });

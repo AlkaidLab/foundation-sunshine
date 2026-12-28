@@ -24,7 +24,7 @@ namespace nvhttp::pairing_pending {
   };
 
   struct taken_t {
-    std::string unique_id;
+    pair_session_t session;
     std::string request_id;
     std::string device_name;
     response_t response;
@@ -37,14 +37,14 @@ namespace nvhttp::pairing_pending {
 
   add_result_e
   add(
-    const std::string &unique_id,
+    pair_session_t session,
     std::string_view device_name,
     const std::string &source_address,
     response_t &response);
 
-  /// True when this client already has a live pending request.
+  /// A retry from the same peer may supersede a read-ended HTTP request.
   bool
-  has_pending(const std::string &unique_id);
+  conflicts_with_pending(const pair_session_t &session, const std::string &source_address);
 
   /// Remove by client uniqueid. The waiting client receives a 400 if it is
   /// still pending.
@@ -85,6 +85,8 @@ namespace nvhttp::pairing_pending {
   mask_for_log(std::string_view value);
 
 #ifdef SUNSHINE_TESTS
+  bool
+  read_ended_for_test(const std::string &request_id);
   void
   set_timeout_for_test(std::chrono::milliseconds timeout);
   void

@@ -25,13 +25,16 @@ export function navigatePin(event) {
     // Keep horizontal keys for radio selection and text editing.
     const stops = [...root.querySelectorAll('button:not(:disabled):not([tabindex="-1"]), .m-field')]
       .filter(el => el.getClientRects().length && (!el.classList.contains('m-pin__key') || el === keys[0]))
-    const at = stops.indexOf(target)
+    const at = stops.findIndex(el => el === target || el.contains(target))
+    if (at < 0) return
     next = stops[at + (event.key === 'ArrowUp' ? -1 : 1)]
     if (target.closest('.m-seg')) event.stopPropagation()
   }
   if (next) {
     event.preventDefault()
-    next.focus()
+    const input = next.classList.contains('m-field') && next.querySelector('.m-input')
+    if (input) input.focus()
+    else next.focus()
   }
 }
 

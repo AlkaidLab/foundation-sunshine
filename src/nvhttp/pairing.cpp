@@ -371,7 +371,10 @@ namespace nvhttp {
             return;
           }
 
-          if (pairing_pending::has_pending(uniqID)) {
+          pair_session_t sess;
+          sess.client.uniqueID = uniqID;
+          sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
+          if (pairing_pending::conflicts_with_pending(sess, client_ip)) {
             BOOST_LOG(warning) << "Rejecting duplicate pairing request with the same uniqueid";
             tree.put("root.<xmlattr>.status_code", 409);
             tree.put("root.<xmlattr>.status_message", "A pairing request with this uniqueid is already waiting for PIN entry");
@@ -379,10 +382,6 @@ namespace nvhttp {
             return;
           }
 
-          pair_session_t sess;
-
-          sess.client.uniqueID = uniqID;
-          sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
           // The Foundation extension sends clientname; standard Moonlight (macOS Enhanced among them) sends devicename.
           last_pair_name = client_family::pairing_device_name(get_arg(args, "clientname", ""), get_arg(args, "devicename", ""));
           if (last_pair_name.empty()) {
@@ -441,8 +440,10 @@ namespace nvhttp {
 
               pairing_pending::response_t pending_response = std::move(response);
               fg.disable();
+              // While waiting, the pending entry exclusively owns the handshake.
+              auto waiting = map_id_sess.extract(ptr);
               const auto add_result = pairing_pending::add(
-                ptr->second.client.uniqueID,
+                std::move(waiting.mapped()),
                 last_pair_name,
                 client_ip,
                 pending_response);
@@ -907,9 +908,9 @@ namespace nvhttp {
       return false;
     }
 
-    const auto session = map_id_sess.find(pending->unique_id);
-    if (session == std::end(map_id_sess)) {
-      pairing_pending::send_xml(pending->response, 400, "Pairing session is no longer available");
+    auto [session, inserted] = map_id_sess.try_emplace(pending->session.client.uniqueID, std::move(pending->session));
+    if (!inserted) {
+      pairing_pending::send_xml(pending->response, 400, "Pairing session superseded");
       return false;
     }
 
