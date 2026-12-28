@@ -24,6 +24,23 @@ namespace streaming {
       return display_name_;
     }
 
+    // An inactive device has an empty source name. Never let an unresolved
+    // ID turn into a request for the primary display.
+    template<class Devices>
+    bool
+    resolve_device_id(std::string &id, const Devices &devices) const {
+      const auto it = devices.find(id);
+      if (it == devices.end()) return false;
+      const auto &source = it->second.display_name;
+      if (source.empty() || source != display_name()) return false;
+      // A cloned source cannot be rotated independently via GDI.
+      for (const auto &[other_id, device] : devices) {
+        if (other_id != id && device.display_name == source) return false;
+      }
+      id = source;
+      return true;
+    }
+
   private:
     mutable std::mutex mutex_;
     std::string display_name_;

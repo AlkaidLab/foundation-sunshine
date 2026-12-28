@@ -1,5 +1,9 @@
 #include "display_control.h"
 
+#ifdef _WIN32
+  #include "src/stream.h"
+#endif
+
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -191,6 +195,20 @@ namespace nvhttp::display_control {
 
       auto display_name_param = args.find("display_name");
       std::string display_name = display_name_param != args.end() ? display_name_param->second : "";
+#ifdef _WIN32
+      // V Plus passes the device_id returned by /displays when a monitor
+      // was explicitly selected. Only translate an ID owned by this capture.
+      if (display_name.starts_with('{')) {
+        const auto capture = stream::session::current_capture_for_client(get_client_cert_uuid_from_request(request));
+        if (!capture.target || !capture.target->resolve_device_id(display_name, display_device::enum_available_devices())) {
+          response_json["status_code"] = 409;
+          response_json["status_message"] = "Display ID does not match the current capture";
+          response_json["success"] = false;
+          send_response(web::StatusCode::conflict);
+          return;
+        }
+      }
+#endif
 
       if (display_name.empty() && !config::video.output_name.empty()) {
         display_name = display_device::get_display_name(config::video.output_name);

@@ -1,6 +1,7 @@
 #include "src/streaming/capture_target.h"
 
 #include <gtest/gtest.h>
+#include <map>
 
 namespace {
   using namespace streaming;
@@ -12,6 +13,33 @@ namespace {
     EXPECT_EQ(target.display_name(), "DISPLAY2");
     target.set("DISPLAY3");
     EXPECT_EQ(target.display_name(), "DISPLAY3");
+  }
+
+  TEST(CurrentCaptureTarget, ResolvedDeviceMustStillBeCaptured) {
+    struct device_t {
+      std::string display_name;
+    };
+    std::map<std::string, device_t> devices {
+      { "{selected}", { "DISPLAY1" } },
+      { "{other}", { "DISPLAY2" } },
+      { "{inactive}", { "" } }
+    };
+    capture_target_t target;
+    std::string id = "{selected}";
+    EXPECT_FALSE(target.resolve_device_id(id, devices));
+    target.set("DISPLAY1");
+    EXPECT_TRUE(target.resolve_device_id(id, devices));
+    EXPECT_EQ(id, "DISPLAY1");
+    for (std::string wrong : { "{inactive}", "{missing}", "{other}" }) {
+      EXPECT_FALSE(target.resolve_device_id(wrong, devices));
+    }
+    target.set("DISPLAY2");
+    id = "{selected}";
+    EXPECT_FALSE(target.resolve_device_id(id, devices));
+    target.set("DISPLAY1");
+    devices["{clone}"] = { "DISPLAY1" };
+    EXPECT_FALSE(target.resolve_device_id(id, devices));
+    EXPECT_EQ(id, "{selected}");
   }
 
   TEST(CurrentCaptureSelection, UsesCertificateIdentityAndOnlyRunningVideoSessions) {
