@@ -23,6 +23,7 @@
 #include <vector>
 
 
+#include <boost/asio.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
 
@@ -254,6 +255,30 @@ TEST_F(PairingPending, ListsSanitisesAndPinsOneRequest) {
   EXPECT_EQ(empty_status, "200 OK");
   EXPECT_EQ(empty_body["pending"], false);
   EXPECT_TRUE(empty_body["requests"].empty());
+}
+
+TEST_F(PairingPending, DisconnectedPinWaitCanRetryWithoutLosingAnotherRequest) {
+  auto &other = startPair("other", "Other");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto other_id = nvhttp::get_pending_pair_requests().requests.front().id;
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket socket(context);
+  socket.connect({boost::asio::ip::address_v4::loopback(), pair_port});
+  const std::string query = "GET /pair?uniqueid=retry&clientcert=3000&salt=00112233445566778899aabbccddeeff"
+                            "&phrase=getservercert&clientname=Phone HTTP/1.1\r\nHost: localhost\r\n\r\n";
+  boost::asio::write(socket, boost::asio::buffer(query));
+  ASSERT_TRUE(waitForPendingCount(2));
+  const auto old = nvhttp::get_pending_pair_requests().requests.back().id;
+  socket.close();
+  ASSERT_TRUE(waitForPendingCount(1, 2s));
+  auto &retried = startPair("retry", "Phone");
+  ASSERT_TRUE(waitForPendingCount(2));
+  EXPECT_FALSE(nvhttp::pin_for_pending_request(old, "1234", "Phone"));
+  const auto fresh = nvhttp::get_pending_pair_requests().requests.back().id;
+  EXPECT_TRUE(nvhttp::pin_for_pending_request(fresh, "1234", "Phone"));
+  expectPairStatus(retried, 200);
+  EXPECT_TRUE(nvhttp::reject_pending_pair_request(other_id));
+  expectPairStatus(other, 403);
 }
 
 TEST_F(PairingPending, ExpiresWithTheSessionTimeout) {

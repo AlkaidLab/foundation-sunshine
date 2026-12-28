@@ -216,6 +216,28 @@ namespace nvhttp::pairing_pending {
       notify_changed_locked();
     }
 
+    bool
+    disconnected(entry_t &entry) {
+      auto &response = entry.response;
+      return response.has_left() ? response.left()->closed() : response.right()->closed();
+    }
+
+    // The pending response is held until the operator enters a PIN. Observe
+    // disconnects even when no UI is polling. Never remove a replacement by UUID.
+    void
+    check_connection(const std::string &id) {
+      std::lock_guard lock { mutex };
+      const auto entry = entries.find(id);
+      if (entry == entries.end()) {
+        return;
+      }
+      if (disconnected(entry->second)) {
+        erase_locked(entry);
+        return;
+      }
+      task_pool.pushDelayed([id]() { check_connection(id); }, 1s);
+    }
+
     void
     expire(std::string unique_id, std::string request_id) {
       std::lock_guard lock { mutex };
@@ -233,8 +255,8 @@ namespace nvhttp::pairing_pending {
     void
     purge_expired_locked(std::chrono::steady_clock::time_point now) {
       std::vector<std::string> expired;
-      for (const auto &[id, entry] : entries) {
-        if (entry.expires_steady <= now) {
+      for (auto &[id, entry] : entries) {
+        if (entry.expires_steady <= now || disconnected(entry)) {
           expired.push_back(id);
         }
       }
@@ -242,6 +264,10 @@ namespace nvhttp::pairing_pending {
       for (const auto &id : expired) {
         const auto entry = entries.find(id);
         if (entry == entries.end()) {
+          continue;
+        }
+        if (disconnected(entry->second)) {
+          erase_locked(entry);
           continue;
         }
         send_xml(entry->second.response, 408, "Pairing PIN entry timed out");
@@ -367,6 +393,13 @@ namespace nvhttp::pairing_pending {
     entry.started_at = now;
     entry.expires_at = now + timeout;
     entry.expires_steady = now_steady + timeout;
+    // Start the transport's peer-close probe without sending data or
+    // changing the XML response. This request owns its connection.
+    if (response.has_left()) {
+      response.left()->begin_stream();
+    } else {
+      response.right()->begin_stream();
+    }
     entry.response = std::move(response);
 
     const auto request_id = entry.request_id;
@@ -378,6 +411,7 @@ namespace nvhttp::pairing_pending {
                     << " device_bytes=" << device_name.size()
                     << " from=" << source_address;
 
+    task_pool.pushDelayed([request_id]() { check_connection(request_id); }, 1s);
     task_pool.pushDelayed([unique_id, request_id]() {
       expire(unique_id, request_id);
     },

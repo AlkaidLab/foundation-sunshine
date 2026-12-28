@@ -2,6 +2,10 @@
 
 export const PIN_LENGTH = 4
 
+export function pinTarget(list, choice) {
+  return list.length === 1 ? list[0] : list.find(request => request.id === choice) || null
+}
+
 /** The pairing form can be sent: a full PIN and a device name. */
 export function canSubmitPairing(pin, name, length = PIN_LENGTH) {
   return /^[0-9]+$/.test(pin) && pin.length === length && String(name ?? '').trim().length > 0

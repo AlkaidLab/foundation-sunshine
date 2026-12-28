@@ -1503,6 +1503,7 @@
     "pairing": "Kopplung…",
     "pending_restart": "Konfiguration gespeichert. Starte Sunshine neu, um die ausstehenden Änderungen anzuwenden.",
     "permission_saved": "Verbindungsberechtigung aktualisiert.",
+    "pin_choose_device": "Wähle das Gerät aus, auf dem die PIN angezeigt wird.",
     "pin_help": "Wähle diesen Host in deinem Client und gib dann die dort angezeigte vierstellige PIN ein.",
     "proposed": "Vorgesehene Listener-Einstellungen",
     "remote_access_allowed": "Die direkte Fernverbindung ist für dieses Gerät erlaubt.",

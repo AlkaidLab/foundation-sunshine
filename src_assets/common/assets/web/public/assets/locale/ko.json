@@ -1503,6 +1503,7 @@
     "pairing": "페어링 중…",
     "pending_restart": "설정을 저장했습니다. 대기 중인 변경 사항을 적용하려면 Sunshine을 다시 시작하세요.",
     "permission_saved": "연결 권한을 업데이트했습니다.",
+    "pin_choose_device": "PIN이 표시된 기기를 선택하세요.",
     "pin_help": "클라이언트에서 이 호스트를 선택한 다음 클라이언트에 표시된 4자리 PIN을 입력하세요.",
     "proposed": "적용할 수신 대기 설정",
     "remote_access_allowed": "이 기기에 원격 직접 연결이 허용되어 있습니다.",

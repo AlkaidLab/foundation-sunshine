@@ -1503,6 +1503,7 @@
     "pairing": "Eşleştiriliyor…",
     "pending_restart": "Yapılandırma kaydedildi. Bekleyen değişiklikleri uygulamak için Sunshine’ı yeniden başlatın.",
     "permission_saved": "Bağlantı izni güncellendi.",
+    "pin_choose_device": "PIN kodunun gösterildiği cihazı seçin.",
     "pin_help": "İstemcinizde bu sunucuyu seçin, ardından istemcinin gösterdiği dört haneli PIN’i girin.",
     "proposed": "Önerilen dinleme ayarları",
     "remote_access_allowed": "Bu cihaz için doğrudan uzaktan erişime izin verildi.",

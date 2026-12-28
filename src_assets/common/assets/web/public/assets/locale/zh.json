@@ -1503,6 +1503,7 @@
     "pairing": "正在配对…",
     "pending_restart": "配置已保存，等待重启 Sunshine 后生效。",
     "permission_saved": "连接权限已更新。",
+    "pin_choose_device": "请选择正在显示 PIN 的设备。",
     "pin_help": "在客户端选择这台主机，再输入客户端显示的 4 位 PIN。",
     "proposed": "拟应用的监听设置",
     "remote_access_allowed": "此设备已获准使用远程连接。",

@@ -86,17 +86,22 @@
     </MPage>
 
     <!-- Pairing: PIN pad or QR code -->
-    <MSheet :model-value="showPairing" :title="$t('connections.add')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closePairing()">
-      <div class="pin-pair">
-        <MSeg block :model-value="pairMode" :label="$t('connections.pair_method')" :options="[{ value: 'pin', label: $t('pin.or_manual_pin'), icon: 'dialpad' }, { value: 'qr', label: $t('pin.qr_pairing'), icon: 'qr_code_2' }]" @update:model-value="setPairMode" />
+    <MSheet :persistent="pairingBusy" :model-value="showPairing" :title="$t('connections.add')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closePairing()">
+      <div ref="pairForm" class="pin-pair" @keydown.capture="navigatePin">
+        <MSeg block :disabled="pairingBusy" :model-value="pairMode" :label="$t('connections.pair_method')" :options="[{ value: 'pin', label: $t('pin.or_manual_pin'), icon: 'dialpad' }, { value: 'qr', label: $t('pin.qr_pairing'), icon: 'qr_code_2' }]" @update:model-value="setPairMode" />
 
-        <div v-show="pairMode === 'pin'" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin">
-          <div class="pin-pair__wait"><MScallop :busy="pairingBusy" :label="$t('connections.waiting_client')"><MIcon name="dialpad" /></MScallop><span>{{ pairingBusy ? $t('connections.pairing') : $t('connections.waiting_client') }}</span></div>
-          <p class="pin-pair__hint">{{ $t('connections.pin_help') }}</p>
-          <div class="pin-pair__name" data-redact="client">
-            <MField v-model="pairingDeviceName" :label="$t('pin.device_name')" :disabled="pairingBusy" @keydown.enter="submitPairing" />
+        <div v-show="pairMode === 'pin'" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin" tabindex="-1" autofocus @focus.self="focusPad">
+          <div v-if="!selectedRequest || pairingBusy" class="pin-pair__wait"><MScallop :busy="pairingBusy" :label="$t('connections.waiting_client')"><MIcon name="dialpad" /></MScallop><span>{{ pairingBusy ? $t('connections.pairing') : $t('connections.waiting_client') }}</span></div>
+          <p class="pin-pair__hint">{{ $t(pinRequests.length > 1 && !selectedRequest ? 'connections.pin_choose_device' : 'connections.pin_help') }}</p>
+          <div v-if="pinRequests.length > 1" class="pin-pair__requests" role="group" :aria-label="$t('pin.device_name')" data-redact="client">
+            <MButton v-for="request in pinRequests" :key="request.id" :disabled="pairingBusy" :selected="selectedRequest?.id === request.id" variant="tonal" @click="chooseRequest(request)">
+              {{ request.device_name }} · {{ request.id.slice(0, 6) }}
+            </MButton>
           </div>
-          <MPinPad data-redact="pin" v-model="pinValue" :length="PIN_LENGTH" label="PIN" :backspace-label="$t('pin.delete_digit')" :disabled="pairingBusy" />
+          <div class="pin-pair__name" data-redact="client">
+            <MField v-model="pairingDeviceName" :label="$t('pin.device_name')" :disabled="pairingBusy" @keydown.enter.prevent="submitPairing" />
+          </div>
+          <MPinPad v-if="pinActive && !confirmAction" data-redact="pin" @complete="focusPairSubmit" v-model="pinValue" :length="PIN_LENGTH" label="PIN" :backspace-label="$t('pin.delete_digit')" :disabled="pairingBusy" />
           <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
         </div>
 
@@ -112,7 +117,7 @@
         </div>
       </div>
       <template v-if="pairMode === 'pin'" #actions>
-        <MButton class="pin-pill" icon="check" :loading="pairingBusy" :disabled="!pairReady" @click="submitPairing">{{ $t('pin.send') }}</MButton>
+        <MButton class="pin-pill" icon="check" @keydown.up.prevent="focusPad" :loading="pairingBusy" :disabled="!pairReady" @click="submitPairing">{{ $t('pin.send') }}</MButton>
       </template>
     </MSheet>
 
@@ -326,11 +331,13 @@
 </template>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MBanner, MButton, MChoiceItem, MEmpty, MField, MFieldItem, MFooter, MGroup, MIcon, MItem, MPage, MPinPad, MPromo, MScallop, MSection, MSeg, MSheet, MSkeleton, MSnackbar, MSwitchItem, usePageFilter, contextTexts } from 'foundation-ui/vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import { formatHdrNits, usePin } from '../composables/usePin.js'
+import { usePendingPin } from '../composables/usePendingPin.js'
+import { navigatePin, watchPairingPad } from '../utils/pinNavigation.js'
 import { useQrPair } from '../composables/useQrPair.js'
 import { MAX_SAVED_NODES, useRemotePeerDraft } from '../composables/useRemotePeerDraft.js'
 import { deviceIconFor } from '../utils/homeData.js'
@@ -408,7 +415,7 @@ const showPairing = ref(false)
 const pairMode = ref('pin')
 const pinValue = ref('')
 const pairingBusy = ref(false)
-const pairReady = computed(() => canSubmitPairing(pinValue.value, pairingDeviceName.value))
+const pairForm = ref(null)
 const selectedUuid = ref(null)
 const selectedClient = computed(() => clients.value.find((client) => client.uuid === selectedUuid.value))
 const confirmAction = ref(null)
@@ -456,6 +463,25 @@ const confirmButtonLabel = computed(() => {
 })
 
 // ---- Pairing ----
+const pinActive = computed(() => showPairing.value && pairMode.value === 'pin')
+const { requests: pinRequests, selected: selectedRequest, choose: chooseRequest } =
+  usePendingPin(pinActive, pinValue, pairingDeviceName)
+const pairReady = computed(() => !!selectedRequest.value && canSubmitPairing(pinValue.value, pairingDeviceName.value))
+const focusPad = () => pairForm.value?.querySelector('.m-pin__key')?.focus()
+const focusPairSubmit = async () => {
+  await nextTick()
+  if (pairReady.value) pairForm.value?.closest('dialog')?.querySelector('.pin-pill')?.focus()
+}
+// MSheet opens its native dialog on the next Vue tick. Keep focus off
+// Close unless the operator has already moved to a control in the form.
+watch(pinActive, (active, _, cleanup) => {
+  if (!active) return
+  const frame = requestAnimationFrame(() => {
+    const form = pairForm.value
+    if (form?.closest('dialog')?.open && !form.contains(document.activeElement)) focusPad()
+  })
+  cleanup(() => cancelAnimationFrame(frame))
+}, { flush: 'post' })
 const openPairing = (mode = 'pin') => {
   clientError.value = ''
   pinValue.value = ''
@@ -468,6 +494,11 @@ const closePairing = async () => {
   pinValue.value = ''
   if (qrActive.value) await cancelQrCode()
 }
+watch(showPairing, (open, _, cleanup) => {
+  if (open) cleanup(watchPairingPad(() => pairForm.value, () => {
+    if (!pairingBusy.value) void closePairing()
+  }))
+})
 const setPairMode = async (mode) => {
   if (mode === 'pin' && qrActive.value) await cancelQrCode()
   pairMode.value = mode
@@ -476,7 +507,7 @@ const submitPairing = async () => {
   if (!pairReady.value || pairingBusy.value) return
   pairingBusy.value = true
   try {
-    if (await pairClient(pinValue.value, pairingDeviceName.value.trim())) {
+    if (await pairClient(pinValue.value, pairingDeviceName.value.trim(), selectedRequest.value.id)) {
       await closePairing()
       say(t('connections.pair_sent'))
       await refreshClients()
@@ -619,8 +650,8 @@ onMounted(async () => {
   listed.value = true
   await loadColorProfiles()
   if (!approvalRequestId) {
-    if ((clientsLoaded && !clients.value.length) || window.location.hash === '#pairing') openPairing()
-    else if (window.location.hash === '#pairing-qr') openPairing('qr')
+    if (window.location.hash === '#pairing-qr') openPairing('qr')
+    else if ((clientsLoaded && !clients.value.length) || window.location.hash === '#pairing') openPairing()
   }
   refreshTimer = setInterval(() => {
     if (!selectedUuid.value && !showPairing.value && !confirmAction.value && !loading.value && !remoteConnectSaving.value && !document.hidden && !updating.value.size) void refreshClients()
