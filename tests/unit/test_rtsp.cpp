@@ -51,7 +51,7 @@ TEST(DisplayHandshake, NoRtspRequestLeavesAnExclusiveRollbackAfterExplicitOrImpl
     }
     EXPECT_EQ(tickets.prune(now + 10s), implicit ? 0u : 1u);
     const auto request = restore.load();
-    ASSERT_TRUE(request && request->handshake);
+    ASSERT_TRUE(request && request->handshake());
     EXPECT_TRUE(restore.discard(request));
     EXPECT_FALSE(restore.discard(request));
   }
@@ -88,9 +88,32 @@ TEST(DisplayHandshake, EarlierWorkerCannotConsumeAnotherPreparationOrARealSessio
   restore.watch_handshake();
   restore.defer("obsolete");
   restore.cancel_handshake();
-  EXPECT_EQ(restore.load(), ended);
+  auto exit_only = restore.load();
+  ASSERT_TRUE(exit_only);
+  EXPECT_FALSE(exit_only->handshake());
+  EXPECT_TRUE(exit_only->stopped_instance.empty());
+  EXPECT_FALSE(restore.discard(ended));
   restore.paused();
   EXPECT_FALSE(restore.load());
+}
+
+TEST(DisplayHandshake, JoiningStreamPausesWithBothAnEarlierExitAndANewHandshakePending) {
+  display_device::deferred_restore_t restore;
+  for (bool exit_first : { false, true }) {
+    if (exit_first) restore.defer();
+    restore.watch_handshake();
+    if (!exit_first) restore.defer();
+    auto both = restore.load();
+    ASSERT_TRUE(both);
+    // The paused stream no longer needs its exit restore. The new client
+    // can still vanish before OPTIONS, so its rollback must remain pending.
+    restore.paused();
+    auto remaining = restore.load();
+    ASSERT_TRUE(remaining);
+    EXPECT_TRUE(remaining->handshake());
+    EXPECT_FALSE(restore.discard(both));
+    EXPECT_TRUE(restore.discard(remaining));
+  }
 }
 
 TEST(DisplayHandshake, StaleGuardedResumeRetainsItsInstanceCheck) {

@@ -1208,7 +1208,7 @@ namespace display_device {
 
   void
   session_t::defer_restore(std::string stopped_instance) {
-    deferred_restore_.defer(std::move(stopped_instance));
+    deferred_restore_.defer(stopped_instance);
   }
 
   void
@@ -1231,10 +1231,10 @@ namespace display_device {
     if (privacy_.acquire()) return;
 #endif
     if (rtsp_stream::session_busy() || !deferred_restore_.discard(request)) return;
-    if (request->handshake) {
+    if (request->handshake()) {
       BOOST_LOG(info) << "Exclusive VDD handshake ended without a video session; restoring the desktop";
     }
-    restore_state_impl(request->handshake ? revert_reason_e::abandoned_handshake : revert_reason_e::stream_ended);
+    restore_state_impl(request->handshake() ? revert_reason_e::abandoned_handshake : revert_reason_e::stream_ended);
   }
 
   void
