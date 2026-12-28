@@ -2109,7 +2109,12 @@ namespace video {
   void
   publish_capture_target(const config_t &config, const platf::display_t &disp) {
     if (config.capture_target) {
-      config.capture_target->set(disp.captured_display_name());
+      const auto name = disp.captured_display_name();
+#ifdef _WIN32
+      config.capture_target->set(name, display_device::w_utils::rotation_device_id(name));
+#else
+      config.capture_target->set(name);
+#endif
     }
   }
 

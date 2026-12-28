@@ -170,6 +170,34 @@ namespace {
     EXPECT_EQ(display.writes, 1);
   }
 
+  TEST_F(StreamRotation, ModeRebuildTransfersOnlyTheRequestingStreamsRotation) {
+    auto lookup = [&](const auto &) { return &display; };
+    ASSERT_TRUE(rotations.rotate(phone, display, 90));
+    ASSERT_TRUE(rotations.suspend(lookup));
+    rotations.replace_vdd(display.device_id, "replacement", phone);
+    display.device_id = "replacement";
+    ASSERT_TRUE(rotations.resume(lookup));
+    EXPECT_EQ(display.current, 90);
+    ASSERT_TRUE(rotations.suspend(lookup));
+    rotations.replace_vdd(display.device_id, "other-client", session());
+    display.device_id = "other-client";
+    ASSERT_TRUE(rotations.resume(lookup));
+    EXPECT_EQ(display.current, 0);
+  }
+
+  TEST_F(StreamRotation, FailedRotationDoesNotBlockPrivacyLayoutRestore) {
+    auto lookup = [&](const auto &) { return &display; };
+    ASSERT_TRUE(rotations.rotate(phone, display, 90));
+    phone->store(false);
+    display.fail = true;
+    ASSERT_TRUE(rotations.revert_layout(lookup, [&]() {
+      display.fail = false;
+      return true;
+    }));
+    restore();
+    EXPECT_EQ(display.current, 0);
+  }
+
   TEST_F(StreamRotation, DetachedDisplayDoesNotBlockANewStream) {
     ASSERT_TRUE(rotations.rotate(phone, display, 90));
     phone->store(false);
@@ -191,6 +219,24 @@ namespace {
   }
 
 #ifdef _WIN32
+  TEST_F(StreamRotation, EmptyActivePathsOnlyAllowRebuildOnAnUnlockedDesktop) {
+    using display_device::w_utils::rotation_target_departed;
+    ASSERT_TRUE(rotations.rotate(phone, display, 90));
+    phone->store(false);
+    display.device_id.clear();
+    auto query = [&](bool complete, std::optional<bool> locked) {
+      return rotations.suspend([&](const auto &) {
+        return rotation_target_departed(complete, locked) ? &display : nullptr;
+      });
+    };
+    EXPECT_FALSE(query(false, false));
+    EXPECT_FALSE(query(true, true));
+    EXPECT_FALSE(query(true, std::nullopt));
+    EXPECT_TRUE(query(true, false));
+    EXPECT_TRUE(query(false, false));  // No stale record on the next launch.
+    EXPECT_EQ(display.writes, 1);
+  }
+
   TEST(WindowsRotation, TestsThenAppliesWithoutPersistingAndSwapsOnlyAcrossAxes) {
     DEVMODEW mode {};
     mode.dmDriverExtra = 42;

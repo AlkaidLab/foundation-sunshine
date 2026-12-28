@@ -9,6 +9,7 @@
 #include "settings.h"
 #include "privacy_session.h"
 #include "stream_rotation.h"
+#include "src/streaming/capture_target.h"
 #include "vdd_utils.h"
 
 namespace display_device {
@@ -125,8 +126,8 @@ namespace display_device {
     configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false, const display_intent_t *resolved_intent = nullptr);
 
 #ifdef _WIN32
-    bool
-    rotate_display(int angle, const std::string &display_name, const stream_rotation_t::owner_t &owner);
+    std::optional<bool>
+    rotate_display(int angle, const streaming::capture_target_result_t &selected, streaming::capture_target_t::rotation_t &capture);
 
     void
     restore_finished_rotations();
@@ -198,6 +199,7 @@ namespace display_device {
 
     /**
      * @brief Reset the persistence and currently held initial display state.
+     * @return False if an inaccessible temporary rotation prevented a safe reset.
      *
      * This is normally used to get out of the "broken" state where the algorithm wants
      * to restore the initial display state and refuses start the stream in most cases.
@@ -225,7 +227,7 @@ namespace display_device {
      * }
      * ```
      */
-    void
+    bool
     reset_persistence();
 
     /**

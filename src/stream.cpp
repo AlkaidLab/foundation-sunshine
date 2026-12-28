@@ -4949,10 +4949,14 @@ namespace stream {
     void
     stop(session_t &session, stop_reason_e reason) {
       while_starting_do_nothing(session.lifecycle);
-      if (!session.lifecycle.request_stop(reason)) {
-        return;
+      {
+        const auto &target = session.config.monitor.capture_target;
+        auto pin = target ? target->lock_for_stop() : std::unique_lock<std::mutex> {};
+        if (!session.lifecycle.request_stop(reason)) {
+          return;
+        }
+        session.display_request_alive->store(false);
       }
-      session.display_request_alive->store(false);
 
       BOOST_LOG(info) << "Stopping streaming session "sv << session.launch_session_id
                       << " [client_uuid="sv << session.client_cert_uuid

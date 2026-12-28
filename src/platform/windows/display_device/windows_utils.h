@@ -2,6 +2,8 @@
 
 // the most stupid windows include (because it needs to be first...)
 #include <windows.h>
+#include <atomic>
+#include <memory>
 
 // local includes
 #include "src/display_device/display_device.h"
@@ -523,6 +525,10 @@ namespace display_device::w_utils {
   bool
   is_user_session_locked();
 
+  // Only a source with exactly one active path can be rotated independently.
+  std::string
+  rotation_device_id(const std::string &display_name);
+
   /**
    * @brief Check whether it is already known that the CCD API will fail to set settings.
    * @returns True if we already known we don't have access (for now), false otherwise.
@@ -554,6 +560,8 @@ namespace display_device::w_utils {
     std::string device_id;
     std::wstring name;
     DEVMODEW mode {};
+    std::shared_ptr<const std::atomic_bool> owner;
+    mutable bool stale = false;
 
     int
     angle() const {

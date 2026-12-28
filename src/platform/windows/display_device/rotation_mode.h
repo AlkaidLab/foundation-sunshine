@@ -1,9 +1,17 @@
 #pragma once
 
 #include <utility>
+#include <optional>
 #include <windows.h>
 
 namespace display_device::w_utils {
+  // A successful empty query is valid on a headless host. Do not discard
+  // ownership while the desktop is locked or the lock state is unknown.
+  inline bool
+  rotation_target_departed(bool complete, std::optional<bool> locked) {
+    return complete && locked == false;
+  }
+
   template<class ChangeSettings>
   LONG
   apply_temporary_rotation(const wchar_t *name, DEVMODEW mode, int degrees, ChangeSettings change) {

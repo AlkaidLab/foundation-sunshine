@@ -20,6 +20,7 @@
 
 #ifdef _WIN32
   #include "src/display_device/session.h"
+  #include "src/platform/windows/display_device/windows_utils.h"
   #include <boost/algorithm/string/predicate.hpp>
 #endif
 
@@ -194,13 +195,15 @@ namespace nvhttp::display_control {
         return;
       }
 
+#ifdef _WIN32
+      const auto selected = stream::session::current_capture_for_client(get_client_cert_uuid_from_request(request));
+      auto capture = selected.target ? selected.target->rotation() : streaming::capture_target_t::rotation_t {};
+#endif
       auto display_name_param = args.find("display_name");
       std::string display_name = display_name_param != args.end() ? display_name_param->second : "";
 
 #ifdef _WIN32
-      const auto selected = stream::session::current_capture_for_client(get_client_cert_uuid_from_request(request));
-      const auto captured = selected.target ? selected.target->display_name() : std::string {};
-      if (captured.empty() || (!display_name.empty() && !boost::iequals(display_name, captured))) {
+      if (!selected.target || (!display_name.empty() && !boost::iequals(display_name, capture.name))) {
         response_json["status_code"] = 409;
         response_json["status_message"] = "No matching active display capture for this client";
         response_json["success"] = false;
@@ -208,8 +211,19 @@ namespace nvhttp::display_control {
         return;
       }
 
-      BOOST_LOG(info) << "rotate_display: Requested angle=" << angle << ", display_name=" << captured;
-      const bool success = display_device::session_t::get().rotate_display(angle, captured, selected.display_request_alive);
+      // Revalidate under the display mutex without blocking capture publication
+      // while the display coordinator is busy.
+      capture.lock = {};
+      const auto result = display_device::session_t::get().rotate_display(angle, selected, capture);
+      capture.lock = {};
+      if (!result) {
+        response_json["status_code"] = 409;
+        response_json["status_message"] = "Display capture changed or is unavailable";
+        response_json["success"] = false;
+        send_response(http_status_from_json(response_json));
+        return;
+      }
+      const bool success = *result;
       if (success) {
         response_json["success"] = true;
         response_json["angle"] = angle;

@@ -440,11 +440,17 @@ namespace display_device {
   }
 
 #ifdef _WIN32
-  bool
-  session_t::rotate_display(int angle, const std::string &display_name, const stream_rotation_t::owner_t &owner) {
+  std::optional<bool>
+  session_t::rotate_display(int angle, const streaming::capture_target_result_t &selected, streaming::capture_target_t::rotation_t &capture) {
     std::lock_guard lock { mutex };
-    const auto display = w_utils::read_display_rotation(display_name, {});
-    return display && rotations.rotate(owner, *display, angle);
+    if (!selected.target || capture.name.empty() || capture.device_id.empty()) return std::nullopt;
+    auto display = w_utils::read_display_rotation(capture.name, {});
+    if (!display || display->device_id != capture.device_id ||
+        !capture.pin(*selected.target, selected.display_request_alive)) return std::nullopt;
+    display->owner = selected.display_request_alive;
+    const bool result = rotations.rotate(selected.display_request_alive, *display, angle);
+    if (display->stale || !selected.display_request_alive->load()) return std::nullopt;
+    return result;
   }
 
   void
@@ -1213,12 +1219,18 @@ namespace display_device {
       BOOST_LOG(info) << "Replacing VDD ID after mode-list rebuild: "
                       << mode_rebuild_old_vdd_id << " -> " << device_zako;
       settings.replace_vdd_id(mode_rebuild_old_vdd_id, device_zako);
+#ifdef _WIN32
+      rotations.replace_vdd(mode_rebuild_old_vdd_id, device_zako, session.display_request_alive);
+#endif
     }
 
     if (!rebuild_old_vdd_id.empty() && rebuild_old_vdd_id != device_zako) {
       BOOST_LOG(info) << "Replacing VDD ID after client or HDR capability rebuild: "
                       << rebuild_old_vdd_id << " -> " << device_zako;
       settings.replace_vdd_id(rebuild_old_vdd_id, device_zako);
+#ifdef _WIN32
+      rotations.replace_vdd(rebuild_old_vdd_id, device_zako, session.display_request_alive);
+#endif
     }
 
     if (!original_output_name) {
@@ -1327,7 +1339,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  void
+  bool
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1335,19 +1347,27 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return;
+      return true;
     }
     // A previous session may still be waiting for Windows to accept the saved layout.
     // The restore path removes that baseline only after a successful revert.
     if (settings.load_privacy_baseline()) {
       restore_state_impl(revert_reason_e::persistence_reset);
-      return;
+      return true;
+    }
+    auto resume_rotation = util::fail_guard([this]() {
+      if (!rotations.resume(w_utils::rotation_by_id)) retry_rotations();
+    });
+    if (!rotations.suspend(w_utils::rotation_by_id)) {
+      BOOST_LOG(warning) << "Cannot reset display settings while a temporary rotation is inaccessible";
+      return false;
     }
 #endif
     settings.reset_persistence();
     cancel_deferred_restore();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
+    return true;
   }
 
   void
@@ -1550,9 +1570,13 @@ namespace display_device {
   bool
   session_t::revert_display_settings(revert_reason_e reason) {
 #ifdef _WIN32
-    if (!rotations.restore_finished(w_utils::rotation_by_id)) return false;
-#endif
+    auto retry_cleanup = util::fail_guard([this]() {
+      if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+    });
+    return rotations.revert_layout(w_utils::rotation_by_id, [&]() { return settings.revert_settings(reason, true); });
+#else
     return settings.revert_settings(reason, true);
+#endif
   }
 
   void

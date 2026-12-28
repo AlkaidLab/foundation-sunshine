@@ -14,6 +14,7 @@
 
 // local includes
 #include "display_scale_steps.h"
+#include "rotation_path.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -951,6 +952,20 @@ namespace display_device::w_utils {
     return const_cast<DISPLAYCONFIG_PATH_INFO *>(get_active_path(device_id, const_cast<const std::vector<DISPLAYCONFIG_PATH_INFO> &>(paths)));
   }
 
+  std::string
+  rotation_device_id(const std::string &display_name) {
+    if (display_name.empty()) return {};
+    const auto data = query_display_config(ACTIVE_ONLY_DEVICES);
+    if (!data) return {};
+    for (const auto &path : data->paths) {
+      if (!boost::iequals(get_display_name(path), display_name)) continue;
+      if (!unique_rotation_source(path, data->paths)) return {};
+      const auto info = get_device_info_for_valid_path(path, ACTIVE_ONLY_DEVICES);
+      return info ? info->device_id : std::string {};
+    }
+    return {};
+  }
+
   bool
   is_user_session_locked() {
     const auto locked = platf::query_session_locked();
@@ -1062,7 +1077,7 @@ namespace display_device::w_utils {
     if (!data) return boost::none;
 
     display_rotation_t display;
-    bool complete = !data->paths.empty();
+    bool complete = true;
     for (const auto &path : data->paths) {
       const auto info = get_device_info_for_valid_path(path, ACTIVE_ONLY_DEVICES);
       if (!info) {
@@ -1071,19 +1086,15 @@ namespace display_device::w_utils {
       }
       const auto source = get_display_name(path);
       if (device_id.empty() ? !boost::iequals(source, display_name) : info->device_id != device_id) continue;
+      if (!unique_rotation_source(path, data->paths)) return boost::none;
       display.device_id = info->device_id;
       display.name = platf::from_utf8(source);
       break;
     }
     if (display.device_id.empty()) {
-      if (!device_id.empty() && complete) return display;  // Confirmed departure.
+      if (!device_id.empty() && rotation_target_departed(complete, platf::query_session_locked())) return display;
       return boost::none;
     }
-    // GDI rotates a source, not a single target of a cloned source.
-    const auto source = platf::to_utf8(display.name);
-    if (source.empty() || std::count_if(data->paths.begin(), data->paths.end(), [&](const auto &path) {
-          return boost::iequals(get_display_name(path), source);
-        }) != 1) return boost::none;
 
     auto &dm = display.mode;
     dm.dmSize = sizeof(dm);
@@ -1097,7 +1108,15 @@ namespace display_device::w_utils {
 
   bool
   display_rotation_t::apply(int degrees) const {
-    const LONG result = apply_temporary_rotation(name.c_str(), mode, degrees, ChangeDisplaySettingsExW);
+    const LONG result = apply_temporary_rotation(name.c_str(), mode, degrees,
+      [this](const wchar_t *source, DEVMODEW *dm, HWND window, DWORD flags, void *param) -> LONG {
+        // CDS_TEST may race a hotplug or the requesting session stopping.
+        if (flags != CDS_TEST && (rotation_device_id(platf::to_utf8(name)) != device_id || (owner && !owner->load()))) {
+          stale = true;
+          return DISP_CHANGE_FAILED;
+        }
+        return ChangeDisplaySettingsExW(source, dm, window, flags, param);
+      });
     if (result != DISP_CHANGE_SUCCESSFUL) {
       BOOST_LOG(error) << "Failed to rotate " << device_id << " to " << degrees << " degrees: " << result;
       return false;

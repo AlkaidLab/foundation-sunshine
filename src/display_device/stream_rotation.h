@@ -73,6 +73,26 @@ namespace display_device {
       changes.erase(id);
     }
 
+    // Only an explicit replacement by the same stream inherits the suspended
+    // rotation. A different client's VDD must start with its own orientation.
+    void
+    replace_vdd(const std::string &old_id, const std::string &new_id, const owner_t &owner) {
+      if (old_id.empty() || new_id.empty() || old_id == new_id) return;
+      auto node = changes.extract(old_id);
+      if (!node || !node.mapped().suspended || !owner || !owner->load() || node.mapped().owner.lock() != owner) return;
+      node.key() = new_id;
+      changes.insert(std::move(node));
+    }
+
+    template<class Lookup, class Revert>
+    bool
+    revert_layout(Lookup lookup, Revert revert) {
+      // Restoring the topology can itself make an inaccessible source usable.
+      // Never strand a privacy layout behind a failed orientation change.
+      restore_finished(lookup);
+      return revert();
+    }
+
   private:
     enum class action_e { suspend, resume, cleanup };
     struct change_t {
