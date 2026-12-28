@@ -100,7 +100,10 @@ namespace display_device {
     const bool vdd_only = previous.size() == 1 && devices.contains(*previous.begin()) &&
                           devices.at(*previous.begin()).friendly_name == vdd_name;
     if (previous.empty() || vdd_only) {
-      if (!has_original) return true;  // A VDD-only desktop has no physical layout to protect.
+      // Explicit off mode releases a privacy lease even without a video
+      // handshake. Record the existing VDD as an original member for that
+      // rollback. An ordinary VDD-only request has no desktop to switch.
+      if (!has_original && !explicit_privacy) return true;
       topology.initial = live;
       exclusive_primary = primary;
     }

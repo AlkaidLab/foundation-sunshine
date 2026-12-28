@@ -909,12 +909,19 @@ namespace display_device {
 #ifdef _WIN32
     // Dialogs and queued tray actions can outlive their original device check.
     // Never replace a stream-owned layout or an unverified recovery snapshot.
-    if (vdd_utils::is_display_on()) return false;
+    if (privacy_.configured() || vdd_utils::is_display_on()) return false;
     if (settings.load_exclusive_baseline() && (!pending_restore_ || !release_pending_vdd_cleanup())) {
       return false;
     }
 #endif
-    return vdd_utils::create_vdd_monitor_noninteractive();
+    if (!vdd_utils::create_vdd_monitor_noninteractive()) return false;
+
+    // A cold headless launch has no physical snapshot. The tray now owns
+    // its replacement, even if the old launch ticket has not expired yet.
+    // Cover both sides of ticket publication without dropping a session exit.
+    exclusive_vdd_prepared_ = false;
+    deferred_restore_.cancel_handshake();
+    return true;
   }
 
   bool

@@ -161,6 +161,22 @@ namespace display_device {
     EXPECT_EQ(calls, "restore save remove ");
   }
 
+  TEST_F(ExclusiveRestore, PrivacyLeaseReleasePreservesTheOnlyPreexistingOutput) {
+    device_info_map_t only { { "dummy", { "DISPLAY1", "VDD", device_state_e::primary } } };
+    display_restore_state_t original {};
+    ASSERT_TRUE(original.capture_exclusive_baseline(dummy_only, only, "VDD", true));
+    persisted = original;
+    saved = persisted.get<display_restore_state_t>();
+    ASSERT_EQ(saved.topology.initial, dummy_only);
+    ASSERT_EQ(saved.exclusive_primary, "dummy");
+    EXPECT_FALSE(saved.ordinary_vdd);
+    display_api.current_topology = dummy_only;
+    display_api.available_devices = only;
+    EXPECT_TRUE(run());
+    EXPECT_EQ(calls, "restore ");
+    EXPECT_TRUE(display_api.available_devices->contains("dummy"));
+  }
+
   TEST_F(ExclusiveRestore, OriginalActiveVddReturnsWithTheDesktopEvenWhenNonresident) {
     saved.topology = { extended, dummy_only };
     display_api.current_topology = dummy_only;
