@@ -441,9 +441,13 @@ namespace display_device {
       restore_state_impl();
     }
     if (pending_restore_ && settings.load_exclusive_baseline()) {
-      return { configure_result_t::result_e::privacy_screen_fail,
-        "Windows has not restored the previous physical display layout.",
-        "Unlock the host and reconnect after the original displays are available." };
+      if (!settings.release_vdd_cleanup()) {
+        return { configure_result_t::result_e::privacy_screen_fail,
+          "Windows has not restored the previous physical display layout.",
+          "Unlock the host and reconnect after the original displays are available." };
+      }
+      // Retire the old retry under the same lock before another display owner starts.
+      stop_timer_and_clear_vdd_state();
     }
 #endif
 
@@ -528,7 +532,14 @@ namespace display_device {
       // VDD creation, identity changes and SETMODES can all change the live
       // desktop. Persist the original outputs even if a VDD already exists.
       if (will_disable_physical_displays || exclusive_vdd_off) {
-        if (!settings.save_exclusive_baseline()) {
+        const auto baseline = settings.save_exclusive_baseline(exclusive_vdd_off);
+        if (baseline == settings_t::baseline_result_e::deferred) {
+          // NVHTTP can probe an already available VDD or retry this entire
+          // preparation. Never create/rebuild one underneath live capture.
+          return { configure_result_t::result_e::deferred_retry,
+            "Windows cannot read the original monitor layout yet.", "Unlock the console desktop and reconnect if needed." };
+        }
+        if (baseline == settings_t::baseline_result_e::failed) {
           return { configure_result_t::result_e::privacy_screen_fail,
             "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
         }
@@ -1256,7 +1267,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  void
+  bool
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1264,19 +1275,26 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return;
+      return false;
     }
-    // A previous session may still be waiting for Windows to accept the saved layout.
-    // The restore path removes that baseline only after a successful revert.
     if (settings.load_exclusive_baseline()) {
-      restore_state_impl(revert_reason_e::persistence_reset);
-      return;
+      if (rtsp_stream::session_busy()) return false;
+      // Explicit protection (including legacy snapshots) requires a verified
+      // restore. An idle user can discard a permanently disconnected ordinary desktop.
+      if (!settings.has_ordinary_vdd_baseline()) {
+        restore_state_impl(revert_reason_e::persistence_reset);
+        return !pending_restore_;
+      }
     }
 #endif
     settings.reset_persistence();
+#ifdef _WIN32
+    if (settings.has_persistent_data()) return false;
+#endif
     deferred_restore_.clear();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
+    return true;
   }
 
   void

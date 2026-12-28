@@ -208,7 +208,7 @@ namespace display_device {
      * The user then accepts that Sunshine is not able to restore the state and "agrees" to
      * do it manually.
      *
-     * @note This also stops the retry timer.
+     * @returns True once persistence is cleared and retries have stopped.
      *
      * EXAMPLES:
      * ```cpp
@@ -225,7 +225,7 @@ namespace display_device {
      * }
      * ```
      */
-    void
+    bool
     reset_persistence();
 
     /**

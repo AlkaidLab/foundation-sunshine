@@ -36,8 +36,10 @@ namespace display_device {
     hdr_state_map_t original_hdr_states;
     std::string exclusive_primary;  // Restore after the original outputs are active again.
     bool vdd_cleanup_pending = false;  // Desktop already restored, only temporary VDD removal remains.
+    bool ordinary_vdd = false;  // Only an ordinary exclusive session permits a manual forced reset.
 
-    bool capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name);
+    bool capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name, bool explicit_privacy);
+    bool keep_vdd_in_topology(const device_info_map_t &devices, const std::string &vdd_name, bool resident) const;
     bool restore_exclusive(const std::string &vdd_name, bool keep_vdd,
       const std::function<bool()> &restore_layout, const std::function<bool()> &save_progress,
       const std::function<bool()> &remove_vdd);

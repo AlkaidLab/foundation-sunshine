@@ -63,6 +63,7 @@ namespace display_device {
     };
     // Keep the original key so an older host can still recognize the protected layout.
     if (!data.exclusive_primary.empty()) json["privacy_primary"] = data.exclusive_primary;
+    if (data.ordinary_vdd) json["ordinary_vdd"] = true;
     if (data.vdd_cleanup_pending) json["vdd_cleanup_pending"] = true;
   }
 
@@ -73,11 +74,13 @@ namespace display_device {
     json.at("original_modes").get_to(data.original_modes);
     json.at("original_hdr_states").get_to(data.original_hdr_states);
     data.exclusive_primary = json.value("privacy_primary", std::string {});
+    // Legacy snapshots belong to explicit physical-screen protection.
+    data.ordinary_vdd = !data.exclusive_primary.empty() && json.value("ordinary_vdd", false);
     data.vdd_cleanup_pending = !data.exclusive_primary.empty() && json.value("vdd_cleanup_pending", false);
   }
 
   bool
-  display_restore_state_t::capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name) {
+  display_restore_state_t::capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name, bool explicit_privacy) {
     // Windows can change the active paths between the two CCD reads. Never
     // commit a partial desktop or replace a previous baseline with the VDD.
     const auto active = get_device_ids_from_topology(live);
@@ -89,6 +92,8 @@ namespace display_device {
       if (active.contains(id) && device.friendly_name != vdd_name) has_original = true;
     }
     if (primary.empty() || !std::ranges::all_of(active, [&](const auto &id) { return devices.contains(id); })) return false;
+    // Never downgrade a previous explicit privacy request on an ordinary Resume.
+    const bool protected_baseline = !exclusive_primary.empty() && !ordinary_vdd;
     const auto previous = get_device_ids_from_topology(topology.initial);
     const bool vdd_only = previous.size() == 1 && devices.contains(*previous.begin()) &&
                           devices.at(*previous.begin()).friendly_name == vdd_name;
@@ -98,6 +103,7 @@ namespace display_device {
       exclusive_primary = primary;
     }
     topology.modified = live;
+    ordinary_vdd = !explicit_privacy && !protected_baseline;
     if (exclusive_primary.empty()) {
       const auto initial_ids = get_device_ids_from_topology(topology.initial);
       const bool saved_primary_available = initial_ids.contains(original_primary_display) && devices.contains(original_primary_display);
@@ -105,6 +111,18 @@ namespace display_device {
     }
     original_primary_display.clear();
     return true;
+  }
+
+  bool
+  display_restore_state_t::keep_vdd_in_topology(const device_info_map_t &devices, const std::string &vdd_name, bool resident) const {
+    if (exclusive_primary.empty()) return resident && is_topology_the_same(topology.initial, topology.modified);
+    if (resident) return true;
+    // An active Zako in the original desktop belongs to the user. A monitor
+    // merely installed but inactive at capture is not an original output.
+    const auto initial = get_device_ids_from_topology(topology.initial);
+    return std::ranges::any_of(devices, [&](const auto &entry) {
+      return entry.second.friendly_name == vdd_name && initial.contains(entry.first);
+    });
   }
 
   bool
@@ -137,12 +155,13 @@ namespace display_device {
     const auto vdd = std::ranges::find_if(*devices, is_vdd);
     // Older physical-screen snapshots may contain only a headless VDD.
     if (vdd != devices->end() && initial.size() == 1 && initial.contains(vdd->first)) return true;
-    if (!original_active(*devices) || (!keep_vdd && vdd != devices->end() && vdd->second.device_state != device_state_e::inactive)) {
+    const bool temporary = vdd != devices->end() && !keep_vdd_in_topology(*devices, vdd_name, keep_vdd);
+    if (!original_active(*devices) || (temporary && vdd->second.device_state != device_state_e::inactive)) {
       // Hotplug can undo the successful switch while cleanup is pending.
       vdd_cleanup_pending = false;
       return false;
     }
-    if (keep_vdd || vdd == devices->end()) return true;
+    if (!temporary) return true;
     if (!vdd_cleanup_pending) {
       vdd_cleanup_pending = true;
       if (!save_progress()) {
@@ -192,10 +211,7 @@ namespace display_device {
       data.original_primary_display.clear();
       data_modified = true;
     }
-    // An interrupted preparation can leave the original extended layout
-    // unchanged, including a temporary VDD that still needs deactivating.
-    const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified) ||
-                                  (!data.exclusive_primary.empty() && !is_topology_the_same(data.topology.initial, restore_topology.initial));
+    const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
     const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
     if (!topology_changed && !restore_settings && data.exclusive_primary.empty()) {
       return {};

@@ -717,9 +717,7 @@ namespace display_device {
       if (!devices) {
         return false;
       }
-      // With no topology switch, keep_live_settings validates the entire clone group.
-      const bool keep_vdd = config::video.vdd_keep_enabled &&
-                            (!data.exclusive_primary.empty() || is_topology_the_same(data.topology.initial, data.topology.modified));
+      const bool keep_vdd = data.keep_vdd_in_topology(*devices, ZAKO_NAME, config::video.vdd_keep_enabled);
       auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_vdd);
       const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_vdd);
       removed_ids.insert(removed_from_modified.begin(), removed_from_modified.end());
@@ -839,15 +837,17 @@ namespace display_device {
      * remove_file("/foo/bar.json");
      * ```
      */
-    void
+    bool
     remove_file(const std::filesystem::path &filepath) {
       try {
         if (!filepath.empty()) {
           std::filesystem::remove(filepath);
         }
+        return true;
       }
       catch (const std::exception &err) {
         BOOST_LOG(error) << "Failed to remove " << filepath << ". Error: " << err.what();
+        return false;
       }
     }
 
@@ -857,25 +857,27 @@ namespace display_device {
 
   settings_t::~settings_t() = default;
 
-  bool
-  settings_t::save_exclusive_baseline() {
-    if (filepath.empty()) return false;
+  settings_t::baseline_result_e
+  settings_t::save_exclusive_baseline(bool explicit_privacy) {
+    if (filepath.empty()) return baseline_result_e::failed;
+    const auto unavailable = explicit_privacy ? baseline_result_e::failed : baseline_result_e::deferred;
+    if (is_changing_settings_going_to_fail()) return unavailable;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
     if (topology.empty()) {
       // A cold headless console has no original screen to save. An inaccessible CCD
       // query or a nonempty set of paths we could not identify is a different result.
       const auto active = w_utils::query_display_config(w_utils::ACTIVE_ONLY_DEVICES);
-      return active && active->paths.empty();
+      return active && active->paths.empty() ? baseline_result_e::ready : unavailable;
     }
     const auto devices = enum_available_devices_checked();
-    if (!devices) return false;
+    if (!devices) return unavailable;
     persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
-    if (!snapshot.capture_exclusive_baseline(topology, *devices, ZAKO_NAME)) return false;
-    if (snapshot.exclusive_primary.empty()) return true;
-    if (!save_settings(filepath, snapshot)) return false;
+    if (!snapshot.capture_exclusive_baseline(topology, *devices, ZAKO_NAME, explicit_privacy)) return unavailable;
+    if (snapshot.exclusive_primary.empty()) return baseline_result_e::ready;
+    if (!save_settings(filepath, snapshot)) return baseline_result_e::failed;
     persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
-    return true;
+    return baseline_result_e::ready;
   }
 
   bool
@@ -885,6 +887,19 @@ namespace display_device {
     if (!saved || saved->exclusive_primary.empty()) return false;
     persistent_data = std::move(saved);
     return true;
+  }
+
+  bool
+  settings_t::release_vdd_cleanup() {
+    // Revalidate the original outputs without removing a display the next
+    // request may reuse. This cannot skip a pending layout restoration.
+    return persistent_data && persistent_data->vdd_cleanup_pending &&
+           revert_settings(revert_reason_e::config_cleanup, true);
+  }
+
+  bool
+  settings_t::has_ordinary_vdd_baseline() const {
+    return persistent_data && persistent_data->ordinary_vdd;
   }
 
   void
@@ -1292,7 +1307,7 @@ namespace display_device {
       }
 
       // 清理持久化数据
-      remove_file(filepath);
+      if (!remove_file(filepath)) return false;
       persistent_data = nullptr;
 
       // 释放音频数据
@@ -1312,7 +1327,7 @@ namespace display_device {
       BOOST_LOG(info) << "Failed to revert settings - proceeding to reset persistence.";
     }
 
-    remove_file(filepath);
+    if (!remove_file(filepath)) return;
     persistent_data = nullptr;
 
     release_audio_sink();
@@ -1342,7 +1357,8 @@ namespace display_device {
 
   void
   settings_t::remove_vdd_from_initial_topology(const std::string &vdd_id) {
-    if (!persistent_data) {
+    // An exclusive snapshot follows the replacement ID via replace_vdd_id.
+    if (!persistent_data || !persistent_data->exclusive_primary.empty()) {
       return;
     }
 

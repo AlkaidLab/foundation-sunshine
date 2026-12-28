@@ -72,14 +72,14 @@ namespace display_device {
     };
     display_restore_state_t saved {};
     display_restore_state_t stale { { dummy_only, dummy_only } };
-    ASSERT_TRUE(stale.capture_exclusive_baseline(extended, devices, "VDD"));
+    ASSERT_TRUE(stale.capture_exclusive_baseline(extended, devices, "VDD", false));
     EXPECT_EQ(stale.topology.initial, extended);
-    ASSERT_TRUE(saved.capture_exclusive_baseline(extended, devices, "VDD"));
+    ASSERT_TRUE(saved.capture_exclusive_baseline(extended, devices, "VDD", false));
     EXPECT_EQ(saved.topology.initial, extended);
     EXPECT_EQ(saved.exclusive_primary, "monitor");
     devices.at("monitor").device_state = device_state_e::inactive;
     devices.at("dummy").device_state = device_state_e::primary;
-    ASSERT_TRUE(saved.capture_exclusive_baseline(dummy_only, devices, "VDD"));
+    ASSERT_TRUE(saved.capture_exclusive_baseline(dummy_only, devices, "VDD", false));
     EXPECT_EQ(saved.topology.initial, extended);
     EXPECT_EQ(saved.topology.modified, dummy_only);
     EXPECT_EQ(saved.exclusive_primary, "monitor");
@@ -88,13 +88,13 @@ namespace display_device {
   TEST_F(DisplaySettingsRestore, PartialCcdReadIsNotAHeadlessBaseline) {
     device_info_map_t devices { { "dummy", { "DISPLAY1", "VDD", device_state_e::primary } } };
     display_restore_state_t saved {};
-    EXPECT_FALSE(saved.capture_exclusive_baseline(extended, devices, "VDD"));
-    EXPECT_FALSE(saved.capture_exclusive_baseline({}, devices, "VDD"));
-    EXPECT_TRUE(saved.capture_exclusive_baseline(dummy_only, devices, "VDD"));
+    EXPECT_FALSE(saved.capture_exclusive_baseline(extended, devices, "VDD", false));
+    EXPECT_FALSE(saved.capture_exclusive_baseline({}, devices, "VDD", false));
+    EXPECT_TRUE(saved.capture_exclusive_baseline(dummy_only, devices, "VDD", false));
     EXPECT_TRUE(saved.topology.initial.empty());
     EXPECT_TRUE(saved.exclusive_primary.empty());
     devices.emplace("monitor", device_info_t { "DISPLAY2", "Panel", device_state_e::active });
-    EXPECT_FALSE(saved.capture_exclusive_baseline(dummy_only, devices, "VDD"));
+    EXPECT_FALSE(saved.capture_exclusive_baseline(dummy_only, devices, "VDD", false));
   }
 
   class ExclusiveRestore: public DisplaySettingsRestore {
@@ -130,10 +130,11 @@ namespace display_device {
     display_restore_state_t before {};
     auto initial = desktop;
     initial.erase("dummy");
-    ASSERT_TRUE(before.capture_exclusive_baseline(monitor_only, initial, "VDD"));
+    ASSERT_TRUE(before.capture_exclusive_baseline(monitor_only, initial, "VDD", true));
     persisted = before;
     ASSERT_EQ(persisted.at("privacy_primary"), "monitor");
     ASSERT_FALSE(persisted.contains("vdd_cleanup_pending"));
+    ASSERT_FALSE(persisted.contains("ordinary_vdd"));
     saved = persisted.get<display_restore_state_t>();
     display_api.current_topology = dummy_only;
     display_api.available_devices = desktop;
@@ -142,13 +143,52 @@ namespace display_device {
     EXPECT_EQ(calls, "restore save remove ");
   }
 
-  TEST_F(ExclusiveRestore, UnchangedExtendedDesktopStillDeactivatesATemporaryVdd) {
+  TEST_F(ExclusiveRestore, OriginalActiveVddReturnsWithTheDesktopEvenWhenNonresident) {
+    saved.topology = { extended, dummy_only };
+    display_api.current_topology = dummy_only;
+    display_api.available_devices = desktop;
+    display_api.available_devices->at("dummy").device_state = device_state_e::active;
+    ASSERT_TRUE(run());
+    EXPECT_EQ(display_api.current_topology, extended);
+    EXPECT_EQ(calls, "restore ");
+    EXPECT_TRUE(display_api.available_devices->contains("dummy"));
+  }
+
+  TEST_F(ExclusiveRestore, TopologyFilteringRespectsOriginalMembershipAcrossAnIdentityChange) {
+    EXPECT_FALSE(saved.keep_vdd_in_topology(desktop, "VDD", false));
+    EXPECT_TRUE(saved.keep_vdd_in_topology(desktop, "VDD", true));
+    saved.topology.initial = extended;
+    EXPECT_TRUE(saved.keep_vdd_in_topology(desktop, "VDD", false));
+    saved.replace_vdd_id("dummy", "replacement");
+    EXPECT_FALSE(saved.keep_vdd_in_topology(desktop, "VDD", false));
+    desktop.emplace("replacement", desktop.at("dummy"));
+    desktop.erase("dummy");
+    EXPECT_TRUE(saved.keep_vdd_in_topology(desktop, "VDD", false));
+  }
+
+  TEST_F(ExclusiveRestore, UnchangedExtendedDesktopKeepsItsVddWithoutSwitching) {
     saved.topology = { extended, extended };
     display_api.current_topology = extended;
     display_api.available_devices = desktop;
-    bool changed = false;
-    EXPECT_TRUE(restore_display_settings(saved, { monitor_only, monitor_only }, changed).success);
-    EXPECT_EQ(display_api.current_topology, monitor_only);
+    display_api.available_devices->at("dummy").device_state = device_state_e::active;
+    EXPECT_TRUE(run());
+    EXPECT_TRUE(display_api.topology_writes.empty());
+    EXPECT_EQ(calls, "restore ");
+  }
+
+  TEST_F(ExclusiveRestore, OnlyOrdinaryBaselinesAllowManualDiscardAfterRestart) {
+    display_restore_state_t state {};
+    ASSERT_TRUE(state.capture_exclusive_baseline(monitor_only, desktop, "VDD", false));
+    persisted = state;
+    state = persisted.get<display_restore_state_t>();
+    EXPECT_TRUE(state.ordinary_vdd);
+    ASSERT_TRUE(state.capture_exclusive_baseline(monitor_only, desktop, "VDD", true));
+    persisted = state;
+    EXPECT_FALSE(persisted.contains("ordinary_vdd"));
+    state = persisted.get<display_restore_state_t>();
+    EXPECT_FALSE(state.ordinary_vdd);
+    ASSERT_TRUE(state.capture_exclusive_baseline(monitor_only, desktop, "VDD", false));
+    EXPECT_FALSE(state.ordinary_vdd);
   }
 
   TEST_F(ExclusiveRestore, NoLayoutWriteWhenCrashRecoveryCannotReadTheLivePaths) {
@@ -189,6 +229,30 @@ namespace display_device {
     remove_ok = true;
     EXPECT_TRUE(run());
     EXPECT_EQ(calls, "restore save remove remove ");
+  }
+
+  TEST_F(ExclusiveRestore, NewOwnerCanTakeOverFailedCleanupWithoutAnotherRemoval) {
+    display_api.available_devices = desktop;
+    remove_ok = false;
+    ASSERT_FALSE(run());
+    saved = persisted.get<display_restore_state_t>();
+    ASSERT_TRUE(saved.vdd_cleanup_pending);
+    display_api.available_devices.reset();
+    EXPECT_FALSE(run(true));
+    display_api.available_devices = desktop;
+    EXPECT_TRUE(run(true));
+    EXPECT_EQ(calls, "restore save remove ");
+  }
+
+  TEST_F(ExclusiveRestore, HandoffRefusesAnUnrelatedReplacementDisplay) {
+    display_api.available_devices = desktop;
+    remove_ok = false;
+    ASSERT_FALSE(run());
+    display_api.available_devices->erase("monitor");
+    display_api.available_devices->emplace("other", device_info_t { "DISPLAY3", "Other", device_state_e::primary });
+    EXPECT_FALSE(run(true));
+    EXPECT_FALSE(saved.vdd_cleanup_pending);
+    EXPECT_EQ(calls, "restore save remove ");
   }
 
   TEST_F(ExclusiveRestore, CleanupVerifiesDepartureAndHandlesLostAcknowledgement) {

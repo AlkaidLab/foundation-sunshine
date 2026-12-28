@@ -241,8 +241,11 @@ namespace display_device {
 
 #ifdef _WIN32
     // Persist before Windows can move the primary or reassign outputs during VDD creation.
-    bool save_exclusive_baseline();
+    enum class baseline_result_e { ready, deferred, failed };
+    baseline_result_e save_exclusive_baseline(bool explicit_privacy);
     bool load_exclusive_baseline();
+    bool release_vdd_cleanup();
+    bool has_ordinary_vdd_baseline() const;
 #endif
 
     /**
