@@ -1737,6 +1737,10 @@
       "qq": "QQ-Gruppe",
       "sponsor": "Sponsor",
       "star": "Auf GitHub mit Stern markieren",
+      "star_copy_manual": "Kopieren fehlgeschlagen. Kopiere den markierten Link manuell.",
+      "star_open_anyway": "Trotzdem öffnen",
+      "star_open_failed": "GitHub konnte nicht geöffnet werden. Kopiere den Link und öffne ihn im Browser.",
+      "starred_cli": "Das GitHub-CLI-Konto hat diesem Repository bereits einen Stern gegeben.",
       "title": "Übersicht"
     },
     "dropped": "verworfene Frames",

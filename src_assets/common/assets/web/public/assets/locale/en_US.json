@@ -1724,6 +1724,10 @@
       "qq": "QQ group",
       "sponsor": "Sponsor",
       "star": "Star on GitHub",
+      "star_copy_manual": "Copy failed. Please copy the selected link manually.",
+      "star_open_anyway": "Open anyway",
+      "star_open_failed": "Couldn’t open GitHub. Copy the link and open it in your browser.",
+      "starred_cli": "The GitHub CLI account has already starred this repository.",
       "title": "Overview"
     },
     "dropped": "frames dropped",

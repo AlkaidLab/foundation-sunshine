@@ -1737,6 +1737,10 @@
       "qq": "Grupa QQ",
       "sponsor": "Sponsor",
       "star": "Gwiazdka na GitHubie",
+      "star_copy_manual": "Kopiowanie nie powiodło się. Skopiuj zaznaczony link ręcznie.",
+      "star_open_anyway": "Otwórz mimo to",
+      "star_open_failed": "Nie udało się otworzyć GitHub. Skopiuj link i otwórz go w przeglądarce.",
+      "starred_cli": "Konto GitHub CLI już przyznało gwiazdkę temu repozytorium.",
       "title": "Przegląd"
     },
     "dropped": "porzuconych klatek",

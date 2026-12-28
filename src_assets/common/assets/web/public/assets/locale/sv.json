@@ -1737,6 +1737,10 @@
       "qq": "QQ-grupp",
       "sponsor": "Sponsra",
       "star": "Stjärnmärk på GitHub",
+      "star_copy_manual": "Kopieringen misslyckades. Kopiera den markerade länken manuellt.",
+      "star_open_anyway": "Öppna ändå",
+      "star_open_failed": "Det gick inte att öppna GitHub. Kopiera länken och öppna den i webbläsaren.",
+      "starred_cli": "Kontot i GitHub CLI har redan stjärnmärkt det här kodförrådet.",
       "title": "Överblick"
     },
     "dropped": "tappade bildrutor",

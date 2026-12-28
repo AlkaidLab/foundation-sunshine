@@ -1739,7 +1739,11 @@
       "pad_saved": "Gamepad type saved. It applies to the next controller a client creates.",
       "qq": "QQ group",
       "sponsor": "Sponsor",
-      "star": "Star on GitHub"
+      "star": "Star on GitHub",
+      "star_copy_manual": "Copy failed. Please copy the selected link manually.",
+      "star_open_anyway": "Open anyway",
+      "star_open_failed": "Couldn’t open GitHub. Copy the link and open it in your browser.",
+      "starred_cli": "The GitHub CLI account has already starred this repository."
     },
     "during_stream": "Shown while streaming",
     "edit": "Edit",
