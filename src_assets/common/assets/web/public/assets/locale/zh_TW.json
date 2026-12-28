@@ -1844,6 +1844,10 @@
       "qq": "QQ 交流群",
       "sponsor": "贊助",
       "star": "在 GitHub 點 Star",
+      "star_copy_manual": "複製失敗，請手動複製已選取的連結。",
+      "star_open_anyway": "仍然開啟儲存庫",
+      "star_open_failed": "無法開啟 GitHub。請複製連結到瀏覽器中開啟。",
+      "starred_cli": "本機 GitHub CLI 帳號已為此儲存庫加星號。",
       "title": "概覽"
     },
     "dropped": "影格被捨棄",

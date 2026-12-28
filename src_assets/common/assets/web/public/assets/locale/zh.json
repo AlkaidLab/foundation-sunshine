@@ -1844,6 +1844,10 @@
       "qq": "QQ 交流群",
       "sponsor": "赞助",
       "star": "在 GitHub 点 Star",
+      "star_copy_manual": "复制失败，请手动复制已选中的链接。",
+      "star_open_anyway": "仍然打开仓库",
+      "star_open_failed": "无法打开 GitHub。请复制链接到浏览器中打开。",
+      "starred_cli": "本机 GitHub CLI 账号已为此仓库点过 Star。",
       "title": "概览"
     },
     "dropped": "帧被丢弃",

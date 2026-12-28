@@ -1846,6 +1846,10 @@
       "qq": "QQ グループ",
       "sponsor": "スポンサー",
       "star": "GitHub でスター",
+      "star_copy_manual": "コピーできませんでした。選択したリンクを手動でコピーしてください。",
+      "star_open_anyway": "それでも開く",
+      "star_open_failed": "GitHub を開けませんでした。リンクをコピーしてブラウザーで開いてください。",
+      "starred_cli": "GitHub CLI のアカウントでは、このリポジトリにスターを付けています。",
       "title": "概要"
     },
     "dropped": "ドロップしたフレーム",
