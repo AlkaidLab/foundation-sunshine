@@ -185,12 +185,27 @@ namespace {
     EXPECT_EQ(display.current, 0);
   }
 
+  TEST_F(StreamRotation, LayoutRollbackDoesNotSaveAnotherLiveStreamsRotation) {
+    auto lookup = [&](const auto &) { return &display; };
+    ASSERT_TRUE(rotations.rotate(phone, display, 90));
+    int saved = -1;
+    ASSERT_TRUE(rotations.revert_layout(lookup, [&](bool allow_modes) {
+      EXPECT_TRUE(allow_modes);
+      saved = display.current;
+      return true;
+    }));
+    EXPECT_EQ(saved, 0);
+    ASSERT_TRUE(rotations.resume(lookup));
+    EXPECT_EQ(display.current, 90);
+  }
+
   TEST_F(StreamRotation, FailedRotationDoesNotBlockPrivacyLayoutRestore) {
     auto lookup = [&](const auto &) { return &display; };
     ASSERT_TRUE(rotations.rotate(phone, display, 90));
     phone->store(false);
     display.fail = true;
-    ASSERT_TRUE(rotations.revert_layout(lookup, [&]() {
+    ASSERT_TRUE(rotations.revert_layout(lookup, [&](bool allow_modes) {
+      EXPECT_FALSE(allow_modes);
       display.fail = false;
       return true;
     }));

@@ -1574,10 +1574,12 @@ namespace display_device {
   bool
   session_t::revert_display_settings(revert_reason_e reason) {
 #ifdef _WIN32
-    auto retry_cleanup = util::fail_guard([this]() {
-      if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+    auto resume_rotation = util::fail_guard([this]() {
+      if (!rotations.resume(w_utils::rotation_by_id)) retry_rotations();
     });
-    return rotations.revert_layout(w_utils::rotation_by_id, [&]() { return settings.revert_settings(reason, true); });
+    return rotations.revert_layout(w_utils::rotation_by_id, [this, reason](bool allow_modes) {
+      return settings.revert_settings(reason, true, allow_modes);
+    });
 #else
     return settings.revert_settings(reason, true);
 #endif

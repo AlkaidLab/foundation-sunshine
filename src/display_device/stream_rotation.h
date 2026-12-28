@@ -87,10 +87,9 @@ namespace display_device {
     template<class Lookup, class Revert>
     bool
     revert_layout(Lookup lookup, Revert revert) {
-      // Restoring the topology can itself make an inaccessible source usable.
-      // Never strand a privacy layout behind a failed orientation change.
-      restore_finished(lookup);
-      return revert();
+      // CCD saves every active path, including other streams' rotations.
+      // A failed suspension must defer mode writes, not topology recovery.
+      return revert(suspend(lookup));
     }
 
   private:

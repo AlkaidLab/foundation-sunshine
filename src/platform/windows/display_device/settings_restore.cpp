@@ -83,7 +83,7 @@ namespace display_device {
   }
 
   display_restore_result_t
-  restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified) {
+  restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified, bool allow_modes) {
     if (!data.privacy_primary.empty() && !data.original_primary_display.empty()) {
       // Earlier privacy snapshots also stored this in the working topology.
       // It can only be made primary after re-enabling its physical output.
@@ -91,9 +91,9 @@ namespace display_device {
       data_modified = true;
     }
     const bool topology_changed = !is_topology_the_same(data.topology.initial, data.topology.modified);
-    const bool restore_settings = !data.original_primary_display.empty() || !data.original_modes.empty() || !data.original_hdr_states.empty();
+    const bool restore_settings = !data.original_primary_display.empty() || (allow_modes && !data.original_modes.empty()) || !data.original_hdr_states.empty();
     if (!topology_changed && !restore_settings && data.privacy_primary.empty()) {
-      return {};
+      return { {}, {}, data.original_modes.empty() };
     }
 
     display_restore_result_t result { get_current_topology(), {} };
@@ -156,7 +156,7 @@ namespace display_device {
 
       if (result.success) {
         restore(data.original_hdr_states, set_hdr_states, "the HDR states");
-        restore(data.original_modes, set_display_modes, "the display modes");
+        if (allow_modes) restore(data.original_modes, set_display_modes, "the display modes");
         // The primary was captured on the working layout. Restore it there if active.
         auto &primary = data.original_primary_display;
         if (restore_working_layout && !primary.empty() && get_device_ids_from_topology(result.active_topology).contains(primary)) {
@@ -206,6 +206,9 @@ namespace display_device {
       }
     }
 
+    // Even when a mode write is unsafe, restore the physical layout and its
+    // primary first. Retain the remaining modes for the next restore attempt.
+    if (!allow_modes && !data.original_modes.empty()) result.success = false;
     return result;
   }
 

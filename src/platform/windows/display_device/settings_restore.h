@@ -45,6 +45,6 @@ namespace display_device {
   };
 
   display_restore_result_t
-  restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified);
+  restore_display_settings(display_restore_state_t &data, const topology_pair_t &restore_topology, bool &data_modified, bool allow_modes = true);
 
 }  // namespace display_device

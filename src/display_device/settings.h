@@ -205,6 +205,12 @@ namespace display_device {
     bool
     revert_settings(revert_reason_e reason = revert_reason_e::stream_ended, bool skip_vdd_destroy = false);
 
+#ifdef _WIN32
+    // Keep the mode baseline for retry if a temporary rotation is still active.
+    bool
+    revert_settings(revert_reason_e reason, bool skip_vdd_destroy, bool allow_modes);
+#endif
+
     /**
      * @brief Reset the persistence and currently held initial display state.
      * @see session_t::reset_persistence for more details.
