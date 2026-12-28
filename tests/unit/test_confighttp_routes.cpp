@@ -21,6 +21,7 @@
 #include "src/config.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/local_auth_token.h"
+#include "src/confighttp/network.h"
 #include "src/confighttp/routes.h"
 #include "src/crypto.h"
 #include "src/file_handler.h"
@@ -217,6 +218,47 @@ TEST_F(ConfigHttpRoutes, RemoteConnectPeersRequiresAuthenticationAndReportsNoSna
   EXPECT_EQ(body["known"], false);
   ASSERT_TRUE(body["peers"].is_array());
   EXPECT_TRUE(body["peers"].empty());
+}
+
+TEST(NetworkProbeRequest, TestOverridesBothSavedAddressesEvenWithMixedCaseAndRefresh) {
+  auto restore = util::fail_guard([saved = config::nvhttp.external_endpoints, legacy = config::nvhttp.external_ip] {
+    config::nvhttp.external_endpoints = saved;
+    config::nvhttp.external_ip = legacy;
+  });
+  config::nvhttp.external_endpoints = "saved.example.net";
+  config::nvhttp.external_ip = "192.0.2.1";
+  web::Request request;
+  for (const auto *query : { "refresh=1&TEST=Temp.example.net%3A57989", "Te%53t=temp.example.net:57989" }) {
+    request.query_string = query;
+    const auto test = confighttp::network::probe_for_request(request);
+    ASSERT_TRUE(test);
+    EXPECT_TRUE(test->refresh);
+    EXPECT_EQ(test->options.external_endpoints, "temp.example.net:57989");
+    EXPECT_TRUE(test->options.external_ip.empty());
+  }
+  request.query_string.clear();
+  const auto normal = confighttp::network::probe_for_request(request);
+  ASSERT_TRUE(normal);
+  EXPECT_FALSE(normal->refresh);
+  EXPECT_EQ(normal->options.external_endpoints, "saved.example.net");
+  EXPECT_EQ(normal->options.external_ip, "192.0.2.1");
+}
+
+TEST_F(ConfigHttpRoutes, InvalidProbeTargetsCannotFallBackToSavedAddresses) {
+  auto client = connect();
+  const web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+  for (const auto *query : { "refresh=1&TEST=", "refresh=1&Test=http%3A%2F%2Fexample.net",
+                             "test=a.example.net&TEST=b.example.net", "refresh=1&Refresh=0" }) {
+    const auto response = client->request("GET", std::string("/api/network/reachability?") + query, "", headers);
+    ASSERT_EQ(response->status_code, "400 Bad Request") << query;
+    EXPECT_EQ(nlohmann::json::parse(response->content.string())["error"], "invalid_probe_query");
+  }
+}
+
+TEST_F(ConfigHttpRoutes, MixedCaseDoctorFilterDoesNotRunEveryGroup) {
+  auto client = connect();
+  const auto response = client->request("GET", "/api/doctor?ONLY=missing-group", "", { { "Authorization", authorization() } });
+  EXPECT_EQ(response->status_code, "400 Bad Request");
 }
 
 TEST_F(ConfigHttpRoutes, NetworkCheckRecognizesLegacyRunIdsAndRejectsAmbiguousSelectors) {
