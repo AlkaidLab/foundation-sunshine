@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,9 +14,11 @@ namespace streaming {
   class capture_target_t {
   public:
     void
-    set(std::string display_name) {
+    set(std::string display_name, std::string device_id = {}) {
       std::lock_guard lock { mutex_ };
       display_name_ = std::move(display_name);
+      device_id_ = std::move(device_id);
+      ++generation_;
     }
 
     std::string
@@ -24,26 +27,42 @@ namespace streaming {
       return display_name_;
     }
 
-    // An inactive device has an empty source name. Never let an unresolved
-    // ID turn into a request for the primary display.
-    template<class Devices>
-    bool
-    resolve_device_id(std::string &id, const Devices &devices) const {
-      const auto it = devices.find(id);
-      if (it == devices.end()) return false;
-      const auto &source = it->second.display_name;
-      if (source.empty() || source != display_name()) return false;
-      // A cloned source cannot be rotated independently via GDI.
-      for (const auto &[other_id, device] : devices) {
-        if (other_id != id && device.display_name == source) return false;
+    // Pin only a specific publication, even when Windows reuses DISPLAYn.
+    struct rotation_t {
+      std::string name;
+      std::string device_id;
+      std::size_t generation {};
+      std::unique_lock<std::mutex> lock;
+
+      bool
+      pin(const capture_target_t &target, const std::shared_ptr<const std::atomic_bool> &alive) {
+        if (lock.owns_lock()) return lock.mutex() == &target.mutex_ && alive && alive->load();
+        std::unique_lock guard { target.mutex_, std::try_to_lock };
+        if (!guard || !alive || !alive->load() || name.empty() || device_id.empty() ||
+            generation != target.generation_ || name != target.display_name_ || device_id != target.device_id_) return false;
+        lock = std::move(guard);
+        return true;
       }
-      id = source;
-      return true;
+    };
+
+    rotation_t
+    rotation() const {
+      std::lock_guard lock { mutex_ };
+      return { display_name_, device_id_, generation_, {} };
+    }
+
+    // Serialize the RUNNING -> STOPPING transition with a pinned display
+    // write. Never hold this lock while stopping threads or joining capture.
+    std::unique_lock<std::mutex>
+    lock_for_stop() const {
+      return std::unique_lock { mutex_ };
     }
 
   private:
     mutable std::mutex mutex_;
     std::string display_name_;
+    std::string device_id_;
+    std::size_t generation_ {};
   };
 
   struct capture_session_t {
@@ -51,11 +70,13 @@ namespace streaming {
     bool running;
     bool control_only;
     std::shared_ptr<capture_target_t> target;
+    std::shared_ptr<const std::atomic_bool> display_request_alive {};
   };
 
   struct capture_target_result_t {
     bool found = false;
     std::shared_ptr<capture_target_t> target;
+    std::shared_ptr<const std::atomic_bool> display_request_alive {};
   };
 
   // First RUNNING video session authenticated by this certificate.
@@ -66,7 +87,7 @@ namespace streaming {
     }
     for (const auto &session : sessions) {
       if (session.running && !session.control_only && session.client_cert_uuid == client_cert_uuid) {
-        return { true, session.target };
+        return { true, session.target, session.display_request_alive };
       }
     }
     return {};
