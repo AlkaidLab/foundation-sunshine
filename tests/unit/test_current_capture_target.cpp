@@ -2,6 +2,7 @@
 #include "src/platform/windows/display_device/rotation_path.h"
 
 #include <gtest/gtest.h>
+#include <chrono>
 #include <future>
 
 namespace {
@@ -65,8 +66,17 @@ namespace {
     EXPECT_FALSE(std::async(std::launch::async, [&] { return other.pin(target, alive); }).get());
     alive->store(false);
     EXPECT_FALSE(pending.pin(target, alive));
-    auto drain = std::async(std::launch::async, [&] { target.clear(); });
+    std::promise<void> started;
+    auto running = started.get_future();
+    auto drain = std::async(std::launch::async, [&] {
+      started.set_value();
+      target.clear();
+    });
+    // Use nonfatal assertions until the pin is released: the future joins on destruction.
+    EXPECT_EQ(running.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+    EXPECT_EQ(drain.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
     pending.lock = {};
+    EXPECT_EQ(drain.wait_for(std::chrono::seconds(3)), std::future_status::ready);
     drain.get();
     EXPECT_TRUE(target.display_name().empty());
     EXPECT_FALSE(other.pin(target, alive));
