@@ -287,7 +287,7 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
   <img src="assets/readme/cubepath-light.png" alt="CubePath" width="168">
 </picture></a>
 
-感谢 CubePath 为 Foundation Sunshine 的 EasyTier 握手节点试点提供云基础设施赞助。 **Hosted on CubePath.**
+感谢 CubePath 为 Foundation Sunshine 提供云基础设施赞助。 **Hosted on CubePath.**
 
 ## 其他贡献者
 

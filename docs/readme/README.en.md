@@ -282,7 +282,7 @@ Enjoying it? Leave a Star. Not that we were checking or anything.
   <img src="../../assets/readme/cubepath-light.png" alt="CubePath" width="168">
 </picture></a>
 
-Thanks to CubePath for supporting Foundation Sunshine's EasyTier handshake-node pilot. **Hosted on CubePath.**
+Thanks to CubePath for providing cloud infrastructure sponsorship to Foundation Sunshine. **Hosted on CubePath.**
 
 ## Other contributors
 
