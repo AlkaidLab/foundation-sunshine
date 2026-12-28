@@ -4987,7 +4987,7 @@ namespace stream {
           if (session) {
             sessions.push_back({ session->client_cert_uuid,
               session->lifecycle.state() == state_e::RUNNING,
-              session->control_only, session->config.monitor.capture_target });
+              session->control_only, session->config.monitor.capture_target, session->display_request_alive });
           }
         }
       }
@@ -5142,6 +5142,10 @@ namespace stream {
             display_device::session_t::get().restore_state_if_no_session_starting();
           }
           else {
+#ifdef _WIN32
+            enter(streaming::join_stage_e::display_restore);
+            display_device::session_t::get().restore_finished_rotations();
+#endif
             // The paused application keeps the streaming layout, so a restore deferred by an earlier
             // cancel must not undo it once another ticket expires.
             display_device::session_t::get().cancel_deferred_restore();
@@ -5159,6 +5163,13 @@ namespace stream {
               config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running());
           }
         }
+#ifdef _WIN32
+        else {
+          // The client that rotated a shared desktop can leave before its peers.
+          enter(streaming::join_stage_e::display_restore);
+          display_device::session_t::get().restore_finished_rotations();
+        }
+#endif
       }
 
       enter(streaming::join_stage_e::bookkeeping);

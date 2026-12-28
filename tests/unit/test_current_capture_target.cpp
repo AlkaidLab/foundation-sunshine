@@ -17,15 +17,19 @@ namespace {
   TEST(CurrentCaptureSelection, UsesCertificateIdentityAndOnlyRunningVideoSessions) {
     auto actual = std::make_shared<capture_target_t>();
     auto other = std::make_shared<capture_target_t>();
+    auto alive = std::make_shared<std::atomic_bool>(true);
     const std::vector<capture_session_t> sessions {
       { "cert-B", true, false, other },
       { "cert-A", false, false, other },
       { "cert-A", true, true, other },
-      { "cert-A", true, false, actual },
+      { "cert-A", true, false, actual, alive },
     };
     const auto result = select_current_capture(sessions, "cert-A");
     EXPECT_TRUE(result.found);
     EXPECT_EQ(result.target, actual);
+    ASSERT_EQ(result.display_request_alive, alive);
+    alive->store(false);
+    EXPECT_FALSE(result.display_request_alive->load());
   }
 
   TEST(CurrentCaptureSelection, NeverFallsBackToAnotherClient) {

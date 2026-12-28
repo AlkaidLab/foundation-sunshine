@@ -44,15 +44,22 @@ namespace display_device {
             std::unique_lock<std::mutex> lock { this->mutex };
             while (keep_alive) {
               can_wake_up = false;
-              if (next_wake_up_time) {
-                // We're going to sleep forever until manually woken up or the time elapses
-                sleep_cv.wait_until(lock, *next_wake_up_time, [this]() { return can_wake_up; });
+              // Keep a local deadline while wait_until releases the shared mutex.
+              auto deadline = next_wake_up_time;
+              if (rotation_retry && (!deadline || rotation_due < *deadline)) deadline = rotation_due;
+              if (deadline) {
+                sleep_cv.wait_until(lock, *deadline, [this]() { return can_wake_up; });
               }
               else {
                 // We're going to sleep forever until manually woken up
                 sleep_cv.wait(lock, [this]() { return can_wake_up; });
               }
 
+              if (!keep_alive) break;
+              if (rotation_retry && std::chrono::steady_clock::now() >= rotation_due) {
+                if (rotation_retry()) rotation_retry = nullptr;
+                else rotation_due = std::chrono::steady_clock::now() + this->timeout_duration;
+              }
               if (next_wake_up_time) {
                 // Timer has just been started, or we have waited for the required amount of time.
                 // We can check which case it is by comparing time points.
@@ -120,6 +127,14 @@ namespace display_device {
       wake_up_thread();
     }
 
+    // Share the worker, never replace the pending topology/lock-screen callback.
+    void
+    retry_rotation(std::function<bool()> retry) {
+      rotation_retry = std::move(retry);
+      rotation_due = std::chrono::steady_clock::now() + timeout_duration;
+      wake_up_thread();
+    }
+
   private:
     /**
      * @brief Manually wake up the thread.
@@ -133,6 +148,8 @@ namespace display_device {
     std::mutex &mutex; /**< A reference to a shared mutex. */
     std::chrono::seconds timeout_duration { 5 }; /**< A retry time for the timer. */
     std::function<bool()> retry_function; /**< Function to be executed until it succeeds. */
+    std::function<bool()> rotation_retry;
+    std::chrono::steady_clock::time_point rotation_due {};
 
     std::condition_variable sleep_cv; /**< Condition variable for waking up thread. */
 
@@ -422,6 +439,32 @@ namespace display_device {
     return vdd_stage_result_e::ready;
   }
 
+#ifdef _WIN32
+  bool
+  session_t::rotate_display(int angle, const std::string &display_name, const stream_rotation_t::owner_t &owner) {
+    std::lock_guard lock { mutex };
+    const auto display = w_utils::read_display_rotation(display_name, {});
+    return display && rotations.rotate(owner, *display, angle);
+  }
+
+  void
+  session_t::restore_finished_rotations() {
+    std::lock_guard lock { mutex };
+    if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+  }
+
+  void
+  session_t::retry_rotations() {
+    timer->retry_rotation([this, remaining = 20]() mutable {
+      if (w_utils::is_user_session_locked()) return false;
+      if (rotations.resume(w_utils::rotation_by_id)) return true;
+      if (--remaining > 0) return false;
+      BOOST_LOG(warning) << "Display rotation still pending after unlock; retrying at the next display change";
+      return true;
+    });
+  }
+#endif
+
   session_t::configure_result_t
   session_t::configure_display(const config::video_t &config,
     const rtsp_stream::launch_session_t &session,
@@ -468,6 +511,24 @@ namespace display_device {
         "Set display, VDD, resolution, refresh rate, and HDR options to Auto or valid values, then try again."
       };
     }
+
+#ifdef _WIN32
+    // Undo the temporary overlay before SETMODES, topology changes and any
+    // persistent CCD writes. Restore it on success and rollback alike.
+    auto resume_rotation = util::fail_guard([this]() {
+      if (!rotations.resume(w_utils::rotation_by_id)) retry_rotations();
+    });
+    if (!rotations.suspend(w_utils::rotation_by_id)) {
+      return { configure_result_t::result_e::modes_fail,
+        "Could not suspend a stream rotation.", "Unlock the host and retry the display change." };
+    }
+    const auto &rotation_id = parsed_config->use_vdd.value_or(false) ? current_vdd_device_id : parsed_config->device_id;
+    if (is_reconfigure && parsed_config->resolution &&
+        config.resolution_change == static_cast<int>(parsed_config_t::resolution_change_e::automatic) &&
+        rotations.swaps_axes(rotation_id, session.display_request_alive)) {
+      std::swap(parsed_config->resolution->width, parsed_config->resolution->height);
+    }
+#endif
 
     // Parsing is side-effect free. From this point on, parsed_config is the
     // single source of truth for whether this session needs VDD preparation.
@@ -649,7 +710,15 @@ namespace display_device {
           const auto result = mode.apply_when_released(
             streaming::display_mode_gate, current_vdd_client_id, current_vdd_device_id,
             settings.active_mode_change_needed(config_copy),
-            [&]() { return settings.apply_active_display_mode(config_copy); });
+            [&]() -> std::optional<bool> {
+#ifdef _WIN32
+              auto resume_rotation = util::fail_guard([this]() {
+                if (!rotations.resume(w_utils::rotation_by_id)) retry_rotations();
+              });
+              if (!rotations.suspend(w_utils::rotation_by_id)) return std::nullopt;
+#endif
+              return settings.apply_active_display_mode(config_copy);
+            });
           using mode_result = deferred_mode_t::result_e;
           if (result == mode_result::stale) return true;
           if (result == mode_result::retry) {
@@ -670,6 +739,9 @@ namespace display_device {
         }
 
         if (!mode.owner_active()) return true;
+#ifdef _WIN32
+        if (!rotations.restore_finished(w_utils::rotation_by_id)) return false;
+#endif
         if (should_prepare_vdd) {
           const auto vdd_stage_result = apply_vdd_display_stage(config_copy, pre_vdd_devices, monitor_created);
           if (vdd_stage_result == vdd_stage_result_e::modes_failed) {
@@ -1175,6 +1247,7 @@ namespace display_device {
 #ifdef _WIN32
     // A failed parallel launch or a departing client does not own another ticket's covers.
     if (!shutting_down && privacy_.acquire()) return;
+    if (shutting_down) rotations.shutdown();
 #endif
     restore_state_impl();
   }
@@ -1183,9 +1256,15 @@ namespace display_device {
   session_t::restore_state_if_no_session_starting() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
-    if (privacy_.acquire()) return;
+    if (privacy_.acquire()) {
+      if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+      return;
+    }
 #endif
     if (rtsp_stream::session_starting()) {
+#ifdef _WIN32
+      if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+#endif
       defer_restore();
       // The last preparation may have missed our request. Retry off the RTSP loop.
       if (!rtsp_stream::session_busy()) rtsp_stream::restore_deferred_display_state_async();
@@ -1284,7 +1363,7 @@ namespace display_device {
       // During exclusive capture the VDD can be the only active Windows path.
       // Removing it first can leave CCD with no active source from which to restore.
       const auto revert = [this, reason]() {
-        if (settings.is_changing_settings_going_to_fail() || !settings.revert_settings(reason, true)) return false;
+        if (settings.is_changing_settings_going_to_fail() || !revert_display_settings(reason)) return false;
         if (!config::video.vdd_keep_enabled) {
           const auto vdd = find_device_by_friendlyname(ZAKO_NAME);
           const auto active = get_device_ids_from_topology(get_current_topology());
@@ -1319,6 +1398,9 @@ namespace display_device {
     // 2. 或者上一次会话已经正常结束且清理了状态
     // 此时不需要恢复拓扑（没有拓扑被修改过），只需要清理可能残留的 VDD
     if (!current_use_vdd.has_value()) {
+#ifdef _WIN32
+      if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+#endif
       BOOST_LOG(debug) << " 无会话配置（current_use_vdd=nullopt），仅执行 VDD 清理";
 
       if (!vdd_id.empty() && !is_keep_enabled) {
@@ -1408,11 +1490,19 @@ namespace display_device {
       }
 
       if (should_destroy) {
-        destroy_vdd_monitor();
+        const bool destroyed = destroy_vdd_monitor();
+#ifdef _WIN32
+        if (destroyed) rotations.forget(vdd_id);
+#endif
         std::this_thread::sleep_for(1000ms);
       }
     }
 
+#ifdef _WIN32
+    // A removed VDD no longer needs a mode switch. Persistent, physical and
+    // headless-protected displays still need cleanup even without a layout.
+    if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();
+#endif
     // 如果 apply_config 从未执行成功，拓扑从未被修改过，不需要恢复
     if (!has_persistent) {
       BOOST_LOG(info) << "apply_config 从未执行成功，跳过拓扑恢复";
@@ -1426,7 +1516,7 @@ namespace display_device {
     BOOST_LOG(debug) << "Checking if reverting settings will fail: " << settings_will_fail;
 
     // VDD生命周期已在上面的逻辑中决定（销毁或保留），通知revert_settings不要再处理VDD销毁
-    if (!settings_will_fail && settings.revert_settings(reason, true)) {
+    if (!settings_will_fail && revert_display_settings(reason)) {
       stop_timer_and_clear_vdd_state();
     }
     else {
@@ -1446,7 +1536,7 @@ namespace display_device {
           return;
         }
 
-        if (!settings.is_changing_settings_going_to_fail() && settings.revert_settings(reason, true)) {
+        if (!settings.is_changing_settings_going_to_fail() && revert_display_settings(reason)) {
           stop_timer_and_clear_vdd_state();
           return;
         }
@@ -1457,12 +1547,20 @@ namespace display_device {
     }
   }
 
+  bool
+  session_t::revert_display_settings(revert_reason_e reason) {
+#ifdef _WIN32
+    if (!rotations.restore_finished(w_utils::rotation_by_id)) return false;
+#endif
+    return settings.revert_settings(reason, true);
+  }
+
   void
   session_t::start_polling_restore(revert_reason_e reason) {
     timer->setup_timer([this, reason, attempts_left = 20]() mutable {
       if (!pending_restore_) return true;
 
-      if (!settings.is_changing_settings_going_to_fail() && settings.revert_settings(reason, true)) {
+      if (!settings.is_changing_settings_going_to_fail() && revert_display_settings(reason)) {
         pending_restore_ = false;
         clear_vdd_state();
         return true;

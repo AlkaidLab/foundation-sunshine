@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,11 +35,13 @@ namespace streaming {
     bool running;
     bool control_only;
     std::shared_ptr<capture_target_t> target;
+    std::shared_ptr<const std::atomic_bool> display_request_alive {};
   };
 
   struct capture_target_result_t {
     bool found = false;
     std::shared_ptr<capture_target_t> target;
+    std::shared_ptr<const std::atomic_bool> display_request_alive {};
   };
 
   // First RUNNING video session authenticated by this certificate.
@@ -49,7 +52,7 @@ namespace streaming {
     }
     for (const auto &session : sessions) {
       if (session.running && !session.control_only && session.client_cert_uuid == client_cert_uuid) {
-        return { true, session.target };
+        return { true, session.target, session.display_request_alive };
       }
     }
     return {};

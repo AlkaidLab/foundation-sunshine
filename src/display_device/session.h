@@ -8,6 +8,7 @@
 // local includes
 #include "settings.h"
 #include "privacy_session.h"
+#include "stream_rotation.h"
 #include "vdd_utils.h"
 
 namespace display_device {
@@ -124,6 +125,12 @@ namespace display_device {
     configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false, const display_intent_t *resolved_intent = nullptr);
 
 #ifdef _WIN32
+    bool
+    rotate_display(int angle, const std::string &display_name, const stream_rotation_t::owner_t &owner);
+
+    void
+    restore_finished_rotations();
+
     // Bind additional clients to the same protected capture until their tickets/streams end.
     bool
     bind_privacy_screen(rtsp_stream::launch_session_t &session);
@@ -362,6 +369,11 @@ namespace display_device {
 
     settings_t settings; /**< A class for managing display device settings. */
     std::mutex mutex; /**< A mutex for ensuring thread-safety. */
+#ifdef _WIN32
+    stream_rotation_t rotations;
+    void retry_rotations();
+#endif
+    bool revert_display_settings(revert_reason_e reason);
     std::string current_vdd_client_id; /**< Current client ID associated with VDD monitor. */
     std::string current_vdd_identifier; /**< Identity passed to the driver when creating this monitor. */
     std::string current_vdd_device_id;

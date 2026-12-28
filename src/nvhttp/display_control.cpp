@@ -1,5 +1,9 @@
 #include "display_control.h"
 
+#ifdef _WIN32
+  #include "src/stream.h"
+#endif
+
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -10,14 +14,13 @@
 #include <nlohmann/json.hpp>
 
 #include "display_scale.h"
-#include "src/config.h"
-#include "src/display_device/display_device.h"
 #include "src/display_device/vdd_capability.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 
 #ifdef _WIN32
-  #include "src/platform/windows/display_device/windows_utils.h"
+  #include "src/display_device/session.h"
+  #include <boost/algorithm/string/predicate.hpp>
 #endif
 
 using json = nlohmann::json;
@@ -60,6 +63,8 @@ namespace nvhttp::display_control {
           return web::StatusCode::bad_request;
         case 404:
           return web::StatusCode::not_found;
+        case 409:
+          return web::StatusCode::conflict;
         case 500:
           return web::StatusCode::internal_server_error;
         case 501:
@@ -192,18 +197,19 @@ namespace nvhttp::display_control {
       auto display_name_param = args.find("display_name");
       std::string display_name = display_name_param != args.end() ? display_name_param->second : "";
 
-      if (display_name.empty() && !config::video.output_name.empty()) {
-        display_name = display_device::get_display_name(config::video.output_name);
-        if (display_name.empty()) {
-          display_name = config::video.output_name;
-        }
-        BOOST_LOG(debug) << "rotate_display: Using current capture display: " << display_name << " (from config: " << config::video.output_name << ")";
+#ifdef _WIN32
+      const auto selected = stream::session::current_capture_for_client(get_client_cert_uuid_from_request(request));
+      const auto captured = selected.target ? selected.target->display_name() : std::string {};
+      if (captured.empty() || (!display_name.empty() && !boost::iequals(display_name, captured))) {
+        response_json["status_code"] = 409;
+        response_json["status_message"] = "No matching active display capture for this client";
+        response_json["success"] = false;
+        send_response(http_status_from_json(response_json));
+        return;
       }
 
-      BOOST_LOG(info) << "rotate_display: Requested angle=" << angle << ", display_name=" << (display_name.empty() ? "(primary)" : display_name);
-
-#ifdef _WIN32
-      bool success = display_device::w_utils::rotate_display(angle, display_name);
+      BOOST_LOG(info) << "rotate_display: Requested angle=" << angle << ", display_name=" << captured;
+      const bool success = display_device::session_t::get().rotate_display(angle, captured, selected.display_request_alive);
       if (success) {
         response_json["success"] = true;
         response_json["angle"] = angle;
