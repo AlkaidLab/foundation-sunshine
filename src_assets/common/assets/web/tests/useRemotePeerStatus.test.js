@@ -238,6 +238,46 @@ test('query errors are limited to safe codes and a replaced core invalidates the
   }
 })
 
+test('a timed-out startup read retries once with a fresh signal and can recover', async (t) => {
+  const { api, pin, requests, queryFailure, peerStatuses, tick } = await openPage(t, { enabled: false })
+  api.read = ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+  await pin.setRemoteConnectEnabled(true)
+  await flush()
+  await tick(5000)
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(queryFailure.value, '')
+
+  api.read = ({ signal }) => {
+    signal.throwIfAborted()
+    return reply({ peer: first, state: 'connected' })
+  }
+  await tick(2999)
+  assert.equal(requests.length, 1)
+  await tick(1)
+  assert.equal(requests[1].signal.aborted, false)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
+  assert.equal(queryFailure.value, '')
+  await tick(30000)
+  assert.equal(requests.length, 2)
+})
+
+test('hiding the page aborts the active follow-up and ignores its late reply', async (t) => {
+  const late = Promise.withResolvers()
+  const { api, pin, requests, setHidden, peerStatuses, tick } = await openPage(t, { enabled: false })
+  api.read = () => Response.json({ status: true, known: false, peers: [] })
+  await pin.setRemoteConnectEnabled(true)
+  await flush()
+  api.read = () => late.promise
+  await tick(3000)
+  assert.equal(requests[1].signal.aborted, false)
+  await setHidden(true)
+  assert.equal(requests[1].signal.aborted, true)
+  late.resolve(reply({ peer: first, state: 'connected' }))
+  await tick(10000)
+  assert.equal(peerStatuses.value.size, 0)
+  assert.equal(requests.length, 2)
+})
+
 test('a failed startup follow-up shows the code once without polling', async (t) => {
   const { api, pin, requests, queryFailure, tick } = await openPage(t, { enabled: false })
   api.read = () => Response.json({ status: true, known: false, failure: 'core_unreachable' })

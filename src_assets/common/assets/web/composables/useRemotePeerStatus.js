@@ -95,14 +95,13 @@ export function useRemotePeerStatus(pin, boundPeersDraft) {
     if (!shown || refreshing || saving) {
       return
     }
-    const controller = new AbortController()
-    const { signal } = controller
+    let activeController
     let retryTimer
     let deadlineTimer
     let retired = false
     onCleanup(() => {
       retired = true
-      controller.abort()
+      activeController?.abort()
       clearTimeout(retryTimer)
       clearTimeout(deadlineTimer)
     })
@@ -126,10 +125,14 @@ export function useRemotePeerStatus(pin, boundPeersDraft) {
           return
         }
       }
-      // The host bounds its own read. This only retires a request it never answered.
+      // A timed-out read must not cancel its follow-up.
+      const controller = new AbortController()
+      activeController = controller
+      const { signal } = controller
       deadlineTimer = setTimeout(() => controller.abort(), readTimeoutMs)
       const data = await apiJson('/api/remote-connect/peers', { cache: 'no-store', signal }).catch(() => null)
       clearTimeout(deadlineTimer)
+      activeController = undefined
       if (retired || document.hidden) {
         return
       }
