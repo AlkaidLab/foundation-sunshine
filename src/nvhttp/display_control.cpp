@@ -197,7 +197,7 @@ namespace nvhttp::display_control {
 
 #ifdef _WIN32
       const auto selected = stream::session::current_capture_for_client(get_client_cert_uuid_from_request(request));
-      auto capture = selected.target ? selected.target->rotation() : streaming::capture_target_t::rotation_t {};
+      auto capture = selected.target ? selected.target->rotation(display_device::w_utils::rotation_device_id) : streaming::capture_target_t::rotation_t {};
 #endif
       auto display_name_param = args.find("display_name");
       std::string display_name = display_name_param != args.end() ? display_name_param->second : "";

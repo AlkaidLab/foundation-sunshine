@@ -55,24 +55,44 @@ namespace {
     EXPECT_FALSE(unique_rotation_source(paths.front(), paths));
   }
 
-  TEST(CurrentCaptureTarget, StopAndCommitAreSerialized) {
+  TEST(CurrentCaptureTarget, StopRevokesNewRequestsWhileTeardownDrainsPinnedWrite) {
     capture_target_t target;
     target.set("DISPLAY1", "{selected}");
     auto alive = std::make_shared<std::atomic_bool>(true);
     auto pending = target.rotation();
     auto other = target.rotation();
-    {
-      auto stop = target.lock_for_stop();
-      EXPECT_FALSE(std::async(std::launch::async, [&] { return pending.pin(target, alive); }).get());
-    }
     ASSERT_TRUE(pending.pin(target, alive));
     EXPECT_FALSE(std::async(std::launch::async, [&] { return other.pin(target, alive); }).get());
+    alive->store(false);
+    EXPECT_FALSE(pending.pin(target, alive));
+    auto drain = std::async(std::launch::async, [&] { target.clear(); });
     pending.lock = {};
-    {
-      auto stop = target.lock_for_stop();
-      alive->store(false);
-    }
+    drain.get();
+    EXPECT_TRUE(target.display_name().empty());
     EXPECT_FALSE(other.pin(target, alive));
+  }
+
+  TEST(CurrentCaptureTarget, RetryMissingMetadataOnlyForTheSamePublication) {
+    capture_target_t target;
+    target.set("DISPLAY1");
+    auto before = target.rotation();
+    EXPECT_TRUE(target.rotation([](const auto &) { return std::string {}; }).device_id.empty());
+    auto recovered = target.rotation([](const auto &) { return std::string { "{selected}" }; });
+    EXPECT_EQ(recovered.device_id, "{selected}");
+    EXPECT_EQ(recovered.generation, before.generation);
+    EXPECT_EQ(target.rotation().device_id, "{selected}");
+    target.clear();
+    auto alive = std::make_shared<std::atomic_bool>(true);
+    EXPECT_FALSE(recovered.pin(target, alive));
+    EXPECT_FALSE(target.rotation().pin(target, alive));
+    target.set("DISPLAY1");
+    const auto stale = target.rotation([&](const auto &) {
+      target.clear();
+      target.set("DISPLAY1", "{replacement}");
+      return std::string { "{old}" };
+    });
+    EXPECT_TRUE(stale.device_id.empty());
+    EXPECT_EQ(target.rotation().device_id, "{replacement}");
   }
 
   TEST(CurrentCaptureSelection, UsesCertificateIdentityAndOnlyRunningVideoSessions) {

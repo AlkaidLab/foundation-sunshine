@@ -51,11 +51,25 @@ namespace streaming {
       return { display_name_, device_id_, generation_, {} };
     }
 
-    // Serialize the RUNNING -> STOPPING transition with a pinned display
-    // write. Never hold this lock while stopping threads or joining capture.
-    std::unique_lock<std::mutex>
-    lock_for_stop() const {
-      return std::unique_lock { mutex_ };
+    // A transient CCD failure at publication should not disable rotation for
+    // the entire stream. Query outside the lock, once per request, and only
+    // publish the result back to the same capture instance.
+    template<class Resolve>
+    rotation_t
+    rotation(Resolve resolve) {
+      auto snapshot = rotation();
+      if (snapshot.name.empty() || !snapshot.device_id.empty()) return snapshot;
+      auto id = resolve(snapshot.name);
+      std::lock_guard lock { mutex_ };
+      if (generation_ != snapshot.generation) return {};
+      if (device_id_.empty()) device_id_ = std::move(id);
+      snapshot.device_id = device_id_;
+      return snapshot;
+    }
+
+    void
+    clear() {
+      set({});
     }
 
   private:
