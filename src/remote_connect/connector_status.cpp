@@ -11,6 +11,10 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/write.hpp>
 
+#ifdef _WIN32
+  #include <iphlpapi.h>
+#endif
+
 #include "peer_url.h"
 #include "src/logging_severity.h"
 
@@ -219,6 +223,35 @@ namespace remote_connect::connector_status {
 
     using clock_t = std::chrono::steady_clock;
 
+#ifdef _WIN32
+    // Match the server half of this exact loopback connection before sending
+    // the request. Checking just the listening port would race port reuse.
+    bool
+    owned_by_core(const target_t &target, std::uint16_t client_port) {
+      DWORD size = 0;
+      const auto table_class = TCP_TABLE_OWNER_PID_CONNECTIONS;
+      if (!target.process_id || !client_port ||
+          GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, table_class, 0) != ERROR_INSUFFICIENT_BUFFER) {
+        return false;
+      }
+      std::vector<std::uint8_t> buffer(size);
+      if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, table_class, 0) != NO_ERROR) {
+        return false;
+      }
+      const auto *table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID *>(buffer.data());
+      const auto loopback = htonl(INADDR_LOOPBACK);
+      for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const auto &row = table->table[i];
+        if (row.dwOwningPid == target.process_id && row.dwState == MIB_TCP_STATE_ESTAB &&
+            row.dwLocalAddr == loopback && row.dwRemoteAddr == loopback &&
+            row.dwLocalPort == htons(target.rpc_port) && row.dwRemotePort == htons(client_port)) {
+          return true;
+        }
+      }
+      return false;
+    }
+#endif
+
     // Runs one socket step within the remaining budget. Expiry closes the
     // socket, which completes any pending operation with an error.
     class step_t {
@@ -229,8 +262,12 @@ namespace remote_connect::connector_status {
       template <class Start>
       bool
       run(Start start) {
-        boost::asio::steady_timer timer(io_, std::max(clock_t::now(), deadline_) - clock_t::now());
-        timer.async_wait([this, &timer](const boost::system::error_code &error) {
+        if (clock_t::now() >= deadline_) {
+          expired_ = true;
+          return false;
+        }
+        boost::asio::steady_timer timer(io_, deadline_);
+        timer.async_wait([this](const boost::system::error_code &error) {
           if (!error) {
             expired_ = true;
             boost::system::error_code ignored;
@@ -243,7 +280,7 @@ namespace remote_connect::connector_status {
         });
         io_.restart();
         io_.run();
-        return !error_;
+        return !error_ && !expired_;
       }
 
       failure_e
@@ -255,8 +292,12 @@ namespace remote_connect::connector_status {
       std::string_view
       describe_error() const {
         namespace asio = boost::asio;
-        if (expired_ || error_ == asio::error::timed_out) return "timeout";
-        if (error_ == asio::error::eof) return "closed";
+        if (expired_ || error_ == asio::error::timed_out) {
+          return "timeout";
+        }
+        if (error_ == asio::error::eof) {
+          return "closed";
+        }
         if (error_ == asio::error::connection_refused || error_ == boost::system::errc::connection_refused) {
           return "refused";
         }
@@ -284,7 +325,7 @@ namespace remote_connect::connector_status {
 
     void
     note(failure_e failure, std::string_view detail, int code) {
-      BOOST_LOG(verbose) << "Connector status unavailable: " << describe(failure) << " (" << detail << ' ' << code << ')';
+      BOOST_LOG(warning) << "EasyTier connector RPC failed: " << describe(failure) << " (" << detail << ' ' << code << ')';
     }
   }  // namespace
 
@@ -517,6 +558,15 @@ namespace remote_connect::connector_status {
         })) {
       return abandon();
     }
+#ifdef _WIN32
+    boost::system::error_code endpoint_error;
+    const auto local = socket.local_endpoint(endpoint_error);
+    if (endpoint_error || !owned_by_core(target, local.port())) {
+      result.failure = failure_e::owner_mismatch;
+      note(result.failure, "owner verification", endpoint_error.value());
+      return result;
+    }
+#endif
     // The buffer only borrows the frame, which must outlive the write below.
     const auto request = list_connectors_frame(transaction_id, rpc_timeout_ms);
     if (!step.run([&](auto done) { asio::async_write(socket, asio::buffer(request), done); })) {

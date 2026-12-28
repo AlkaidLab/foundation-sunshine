@@ -11,13 +11,18 @@
       </MSection>
       <MSection :title="`② ${$t('connections.remote_custom_bound_title')}`">
         <template #action><MChip v-if="remoteConnect.customPeers.length" tone="ok" icon="check_circle" role="status">{{ $t('connections.remote_step_nodes_bound') }}</MChip></template>
-        <MEmpty v-if="!nodeDraft.length" icon="dns" :title="$t(remoteConnect.peerOverridden ? 'connections.remote_access_peer_override' : 'connections.remote_status_not_configured')" />
+        <MBanner v-if="startupPeer" tone="info">
+          {{ $t('connections.remote_access_peer_override') }}
+          <code>{{ maskEasyTierPeer(startupPeer) }}</code>
+          <MChip v-if="peerStatuses.has(startupPeer)" :tone="peerStatuses.get(startupPeer).tone" role="status">{{ $t(peerStatuses.get(startupPeer).key) }}</MChip>
+        </MBanner>
+        <MEmpty v-if="!nodeDraft.length && !startupPeer" icon="dns" :title="$t(remoteConnect.peerOverridden ? 'connections.remote_access_peer_override' : 'connections.remote_status_not_configured')" />
         <div v-else class="pin-peer-list">
           <div v-for="(node, index) in nodeDraft" :key="node.key" class="pin-peer-row">
             <div class="pin-peer-row__body">
               <div class="pin-peer-row__title">
                 {{ index + 1 }} · {{ $t(boundIndex(node.peer) === 0 ? 'connections.remote_custom_primary' : boundIndex(node.peer) > 0 ? 'connections.remote_custom_backup' : 'connections.remote_custom_unbound') }}
-                <template v-if="editingNodeKey !== node.key && peerStatuses.has(node.peer)">
+                <template v-if="editingNodeKey !== node.key && node.peer !== startupPeer && peerStatuses.has(node.peer)">
                   <MChip :tone="peerStatuses.get(node.peer).tone" role="status">{{ $t(peerStatuses.get(node.peer).key) }}</MChip>
                   <span v-if="peerStatuses.get(node.peer).lastFailure"> · {{ $t('connections.remote_peer_last_failure') }}</span>
                 </template>
@@ -46,6 +51,8 @@
           </div>
         </div>
         <MFooter>{{ $t('connections.remote_custom_bound_count', { count: boundPeersDraft.length }) }}</MFooter>
+        <MBanner v-if="stopBlocked" tone="warn">{{ $t('connections.remote_access_switch_override') }}</MBanner>
+        <MBanner v-if="queryFailure" tone="warn" icon="warning">{{ $t('connections.remote_peer_query_failed', { code: queryFailure }) }}</MBanner>
         <MBanner v-if="peerFailure" tone="warn" icon="warning">{{ $t(peerFailureKey) }}</MBanner>
         <MBanner v-if="boundPeersDirty && remoteConnect.enabled && boundPeersDraft.length" tone="warn">{{ $t('connections.remote_custom_apply_warning') }}</MBanner>
         <div v-if="nodeDraftDirty && !nodeDraftConflict" class="pin-peer-list__footer"><MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton><MButton variant="filled" :loading="remoteConnectSaving" :disabled="!nodeDraftCanSave" @click="saveNodeDraft">{{ $t(remoteConnect.enabled && boundPeersDirty ? 'connections.remote_custom_save_apply' : 'connections.remote_custom_save_draft') }}</MButton></div>
@@ -83,6 +90,13 @@
     <MSheet :model-value="addNodeOpen" :title="$t('connections.remote_custom_add_nodes')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closeAddNode()"><div class="pin-custom-peer-editor"><MBanner tone="info" icon="verified_user"><strong>{{ $t('connections.remote_custom_technology') }}</strong><br>{{ $t('connections.remote_custom_secure_mode_required') }}</MBanner><MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }}</MBanner><MField v-model="newNodeName" :label="$t('connections.remote_custom_name_optional')" :placeholder="$t('connections.remote_custom_name_placeholder')" :error="newNodeNameError" :disabled="remoteConnectSaving" /><MField v-model="newNodeAddress" :label="$t('connections.remote_custom_url')" :placeholder="$t('connections.remote_custom_placeholder')" :error="newNodeError" :disabled="remoteConnectSaving" /><MButton variant="text" icon="add" :disabled="remoteConnectSaving" @click="openBatchNodes">{{ $t('connections.remote_custom_add_multiple') }}</MButton></div><template #actions><MButton variant="text" @click="closeAddNode">{{ $t('_common.cancel') }}</MButton><MButton class="pin-pill" :disabled="!!newNodeError || !!newNodeNameError || remoteConnectSaving" @click="addSingleNode">{{ $t('connections.remote_custom_add_to_list') }}</MButton></template></MSheet>
     <MSheet :model-value="batchNodesOpen" :title="$t('connections.remote_custom_add_multiple')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closeBatchNodes()"><div class="pin-custom-peer-editor"><MFooter>{{ $t('connections.remote_custom_batch_help', { count: Math.max(0, MAX_SAVED_NODES - nodeDraft.length) }) }}</MFooter><MField v-model="batchNodeInput" type="textarea" :rows="5" :label="$t('connections.remote_custom_batch_input')" :disabled="remoteConnectSaving" /><MButton variant="filled" icon="search" :disabled="remoteConnectSaving" @click="parseBatchNodes">{{ $t('connections.remote_custom_identify') }}</MButton><div v-if="batchCandidates.length" class="pin-batch-candidates"><label v-for="candidate in batchCandidates" :key="candidate.key" class="pin-batch-candidate"><input v-model="candidate.selected" type="checkbox" :disabled="!candidate.peer || candidate.duplicate || (!candidate.selected && batchSelectedCount >= MAX_SAVED_NODES - nodeDraft.length)" /><span><strong>{{ candidate.peer || candidate.raw }}</strong></span></label></div></div><template #actions><MButton variant="text" @click="closeBatchNodes">{{ $t('_common.cancel') }}</MButton><MButton class="pin-pill" :disabled="!batchSelectedCount || remoteConnectSaving" @click="addBatchNodes">{{ $t('connections.remote_custom_add_selected', { count: batchSelectedCount }) }}</MButton></template></MSheet>
     <ConfirmDialog :show="clearNodesConfirm" dialog-id="clear-remote-nodes" :title="$t('connections.remote_custom_clear_title')" title-icon="warning" tone="danger" :close-label="$t('_common.close')" @close="clearNodesConfirm = false"><p>{{ $t('connections.remote_custom_clear_warning') }}</p><template #actions><MButton variant="text" @click="clearNodesConfirm = false">{{ $t('_common.cancel') }}</MButton><MButton variant="danger" :disabled="!nodeDraftCanSave" @click="confirmSaveNodeDraft">{{ $t('connections.remote_custom_clear_confirm') }}</MButton></template></ConfirmDialog>
+    <ConfirmDialog :show="startConfirm" dialog-id="start-remote-connect" :title="$t('connections.remote_access_enable')" :close-label="$t('_common.close')" @close="startConfirm = false">
+      <p>{{ $t('connections.remote_start_unsaved') }}</p>
+      <template #actions>
+        <MButton variant="text" @click="startConfirm = false">{{ $t('_common.cancel') }}</MButton>
+        <MButton variant="filled" :disabled="remoteSwitchDisabled" @click="confirmStart">{{ $t('connections.remote_start_save') }}</MButton>
+      </template>
+    </ConfirmDialog>
     <MBanner v-if="!remoteConnectLoaded && !loading" tone="warn">{{ $t('connections.remote_access_unavailable') }}</MBanner>
   </div>
 </template>
@@ -103,22 +117,42 @@ const securityOpen = ref(false)
 const helpSteps = computed(() => t('connections.remote_help_steps').split(/\r?\n/).map((step) => step.replace(/^\d+\.\s*/, '').trim()).filter(Boolean))
 const securityNotes = computed(() => t('connections.remote_help_security').split(/\r?\n/).map((item) => item.replace(/^•\s*/, '').trim()).filter(Boolean))
 const remoteServiceStatus = computed(() => {
-  if (!remoteConnectLoaded.value || !remoteConnect.value.runtimeStateKnown) {
+  if (!remoteConnectLoaded.value) {
+    return null
+  }
+  if (!remoteConnect.value.enabled && (remoteConnect.value.running || remoteConnect.value.applyPending)) {
+    return { key: 'connections.remote_service_stopping', tone: 'warn', icon: 'sync' }
+  }
+  if (!remoteConnect.value.runtimeStateKnown) {
     return null
   }
   if (!remoteConnect.value.enabled) {
     return { key: 'connections.remote_service_off', tone: 'neutral', icon: 'power_settings_new' }
   }
-  if (remoteConnect.value.applyPending || !remoteConnect.value.running) {
+  if (remoteConnect.value.applyPending) {
+    return { key: 'connections.remote_service_applying', tone: 'warn', icon: 'sync' }
+  }
+  if (!remoteConnect.value.running) {
     return { key: 'connections.remote_access_starting', tone: 'warn', icon: 'sync' }
   }
   return { key: 'connections.remote_service_started', tone: 'ok', icon: 'check_circle' }
 })
 const pin = usePin(t)
-const { clientsAt, loading, listError, remoteConnect, remoteConnectLoaded, remoteConnectSaving, remoteConnectMessage, remoteConnectMessageTone, remoteSwitchDisabled, remoteSwitchInfo, refreshClients, setRemoteConnectEnabled } = pin
+const { clientsAt, loading, listError, remoteConnect, remoteConnectLoaded, remoteConnectSaving, remoteConnectMessage, remoteConnectMessageTone, refreshClients } = pin
 const draft = useRemotePeerDraft(pin, t, () => {})
-const { nodeDraft, boundPeersDraft, boundPeersDirty, nodeDraftDirty, nodeDraftConflict, nodeDraftCanSave, boundIndex, isBound, bindNode, unbindNode, makePrimary, removeNode, editingNodeKey, editingNodeAddress, editingNodeName, editingNodeError, editingNodeNameError, editNode, cancelEditNode, saveEditedNode, addNodeOpen, newNodeAddress, newNodeName, newNodeError, newNodeNameError, openAddNode, closeAddNode, addSingleNode, batchNodesOpen, batchNodeInput, batchCandidates, batchSelectedCount, openBatchNodes, closeBatchNodes, parseBatchNodes, addBatchNodes, clearNodesConfirm, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft } = draft
-const { peerStatuses, peerFailure, peerFailureKey, visible } = useRemotePeerStatus(pin, boundPeersDraft)
+const {
+  remoteSwitchDisabled, remoteSwitchInfo, setRemoteConnectEnabled, startConfirm, confirmStart,
+  nodeDraft, boundPeersDraft, boundPeersDirty, nodeDraftDirty, nodeDraftConflict, nodeDraftCanSave,
+  boundIndex, isBound, bindNode, unbindNode, makePrimary, removeNode,
+  editingNodeKey, editingNodeAddress, editingNodeName, editingNodeError, editingNodeNameError,
+  editNode, cancelEditNode, saveEditedNode,
+  addNodeOpen, newNodeAddress, newNodeName, newNodeError, newNodeNameError,
+  openAddNode, closeAddNode, addSingleNode,
+  batchNodesOpen, batchNodeInput, batchCandidates, batchSelectedCount,
+  openBatchNodes, closeBatchNodes, parseBatchNodes, addBatchNodes,
+  clearNodesConfirm, stopBlocked, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
+} = draft
+const { peerStatuses, peerFailure, peerFailureKey, queryFailure, startupPeer, visible } = useRemotePeerStatus(pin, boundPeersDraft)
 
 // Only the client list can tell us when the host has finished applying a change.
 watch(() => visible.value && remoteConnect.value.applyPending, (pending, _, onCleanup) => {

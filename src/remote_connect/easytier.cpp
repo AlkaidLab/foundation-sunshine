@@ -282,7 +282,7 @@ namespace remote_connect::easytier {
       return locked;
     }
 
-  // Drop inherited ET_* overrides before the launch sets its own.
+    // Drop inherited ET_* overrides before the launch sets its own.
     boost::process::v1::environment
     core_environment() {
       boost::process::v1::environment environment = boost::this_process::environment();
@@ -460,16 +460,24 @@ namespace remote_connect::easytier {
       DWORD size = 0;
       const auto table_class = TCP_TABLE_OWNER_PID_LISTENER;
       auto error = GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, table_class, 0);
-      if (size == 0 || (error != ERROR_INSUFFICIENT_BUFFER && error != NO_ERROR)) return 0;
+      if (size == 0 || (error != ERROR_INSUFFICIENT_BUFFER && error != NO_ERROR)) {
+        return 0;
+      }
       std::vector<std::uint8_t> buffer(size);
-      if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, table_class, 0) != NO_ERROR) return 0;
+      if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, table_class, 0) != NO_ERROR) {
+        return 0;
+      }
       const auto *table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID *>(buffer.data());
       std::uint16_t found = 0;
       for (DWORD index = 0; index < table->dwNumEntries; ++index) {
         const auto &row = table->table[index];
-        if (row.dwOwningPid != process_id || row.dwLocalAddr != htonl(INADDR_LOOPBACK)) continue;
+        if (row.dwOwningPid != process_id || row.dwLocalAddr != htonl(INADDR_LOOPBACK)) {
+          continue;
+        }
         const auto port = ntohs(static_cast<u_short>(row.dwLocalPort));
-        if (found && found != port) return 0;
+        if (found && found != port) {
+          return 0;
+        }
         found = port;
       }
       return found;

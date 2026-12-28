@@ -31,6 +31,7 @@ export function useRemotePeerDraft(pin, t, onSaved) {
   const batchNodeInput = ref('')
   const batchCandidates = ref([])
   const clearNodesConfirm = ref(false)
+  const startConfirm = ref(false)
   const savingDraft = ref(false)
 
   // Keep the exact list response as the precondition, separate from editable rows.
@@ -51,10 +52,22 @@ export function useRemotePeerDraft(pin, t, onSaved) {
   const baseOutdated = computed(() => remotePeerConflict.value ||
     (!savingDraft.value && !!nodeDraftBase.value && !samePeerSettings(nodeDraftBase.value, savedSettings.value)))
   const nodeDraftConflict = computed(() => baseOutdated.value && hasLocalEdits.value)
+  const stopBlocked = computed(() => boundPeersDirty.value && !boundPeersDraft.value.length &&
+    remoteConnect.value.enabled && remoteConnect.value.enabledOverridden && remoteConnect.value.peerOverridden)
   const nodeDraftCanSave = computed(() => remoteConnectLoaded.value && !loading.value && !remoteConnectSaving.value && !savingDraft.value &&
-    nodeDraftDirty.value && !nodeDraftConflict.value && !editorOpen.value &&
+    nodeDraftDirty.value && !nodeDraftConflict.value && !editorOpen.value && !stopBlocked.value &&
     nodeDraft.value.length <= MAX_SAVED_NODES && boundPeersDraft.value.length <= 3 &&
     boundPeersDraft.value.every((peer) => draftPeers.value.includes(peer)))
+
+  const canStartDraft = computed(() => nodeDraftCanSave.value && !remoteConnect.value.enabled &&
+    !remoteConnect.value.enabledOverridden && remoteConnect.value.credentialsConfigured &&
+    (boundPeersDraft.value.length > 0 || remoteConnect.value.peerOverridden))
+  const remoteSwitchDisabled = computed(() => !remoteConnect.value.enabled && hasLocalEdits.value
+    ? !canStartDraft.value
+    : pin.remoteSwitchDisabled.value)
+  const remoteSwitchInfo = computed(() => canStartDraft.value && !remoteConnect.value.peerOverridden
+    ? 'connections.remote_start_unsaved'
+    : pin.remoteSwitchInfo.value)
 
   const editingNodeError = computed(() => peerFieldError(editingNodeAddress.value, editingNodeKey.value))
   const newNodeError = computed(() => peerFieldError(newNodeAddress.value))
@@ -149,8 +162,10 @@ export function useRemotePeerDraft(pin, t, onSaved) {
   }
 
   // Closing a sheet does not end an inline edit. Cancelling the last edit can make a stale draft clean again.
-  watch([remoteConnectLoaded, baseOutdated, hasLocalEdits], ([loaded, outdated, editing]) => {
-    if (!loaded || outdated) clearNodesConfirm.value = false
+  watch([remoteConnectLoaded, baseOutdated, hasLocalEdits, stopBlocked], ([loaded, outdated, editing, blocked]) => {
+    if (!loaded || outdated || blocked) {
+      clearNodesConfirm.value = false
+    }
     if (loaded && !editing && (!nodeDraftBase.value || outdated)) resetNodeDraft()
   }, { immediate: true })
 
@@ -175,6 +190,7 @@ export function useRemotePeerDraft(pin, t, onSaved) {
       }
       resetNodeDraft()
       if (!remoteConnectMessage.value) onSaved()
+      return true
     } finally {
       savingDraft.value = false
     }
@@ -191,6 +207,28 @@ export function useRemotePeerDraft(pin, t, onSaved) {
     if (!clearNodesConfirm.value) return
     await persistNodeDraft(true)
   }
+
+  const setRemoteConnectEnabled = (enabled) => {
+    if (remoteSwitchDisabled.value || startConfirm.value) return
+    if (enabled && nodeDraftDirty.value) {
+      startConfirm.value = true
+      return
+    }
+    return pin.setRemoteConnectEnabled(enabled)
+  }
+  const confirmStart = async () => {
+    if (!startConfirm.value || !canStartDraft.value) return
+    startConfirm.value = false
+    const requested = [...boundPeersDraft.value]
+    if (!await persistNodeDraft()) return
+    const state = remoteConnect.value
+    if (state.enabled || state.applyPending || pin.remoteSwitchDisabled.value ||
+        remoteConnectMessage.value || !sameOrder(requested, state.customPeers)) return
+    await pin.setRemoteConnectEnabled(true)
+  }
+  watch(canStartDraft, (ready) => {
+    if (!ready) startConfirm.value = false
+  })
 
   watch(batchNodeInput, () => { batchCandidates.value = [] }, { flush: 'sync' })
   const openBatchNodes = () => {
@@ -229,6 +267,7 @@ export function useRemotePeerDraft(pin, t, onSaved) {
     openAddNode, closeAddNode, addSingleNode,
     batchNodesOpen, batchNodeInput, batchCandidates, batchSelectedCount,
     openBatchNodes, closeBatchNodes, parseBatchNodes, addBatchNodes,
-    clearNodesConfirm, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
+    clearNodesConfirm, stopBlocked, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
+    remoteSwitchDisabled, remoteSwitchInfo, setRemoteConnectEnabled, startConfirm, confirmStart,
   }
 }

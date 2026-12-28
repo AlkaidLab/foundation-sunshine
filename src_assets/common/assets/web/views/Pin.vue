@@ -167,6 +167,7 @@
             </div>
           </div>
           <MFooter>{{ $t('connections.remote_custom_bound_count', { count: boundPeersDraft.length }) }}</MFooter>
+          <MBanner v-if="stopBlocked" tone="warn">{{ $t('connections.remote_access_switch_override') }}</MBanner>
           <MBanner v-if="!nodeDraftConflict && boundPeersDirty && remoteConnect.enabled && boundPeersDraft.length" tone="warn">{{ $t('connections.remote_custom_apply_warning') }}</MBanner>
           <MFooter v-if="remoteConnect.customPeers?.length">{{ $t('connections.remote_custom_sync_note') }}</MFooter>
           <div v-if="nodeDraftDirty && !nodeDraftConflict" class="pin-peer-list__footer">
@@ -360,14 +361,19 @@ const {
   openAddNode, closeAddNode, addSingleNode,
   batchNodesOpen, batchNodeInput, batchCandidates, batchSelectedCount,
   openBatchNodes, closeBatchNodes, parseBatchNodes, addBatchNodes,
-  clearNodesConfirm, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
+  clearNodesConfirm, stopBlocked, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
 } = useRemotePeerDraft(pin, t, () => say(t('connections.remote_custom_saved')))
 const remoteConnectStatus = computed(() => {
   if (!remoteConnectLoaded.value) return t(loading.value ? 'pin.loading' : 'connections.remote_access_unavailable')
+  if (!remoteConnect.value.enabled && (remoteConnect.value.applyPending || remoteConnect.value.running)) {
+    return t('connections.remote_service_stopping')
+  }
   if (!remoteConnect.value.runtimeStateKnown) {
     return ''
   }
-  if (remoteConnect.value.applyPending) return t('connections.remote_access_starting')
+  if (remoteConnect.value.applyPending) {
+    return t('connections.remote_service_applying')
+  }
   if (!remoteConnect.value.enabled) return ''
   return remoteConnect.value.running ? t('connections.remote_status_process_running') : t('connections.remote_access_starting')
 })
@@ -375,7 +381,9 @@ const remoteConnectSummary = computed(() => {
   if (!remoteConnectLoaded.value) return t(loading.value ? 'pin.loading' : 'connections.remote_access_unavailable')
   if (remoteConnect.value.peerOverridden) return remoteConnectStatus.value || t('connections.remote_access_peer_override')
   const savedCount = remoteConnect.value.savedPeers?.length || remoteConnect.value.customPeers?.length || 0
-  if (!savedCount) return t('connections.remote_status_not_configured')
+  if (!savedCount) {
+    return remoteConnectStatus.value || t('connections.remote_status_not_configured')
+  }
   const nodes = t('connections.remote_custom_bound_summary', { count: remoteConnect.value.customPeers?.length || 0 })
   return remoteConnectStatus.value ? remoteConnectStatus.value + ' · ' + nodes : nodes
 })
@@ -416,7 +424,9 @@ const DEFAULT_DEVICE_SIZE = 'medium'
 const rowText = (client) => (stateOf(client) === 'streaming' ? t('connections.streaming') : client.deviceSize && (client.deviceSizeSet || client.deviceSize !== DEFAULT_DEVICE_SIZE) ? `${t('pin.device_size')} · ${t(`pin.device_size_${client.deviceSize}`)}` : '')
 const leadTone = (client) => ({ 'm-lead-circle--success': stateOf(client) === 'streaming', 'm-lead-circle--off': stateOf(client) === 'disabled' })
 const remoteAccessText = (client) => {
-  if (client.remoteAccess.pending) return t(remoteConnect.value.enabled ? 'connections.remote_access_starting' : 'connections.remote_status_paused')
+  if (client.remoteAccess.pending || remoteConnect.value.applyPending) {
+    return t('connections.remote_access_applying')
+  }
   if (!client.remoteAccess.enabled) return t('connections.remote_access_paused')
   return t(remoteConnect.value.enabled ? 'connections.remote_access_allowed' : 'connections.remote_access_host_off')
 }

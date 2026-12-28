@@ -543,7 +543,15 @@ TEST(RemoteConnectService, StartupPeerAllowsReenablingWithoutSavingTheTemporaryA
     ASSERT_TRUE(target);
     EXPECT_EQ(target->bound_peers, last_started_discovery_peers);
     EXPECT_EQ(target->rpc_port, 15888u);
+    ASSERT_EQ(set_enabled(false), settings_result_e::applied);
+    ASSERT_EQ(set_enabled(true), settings_result_e::applied);
+    const auto replacement = active_connector_target();
+    ASSERT_TRUE(replacement);
     EXPECT_EQ(target->process_id, 123u);
+    EXPECT_EQ(replacement->process_id, target->process_id);
+    EXPECT_EQ(replacement->rpc_port, target->rpc_port);
+    EXPECT_EQ(replacement->bound_peers, target->bound_peers);
+    EXPECT_NE(*replacement, *target);
     EXPECT_EQ(load_settings(false), saved);
   }
 }
@@ -1070,6 +1078,22 @@ TEST(RemoteConnectService, UnbindingAfterAnotherEditorEnablesTheHostRequiresConf
   EXPECT_FALSE(remote_connect::status().running);
   EXPECT_FALSE(load_settings(false)->easytier_enabled);
   EXPECT_TRUE(load_settings(false)->saved_peers.empty());
+}
+
+TEST(RemoteConnectService, UnbindCannotPromiseAStopOverForcedStartupSettings) {
+  for (const auto key : { "remote_connect_peer", "remote_connect_custom_peer" }) {
+    SCOPED_TRACE(key);
+    ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+    config::overrides[key] = "temporary.example:11010";
+    config::overrides["remote_connect_enabled"] = "yes";
+    ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+    const auto before = load_settings(false);
+    const auto listed = remote_connect::status();
+    const peer_configuration_t base { listed.saved_peers, listed.peer_names, listed.custom_peers };
+    EXPECT_EQ(set_peer_configuration({}, {}, {}, base, true), settings_result_e::startup_override);
+    EXPECT_EQ(load_settings(false), before);
+    EXPECT_TRUE(remote_connect::status().running);
+  }
 }
 
 TEST(RemoteConnectService, AConfirmedStopStillChecksTheOriginalBindings) {

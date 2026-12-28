@@ -218,6 +218,33 @@ test('saving a peer catalogue and a separate bound list sends both lists', async
   assert.deepEqual(pin.remoteConnect.value.peerNames, { 'udp://one.example:11010': '家里节点', 'udp://two.example:11010': '备用节点二' })
 })
 
+test('saving a pending stop keeps device permissions pending until the host confirms it', async (t) => {
+  const pin = usePin((key) => key)
+  pin.clients.value = [{ uuid: 'phone', remoteAccess: { enabled: true, pending: false } }]
+  const state = { enabled: false, running: true, applyPending: true, code: 'apply_pending' }
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ saved: true, ...state }))
+  assert.equal(await pin.saveRemoteCustomPeers([], [], {}, undefined, true), true)
+  assert.equal(pin.remoteConnect.value.running, true)
+  assert.equal(pin.remoteConnectMessage.value, 'connections.remote_access_applying')
+  assert.equal(pin.remoteConnectMessageTone.value, 'warn')
+  assert.deepEqual(pin.clients.value[0].remoteAccess, { enabled: true, pending: true })
+  Object.assign(state, { running: false, applyPending: false, code: '' })
+  assert.equal(await pin.saveRemoteCustomPeers([]), true)
+  assert.equal(pin.remoteConnectMessage.value, '')
+  assert.deepEqual(pin.clients.value[0].remoteAccess, { enabled: true, pending: false })
+})
+
+test('a startup override can reject a confirmed stop without clearing the current bindings', async (t) => {
+  const pin = usePin((key) => key)
+  const peers = ['udp://one.example:11010']
+  pin.remoteConnect.value = { enabled: true, running: true, customPeers: peers }
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ saved: false, status: false, code: 'startup_override' }))
+  assert.equal(await pin.saveRemoteCustomPeers([], [], {}, undefined, true), false)
+  assert.equal(pin.remoteConnectMessage.value, 'connections.remote_access_switch_override')
+  assert.deepEqual(pin.remoteConnect.value.customPeers, peers)
+  assert.equal(pin.remoteConnect.value.running, true)
+})
+
 test('duplicate normalized peer addresses and display names are rejected before saving', async (t) => {
   let requests = 0
   t.mock.method(globalThis, 'fetch', async () => { requests += 1; return jsonResponse({ status: true }) })

@@ -20,6 +20,10 @@
 #include <boost/asio/read.hpp>
 #include <boost/asio/write.hpp>
 
+#ifdef _WIN32
+  #include <windows.h>
+#endif
+
 #include "src/remote_connect/connector_status.h"
 
 namespace {
@@ -213,6 +217,15 @@ namespace {
       std::size_t offset_ = 0;
     };
   }  // namespace wire
+
+  target_t
+  local_target(std::uint16_t port) {
+#ifdef _WIN32
+    return {port, bound_peers, GetCurrentProcessId()};
+#else
+    return {port, bound_peers, 0};
+#endif
+  }
 
   // Serves one portal connection the way the core does: take one frame, then
   // answer or close. Every wait is bounded so a failing test cannot hang.
@@ -486,7 +499,7 @@ TEST(ConnectorStatusQuery, ReadsTheBindingStatesFromThePortal) {
   fake_portal_t portal([&](const std::vector<std::uint8_t> &) {
     return wire::concat(wire::frame(first), wire::frame(second));
   });
-  const auto result = query(target_t {portal.port(), bound_peers}, 2s);
+  const auto result = query(local_target(portal.port()), 2s);
   EXPECT_EQ(result.failure, failure_e::none) << remote_connect::connector_status::describe(result.failure);
   ASSERT_EQ(result.peers.size(), 3u);
   EXPECT_EQ(result.peers[0].state, "disconnected");
@@ -498,6 +511,16 @@ TEST(ConnectorStatusQuery, ReadsTheBindingStatesFromThePortal) {
   ASSERT_EQ(request.size(), 85u);
   EXPECT_EQ(request, remote_connect::connector_status::list_connectors_frame(1, 1000));
 }
+
+#ifdef _WIN32
+TEST(ConnectorStatusQuery, RejectsAnotherProcessBeforeSendingTheRequest) {
+  fake_portal_t portal([](const auto &) { return std::vector<std::uint8_t> {}; });
+  auto target = local_target(portal.port());
+  ++target.process_id;
+  EXPECT_EQ(query(target, 2s).failure, failure_e::owner_mismatch);
+  EXPECT_TRUE(portal.request().empty());
+}
+#endif
 
 TEST(ConnectorStatusQuery, ReportsAnAbsentPortalWithinTheBudget) {
   namespace asio = boost::asio;
@@ -511,20 +534,20 @@ TEST(ConnectorStatusQuery, ReportsAnAbsentPortalWithinTheBudget) {
   probe.close(ignored);
 
   const auto started = std::chrono::steady_clock::now();
-  const auto result = query(target_t {unused_port, bound_peers}, 500ms);
+  const auto result = query(local_target(unused_port), 500ms);
   // Windows reports a closed loopback port only after its SYN retries, so the
   // budget ends first; either way the page learns that nothing was reached.
   EXPECT_TRUE(result.failure == failure_e::core_unreachable || result.failure == failure_e::timeout)
       << remote_connect::connector_status::describe(result.failure);
   EXPECT_LT(std::chrono::steady_clock::now() - started, 700ms);
-  const auto absent = query(target_t {0, bound_peers});
+  const auto absent = query(local_target(0));
   EXPECT_EQ(absent.failure, failure_e::core_unreachable);
 }
 
 TEST(ConnectorStatusQuery, ReportsAPortalThatClosesWithoutAReply) {
   fake_portal_t portal([](const std::vector<std::uint8_t> &) { return std::vector<std::uint8_t> {}; });
   const auto started = std::chrono::steady_clock::now();
-  const auto result = query(target_t {portal.port(), bound_peers}, 500ms);
+  const auto result = query(local_target(portal.port()), 500ms);
   const auto elapsed = std::chrono::steady_clock::now() - started;
   EXPECT_LT(elapsed, 400ms);
   EXPECT_EQ(result.failure, failure_e::core_unreachable);
@@ -536,7 +559,7 @@ TEST(ConnectorStatusQuery, TimesOutWhenThePortalHoldsTheConnection) {
     return std::vector<std::uint8_t> {};
   });
   const auto started = std::chrono::steady_clock::now();
-  const auto result = query(target_t {portal.port(), bound_peers}, 500ms);
+  const auto result = query(local_target(portal.port()), 500ms);
   const auto elapsed = std::chrono::steady_clock::now() - started;
   EXPECT_EQ(result.failure, failure_e::timeout);
   EXPECT_GE(elapsed, 450ms);
@@ -547,17 +570,17 @@ TEST(ConnectorStatusQuery, ReportsRpcErrorsAndGarbageReplies) {
   fake_portal_t denied([](const std::vector<std::uint8_t> &) {
     return wire::frame(wire::piece(wire::rpc_error(3), 1, 0));
   });
-  const auto result = query(target_t {denied.port(), bound_peers}, 2s);
+  const auto result = query(local_target(denied.port()), 2s);
   EXPECT_EQ(result.failure, failure_e::rpc_error);
   EXPECT_EQ(result.rpc_error_kind, 3u);
 
   fake_portal_t garbage([](const std::vector<std::uint8_t> &) {
     return wire::frame(std::vector<std::uint8_t> {0xff, 0xff, 0xff});
   });
-  EXPECT_EQ(query(target_t {garbage.port(), bound_peers}, 2s).failure, failure_e::protocol);
+  EXPECT_EQ(query(local_target(garbage.port()), 2s).failure, failure_e::protocol);
 
   fake_portal_t wrong_type([](const std::vector<std::uint8_t> &) {
     return wire::frame(wire::piece(wire::list({}), 1, 0), 8);
   });
-  EXPECT_EQ(query(target_t {wrong_type.port(), bound_peers}, 2s).failure, failure_e::protocol);
+  EXPECT_EQ(query(local_target(wrong_type.port()), 2s).failure, failure_e::protocol);
 }

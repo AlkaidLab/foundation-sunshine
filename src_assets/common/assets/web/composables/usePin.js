@@ -197,7 +197,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     custom_peer_required: 'connections.remote_custom_bind_required',
     startup_override: 'connections.remote_access_switch_override',
     invalid_peer: 'connections.remote_custom_invalid',
-    apply_pending: 'connections.remote_access_starting',
+    apply_pending: 'connections.remote_access_applying',
     invalid_settings: 'connections.action_failed',
     invalid_device_or_settings: 'connections.action_failed',
     service_unavailable: 'connections.remote_access_unavailable',
@@ -297,6 +297,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
           applyPending: data.applyPending === true,
           runtimeStateKnown: data.runtimeStateKnown ?? remoteConnect.value.runtimeStateKnown,
         }
+        markRemoteAccessPending(data.applyPending === true)
         if (data.code) {
           showRemoteMessage(translate(remoteConnectErrorKey(data.code)), data.code === 'apply_pending' ? 'warn' : 'error', data.code !== 'apply_pending')
         }

@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace remote_connect::connector_status {
-  // Why no connector list reached the page. Values are stable for the log.
+  // Stable codes shared by the status endpoint and the log.
   enum class failure_e : std::uint8_t {
     none,
     // The loopback management portal refused the connection or dropped it
@@ -19,6 +19,7 @@ namespace remote_connect::connector_status {
     protocol,
     unsupported,
     rpc_error,
+    owner_mismatch,
   };
 
   constexpr std::string_view
@@ -30,6 +31,7 @@ namespace remote_connect::connector_status {
       case failure_e::protocol: return "protocol";
       case failure_e::unsupported: return "unsupported";
       case failure_e::rpc_error: return "rpc_error";
+      case failure_e::owner_mismatch: return "owner_mismatch";
     }
     return "unknown";
   }
@@ -37,9 +39,9 @@ namespace remote_connect::connector_status {
   struct target_t {
     std::uint16_t rpc_port;
     std::vector<std::string> bound_peers;
-    // The core that owns the portal. A restarted core may reuse the port, so
-    // the caller compares this as well before trusting a reply.
     std::uint32_t process_id;
+    // A replacement core can reuse both the port and the process id.
+    std::uint64_t generation = 0;
 
     bool operator==(const target_t &) const = default;
   };

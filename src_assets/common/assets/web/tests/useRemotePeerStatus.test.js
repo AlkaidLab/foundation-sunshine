@@ -194,7 +194,7 @@ test('a queued connection does not report a failure before EasyTier has tried it
 })
 
 test('refresh keeps a confirmed connection through unreadable replies until EasyTier reports failure', async (t) => {
-  const { api, pin, peerStatuses, peerFailure, peerFailureKey, tick } = await openPage(t)
+  const { api, pin, peerStatuses, peerFailure, peerFailureKey, queryFailure, tick } = await openPage(t)
   const connected = peerStatuses.value.get(first)
   const pending = Promise.withResolvers()
   api.read = () => pending.promise
@@ -204,22 +204,109 @@ test('refresh keeps a confirmed connection through unreadable replies until Easy
   pending.resolve(reply({ peer: first, state: 'unknown' }))
   await flush()
   assert.equal(peerStatuses.value.get(first), connected)
+  assert.equal(queryFailure.value, 'unavailable')
   api.read = () => Response.json({ status: false }, { status: 503 })
   await pin.refreshClients()
   await flush()
   assert.equal(peerStatuses.value.get(first), connected)
+  assert.equal(queryFailure.value, 'request_failed')
   api.read = ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
   await pin.refreshClients()
   await flush()
   await tick(5000)
   assert.equal(peerStatuses.value.get(first), connected)
+  assert.equal(queryFailure.value, 'request_timeout')
   assert.equal(peerFailure.value, false)
   api.read = () => reply({ peer: first, state: 'disconnected', error: 'refused' })
   await pin.refreshClients()
   await flush()
   assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_disconnected')
+  assert.equal(queryFailure.value, '')
   assert.equal(peerFailure.value, true)
   assert.equal(peerFailureKey.value, 'connections.remote_peer_failure_refused')
+})
+
+test('query errors are limited to safe codes and a replaced core invalidates the snapshot', async (t) => {
+  const { api, pin, peerStatuses, queryFailure, peerFailure } = await openPage(t)
+  for (const failure of ['owner_mismatch', 'rpc_error', first, 'target_changed']) {
+    api.read = () => Response.json({ status: true, known: false, failure })
+    await pin.refreshClients()
+    await flush()
+    assert.equal(queryFailure.value, failure === first ? 'unavailable' : failure)
+    assert.equal(peerStatuses.value.has(first), failure !== 'target_changed')
+    assert.equal(peerFailure.value, false)
+  }
+})
+
+test('a failed startup follow-up shows the code once without polling', async (t) => {
+  const { api, pin, requests, queryFailure, tick } = await openPage(t, { enabled: false })
+  api.read = () => Response.json({ status: true, known: false, failure: 'core_unreachable' })
+  await pin.setRemoteConnectEnabled(true)
+  await flush()
+  assert.equal(queryFailure.value, '')
+  await tick(3000)
+  assert.equal(queryFailure.value, 'core_unreachable')
+  await tick(30000)
+  assert.equal(requests.length, 2)
+})
+
+test('visibility changes retain confirmed status and distinguish a read error from a failed connection', async (t) => {
+  const { api, pin, setHidden, peerStatuses, peerFailure, queryFailure } = await openPage(t)
+  await setHidden(true)
+  api.read = () => Response.json({ status: true, known: false, failure: 'timeout' })
+  await setHidden(false)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
+  assert.equal(peerFailure.value, false)
+  assert.equal(queryFailure.value, 'timeout')
+  api.read = () => reply({ peer: first, state: 'disconnected', error: 'refused' })
+  await pin.refreshClients()
+  await flush()
+  assert.equal(queryFailure.value, '')
+  assert.equal(peerFailure.value, true)
+})
+
+test('a temporary primary can report status without any saved binding', async (t) => {
+  const { api, host, pin, startupPeer, peerStatuses, requests } = await openPage(t)
+  Object.assign(host, { peerOverridden: true, customPeers: [], savedPeers: [] })
+  api.read = () => reply({ peer: second, state: 'connected' })
+  await pin.refreshClients()
+  await flush()
+  assert.equal(requests.length, 2)
+  assert.equal(startupPeer.value, second)
+  assert.deepEqual([...peerStatuses.value.keys()], [second])
+})
+
+test('failed list refresh resumes a cancelled connection check', async (t) => {
+  const { api, pin, requests, tick, peerStatuses } = await openPage(t, {
+    read: () => reply({ peer: first, state: 'connecting' }),
+  })
+  t.mock.method(console, 'error', () => {})
+  globalThis.fetch.mock.mockImplementationOnce(() => Response.json({}, { status: 503 }))
+  api.read = () => reply({ peer: first, state: 'connected' })
+  assert.equal(await pin.refreshClients(), false)
+  await flush()
+  await tick(6000)
+  assert.equal(requests.length, 2)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
+})
+
+test('renaming during startup keeps exactly one follow-up for a missing status', async (t) => {
+  const { api, pin, draft, requests, tick, queryFailure, peerStatuses } = await openPage(t, { enabled: false })
+  api.read = () => Response.json({ status: true, known: false, failure: 'core_unreachable' })
+  await pin.setRemoteConnectEnabled(true)
+  await flush()
+  draft.editNode(draft.nodeDraft.value[0])
+  draft.editingNodeName.value = 'New name'
+  draft.saveEditedNode()
+  await draft.saveNodeDraft()
+  await flush()
+  assert.equal(queryFailure.value, '')
+  assert.equal(requests.length, 2)
+  api.read = () => reply({ peer: first, state: 'connected' })
+  await tick(3000)
+  await tick(30000)
+  assert.equal(requests.length, 3)
+  assert.equal(peerStatuses.value.get(first).key, 'connections.remote_peer_connected')
 })
 
 test('a changed binding starts with no cached connection even when a peer is reused', async (t) => {

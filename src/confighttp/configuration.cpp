@@ -148,6 +148,7 @@ namespace confighttp::configuration {
                                 { "applyPending", state.apply_pending },
                                 { "runtimeStateKnown", state.runtime_state_known },
                                 { "code", result == remote_connect::settings_result_e::invalid              ? "invalid_peer" :
+                                          result == remote_connect::settings_result_e::startup_override     ? "startup_override" :
                                           result == remote_connect::settings_result_e::unavailable          ? "service_unavailable" :
                                           result == remote_connect::settings_result_e::retry_pending        ? "apply_pending" :
                                           result == remote_connect::settings_result_e::credentials_required ? "credentials_required" :
@@ -204,12 +205,17 @@ namespace confighttp::configuration {
         { "peers", json::array() },
       };
       const auto target = remote_connect::active_connector_target();
-      if (target) {
+      if (!target) {
+        output["failure"] = "unavailable";
+      } else {
         // Never hold the pairing lock across the portal read. Discard a reply
         // from a core that was stopped or replaced while it was in flight.
         const auto result = remote_connect::connector_status::query(*target);
-        if (result.failure == remote_connect::connector_status::failure_e::none &&
-            remote_connect::active_connector_target() == target) {
+        if (remote_connect::active_connector_target() != target) {
+          output["failure"] = "target_changed";
+        } else if (result.failure != remote_connect::connector_status::failure_e::none) {
+          output["failure"] = remote_connect::connector_status::describe(result.failure);
+        } else {
           output["known"] = true;
           for (const auto &peer : result.peers) {
             output["peers"].push_back(json {

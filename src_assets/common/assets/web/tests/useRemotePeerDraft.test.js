@@ -26,8 +26,14 @@ async function openDraft(t) {
       const { peers, peerNames, boundPeers } = host.settings
       return Response.json({
         status: true, named_certs: [],
-        remoteConnect: { enabled: host.enabled, savedPeers: peers, peerNames, customPeers: boundPeers },
+        remoteConnect: { enabled: host.enabled, credentialsConfigured: true, savedPeers: peers, peerNames, customPeers: boundPeers },
       })
+    }
+    if (url === '/api/remote-connect/enabled') {
+      const payload = JSON.parse(options.body)
+      posts.push(payload)
+      host.enabled = payload.enabled
+      return Response.json({ status: true, saved: true, enabled: host.enabled, running: host.enabled })
     }
     assert.equal(url, '/api/remote-connect/custom-peer')
     assert.equal(options.method, 'POST')
@@ -46,6 +52,62 @@ async function openDraft(t) {
   await pin.refreshClients()
   return { pin, draft, host, posts, onSaved }
 }
+
+test('starting with unsaved bindings requires confirmation and saves before enabling', async (t) => {
+  const { pin, draft, host, posts } = await openDraft(t)
+  host.enabled = false
+  await pin.refreshClients()
+  draft.makePrimary(draft.nodeDraft.value[0].key)
+  draft.setRemoteConnectEnabled(true)
+  assert.equal(draft.startConfirm.value, true)
+  assert.deepEqual(posts, [])
+  draft.startConfirm.value = false
+  await draft.confirmStart()
+  assert.deepEqual(posts, [])
+  assert.equal(draft.nodeDraftDirty.value, true)
+  draft.setRemoteConnectEnabled(true)
+  await Promise.all([draft.confirmStart(), draft.confirmStart()])
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[0].boundPeers, [first, second])
+  assert.deepEqual(posts[1], { enabled: true })
+  assert.equal(draft.nodeDraftDirty.value, false)
+  assert.equal(pin.remoteConnect.value.enabled, true)
+  draft.unbindNode(draft.nodeDraft.value[0].key)
+  await draft.setRemoteConnectEnabled(false)
+  assert.deepEqual(posts[2], { enabled: false })
+  assert.equal(draft.nodeDraftDirty.value, true)
+})
+
+test('a first node can start after confirmation, a conflicting save never starts the old bindings', async (t) => {
+  const { pin, draft, host, posts } = await openDraft(t)
+  host.settings = { peers: [], peerNames: {}, boundPeers: [] }
+  host.enabled = false
+  await pin.refreshClients()
+  await nextTick()
+  assert.equal(draft.remoteSwitchDisabled.value, true)
+  draft.openAddNode()
+  draft.newNodeAddress.value = first
+  draft.addSingleNode()
+  assert.equal(draft.remoteSwitchDisabled.value, false)
+  draft.setRemoteConnectEnabled(true)
+  host.conflict = true
+  await draft.confirmStart()
+  assert.equal(posts.length, 1)
+  assert.equal(host.enabled, false)
+  assert.equal(draft.nodeDraftConflict.value, true)
+  assert.equal(draft.remoteSwitchDisabled.value, true)
+  assert.deepEqual(draft.boundPeersDraft.value, [first])
+})
+
+test('a forced startup peer and switch prevent confirming a stop that cannot take effect', async (t) => {
+  const { pin, draft, posts } = await openDraft(t)
+  Object.assign(pin.remoteConnect.value, { enabledOverridden: true, peerOverridden: true })
+  for (const node of draft.nodeDraft.value) draft.unbindNode(node.key)
+  assert.equal(draft.stopBlocked.value, true)
+  await draft.saveNodeDraft()
+  assert.equal(draft.clearNodesConfirm.value, false)
+  assert.deepEqual(posts, [])
+})
 
 test('saved nodes have an explicit selectable binding state with the three-node limit', async (t) => {
   const { draft } = await openDraft(t)
