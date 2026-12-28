@@ -1293,8 +1293,10 @@ namespace display_device {
       const auto restore_layout = [&]() {
         return try_revert_settings(data, data_updated, skip_vdd_destroy || exclusive);
       };
+      const auto cleanup = config::video.vdd_keep_enabled ? vdd_cleanup_e::keep :
+                           skip_vdd_destroy ? vdd_cleanup_e::handoff : vdd_cleanup_e::remove;
       const bool success = exclusive ?
-        data.restore_exclusive(ZAKO_NAME, config::video.vdd_keep_enabled || skip_vdd_destroy,
+        data.restore_exclusive(ZAKO_NAME, cleanup,
           restore_layout, [&]() { return save_settings(filepath, data); },
           []() { return display_device::session_t::get().destroy_vdd_monitor(); }) :
         restore_layout();
@@ -1320,17 +1322,17 @@ namespace display_device {
     return true;
   }
 
-  void
+  bool
   settings_t::reset_persistence() {
     BOOST_LOG(info) << "Purging persistent display device data (trying to reset settings one last time).";
     if (persistent_data && !revert_settings(revert_reason_e::persistence_reset)) {
       BOOST_LOG(info) << "Failed to revert settings - proceeding to reset persistence.";
     }
 
-    if (!remove_file(filepath)) return;
+    if (!remove_file(filepath)) return false;
     persistent_data = nullptr;
-
     release_audio_sink();
+    return true;
   }
 
   bool

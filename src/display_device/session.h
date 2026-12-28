@@ -75,6 +75,7 @@ namespace display_device {
       enum class result_e {
         success,
         deferred_retry,
+        baseline_pending,  // Exclusive layout has not been prepared. Do not probe yet.
         vdd_not_installed,
         vdd_unavailable,
         vdd_create_failed,
@@ -88,9 +89,17 @@ namespace display_device {
         revert_fail
       };
 
+      bool retryable() const {
+        return result == result_e::deferred_retry || result == result_e::baseline_pending;
+      }
+
+      bool can_probe() const {
+        return result == result_e::success || result == result_e::deferred_retry;
+      }
+
       explicit
       operator bool() const {
-        return result == result_e::success || result == result_e::deferred_retry;
+        return can_probe();
       }
 
       result_e result;
@@ -338,6 +347,10 @@ namespace display_device {
 
     std::shared_ptr<std::atomic_bool>
     start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image, std::string &failure);
+
+    // Called under mutex by both stream and tray display owners.
+    bool
+    release_pending_vdd_cleanup();
 
     void
     stop_privacy_screen();

@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "src/logging_severity.h"
+#include "src/display_device/session.h"
 #include "src/platform/windows/display_device/settings_restore.h"
 
 boost::log::sources::severity_logger<int> info;
@@ -65,6 +66,23 @@ namespace display_device {
     return modes;
   }
 
+  TEST(DisplayPreparation, OnlyOptionalSettingsCanProbeWhileDeferred) {
+    using result_t = session_t::configure_result_t;
+    using code = result_t::result_e;
+    const result_t baseline { code::baseline_pending };
+    EXPECT_TRUE(baseline.retryable());
+    EXPECT_FALSE(baseline.can_probe());
+    const result_t optional { code::deferred_retry };
+    EXPECT_TRUE(optional.retryable());
+    EXPECT_TRUE(optional.can_probe());
+    const result_t ready { code::success };
+    EXPECT_FALSE(ready.retryable());
+    EXPECT_TRUE(ready.can_probe());
+    const result_t failed { code::privacy_screen_fail };
+    EXPECT_FALSE(failed.retryable());
+    EXPECT_FALSE(failed.can_probe());
+  }
+
   TEST_F(DisplaySettingsRestore, ExistingVddDoesNotHideTheOriginalDesktopOrOverwriteItOnResume) {
     device_info_map_t devices {
       { "dummy", { "DISPLAY1", "VDD", device_state_e::active } },
@@ -109,8 +127,8 @@ namespace display_device {
     bool write_ok = true;
     bool remove_ok = true;
 
-    bool run(bool keep = false) {
-      return saved.restore_exclusive("VDD", keep, [&]() {
+    bool run(vdd_cleanup_e cleanup = vdd_cleanup_e::remove) {
+      return saved.restore_exclusive("VDD", cleanup, [&]() {
         calls += "restore ";
         bool changed = false;
         return restore_display_settings(saved, saved.topology, changed).success;
@@ -238,10 +256,71 @@ namespace display_device {
     saved = persisted.get<display_restore_state_t>();
     ASSERT_TRUE(saved.vdd_cleanup_pending);
     display_api.available_devices.reset();
-    EXPECT_FALSE(run(true));
+    EXPECT_FALSE(run(vdd_cleanup_e::handoff));
     display_api.available_devices = desktop;
-    EXPECT_TRUE(run(true));
+    EXPECT_TRUE(run(vdd_cleanup_e::handoff));
     EXPECT_EQ(calls, "restore save remove ");
+  }
+
+  TEST_F(ExclusiveRestore, ReplacementIsNotTheCleanupTargetEvenWhenItHasTheSameName) {
+    display_api.available_devices = desktop;
+    remove_ok = false;
+    ASSERT_FALSE(run());
+    ASSERT_EQ(persisted.at("cleanup_vdd_id"), "dummy");
+    auto &devices = *display_api.available_devices;
+    devices.erase("dummy");
+    devices.emplace("tray", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
+    for (const auto state : { device_state_e::inactive, device_state_e::active }) {
+      saved = persisted.get<display_restore_state_t>();
+      devices.at("tray").device_state = state;
+      EXPECT_TRUE(run());
+      EXPECT_EQ(calls, "restore save remove ");
+    }
+  }
+
+  TEST_F(ExclusiveRestore, HandoffCannotAdoptReactivatedTemporaryVdd) {
+    display_api.available_devices = desktop;
+    remove_ok = false;
+    ASSERT_FALSE(run());
+    display_api.available_devices->at("dummy").device_state = device_state_e::active;
+    EXPECT_FALSE(run(vdd_cleanup_e::handoff));
+    EXPECT_FALSE(saved.vdd_cleanup_pending);
+    EXPECT_EQ(calls, "restore save remove ");
+    display_api.available_devices = desktop;
+    remove_ok = true;
+    EXPECT_TRUE(run());
+    EXPECT_EQ(calls, "restore save remove restore save remove ");
+  }
+
+  TEST_F(ExclusiveRestore, ReplacementAfterAFailedHandoffDoesNotReplayTheOldLayout) {
+    display_api.available_devices = desktop;
+    remove_ok = false;
+    ASSERT_FALSE(run());
+    auto &devices = *display_api.available_devices;
+    devices.at("dummy").device_state = device_state_e::active;
+    ASSERT_FALSE(run(vdd_cleanup_e::handoff));
+    devices.erase("dummy");
+    devices.emplace("tray", device_info_t { "DISPLAY3", "VDD", device_state_e::active });
+    EXPECT_TRUE(run());
+    EXPECT_EQ(calls, "restore save remove ");
+  }
+
+  TEST_F(ExclusiveRestore, AmbiguousDeviceIdentityCannotAuthorizeUntargetedRemoval) {
+    display_api.available_devices = desktop;
+    display_api.available_devices->emplace("other", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
+    EXPECT_FALSE(run());
+    EXPECT_EQ(calls, "restore ");
+  }
+
+  TEST_F(ExclusiveRestore, LegacyPendingCleanupDoesNotRemoveUnknownReplacement) {
+    display_api.available_devices = desktop;
+    persisted["vdd_cleanup_pending"] = true;
+    saved = persisted.get<display_restore_state_t>();
+    auto &devices = *display_api.available_devices;
+    devices.erase("dummy");
+    devices.emplace("tray", device_info_t { "DISPLAY3", "VDD", device_state_e::inactive });
+    EXPECT_TRUE(run());
+    EXPECT_TRUE(calls.empty());
   }
 
   TEST_F(ExclusiveRestore, HandoffRefusesAnUnrelatedReplacementDisplay) {
@@ -250,14 +329,14 @@ namespace display_device {
     ASSERT_FALSE(run());
     display_api.available_devices->erase("monitor");
     display_api.available_devices->emplace("other", device_info_t { "DISPLAY3", "Other", device_state_e::primary });
-    EXPECT_FALSE(run(true));
+    EXPECT_FALSE(run(vdd_cleanup_e::handoff));
     EXPECT_FALSE(saved.vdd_cleanup_pending);
     EXPECT_EQ(calls, "restore save remove ");
   }
 
   TEST_F(ExclusiveRestore, CleanupVerifiesDepartureAndHandlesLostAcknowledgement) {
     display_api.available_devices = desktop;
-    EXPECT_FALSE(saved.restore_exclusive("VDD", false, [] { return true; }, [] { return true; }, [] { return true; }));
+    EXPECT_FALSE(saved.restore_exclusive("VDD", vdd_cleanup_e::remove, [] { return true; }, [] { return true; }, [] { return true; }));
     display_api.available_devices->erase("dummy");
     EXPECT_TRUE(run());
     EXPECT_TRUE(calls.empty());
@@ -267,7 +346,7 @@ namespace display_device {
     display_api.available_devices = desktop;
     display_api.available_devices->at("dummy").device_state = device_state_e::active;
     EXPECT_FALSE(run());
-    EXPECT_TRUE(run(true));
+    EXPECT_TRUE(run(vdd_cleanup_e::keep));
     EXPECT_EQ(calls, "restore restore ");
     display_api.available_devices = desktop;
     write_ok = false;

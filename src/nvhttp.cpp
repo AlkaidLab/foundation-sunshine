@@ -802,7 +802,7 @@ namespace nvhttp {
       // The display should be restored by the fail guard in case something happens.
       need_to_restore_display_state = true;
 
-      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true)) {
+      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true, need_to_restore_display_state)) {
         tree.put(result_path, 0);
 
         return;
@@ -1112,7 +1112,7 @@ namespace nvhttp {
       if (const auto error = display_owner.error()) return resume_conflict(tree, error);
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
-      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
+      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false, need_to_restore_display_state)) {
         tree.put("root.resume", 0);
         return;
       }

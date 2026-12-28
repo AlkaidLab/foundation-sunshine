@@ -440,14 +440,10 @@ namespace display_device {
     else if (pending_restore_ && settings.load_exclusive_baseline()) {
       restore_state_impl();
     }
-    if (pending_restore_ && settings.load_exclusive_baseline()) {
-      if (!settings.release_vdd_cleanup()) {
-        return { configure_result_t::result_e::privacy_screen_fail,
-          "Windows has not restored the previous physical display layout.",
-          "Unlock the host and reconnect after the original displays are available." };
-      }
-      // Retire the old retry under the same lock before another display owner starts.
-      stop_timer_and_clear_vdd_state();
+    if (pending_restore_ && settings.load_exclusive_baseline() && !release_pending_vdd_cleanup()) {
+      return { configure_result_t::result_e::privacy_screen_fail,
+        "Windows has not restored the previous physical display layout.",
+        "Unlock the host and reconnect after the original displays are available." };
     }
 #endif
 
@@ -534,9 +530,9 @@ namespace display_device {
       if (will_disable_physical_displays || exclusive_vdd_off) {
         const auto baseline = settings.save_exclusive_baseline(exclusive_vdd_off);
         if (baseline == settings_t::baseline_result_e::deferred) {
-          // NVHTTP can probe an already available VDD or retry this entire
-          // preparation. Never create/rebuild one underneath live capture.
-          return { configure_result_t::result_e::deferred_retry,
+          // A usable encoder says nothing about whether the requested
+          // exclusive desktop was applied. NVHTTP retries before probing.
+          return { configure_result_t::result_e::baseline_pending,
             "Windows cannot read the original monitor layout yet.", "Unlock the console desktop and reconnect if needed." };
         }
         if (baseline == settings_t::baseline_result_e::failed) {
@@ -618,7 +614,9 @@ namespace display_device {
 
     const bool should_defer_display_settings = settings.is_changing_settings_going_to_fail();
 #ifdef _WIN32
-    if (protect_topology && should_defer_display_settings) {
+    // If CCD access was lost after preparation, undo the partial switch.
+    // A deferred mode update cannot make a live stream exclusive later.
+    if ((protect_topology || will_disable_physical_displays) && should_defer_display_settings) {
       restore_state_impl(revert_reason_e::config_cleanup);
       return { configure_result_t::result_e::privacy_screen_fail,
         "Windows display settings are unavailable.", "Unlock the console desktop and reconnect." };
@@ -891,8 +889,27 @@ namespace display_device {
     return vdd_utils::create_vdd_monitor(vdd_identifier, vdd_utils::hdr_brightness_t { 1000.0f, 0.001f, 1000.0f }, physical_size);
   }
 
+#ifdef _WIN32
+  bool
+  session_t::release_pending_vdd_cleanup() {
+    if (!settings.release_vdd_cleanup()) return false;
+    // Retire the old retry before another owner can reuse even the same device ID.
+    stop_timer_and_clear_vdd_state();
+    return true;
+  }
+#endif
+
   bool
   session_t::create_vdd_monitor_noninteractive() {
+    std::lock_guard lock { mutex };
+#ifdef _WIN32
+    // Dialogs and queued tray actions can outlive their original device check.
+    // Never replace a stream-owned layout or an unverified recovery snapshot.
+    if (vdd_utils::is_display_on()) return false;
+    if (settings.load_exclusive_baseline() && (!pending_restore_ || !release_pending_vdd_cleanup())) {
+      return false;
+    }
+#endif
     return vdd_utils::create_vdd_monitor_noninteractive();
   }
 
@@ -912,7 +929,8 @@ namespace display_device {
 
   bool
   session_t::toggle_display_power() {
-    return vdd_utils::toggle_display_power();
+    // The interactive prompts must not hold the display mutex.
+    return vdd_utils::toggle_display_power([this] { return create_vdd_monitor_noninteractive(); });
   }
 
   session_t::vdd_mode_update_e
@@ -1287,10 +1305,7 @@ namespace display_device {
       }
     }
 #endif
-    settings.reset_persistence();
-#ifdef _WIN32
-    if (settings.has_persistent_data()) return false;
-#endif
+    if (!settings.reset_persistence()) return false;
     deferred_restore_.clear();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();

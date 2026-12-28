@@ -65,6 +65,7 @@ namespace display_device {
     if (!data.exclusive_primary.empty()) json["privacy_primary"] = data.exclusive_primary;
     if (data.ordinary_vdd) json["ordinary_vdd"] = true;
     if (data.vdd_cleanup_pending) json["vdd_cleanup_pending"] = true;
+    if (!data.cleanup_vdd_id.empty()) json["cleanup_vdd_id"] = data.cleanup_vdd_id;
   }
 
   void
@@ -77,6 +78,7 @@ namespace display_device {
     // Legacy snapshots belong to explicit physical-screen protection.
     data.ordinary_vdd = !data.exclusive_primary.empty() && json.value("ordinary_vdd", false);
     data.vdd_cleanup_pending = !data.exclusive_primary.empty() && json.value("vdd_cleanup_pending", false);
+    data.cleanup_vdd_id = json.value("cleanup_vdd_id", std::string {});
   }
 
   bool
@@ -126,10 +128,25 @@ namespace display_device {
   }
 
   bool
-  display_restore_state_t::restore_exclusive(const std::string &vdd_name, bool keep_vdd,
+  display_restore_state_t::restore_exclusive(const std::string &vdd_name, vdd_cleanup_e cleanup,
     const std::function<bool()> &restore_layout, const std::function<bool()> &save_progress,
     const std::function<bool()> &remove_vdd) {
+    const auto initial = get_device_ids_from_topology(topology.initial);
+    const auto original_active = [&](const device_info_map_t &devices) {
+      return std::ranges::any_of(devices, [&](const auto &entry) {
+        const auto &[id, device] = entry;
+        return initial.contains(id) && device.friendly_name != vdd_name && device.device_state != device_state_e::inactive;
+      });
+    };
+    const auto is_vdd = [&](const auto &entry) { return entry.second.friendly_name == vdd_name; };
     if (!vdd_cleanup_pending) {
+      // A failed handoff can send cleanup back to layout restoration.
+      // If the target has since departed, leave the new desktop alone.
+      if (!cleanup_vdd_id.empty()) {
+        const auto live = enum_available_devices_checked();
+        if (!live) return false;
+        if (!live->contains(cleanup_vdd_id) && original_active(*live)) return true;
+      }
       // A crash between the switch and apply_config leaves both saved layouts
       // equal. Only the current CCD layout tells us what must be undone.
       if (is_topology_the_same(topology.initial, topology.modified)) {
@@ -142,27 +159,29 @@ namespace display_device {
 
     // One checked read covers both the original display and the VDD. An
     // unrelated hotplug or a failed query cannot authorize removal.
-    const auto initial = get_device_ids_from_topology(topology.initial);
-    const auto original_active = [&](const device_info_map_t &devices) {
-      return std::ranges::any_of(devices, [&](const auto &entry) {
-        const auto &[id, device] = entry;
-        return initial.contains(id) && device.friendly_name != vdd_name && device.device_state != device_state_e::inactive;
-      });
-    };
-    const auto is_vdd = [&](const auto &entry) { return entry.second.friendly_name == vdd_name; };
     const auto devices = enum_available_devices_checked();
     if (!devices || devices->empty()) return false;
     const auto vdd = std::ranges::find_if(*devices, is_vdd);
     // Older physical-screen snapshots may contain only a headless VDD.
     if (vdd != devices->end() && initial.size() == 1 && initial.contains(vdd->first)) return true;
-    const bool temporary = vdd != devices->end() && !keep_vdd_in_topology(*devices, vdd_name, keep_vdd);
+    // DESTROYMONITOR has no target parameter. A tray-created replacement may
+    // share the same friendly name. Never switch it off on a subsequent retry.
+    if (vdd != devices->end()) {
+      if (std::ranges::count_if(*devices, is_vdd) != 1) return false;
+      const bool replacement = cleanup_vdd_id.empty() ?
+                                 vdd_cleanup_pending && !get_device_ids_from_topology(topology.modified).contains(vdd->first) :
+                                 vdd->first != cleanup_vdd_id;
+      if (replacement) return original_active(*devices);
+    }
+    const bool temporary = vdd != devices->end() && !keep_vdd_in_topology(*devices, vdd_name, cleanup == vdd_cleanup_e::keep);
     if (!original_active(*devices) || (temporary && vdd->second.device_state != device_state_e::inactive)) {
       // Hotplug can undo the successful switch while cleanup is pending.
       vdd_cleanup_pending = false;
       return false;
     }
-    if (!temporary) return true;
-    if (!vdd_cleanup_pending) {
+    if (!temporary || cleanup == vdd_cleanup_e::handoff) return true;
+    if (!vdd_cleanup_pending || cleanup_vdd_id.empty()) {
+      cleanup_vdd_id = vdd->first;
       vdd_cleanup_pending = true;
       if (!save_progress()) {
         vdd_cleanup_pending = false;

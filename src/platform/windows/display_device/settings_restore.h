@@ -29,6 +29,9 @@ namespace display_device {
   bool
   complete_mode_baseline(device_display_mode_map_t &baseline, std::unordered_set<std::string> active_ids);
 
+  // Handoff skips removal but still requires a temporary VDD to be inactive.
+  enum class vdd_cleanup_e { remove, keep, handoff };
+
   struct display_restore_state_t {
     topology_pair_t topology;  // Original and session topologies, including any virtual displays.
     std::string original_primary_display;
@@ -37,10 +40,11 @@ namespace display_device {
     std::string exclusive_primary;  // Restore after the original outputs are active again.
     bool vdd_cleanup_pending = false;  // Desktop already restored, only temporary VDD removal remains.
     bool ordinary_vdd = false;  // Only an ordinary exclusive session permits a manual forced reset.
+    std::string cleanup_vdd_id;  // Bind retries to the device observed before the first removal.
 
     bool capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name, bool explicit_privacy);
     bool keep_vdd_in_topology(const device_info_map_t &devices, const std::string &vdd_name, bool resident) const;
-    bool restore_exclusive(const std::string &vdd_name, bool keep_vdd,
+    bool restore_exclusive(const std::string &vdd_name, vdd_cleanup_e cleanup,
       const std::function<bool()> &restore_layout, const std::function<bool()> &save_progress,
       const std::function<bool()> &remove_vdd);
 

@@ -208,6 +208,7 @@ namespace display_device {
 
     /**
      * @brief Reset the persistence and currently held initial display state.
+     * @returns False if the saved file could not be removed, even when no data was loaded.
      * @see session_t::reset_persistence for more details.
      *
      * EXAMPLES:
@@ -229,7 +230,7 @@ namespace display_device {
      * }
      * ```
      */
-   void
+    bool
     reset_persistence();
 
     /**

@@ -300,7 +300,7 @@ namespace display_device::vdd_utils {
   disable_enable_vdd();
 
   bool
-  toggle_display_power();
+  toggle_display_power(const std::function<bool()> &create);
 
   bool
   is_display_on();
