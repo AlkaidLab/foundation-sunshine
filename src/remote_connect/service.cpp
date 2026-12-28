@@ -1162,7 +1162,7 @@ namespace remote_connect {
       return std::nullopt;
     }
     // The editor may be showing a different, unapplied catalogue on disk.
-    return connector_status::target_t {port, discovery_peers(settings->custom_peer, settings->custom_backup_peers)};
+    return connector_status::target_t {port, discovery_peers(settings->custom_peer, settings->custom_backup_peers), runtime.process_id()};
   }
 
   status_t

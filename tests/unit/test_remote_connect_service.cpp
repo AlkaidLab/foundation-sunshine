@@ -381,6 +381,11 @@ namespace remote_connect::easytier {
     return state_->running && !runtime_query_fails ? 15888 : 0;
   }
 
+  std::uint32_t
+  runtime_t::process_id() const {
+    return state_->running ? 123u : 0u;
+  }
+
   process_state_e
   runtime_t::process_state(std::string &error) {
     if (runtime_query_fails && state_->running) {
@@ -538,6 +543,7 @@ TEST(RemoteConnectService, StartupPeerAllowsReenablingWithoutSavingTheTemporaryA
     ASSERT_TRUE(target);
     EXPECT_EQ(target->bound_peers, last_started_discovery_peers);
     EXPECT_EQ(target->rpc_port, 15888u);
+    EXPECT_EQ(target->process_id, 123u);
     EXPECT_EQ(load_settings(false), saved);
   }
 }

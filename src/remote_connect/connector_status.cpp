@@ -517,7 +517,9 @@ namespace remote_connect::connector_status {
         })) {
       return abandon();
     }
-    if (!step.run([&](auto done) { asio::async_write(socket, asio::buffer(list_connectors_frame(transaction_id, rpc_timeout_ms)), done); })) {
+    // The buffer only borrows the frame, which must outlive the write below.
+    const auto request = list_connectors_frame(transaction_id, rpc_timeout_ms);
+    if (!step.run([&](auto done) { asio::async_write(socket, asio::buffer(request), done); })) {
       return abandon();
     }
     reply_t reply(transaction_id);

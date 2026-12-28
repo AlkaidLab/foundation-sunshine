@@ -37,6 +37,9 @@ namespace remote_connect::connector_status {
   struct target_t {
     std::uint16_t rpc_port;
     std::vector<std::string> bound_peers;
+    // The core that owns the portal. A restarted core may reuse the port, so
+    // the caller compares this as well before trusting a reply.
+    std::uint32_t process_id;
 
     bool operator==(const target_t &) const = default;
   };
