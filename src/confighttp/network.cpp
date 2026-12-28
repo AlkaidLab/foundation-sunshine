@@ -234,8 +234,12 @@ namespace confighttp::network {
     void
     getCheck(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
-      const auto query = request->parse_query_string();
+      const auto query = request->parse_query_string_ci();
       const auto id = query.find("id");
+      if (id != query.end() && (id->second.empty() || query.count("id") > 1)) {
+        write_json_error(response, web::StatusCode::bad_request, "invalid_id");
+        return;
+      }
       const auto run = network_check::find(id == query.end() ? std::string {} : id->second);
       if (!run) {
         write_json_error(response, web::StatusCode::not_found, "no_run");

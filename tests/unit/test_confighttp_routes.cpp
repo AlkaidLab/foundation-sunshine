@@ -219,6 +219,18 @@ TEST_F(ConfigHttpRoutes, RemoteConnectPeersRequiresAuthenticationAndReportsNoSna
   EXPECT_TRUE(body["peers"].empty());
 }
 
+TEST_F(ConfigHttpRoutes, NetworkCheckRecognizesLegacyRunIdsAndRejectsAmbiguousSelectors) {
+  auto client = connect();
+  const web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+  const auto missing = client->request("GET", "/api/network/check?ID=missing", "", headers);
+  ASSERT_EQ(missing->status_code, "404 Not Found");
+  EXPECT_EQ(nlohmann::json::parse(missing->content.string())["error"], "no_run");
+  for (const auto *query : { "?ID=", "?id=first&Id=second" }) {
+    const auto invalid = client->request("GET", std::string("/api/network/check") + query, "", headers);
+    EXPECT_EQ(invalid->status_code, "400 Bad Request");
+  }
+}
+
 TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
   const auto old_origin = http::origin_web_ui_allowed;
   auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });

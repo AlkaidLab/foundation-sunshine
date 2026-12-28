@@ -343,8 +343,14 @@ namespace file_mapping_store {
 
   bool
   persist_to_config(const store_t &store) {
-    auto mappings = store.snapshot();
-    const auto serialized = serialize_config_value(mappings);
+    std::string serialized;
+    try {
+      serialized = serialize_config_value(store.snapshot());
+    }
+    catch (const std::exception &) {
+      // The HTTP caller restores its previous snapshot on a failed save.
+      return false;
+    }
     if (serialized == "base64:") {
       return false;
     }
