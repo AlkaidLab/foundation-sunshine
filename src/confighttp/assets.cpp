@@ -221,7 +221,7 @@ namespace confighttp::assets {
       if (path.find("/boxart/") == 0) {
         path = path.substr(8);  // Remove "/boxart/" prefix
       }
-      path = web::Percent::decode(path);
+      path = web::Percent::decode_path(path);
 
       BOOST_LOG(debug) << "getBoxArt: Requested file: " << path;
 
@@ -317,7 +317,7 @@ namespace confighttp::assets {
       fs::path nodeModulesPath(webDirPath / "assets");
 
       // .relative_path is needed to shed any leading slash that might exist in the request path
-      const auto decodedRequestPath = web::Percent::decode(request->path);
+      const auto decodedRequestPath = web::Percent::decode_path(request->path);
       std::error_code path_error;
       nodeModulesPath = fs::weakly_canonical(nodeModulesPath, path_error);
       if (path_error) {

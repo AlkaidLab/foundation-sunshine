@@ -429,6 +429,19 @@ TEST_F(PairingPending, DevicenameNamesThePendingRequest) {
   EXPECT_EQ(body["requests"][0]["device_name"], "macos-test-host.local");
 }
 
+TEST_F(PairingPending, LegacyQueryCasingAndEncodedDeviceNameSurvivePairing) {
+  const std::string name = "TV + 手机 & %2F";
+  auto &pair = startPair("mixed-case", name, "ClientName");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto [status, body] = getPending();
+  ASSERT_EQ(status, "200 OK");
+  ASSERT_EQ(body["requests"].size(), 1u);
+  const auto &request = body["requests"][0];
+  EXPECT_EQ(request["device_name"], name);
+  ASSERT_TRUE(nvhttp::reject_pending_pair_request(request["id"].get<std::string>()));
+  expectPairStatus(pair, 403);
+}
+
 TEST_F(PairingPending, TheSharedMoonlightDevicenameNamesNothing) {
   startPair("client-roth", "roth", "devicename");
   ASSERT_TRUE(waitForPendingCount(1));

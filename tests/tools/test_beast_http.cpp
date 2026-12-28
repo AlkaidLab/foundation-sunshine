@@ -155,6 +155,58 @@ TEST(HttpBase64, UrlRoundTripsAllOctetsWithEachPaddingLength) {
   }
 }
 
+TEST(HttpPercent, PathsKeepPlusAndQueryFieldsUseFormRules) {
+  EXPECT_EQ(web::Percent::decode_path("/C++%20%2B%2b"), "/C++ ++");
+  EXPECT_EQ(web::Percent::decode_query("C++%20%2B%2b"), "C   ++");
+  EXPECT_EQ(web::Percent::decode("%252F"), "%2F");
+  EXPECT_EQ(web::Percent::encode("a+b %?#&=/~"), "a%2Bb%20%25%3F%23%26%3D%2F~");
+  const std::string text = "中文・日本語 🎮 +";
+  EXPECT_EQ(web::Percent::decode_path(web::Percent::encode(text)), text);
+  EXPECT_EQ(web::Percent::decode_query(web::Percent::encode(text)), text);
+  EXPECT_EQ(web::Percent::decode_path("%e4%B8%Ad%F0%9f%8E%AE"), "中🎮");
+}
+
+TEST(HttpPercent, SplitsBeforeDecodingAndPreservesNamesAndRepeatedValues) {
+  web::Request req;
+  req.query_string = "x=first&X=second&%78=third&&a+b=%26a%3Db%23%3F&flag&empty=&token=a=b==&once=%252B&";
+  const auto fields = req.parse_query_string();
+  ASSERT_EQ(fields.size(), 8u);
+  ASSERT_EQ(fields.count("x"), 2u);
+  EXPECT_EQ(fields.find("x")->second, "first");
+  EXPECT_EQ(std::next(fields.find("x"))->second, "third");
+  EXPECT_EQ(fields.find("X")->second, "second");
+  EXPECT_EQ(fields.find("a b")->second, "&a=b#?");
+  EXPECT_TRUE(fields.find("flag")->second.empty());
+  EXPECT_TRUE(fields.find("empty")->second.empty());
+  EXPECT_EQ(fields.find("token")->second, "a=b==");
+  EXPECT_EQ(fields.find("once")->second, "%2B");
+  const auto legacy = req.parse_query_string_ci();
+  EXPECT_EQ(legacy.count("X"), 3u);
+  EXPECT_EQ(legacy.find("X")->second, "first");
+  req.header.emplace("User-Agent", "Moonlight");
+  EXPECT_EQ(req.header.count("user-agent"), 1u);
+}
+
+TEST(HttpPercent, RejectsBadEscapesAndInvalidUtf8InNamesAndValues) {
+  for (const std::string value : { "%", "%2", "%GG", "%2g", "%00", "%0d", "%0A", "%80", "%c0%af",
+                                   "%e4%b8", "%ED%A0%80", "%F4%90%80%80", "\xff" }) {
+    EXPECT_THROW(web::Percent::decode_path(value), std::invalid_argument);
+    EXPECT_THROW(web::parse_query(value + "=value"), std::invalid_argument);
+    EXPECT_THROW(web::parse_query("key=" + value), std::invalid_argument);
+  }
+}
+
+TEST_F(BeastHttp, BadUrlTextIsRejectedBeforeRouting) {
+  plain = std::make_unique<web::Server<web::HTTP>>();
+  plain->resource["^/.*$"]["POST"] = [](auto response, auto) { response->write("handled"); };
+  const auto port = start(*plain);
+  for (const auto *target : { "/bad%", "/bad%xy", "/%00", "/%C1%80", "/echo?a=%F0%9F", "/echo?%GG=x", "/echo#fragment" }) {
+    tcp::socket client(io);
+    client.connect({ net::ip::make_address("127.0.0.1"), port });
+    EXPECT_EQ(request(client, target).result(), http::status::bad_request) << target;
+  }
+}
+
 TEST_F(BeastHttp, PlainHttpRoutesAndQueryValuesUseTheSameApplicationInterface) {
   plain = std::make_unique<web::Server<web::HTTP>>();
   plain->resource["^/echo$"]["POST"] = [](auto response, auto request) {

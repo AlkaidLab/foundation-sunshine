@@ -392,6 +392,10 @@ namespace web::detail {
         self->reject(413);
         co_return;
       }
+      if (!valid_request_target(self->parser->get().target())) {
+        self->reject(400);
+        co_return;
+      }
       self->parser->body_limit(limit - header_bytes);
       self->request->header_read_time = std::chrono::system_clock::now();
       const auto expect = self->parser->get()[http::field::expect];
@@ -417,10 +421,6 @@ namespace web::detail {
       const auto &message = self->parser->get();
       self->request->method = message.method_string();
       const std::string target(message.target());
-      if (target.empty() || target.front() != '/' || target.find('#') != std::string::npos) {
-        self->reject(400);
-        co_return;
-      }
       const auto query = target.find('?');
       self->request->path = target.substr(0, query);
       self->request->query_string = query == std::string::npos ? "" : target.substr(query + 1);

@@ -30,13 +30,25 @@ namespace web {
   };
   using CaseInsensitiveMultimap = std::multimap<std::string, std::string, CaseInsensitiveLess>;
 
+  // Query names are case sensitive. Headers and legacy GameStream
+  // parameters retain their case-insensitive lookup and duplicate keys.
+  using QueryParams = std::multimap<std::string, std::string>;
+
   struct Percent {
     static std::string
     encode(std::string_view value);
+    // Decode one UTF-8 component. Only form-style query fields map '+' to space.
+    // Invalid escapes, invalid UTF-8 and embedded NUL throw std::invalid_argument.
     static std::string
-    decode(std::string_view value);
+    decode_path(std::string_view value);
+    static std::string
+    decode_query(std::string_view value);
+    static std::string
+    decode(std::string_view value) { return decode_path(value); }
   };
-  CaseInsensitiveMultimap
+  bool
+  valid_request_target(std::string_view target);
+  QueryParams
   parse_query(std::string_view query);
   std::string
   status_code(StatusCode status);
@@ -81,7 +93,9 @@ namespace web {
     remote_endpoint() const noexcept { return remote; }
     auto
     local_endpoint() const noexcept { return local; }
-    CaseInsensitiveMultimap
+    QueryParams
     parse_query_string() const { return parse_query(query_string); }
+    CaseInsensitiveMultimap
+    parse_query_string_ci() const;
   };
 }  // namespace web

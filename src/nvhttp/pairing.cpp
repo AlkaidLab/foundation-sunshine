@@ -349,7 +349,7 @@ namespace nvhttp {
         response->close_connection_after_response = true;
       });
 
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       if (args.find("uniqueid"s) == std::end(args)) {
         tree.put("root.<xmlattr>.status_code", 400);
         tree.put("root.<xmlattr>.status_message", "Missing uniqueid parameter");

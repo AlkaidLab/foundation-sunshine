@@ -1,6 +1,7 @@
 #include "types.h"
 #include <algorithm>
 #include <boost/beast/http/status.hpp>
+#include <boost/locale/utf.hpp>
 #include <limits>
 #include <openssl/evp.h>
 #include <stdexcept>
@@ -21,38 +22,116 @@ namespace web {
     }
     return result;
   }
-  std::string
-  Percent::decode(std::string_view value) {
-    const auto digit = [](char c) -> int {
-      if (c >= '0' && c <= '9') return c - '0';
-      if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-      if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-      return -1;
-    };
-    std::string result;
-    for (size_t i = 0; i < value.size(); ++i) {
-      if (value[i] == '%' && i + 2 < value.size() && digit(value[i + 1]) >= 0 && digit(value[i + 2]) >= 0) {
-        result += static_cast<char>((digit(value[i + 1]) << 4) | digit(value[i + 2]));
-        i += 2;
+
+  namespace {
+    bool
+    valid_url_text(std::string_view text) {
+      using namespace boost::locale::utf;
+      auto it = text.begin();
+      while (it != text.end()) {
+        const auto point = utf_traits<char>::decode(it, text.end());
+        if (point == illegal || point == incomplete || point == 0 || point == '\r' || point == '\n') {
+          return false;
+        }
       }
-      else
-        result += value[i] == '+' ? ' ' : value[i];
+      return true;
     }
-    return result;
+
+    int
+    hex_digit(char c) {
+      if (c >= '0' && c <= '9') {
+        return c - '0';
+      }
+      if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+      }
+      if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+      }
+      throw std::invalid_argument("Invalid percent escape");
+    }
+
+    std::string
+    decode_component(std::string_view value, bool plus_as_space) {
+      std::string result;
+      result.reserve(value.size());
+      for (size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '%') {
+          if (value.size() - i < 3) {
+            throw std::invalid_argument("Incomplete percent escape");
+          }
+          result += static_cast<char>((hex_digit(value[i + 1]) << 4) | hex_digit(value[i + 2]));
+          i += 2;
+        } else {
+          result += plus_as_space && value[i] == '+' ? ' ' : value[i];
+        }
+      }
+      if (!valid_url_text(result)) {
+        throw std::invalid_argument("Invalid URL text");
+      }
+      return result;
+    }
+
+    template<class Params>
+    Params
+    parse_fields(std::string_view query) {
+      Params result;
+      while (!query.empty()) {
+        // Split the wire representation first: %26 and %3D are data.
+        const auto end = query.find('&');
+        const auto item = query.substr(0, end);
+        if (!item.empty()) {
+          const auto equal = item.find('=');
+          result.emplace(Percent::decode_query(item.substr(0, equal)),
+            equal == std::string_view::npos ? std::string {} : Percent::decode_query(item.substr(equal + 1)));
+        }
+        if (end == std::string_view::npos) {
+          break;
+        }
+        query.remove_prefix(end + 1);
+      }
+      return result;
+    }
+  }  // namespace
+
+  std::string
+  Percent::decode_path(std::string_view value) {
+    return decode_component(value, false);
   }
-  CaseInsensitiveMultimap
+
+  std::string
+  Percent::decode_query(std::string_view value) {
+    return decode_component(value, true);
+  }
+
+  bool
+  valid_request_target(std::string_view target) {
+    if (target.empty() || target.front() != '/' || target.contains('#')) {
+      return false;
+    }
+    if (!target.contains('%')) {
+      return valid_url_text(target);
+    }
+    try {
+      // Validate without rewriting the request. Routing still uses the raw
+      // path, and an escaped separator cannot become a structural delimiter.
+      Percent::decode_path(target);
+      return true;
+    } catch (const std::invalid_argument &) {
+      return false;
+    }
+  }
+
+  QueryParams
   parse_query(std::string_view query) {
-    CaseInsensitiveMultimap result;
-    while (!query.empty()) {
-      const auto end = query.find('&');
-      const auto item = query.substr(0, end);
-      const auto equal = item.find('=');
-      if (!item.empty()) result.emplace(Percent::decode(item.substr(0, equal)), equal == std::string_view::npos ? "" : Percent::decode(item.substr(equal + 1)));
-      if (end == std::string_view::npos) break;
-      query.remove_prefix(end + 1);
-    }
-    return result;
+    return parse_fields<QueryParams>(query);
   }
+
+  CaseInsensitiveMultimap
+  Request::parse_query_string_ci() const {
+    return parse_fields<CaseInsensitiveMultimap>(query_string);
+  }
+
   std::string
   status_code(StatusCode status) {
     return std::to_string(static_cast<unsigned>(status)) + ' ' + std::string(boost::beast::http::obsolete_reason(status));
