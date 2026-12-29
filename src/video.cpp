@@ -1243,6 +1243,7 @@ namespace video {
       auto result = device->amf->encode_frame(frame_index, force_idr);
       if (result.forced_fallback) recovery.fallback(rfi_result_e::driver_error, begin);
       if (result.submitted) recovery.submitted(frame_index, begin);
+      else if (!result.fatal) recovery.rejected(recovery_clock::now());
       force_idr = false;
       return result;
     }
@@ -4048,7 +4049,7 @@ namespace video {
       // the original deadline, including with VRR disabled.
       image_pop_result_t frame;
       while (true) {
-        frame = pop_image_interruptible(deadline, input_activity_boost_policy.useful && !input_boost_active);
+        frame = pop_image_interruptible(session->recovery.wait_deadline(deadline), input_activity_boost_policy.useful && !input_boost_active);
         if (amf_output_failed || shutdown_event->peek() || !images->running() || reinit_event.peek()) break;
         if (!requests.pending() || session->consume_recovery(requests) || frame || clock::now() >= deadline) break;
       }

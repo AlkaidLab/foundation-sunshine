@@ -153,7 +153,87 @@ namespace {
     EXPECT_EQ(tracker.to_output.samples, 1);
     EXPECT_EQ(tracker.requests[static_cast<size_t>(idr_source_e::client)], 2);
     EXPECT_EQ(tracker.idr_outputs, 1);
-    EXPECT_EQ(tracker.rfi_to_output.samples, 0);
+    EXPECT_EQ(tracker.rfi_to_output.samples, 1);
+  }
+
+  TEST(VideoRecovery, MissingOutputStopsSuppressingRetriesButStillMatchesLatePts) {
+    for (bool progress : { false, true }) {
+      video::recovery_tracker_t tracker;
+      const auto start = recovery_clock::now();
+      tracker.submitted(8, start);
+      auto invalidate = [](auto, auto) { return rfi_result_e::recovery; };
+      ASSERT_TRUE(tracker.consume({ start, {}, 1, 6, 6 }, invalidate));
+      tracker.submitted(9, start + 1ms);
+      EXPECT_FALSE(tracker.consume({ start + 2ms, {}, 1, 6, 6 }, invalidate));
+      if (progress) {
+        tracker.submitted(10, start + 3ms);
+        tracker.output(10, false, false, start + 4ms);
+      }
+      const auto retry = start + (progress ? 5ms : 51ms);
+      EXPECT_TRUE(tracker.consume({ retry, {}, 1, 6, 6 }, invalidate));
+      tracker.submitted(11, retry);
+      tracker.output(11, false, true, retry + 1ms);
+      tracker.output(9, false, false, retry + 2ms);
+      EXPECT_EQ(tracker.missed, 1);
+      EXPECT_FALSE(tracker.pending());
+      EXPECT_FALSE(tracker.consume({ retry + 3ms, {}, 1, 6, 6 }, invalidate));
+    }
+  }
+
+  TEST(VideoRecovery, FailedRfiAndMissedSuccessorIdrRetryOnce) {
+    for (bool success : { false, true }) {
+      video::recovery_tracker_t tracker;
+      const auto start = recovery_clock::now();
+      tracker.submitted(8, start);
+      ASSERT_TRUE(tracker.consume({ start, {}, 1, 6, 6 }, [](auto, auto) { return rfi_result_e::recovery; }));
+      tracker.submitted(9, start + 1ms);
+      tracker.request_idr(idr_source_e::client, start + 2ms);
+      tracker.submitted(10, start + 3ms);
+      tracker.output(9, false, false, start + 4ms);
+      EXPECT_FALSE(tracker.pending());
+      tracker.output(10, false, false, start + 5ms);
+      ASSERT_TRUE(tracker.needs_idr());
+      EXPECT_TRUE(tracker.retry_due());
+      tracker.attempting();
+      tracker.submitted(11, start + 6ms);
+      tracker.output(11, success, false, start + 7ms);
+      EXPECT_FALSE(tracker.pending());
+      EXPECT_FALSE(tracker.retry_due());
+      EXPECT_EQ(tracker.missed, success ? 2 : 3);
+      EXPECT_EQ(tracker.rfi_to_output.total, success ? 7ms : 0ms);
+      tracker.request_idr(idr_source_e::client, start + 8ms);
+      EXPECT_TRUE(tracker.needs_idr());
+    }
+  }
+
+  TEST(VideoRecovery, RejectedRecoveryInterruptsIdleWaitAndBacksOffOnRepeatedFailure) {
+    for (bool precise : { false, true }) {
+      frames_t frames(precise);
+      video::recovery_tracker_t tracker;
+      auto start = recovery_clock::now();
+      tracker.rejected(start);
+      EXPECT_FALSE(tracker.retry_due());
+      tracker.submitted(8, start);
+      ASSERT_TRUE(tracker.consume({ start, {}, 1, 6, 6 }, [](auto, auto) { return rfi_result_e::recovery; }));
+      tracker.attempting();
+      tracker.rejected(start);
+      const auto deadline = start + 1s;
+      ASSERT_TRUE(tracker.retry_due());
+      EXPECT_FALSE(frames.pop_until(tracker.wait_deadline(deadline), [&] { return tracker.retry_due(); }));
+      EXPECT_LT(recovery_clock::now(), deadline);
+      tracker.attempting();
+      const auto rejected = recovery_clock::now();
+      tracker.rejected(rejected);
+      EXPECT_EQ(tracker.wait_deadline(deadline), rejected + 10ms);
+      EXPECT_FALSE(frames.pop_until(tracker.wait_deadline(deadline), [&] { return tracker.retry_due(); }));
+      EXPECT_TRUE(tracker.retry_due());
+      EXPECT_EQ(tracker.to_submit.samples, 0);
+      tracker.attempting();
+      tracker.submitted(11, recovery_clock::now());
+      EXPECT_TRUE(tracker.awaiting_rfi(11));
+      EXPECT_EQ(tracker.wait_deadline(deadline), deadline);
+      EXPECT_FALSE(tracker.retry_due());
+    }
   }
 
   TEST(VideoRecovery, MissingReferenceConfirmationFallsBackWithoutCountingAPFrame) {
