@@ -130,7 +130,6 @@ namespace nvenc {
       encoder_params.width = (encoder_params.width + 1) & ~1;
       encoder_params.height = (encoder_params.height + 1) & ~1;
     }
-    encoder_params.rfi = true;
 
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS session_params = { NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER };
     session_params.device = device;
@@ -243,7 +242,8 @@ namespace nvenc {
       async_event_handle = nullptr;
     }
 
-    encoder_params.rfi = get_encoder_cap(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION);
+    encoder_params.references = ::nvenc::negotiate_reference_frames(client_config.videoFormat, client_config.numRefFrames,
+      get_encoder_cap(NV_ENC_CAPS_SUPPORT_MULTIPLE_REF_FRAMES) != 0, get_encoder_cap(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) != 0);
 
     // Frame budget guard: presets trade per-frame encode time for compression
     // efficiency. When the configured preset cannot fit within a fixed fraction
@@ -466,18 +466,8 @@ namespace nvenc {
       format_config.enableFillerDataInsertion = config.insert_filler_data;
     };
 
-    auto set_ref_frames = [&](uint32_t &ref_frames_option, NV_ENC_NUM_REF_FRAMES &L0_option, uint32_t ref_frames_default) {
-      if (client_config.numRefFrames > 0) {
-        ref_frames_option = client_config.numRefFrames;
-      }
-      else {
-        ref_frames_option = ref_frames_default;
-      }
-      if (ref_frames_option > 0 && !get_encoder_cap(NV_ENC_CAPS_SUPPORT_MULTIPLE_REF_FRAMES)) {
-        ref_frames_option = 1;
-        encoder_params.rfi = false;
-      }
-      encoder_params.ref_frames_in_dpb = ref_frames_option;
+    auto set_ref_frames = [&](uint32_t &ref_frames_option, NV_ENC_NUM_REF_FRAMES &L0_option) {
+      ref_frames_option = encoder_params.references.dpb;
       // This limits ref frames any frame can use to 1, but allows larger buffer size for fallback if some frames are invalidated through rfi
       L0_option = NV_ENC_NUM_REF_FRAMES_1;
     };
@@ -518,7 +508,7 @@ namespace nvenc {
         else {
           format_config.entropyCodingMode = NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
         }
-        set_ref_frames(format_config.maxNumRefFrames, format_config.numRefL0, 5);
+        set_ref_frames(format_config.maxNumRefFrames, format_config.numRefL0);
         set_minqp_if_enabled(config.min_qp_h264);
         fill_h264_hevc_vui(format_config.h264VUIParameters);
         
@@ -561,7 +551,7 @@ namespace nvenc {
           format_config.pixelBitDepthMinus8 = 2;
 #endif
         }
-        set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numRefL0, 5);
+        set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numRefL0);
         set_minqp_if_enabled(config.min_qp_hevc);
         fill_h264_hevc_vui(format_config.hevcVUIParameters);
 
@@ -642,7 +632,7 @@ namespace nvenc {
         format_config.matrixCoefficients = colorspace.matrix;
         format_config.colorRange = colorspace.full_range;
         format_config.chromaSamplePosition = buffer_is_yuv444() ? 0 : 1;
-        set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numFwdRefs, 8);
+        set_ref_frames(format_config.maxNumRefFramesInDPB, format_config.numFwdRefs);
         set_minqp_if_enabled(config.min_qp_av1);
 
 #if NVENC_INT_VERSION >= 1202
@@ -747,7 +737,7 @@ namespace nvenc {
       if (config.vbv_percentage_increase > 0 && get_encoder_cap(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
         extra += " vbv+" + std::to_string(config.vbv_percentage_increase);
       }
-      if (encoder_params.rfi) extra += " rfi";
+      if (encoder_params.references.rfi) extra += " rfi";
       if (init_params.enableWeightedPrediction) extra += " weighted-prediction";
       if (enc_config.rcParams.enableAQ) extra += " spatial-aq";
       if (enc_config.rcParams.enableMinQP) extra += " qpmin=" + std::to_string(enc_config.rcParams.minQP.qpInterP);
@@ -977,12 +967,10 @@ namespace nvenc {
   video::rfi_result_e
   nvenc_base::invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) {
     using result = video::rfi_result_e;
-    if (!encoder || !encoder_params.rfi) return result::unsupported;
-    if (last_frame < first_frame || first_frame > encoder_state.last_encoded_frame_index) return result::invalid_range;
-
-    // The decoder discards dependent frames up to the recovery packet.
+    if (!encoder) return result::unsupported;
+    const auto check = encoder_params.references.check_range(first_frame, last_frame, encoder_state.last_encoded_frame_index);
+    if (check != result::recovery) return check;
     last_frame = encoder_state.last_encoded_frame_index;
-    if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) return result::dpb_limit;
 
     for (auto i = first_frame; i <= last_frame; i++) {
       if (nvenc_failed(nvenc->nvEncInvalidateRefFrames(encoder, i))) {

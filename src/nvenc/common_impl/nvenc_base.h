@@ -7,6 +7,7 @@
 #include "../nvenc_config.h"
 #include "../nvenc_encoded_frame.h"
 #include "../nvenc_encoder.h"
+#include "../reference_frames.h"
 
 #include "src/config.h"
 #include "src/logging.h"
@@ -105,8 +106,7 @@ namespace nvenc {
       uint32_t width = 0;
       uint32_t height = 0;
       NV_ENC_BUFFER_FORMAT buffer_format = NV_ENC_BUFFER_FORMAT_UNDEFINED;
-      uint32_t ref_frames_in_dpb = 0;
-      bool rfi = false;
+      ::nvenc::reference_frames_t references;
       bool cuda_array_input = false;  ///< Mirrors `nvenc_config::cuda_array_input` for `create_and_register_input_buffer()`.
     } encoder_params;
 
