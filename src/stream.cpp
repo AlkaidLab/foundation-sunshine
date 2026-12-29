@@ -694,8 +694,7 @@ namespace stream {
       std::optional<crypto::cipher::gcm_t> cipher;
       std::uint64_t gcm_iv_counter;
 
-      safe::mail_raw_t::event_t<bool> idr_events;
-      safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;
+      video::recovery_requests_t recovery;
       safe::mail_raw_t::event_t<video::dynamic_param_t> dynamic_param_change_events;  // 新增：动态参数调整事件
 
       std::unique_ptr<platf::deinit_t> qos;
@@ -2166,7 +2165,7 @@ namespace stream {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
       telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::idr_requests);
-      session->video.idr_events->raise(true);
+      session->video.recovery.request_idr(video::idr_source_e::client);
     });
 
     auto handle_resolution_change = [](session_t *session, int new_width, int new_height) {
@@ -2263,7 +2262,7 @@ namespace stream {
         return;
       }
 
-      session->video.idr_events->raise(true);
+      session->video.recovery.request_idr(video::idr_source_e::display);
 
       BOOST_LOG(info) << "Dynamic display configuration applied: " << new_width << "x" << new_height
                       << (is_rotation ? " (rotation detected)" : "");
@@ -2501,17 +2500,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
-      auto frames = (std::int64_t *) payload.data();
-      auto firstFrame = frames[0];
-      auto lastFrame = frames[1];
-
-      BOOST_LOG(debug)
-        << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
-        << "firstFrame [" << firstFrame << ']' << std::endl
-        << "lastFrame [" << lastFrame << ']';
-
+      std::int64_t frames[2];
+      if (payload.size() < sizeof(frames)) return;
+      std::memcpy(frames, payload.data(), sizeof(frames));
       telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::rfi_requests);
-      session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
+      session->video.recovery.invalidate(frames[0], frames[1]);
     });
 
     server->map(packetTypes[IDX_CLIPBOARD], [](session_t *session, const std::string_view &payload) {
@@ -4201,7 +4194,7 @@ namespace stream {
                 }
                 else {
                   if (!session->video.direct_usb_waiting_idr.exchange(true, std::memory_order_acq_rel)) {
-                    session->video.idr_events->raise(true);
+                    session->video.recovery.request_idr(video::idr_source_e::usb);
                   }
                   direct_usb_frame_failed = true;
                   if (!session->video.direct_usb->active()) {
@@ -4754,7 +4747,7 @@ namespace stream {
         (session->use_vdd || video_config.display_name == VDD_NAME || display_device::get_display_friendly_name(video_config.display_name) == ZAKO_NAME)) video_config.display_name = VDD_NAME;
 #endif
     video_config.perf_session_id = session->launch_session_id;
-    video::capture(session->mail, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
+    video::capture(session->mail, session->video.recovery, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
       session->config.packetsize, session->video_stop.get_token());
   }
 
@@ -5504,8 +5497,6 @@ namespace stream {
         launch_session.gcm_key, false
       };
 
-      session->video.idr_events = mail->event<bool>(mail::idr);
-      session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.dynamic_param_change_events = mail->event<video::dynamic_param_t>(mail::dynamic_param_change);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
