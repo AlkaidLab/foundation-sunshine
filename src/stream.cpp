@@ -3966,7 +3966,6 @@ namespace stream {
           track_tail ? std::optional { session->launch_session_id } : std::nullopt);
 
         size_t ratecontrol_frame_packets_sent = 0;
-        size_t last_batch_sent = 0;
 
         // RTP video timestamps use the 90 kHz media clock and the original
         // capture presentation timestamp. Frames without a capture timestamp
@@ -4130,6 +4129,9 @@ namespace stream {
                 sent_packets = result.sent;
                 dropped_packets = result.dropped_for_backpressure;
               }
+              if (pacing.extended_idr && sent_packets) {
+                pacing.note_submission(sent_packets, packet_bytes, std::chrono::steady_clock::now());
+              }
               if (dropped_packets) {
                 session->video.send_pressure.note(std::chrono::steady_clock::now());
                 telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::send_would_block_packets, dropped_packets);
@@ -4147,16 +4149,14 @@ namespace stream {
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
 
-              // Attempts advance this frame's slots. Only submitted packets
-              // occupy the sender after the final batch.
+              // Attempts still advance the slots within this frame.
               ratecontrol_frame_packets_sent += current_batch_size;
-              last_batch_sent = sent_packets;
               next_shard_to_send = x + 1;
             }
           }
 
           // remember this in case the next frame comes immediately
-          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, packet_bytes, last_batch_sent, std::chrono::steady_clock::now());
+          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, packet_bytes, std::chrono::steady_clock::now());
 
           frame_network_latency_logger.second_point_now_and_log();
 

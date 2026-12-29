@@ -225,7 +225,7 @@ TEST(VideoPacing, DebtNeverReachesPastOneFrameInterval) {
   frame.start = t0;
   frame.rate_bps = 1'000'000;
   frame.interval = interval;
-  pacer.end_frame(frame, 1'000, 1'400, 1, t0);
+  pacer.end_frame(frame, 1'000, 1'400, t0);
   EXPECT_EQ(pacer.next_frame_start(), t0 + interval);
 }
 
@@ -318,10 +318,7 @@ namespace {
           streaming::video_pacing_rate_bps(measured, configured_kbps), wire, frame_interval);
       },
       [pacer, frame](std::size_t sent) { return frame->paced ? pacer->due(*frame, sent, blocksize) : frame->start; },
-      [pacer, frame](std::size_t sent, time_point_t now) {
-        const auto last = sent == 0 ? 0 : (sent - 1) % batch_packets + 1;
-        pacer->end_frame(*frame, sent, blocksize, last, now);
-      },
+      [pacer, frame](std::size_t sent, time_point_t now) { pacer->end_frame(*frame, sent, blocksize, now); },
     };
   }
 

@@ -69,9 +69,10 @@ TEST(BroadcastSend, OnlyAcceptedIdrTailPacketsDelayTheNextFrame) {
     }, [](auto &) { return false; });
     ASSERT_EQ(result.sent, accepted);
     pacer_t pacer(start);
-    const auto idr = pacer.begin_frame(start, false, true, 32'000'000, 877 * bytes, 16'666'666ns, true, 28 * bytes, 1);
+    auto idr = pacer.begin_frame(start, false, true, 32'000'000, 877 * bytes, 16'666'666ns, true, 28 * bytes, 1);
     const auto now = pacer.due(idr, 877 - f.batch.block_count, bytes);
-    pacer.end_frame(idr, 877, bytes, result.sent, now);
+    idr.note_submission(result.sent, bytes, now);
+    pacer.end_frame(idr, 877, bytes, now);
     const auto next = pacer.begin_frame(now, true, false, 0, 15 * bytes, 16'666'666ns);
     EXPECT_EQ(next.start - now, streaming::video_packet_slot(accepted, bytes, idr.regular_rate_bps));
   }

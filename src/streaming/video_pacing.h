@@ -234,6 +234,16 @@ namespace streaming {
       bool follows_idr = false;
       bool extended_idr = false;
       std::optional<std::uint32_t> extended_session;
+      clock::time_point submitted_until {};
+
+      // Overdue batches can be submitted back to back. A rejected or
+      // shorter batch must not erase an earlier batch's remaining slot.
+      void
+      note_submission(std::size_t accepted, std::size_t packet_bytes, clock::time_point now) noexcept {
+        if (!extended_idr || !accepted) return;
+        const auto end = now + video_packet_slot(accepted, packet_bytes, regular_rate_bps);
+        submitted_until = std::max(submitted_until, end);
+      }
 
       bool
       spread() const noexcept {
@@ -306,17 +316,12 @@ namespace streaming {
     }
 
     void
-    end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, std::size_t last_batch, clock::time_point now) noexcept {
-      previous_idr_session_ = frame.extended_session;
-      idr_batch_end_ = {};
+    end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, clock::time_point now) noexcept {
+      idr_batch_end_ = frame.submitted_until;
+      previous_idr_session_ = idr_batch_end_ == clock::time_point {} ? std::nullopt : frame.extended_session;
       if (!frame.paced) {
         next_frame_start_ = now;
         return;
-      }
-      // Reserve only the submitted batch, even if we yielded or the final
-      // sleep overshot the frame deadline. Never carry a whole late frame.
-      if (frame.extended_idr) {
-        idr_batch_end_ = now + video_packet_slot(last_batch, packet_bytes, frame.regular_rate_bps);
       }
       const auto scheduled = frame.extended_idr ? idr_batch_end_ : due(frame, packets_sent, packet_bytes);
       next_frame_start_ = std::min(scheduled, frame.start + frame.interval);
