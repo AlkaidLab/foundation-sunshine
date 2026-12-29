@@ -2,11 +2,14 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { MButton, MDialog, captionTexts, connectTexts } from 'foundation-ui/vue'
 import { apiJson } from '../utils/apiFetch.js'
+import { pairingSource } from '../utils/pairing.js'
+import { messageCatalog } from '../platform-i18n.js'
 
 // The dashboard, connection dialog and onboarding forms only emit a PIN.
 // Show a fixed list for explicit confirmation. A later poll must never retarget it.
 const props = defineProps({ locale: { type: String, required: true } })
 const text = computed(() => connectTexts(props.locale))
+const catalog = messageCatalog()
 const choices = ref([])
 const open = ref(false)
 let finish
@@ -44,7 +47,10 @@ defineExpose({ choose })
     <p v-if="!choices.length" class="m-dialog__message">{{ text.pinFailed }}</p>
     <div v-else class="pin-targets" data-redact="client">
       <MButton v-for="row in choices" :key="row.id" variant="tonal" @click="settle(row.id)">
-        {{ text.pendingTitle.replace('{name}', () => row.device_name) }} · {{ row.id.slice(0, 6) }}
+        <span>
+          {{ text.pendingTitle.replace('{name}', () => row.device_name) }} · {{ row.id.slice(0, 6) }}
+          <bdi v-if="catalog">{{ pairingSource(row.source, catalog.t) }}</bdi>
+        </span>
       </MButton>
     </div>
     <template #actions>
@@ -55,4 +61,5 @@ defineExpose({ choose })
 
 <style scoped>
 .pin-targets { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.pin-targets bdi { display: block; }
 </style>

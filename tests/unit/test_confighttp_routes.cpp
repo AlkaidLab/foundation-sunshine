@@ -196,6 +196,14 @@ TEST_F(ConfigHttpRoutes, OrdinaryWebUiCredentialsCannotManageFileMappings) {
   }
 }
 
+TEST_F(ConfigHttpRoutes, RemoteInvitationsAndEnrollmentApprovalRequireLocalPanelCredentials) {
+  auto client = connect();
+  for (const std::string path : { "/api/remote-connect/invite", "/api/remote-connect/invite/cancel", "/api/clients/approve-remote-enrollment", "/api/clients/undo-remote-enrollment" }) {
+    EXPECT_EQ(client->request("POST", path, "{}", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+    EXPECT_EQ(client->request("POST", path, "{}", { { "Authorization", authorization() }, { "Content-Type", "application/json" } })->status_code, "403 Forbidden");
+  }
+}
+
 TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   auto client = connect();
   const auto response = client->request("GET", "/api/runtime/sessions");

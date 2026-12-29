@@ -37,6 +37,7 @@
 #include "events.h"
 #include "hooks.h"
 #include "opt_out.h"
+#include "remote.h"
 #include "queue.h"
 #include "report_slot.h"
 #include "self_baseline.h"
@@ -189,6 +190,9 @@ namespace telemetry {
     bool
     persist_report(const event_t &event);
 
+    void video_peer_changed(std::uint32_t session_id) noexcept;
+    void record_remote(const remote::observation_t &observation) noexcept;
+
     // ---- streams ----
     void
     stream_begin(const stream_dims_t &dims, std::uint32_t session_id, std::string_view client_key);
@@ -247,7 +251,7 @@ namespace telemetry {
     void
     note_log(int severity, std::string_view message_template, std::string_view component = "host", std::string_view site = {}) noexcept;
 
-    /** Every host log record (any severity) goes to a short ring; an excerpt of it leaves only after a severe stream anomaly, scrubbed. Cheap; never throws. */
+    /** With error reporting enabled, keep a short log ring for scrubbed excerpts after severe stream anomalies. */
     void
     note_log_line(int severity, const char *message, std::size_t length) noexcept;
     void
@@ -396,7 +400,10 @@ namespace telemetry {
     log_error_table_t log_errors_;
     static constexpr std::size_t MAX_LOG_ERRORS = 40;
 
+    // Serialize lifetime changes with a tick or final summary, never with per-frame samples.
+    std::mutex stream_lifecycle_mutex_;
     mutable std::shared_mutex streams_mutex_;
+    std::set<std::uint32_t> crash_streams_;
     std::map<std::uint32_t, std::shared_ptr<stream_stats_t>> streams_;
     std::map<std::string, std::int64_t> last_end_by_client_;
     std::map<std::uint32_t, std::string> client_of_;
@@ -423,6 +430,7 @@ namespace telemetry {
     // taken before mutex_ and ring_mutex_ and never after them
     mutable std::mutex logs_mutex_;
     std::deque<pending_log_t> pending_logs_;
+    std::uint64_t log_generation_ = 0;  // under logs_mutex_, invalidates retries after opt-out
     std::string gpu_driver_;  // under mutex_
     remote_config_t config_;  // under mutex_
     std::unique_ptr<self_baseline_t> baseline_;

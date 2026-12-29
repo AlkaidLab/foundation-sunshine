@@ -71,10 +71,10 @@ namespace nvhttp::pairing_pending {
     };
 
     struct entry_t {
+      remote_connect::connection_source_t source;
       pair_session_t session;
       std::string request_id;
       std::string device_name;
-      std::string source_address;
       std::chrono::system_clock::time_point started_at;
       std::chrono::system_clock::time_point expires_at;
       std::chrono::steady_clock::time_point expires_steady;
@@ -353,7 +353,7 @@ namespace nvhttp::pairing_pending {
 
   add_result_e
   add(pair_session_t session, std::string_view device_name,
-    const std::string &source_address, const std::string &retry_id, response_t &response) {
+    remote_connect::connection_source_t source, const std::string &retry_id, response_t &response) {
     std::lock_guard lock { mutex };
     const auto now_steady = std::chrono::steady_clock::now();
     purge_expired_locked(now_steady);
@@ -366,12 +366,12 @@ namespace nvhttp::pairing_pending {
     if (retry && !entries.contains(retry_id)) return add_result_e::superseded;
     std::size_t per_address = 0;
     for (const auto &[id, entry] : entries) {
-      if (entry.source_address == source_address) {
+      if (entry.source.address == source.address) {
         ++per_address;
       }
     }
     if ((!retry && (entries.size() >= max_pending_requests || per_address >= max_pending_requests_per_address)) ||
-        !creation_limiter.allow(source_address, now_steady)) {
+        !creation_limiter.allow(source.address, now_steady)) {
       return add_result_e::rate_limited;
     }
 
@@ -382,7 +382,7 @@ namespace nvhttp::pairing_pending {
     entry.session = std::move(session);
     entry.request_id = make_request_id_locked();
     entry.device_name = sanitize_device_name(device_name);
-    entry.source_address = source_address;
+    entry.source = std::move(source);
     entry.started_at = now;
     entry.expires_at = now + timeout;
     entry.expires_steady = now_steady + timeout;
@@ -396,7 +396,7 @@ namespace nvhttp::pairing_pending {
     entry.response = std::move(response);
 
     const auto request_id = entry.request_id;
-    entries.emplace(request_id, std::move(entry));
+    const auto inserted = entries.emplace(request_id, std::move(entry)).first;
     if (retry) {
       auto previous = entries.extract(retry_id);
       send_xml(previous.mapped().response, 400, "Pairing request superseded");
@@ -406,7 +406,7 @@ namespace nvhttp::pairing_pending {
 
     BOOST_LOG(info) << "Pairing request waiting for PIN: id=" << mask_for_log(request_id)
                     << " device_bytes=" << device_name.size()
-                    << " from=" << source_address;
+                    << " from=" << inserted->second.source.address;
 
     task_pool.pushDelayed([request_id]() { check_connection(request_id); }, 1s);
     task_pool.pushDelayed([unique_id, request_id]() {
@@ -417,12 +417,12 @@ namespace nvhttp::pairing_pending {
   }
 
   pending_match_t
-  match(const pair_session_t &session, const std::string &source_address) {
+  match(const pair_session_t &session, const remote_connect::connection_source_t &source) {
     std::lock_guard lock { mutex };
     const auto now = std::chrono::steady_clock::now();
     purge_expired_locked(now);
     // A new attempt can have a fresh UID. Only supersede a plain HTTP
-    // wait whose sending side has ended on this same certificate and peer address.
+    // wait whose sending side has ended on this same certificate and route.
     // A live UID conflict always takes precedence over a possible retry.
     pending_match_t retry;
     bool ambiguous = false;
@@ -430,7 +430,7 @@ namespace nvhttp::pairing_pending {
       const auto &client = entry.session.client;
       const bool same_uid = client.uniqueID == session.client.uniqueID;
       const bool can_retry = entry.response.has_left() && entry.response.left()->read_ended() &&
-                             entry.source_address == source_address && !client.cert.empty() && client.cert == session.client.cert;
+                             entry.source == source && !client.cert.empty() && client.cert == session.client.cert;
       if (same_uid) return can_retry ? pending_match_t { false, id } : pending_match_t { true, {} };
       if (can_retry) {
         if (!retry.retry_id.empty()) ambiguous = true;
@@ -452,6 +452,19 @@ namespace nvhttp::pairing_pending {
       send_xml(entry->second.response, 400, "Pairing request cancelled");
       erase_locked(entry);
       return;
+    }
+  }
+
+  void
+  cancel_invite(std::string_view invite_id) {
+    std::lock_guard lock { mutex };
+    for (auto entry = entries.begin(); entry != entries.end();) {
+      if (!invite_id.empty() && entry->second.source.invite_id == invite_id) {
+        send_xml(entry->second.response, 400, "Pairing invitation ended");
+        erase_locked(entry++);
+      } else {
+        ++entry;
+      }
     }
   }
 
@@ -524,6 +537,7 @@ namespace nvhttp::pairing_pending {
     for (const auto *entry : ordered) {
       pending_pair_request_t request;
       request.id = entry->request_id;
+      request.source = entry->source;
       request.device_name = entry->device_name.empty() ? "Unknown device"s : entry->device_name;
       request.started_at = std::chrono::duration_cast<std::chrono::seconds>(
         entry->started_at.time_since_epoch())
@@ -586,3 +600,8 @@ namespace nvhttp::pairing_pending {
   }
 #endif
 }  // namespace nvhttp::pairing_pending
+
+void
+nvhttp::cancel_pending_invite(std::string_view invite_id) {
+  pairing_pending::cancel_invite(invite_id);
+}

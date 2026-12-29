@@ -29,6 +29,7 @@
 
 #include "src/config.h"
 #include "src/confighttp/pairing.h"
+#include "src/confighttp/local_auth_token.h"
 #include "src/crypto.h"
 #include "src/globals.h"
 #include "src/tray/tray_state.h"
@@ -277,6 +278,19 @@ TEST_F(PairingPending, ListsSanitisesAndPinsOneRequest) {
   EXPECT_NE(request["id"].get<std::string>(), "client-one");
   EXPECT_EQ(request["id"].get<std::string>().size(), 36);
   EXPECT_EQ(request["device_name"], "Living Room");
+  EXPECT_EQ(request["source"]["kind"], "unknown");  // Loopback is not a physical LAN.
+  EXPECT_FALSE(request["source"].contains("ip"));
+  const auto old_config = config::sunshine.config_file;
+  auto restore = util::fail_guard([&] { config::sunshine.config_file = old_config; });
+  config::sunshine.config_file = (directory / "sunshine.conf").string();
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  std::string token;
+  std::ifstream(directory / "local-auth.token") >> token;
+  ASSERT_EQ(token.size(), 64u);
+  const auto panel = api()->request("GET", "/api/pairing/pending", "", { { "X-Sunshine-Local-Token", token } });
+  ASSERT_EQ(panel->status_code, "200 OK");
+  const auto panel_body = nlohmann::json::parse(panel->content.string());
+  EXPECT_EQ(panel_body["requests"][0]["source"]["ip"], "127.0.0.1");
   EXPECT_GT(request["started_at"].get<std::int64_t>(), 0);
   EXPECT_GT(request["expires_at"].get<std::int64_t>(), request["started_at"].get<std::int64_t>());
 
@@ -640,6 +654,14 @@ TEST_F(PairingPending, RequiresAuthenticationAndRejectsCrossSiteReads) {
   EXPECT_EQ(nlohmann::json::parse(response->content.string())["error"], "Cross-site request denied");
 }
 
+TEST_F(PairingPending, OverlaySourceSharesTheProviderButOnlyThePanelGetsTheAddress) {
+  const remote_connect::connection_source_t source { remote_connect::source_kind_e::overlay, "Other", "100.64.10.7", "invite" };
+  const auto browser = confighttp::pairing::connection_source_json(source, false);
+  EXPECT_EQ(browser, (nlohmann::json { { "kind", "overlay" }, { "provider", "Other" }, { "invited", true } }));
+  const auto panel = confighttp::pairing::connection_source_json(source, true);
+  EXPECT_EQ(panel["ip"], source.address);
+}
+
 TEST_F(PairingPending, ValidatesPinRequestAndOptionalId) {
   confighttp::pairing::pin_request_t request {
     .pin = "1234",
@@ -728,9 +750,6 @@ TEST_F(PairingPending, PairingTheSameCertificateAgainKeepsOneEntryAndItsUuid) {
   ASSERT_EQ(nvhttp::get_all_clients().size(), 1U);
   const auto uuid = nvhttp::get_all_clients().at(0).at("uuid").get<std::string>();
 
-  ASSERT_TRUE(nvhttp::consume_recent_pairing(uuid));
-  EXPECT_FALSE(nvhttp::consume_recent_pairing(uuid));
-
   client_family::record_t mac;
   mac.family = client_family::family_e::moonlight_macos_enhanced;
   mac.os = "macos";
@@ -741,9 +760,7 @@ TEST_F(PairingPending, PairingTheSameCertificateAgainKeepsOneEntryAndItsUuid) {
   EXPECT_EQ(nvhttp::get_all_clients().at(0).at("name"), "Living room");
   EXPECT_EQ(nvhttp::get_all_clients().at(0).at("family"), "moonlight-macos-enhanced");
   nvhttp::pairing::load_state();
-  EXPECT_TRUE(nvhttp::consume_recent_pairing(uuid));
-  nvhttp::pairing::load_state();
-  EXPECT_FALSE(nvhttp::consume_recent_pairing(uuid));
+  EXPECT_TRUE(nvhttp::is_client_enabled(uuid));
 
   // A pairing that observed nothing about the family does not erase what the entry already knows.
   nvhttp::add_paired_client_for_test("Living room", certificate, {});

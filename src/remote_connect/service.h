@@ -11,6 +11,7 @@
 
 #include "connector_status.h"
 #include "credential_transaction.h"
+#include "lan_access.h"
 #include "lan_enrollment.h"
 #include "types.h"
 
@@ -31,6 +32,15 @@ namespace remote_connect {
     std::uint16_t http_port;
   };
 
+  struct pairing_invite_t {
+    lan_enrollment_result_t config;
+    std::int64_t expires_at;
+  };
+
+  std::optional<pairing_invite_t> issue_pairing_invite();
+  bool cancel_pairing_invite(std::string_view public_key);
+  std::string pairing_invite_id(const connection_source_t &source);
+
   struct device_access_t {
     std::string uuid;
     bool enabled = true;
@@ -47,6 +57,7 @@ namespace remote_connect {
     bool running = false;
     bool apply_pending = false;
     bool runtime_state_known = true;
+    std::string active_invite_id;  // Public ID only, for the local panel.
     bool runtime_available = false;
     bool credentials_configured = false;
     bool peer_overridden = false;
@@ -60,15 +71,33 @@ namespace remote_connect {
 
   std::optional<lan_challenge_t>
   issue_lan_challenge(const lan_client_identity_t &identity);
+
+  // The running core's own virtual adapter, for admitting enrollment requests
+  // that arrive through it. std::nullopt while no core runs.
+  std::optional<lan_access::tunnel_scope_t>
+  tunnel_scope();
+
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
     const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code, std::string *new_approval_id = nullptr);
 
+  // Short-lived panel recovery information. Never written to the device record.
+  struct approval_receipt_t {
+    lan_bytes_t request_id;
+    connection_source_t source;
+    std::chrono::steady_clock::time_point visible_until;
+    bool undone = false;
+  };
+  std::optional<approval_receipt_t>
+  recent_lan_approval(std::string_view uuid);
   std::optional<lan_approval_t>
   pending_lan_approval(std::string_view uuid);
   bool
   approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id);
+  // Undo only this panel approval, before or after credential delivery.
+  bool
+  undo_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id);
 
   enum class pairing_update_e { success,
     update_failed,

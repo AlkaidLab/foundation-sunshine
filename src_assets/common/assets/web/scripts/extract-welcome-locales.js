@@ -2,7 +2,7 @@
 /**
  * 从模板文件生成完整的 welcome.html
  * 提取所有语言的 welcome 翻译并静态嵌入到 HTML 中
- * 注意：只提取 welcome 部分，因为需要的 _common 键已经添加到 welcome 中了
+ * Include the source labels used by the PIN picker during onboarding.
  */
 
 import fs from 'fs'
@@ -26,10 +26,10 @@ localeFiles.forEach(file => {
   
   try {
     const content = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-    // 只提取 welcome 部分（username, password, error, success 已经在 welcome 中了）
     if (content.welcome) {
       output[locale] = {
-        welcome: content.welcome
+        welcome: content.welcome,
+        connections: Object.fromEntries(Object.entries(content.connections).filter(([key]) => key.startsWith('pin_source_')))
       }
     }
   } catch (e) {

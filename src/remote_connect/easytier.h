@@ -49,6 +49,11 @@ namespace remote_connect::easytier {
     std::uint32_t
     process_id() const;
 
+    // The dev_name the running core was started with, for identifying its
+    // virtual adapter. Empty when no core is running or it started without one.
+    std::string
+    device_name() const;
+
     process_state_e
     process_state(std::string &error);
 
@@ -80,7 +85,8 @@ namespace remote_connect::easytier {
     // Publish the replacement credential file and wait for the verified core
     // to acknowledge its new key set. On failure the caller must stop the core.
     bool
-    update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error);
+    update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error,
+                           const std::optional<core_config::invitation_t> &invite = std::nullopt);
 
     // Retains ownership and returns false unless process exit is confirmed.
     bool

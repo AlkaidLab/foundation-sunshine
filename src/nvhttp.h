@@ -21,6 +21,7 @@
 // local includes
 #include "client_family.h"
 #include "crypto.h"
+#include "remote_connect/types.h"
 #include "thread_safe.h"
 
 /**
@@ -195,6 +196,7 @@ namespace nvhttp {
    */
   struct pending_pair_request_t {
     std::string id;
+    remote_connect::connection_source_t source;
     std::string device_name;
     std::int64_t started_at = 0;  ///< Unix time in seconds.
     std::int64_t expires_at = 0;  ///< Unix time in seconds.
@@ -236,6 +238,9 @@ namespace nvhttp {
    */
   bool
   reject_pending_pair_request(const std::string &request_id);
+
+  void
+  cancel_pending_invite(std::string_view invite_id);
 
 #ifdef SUNSHINE_TESTS
   void
@@ -290,13 +295,6 @@ namespace nvhttp {
   // Compare against the currently enabled certificate for this pairing.
   bool
   client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256);
-
-  bool
-  consume_recent_pairing(const std::string &uuid);
-
-  // Invalidate automatic remote enrollment for one pairing or all pairings.
-  void
-  invalidate_recent_pairings(std::optional<std::string_view> uuid);
 
   /**
    * @brief Merge request evidence into the family record of one paired client.

@@ -356,6 +356,7 @@ namespace telemetry {
       bool wake = false;
       {
         std::lock_guard lock { mutex_ };
+        if (!is_user_report(kind, name) && !consent_now().allows(kind)) return false;
         ring_.push_back(std::move(*shaped));
         ++counts_.emitted;
         while (ring_.size() > options_.ring_max) {
@@ -530,9 +531,77 @@ namespace telemetry {
   // ---- streams ----
 
   void
+  service_t::record_remote(const remote::observation_t &observation) noexcept {
+    try {
+      using enum remote::action_e;
+      const auto consent = consent_now();
+      if (!consent.any()) return;
+      const auto failure = [&](std::string_view code) {
+        if (consent.errors) emit(kind_e::error, "error", {
+          { "component", "remote_connect" }, { "code", code }, { "severity", "error" }, { "count", 1 },
+        });
+      };
+      const auto core = [&](std::string_view stage, std::string_view code) {
+        if (consent.usage) {
+          json props { { "stage", stage }, { "result", observation.success ? "ok" : "failed" } };
+          if (observation.action != core_exit) props["duration_ms"] = observation.elapsed.count();
+          emit(kind_e::experience, "remote_core_health", props);
+        }
+        if (!observation.success) failure(code);
+      };
+      const auto enrollment = [&](std::string_view action) {
+        if (!consent.usage) return;
+        std::string_view method = "unknown";
+        switch (observation.method) {
+          case remote::method_e::lan: method = "lan"; break;
+          case remote::method_e::invite: method = "invite"; break;
+          case remote::method_e::overlay: method = "overlay"; break;
+          default: break;
+        }
+        emit(kind_e::usage, "remote_enrollment", { { "action", action }, { "method", method } });
+      };
+      switch (observation.action) {
+        case config:
+          if (consent.usage) emit(kind_e::usage, "remote_connect_config", {
+            { "enabled", observation.enabled }, { "bound_nodes", std::min<std::size_t>(observation.nodes, 3) },
+            { "devices", std::min<std::size_t>(observation.devices, 4) },
+          });
+          break;
+        case core_start: core("start", "E_REMOTE_CORE_START"); break;
+        case core_exit: core("unexpected_exit", "E_REMOTE_CORE_EXIT"); break;
+        case core_recovery: core("recovery", "E_REMOTE_CORE_RECOVERY"); break;
+        case credential_refresh: core("credential_refresh", "E_REMOTE_CREDENTIAL_REFRESH"); break;
+        case invite_created: enrollment("invite_created"); break;
+        case invite_cancelled: enrollment("invite_cancelled"); break;
+        case invite_expired: enrollment("invite_expired"); break;
+        case invite_replaced: enrollment("invite_replaced"); break;
+        case invite_used: enrollment("invite_used"); break;
+        case approval_requested: enrollment("approval_requested"); break;
+        case approval_accepted: enrollment("approval_accepted"); break;
+        case approval_timeout: enrollment("approval_timeout"); break;
+        case approval_undone: enrollment("approval_undone"); break;
+        case enrollment_success: enrollment("enrollment_success"); break;
+        case enrollment_failed: enrollment("enrollment_failed"); failure("E_REMOTE_ENROLLMENT"); break;
+        case device_paused: enrollment("device_paused"); break;
+        case device_resumed: enrollment("device_resumed"); break;
+      }
+    }
+    catch (...) {
+      // Telemetry must not change a pairing or runtime outcome.
+    }
+  }
+
+  void
   service_t::stream_begin(const stream_dims_t &dims, std::uint32_t session_id, std::string_view client_key) {
     try {
       const auto now = deps_.now_ms();
+      std::lock_guard lifecycle { stream_lifecycle_mutex_ };
+      const auto consent = consent_now();
+      if (consent.errors) {
+        crash_streams_.insert(session_id);
+        crash::context::stream_started(dims.codec, dims.width, dims.height, dims.fps, dims.hdr, dims.transport, dims.client_kind);
+      }
+      if (!consent.usage) return;
       auto with_driver = dims;
       {
         std::lock_guard lock { mutex_ };
@@ -548,7 +617,6 @@ namespace telemetry {
         client_of_[session_id] = key;
         streams_[session_id] = std::move(stats);
       }
-      crash::context::stream_started(dims.codec, dims.width, dims.height, dims.fps, dims.hdr, dims.transport, dims.client_kind);  // for the crash report: what the host was doing
       emit(kind_e::usage, "stream_start", dims_to_props(dims));
     }
     catch (...) {
@@ -768,6 +836,7 @@ namespace telemetry {
     const bool detail = stats.detail() && !backing_off() && remote_config().tier1_rate > 0;
     auto props = stats.health().take_chunk(now, detail);
     if (props.value("windows", 0) == 0 && props.value("send_would_block_packets", 0) == 0) return;
+    props["network_path"] = stats.network_path();
     emit(kind_e::experience, "stream_health", props);
   }
 
@@ -790,6 +859,7 @@ namespace telemetry {
       props["fps"] = d.fps;
       props["hdr"] = d.hdr;
       props["transport"] = d.transport;
+      props["network_path"] = stats.network_path();
       props["client_kind"] = d.client_kind;
       props["client_os"] = d.client_os;
       if (window.probe.target_kbps > 0) props["bitrate_band"] = health::bitrate_band(window.probe.target_kbps);
@@ -837,6 +907,7 @@ namespace telemetry {
           { "fps", d.fps },
           { "hdr", d.hdr },
           { "transport", d.transport },
+          { "network_path", stats.network_path() },
           { "client_kind", d.client_kind },
           { "client_os", d.client_os },
         };
@@ -890,6 +961,7 @@ namespace telemetry {
     try {
       const auto now = deps_.now_ms();
       std::lock_guard lock { ring_mutex_ };
+      if (!consent_now().errors) return;
       log_ring_.push_back({ now, severity, std::string { message ? message : "", std::min<std::size_t>(length, 400) } });
       while (log_ring_.size() > 2500 || (!log_ring_.empty() && now - log_ring_.front().ms > options_.anomaly_log_span_ms + 30'000)) log_ring_.pop_front();
     }
@@ -951,6 +1023,7 @@ namespace telemetry {
       }
       for (std::size_t i = 0; i < n; ++i) {
         pending_log_t item;
+        std::uint64_t generation;
         {
           std::lock_guard logs { logs_mutex_ };
           if (pending_logs_.empty()) break;
@@ -958,6 +1031,7 @@ namespace telemetry {
             pending_logs_.clear();
             break;
           }
+          generation = log_generation_;
           item = std::move(pending_logs_.front());
           pending_logs_.pop_front();
         }
@@ -983,7 +1057,7 @@ namespace telemetry {
         }
         else if (retry && ++item.tries < 2) {
           std::lock_guard logs { logs_mutex_ };
-          pending_logs_.push_back(std::move(item));
+          if (generation == log_generation_ && consent_now().errors) pending_logs_.push_back(std::move(item));
         }
       }
     }
@@ -1000,6 +1074,8 @@ namespace telemetry {
   void
   service_t::stream_end(std::uint32_t session_id, std::string_view stop_reason, std::string_view clip_offer, std::string_view clip_flow) {
     try {
+      std::lock_guard lifecycle { stream_lifecycle_mutex_ };
+      if (crash_streams_.erase(session_id) && crash_streams_.empty()) crash::context::stream_ended();
       std::shared_ptr<stream_stats_t> stats;
       const auto now = deps_.now_ms();
       {
@@ -1008,7 +1084,10 @@ namespace telemetry {
         if (found == streams_.end()) return;
         stats = std::move(found->second);
         streams_.erase(found);
-        if (streams_.empty()) crash::context::stream_ended();
+        if (!consent_now().usage) {
+          client_of_.erase(session_id);
+          return;
+        }
         const auto client = client_of_.find(session_id);
         if (client != client_of_.end()) {
           if (!client->second.empty()) {
@@ -1026,12 +1105,24 @@ namespace telemetry {
       if (const auto w = stats->health().finish(now, health::probe_t {})) on_window(*stats, *w, now);
       emit_health_chunk(*stats, now);
       auto props = dims_to_props(stats->dims());
+      props["network_path"] = stats->network_path();
       props["duration_s"] = std::max<std::int64_t>(0, (now - stats->start_ms()) / 1000);
       props["result"] = result_of_stop_reason(stop_reason);
       if (!clip_offer.empty()) props["clip_offer"] = std::string { clip_offer };
       if (!clip_flow.empty()) props["clip_flow"] = std::string { clip_flow };
       emit(kind_e::usage, "stream_end", props);
       quality_event(*stats, now);
+    }
+    catch (...) {
+    }
+  }
+
+  void
+  service_t::video_peer_changed(std::uint32_t session_id) noexcept {
+    try {
+      std::shared_lock lock { streams_mutex_ };
+      const auto found = streams_.find(session_id);
+      if (found != streams_.end()) found->second->video_peer_changed();
     }
     catch (...) {
     }
@@ -1085,6 +1176,8 @@ namespace telemetry {
   void
   service_t::tick_streams(const std::vector<session_probe_t> &probes) {
     try {
+      std::lock_guard lifecycle { stream_lifecycle_mutex_ };
+      if (!consent_now().usage) return;
       const auto now = deps_.now_ms();
       std::vector<std::shared_ptr<stream_stats_t>> active;
       {
@@ -1244,7 +1337,7 @@ namespace telemetry {
         if (options_.aggregate_interval_ms > 0) {
           // the high-volume families wait here and leave merged once per interval and at exit; everything else goes on as before
           for (auto it = taken.begin(); it != taken.end();) {
-            if (high_volume_event(it->name) && it->report_id.empty() && it->report_install.empty()) {
+            if (high_volume_event(*it) && it->report_id.empty() && it->report_install.empty()) {
               aggregate_ring_.push_back(std::move(*it));
               it = taken.erase(it);
             }
@@ -1666,6 +1759,25 @@ namespace telemetry {
       // before the install id goes: the record of a turned-off choice carries it; when it could not be saved the id stays on the computer (the next start finds the turn-off again and saves it)
       const bool recorded = reconcile_consent();
       const auto c = consent_now();
+      // Never resume a session that crossed an opt-out, even after a quick opt-in.
+      {
+        std::lock_guard lifecycle { stream_lifecycle_mutex_ };
+        if (!c.usage) {
+          std::unique_lock lock { streams_mutex_ };
+          streams_.clear();
+          client_of_.clear();
+          last_end_by_client_.clear();
+        }
+        if (!c.errors) {
+          crash_streams_.clear();
+          crash::context::stream_ended();
+          std::lock_guard logs { logs_mutex_ };
+          ++log_generation_;
+          pending_logs_.clear();
+          std::lock_guard ring { ring_mutex_ };
+          log_ring_.clear();
+        }
+      }
       {
         // the generation moves with the clear: a flush that took its events out before this puts back only a report the person sent, never the automatic events of the consent that just ended
         std::lock_guard flush_lock { flush_mutex_ };

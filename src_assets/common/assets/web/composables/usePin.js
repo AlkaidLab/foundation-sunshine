@@ -107,7 +107,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
 
   const persistedClient = (client) => {
     const { hdrBrightnessRuntime: _runtime, enabled: _enabled, streaming: _streaming,
-      remoteEnrollment: _remoteEnrollment, remoteAccess: _remoteAccess, deviceSizeSet: _sizeSet, ...settings } = client
+      remoteEnrollment: _remoteEnrollment, recentRemoteApproval: _recentApproval, remoteAccess: _remoteAccess, deviceSizeSet: _sizeSet, ...settings } = client
     return settings
   }
 
@@ -119,11 +119,40 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     ++latestListRequest
     loading.value = false
   }
+  // The host retains only the public invitation ID. A new page can revoke
+  // it without restoring the QR, link or temporary private key.
+  const activeInviteId = ref('')
+  const cancellingInvite = ref(false)
+  const inviteCancelFailed = ref(false)
+  function observeInvite(id) {
+    if (id === activeInviteId.value) return
+    activeInviteId.value = id
+    inviteCancelFailed.value = false
+  }
+  function issuedInvite(id) {
+    invalidatePendingList()
+    observeInvite(id)
+  }
+  async function cancelRemoteInvite(id) {
+    if (!id || cancellingInvite.value) return false
+    cancellingInvite.value = true
+    try {
+      const data = await apiPostJson('/api/remote-connect/invite/cancel', { id }, { keepalive: true, signal: AbortSignal.timeout(10000) })
+      if (!isSuccessfulStatus(data.status)) throw new Error()
+      if (activeInviteId.value === id) issuedInvite('')
+      return true
+    } catch {
+      if (activeInviteId.value === id) inviteCancelFailed.value = true
+      return false
+    } finally {
+      cancellingInvite.value = false
+    }
+  }
   const refreshClients = async () => {
     const request = ++latestListRequest
     loading.value = true
     try {
-      const data = await apiJson('/api/clients/list')
+      const data = await apiJson('/api/clients/list', { signal: AbortSignal.timeout(10000) })
       // An older poll can finish after a manual refresh or a conflict reload.
       if (request !== latestListRequest) return false
 
@@ -133,6 +162,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
       if (data.remoteConnect && typeof data.remoteConnect.enabled === 'boolean') {
         remoteConnect.value = {
           canApproveEnrollment: data.remoteConnect.canApproveEnrollment === true,
+          activeInviteId: data.remoteConnect.activeInviteId,
           enabled: data.remoteConnect.enabled,
           running: data.remoteConnect.running === true,
           applyPending: data.remoteConnect.applyPending === true,
@@ -152,6 +182,9 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
             ? data.remoteConnect.customPeers.filter((peer) => typeof peer === 'string')
             : (typeof data.remoteConnect.customPeer === 'string' && data.remoteConnect.customPeer ? [data.remoteConnect.customPeer] : []),
         }
+        const state = remoteConnect.value
+        if (!state.canApproveEnrollment) observeInvite('')
+        else if (typeof state.activeInviteId === 'string' && (state.runtimeStateKnown || state.activeInviteId)) observeInvite(state.activeInviteId)
         remoteConnectLoaded.value = true
         if (!remoteConnectMessageSticky.value) remoteConnectMessage.value = ''
       } else {
@@ -386,13 +419,41 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     }
   }
 
+  // A credential reload can hold the host lock for up to two seconds.
+  // Recheck a busy snapshot without repeating a write or waiting indefinitely.
+  const refreshRemoteResult = async () => {
+    for (const wait of [0, 400, 1700]) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait))
+      if (!await refreshClients() || !remoteConnect.value.canApproveEnrollment) return false
+      if (remoteConnect.value.runtimeStateKnown) break
+    }
+    return true
+  }
+
   const approveRemoteEnrollment = async (uuid, requestId) => {
+    let status
     try {
-      const data = await apiPostJson('/api/clients/approve-remote-enrollment', { uuid, request_id: requestId })
-      await refreshClients()
+      const data = await apiPostJson('/api/clients/approve-remote-enrollment', { uuid, request_id: requestId }, { signal: AbortSignal.timeout(10000) })
+      status = data?.status
+    } catch { /* The host may have accepted the POST. Check its receipt below. */ }
+    if (isSuccessfulStatus(status)) {
+      void refreshClients()
+      return true
+    }
+    // A dropped or truncated response is ambiguous. Match both IDs and
+    // never infer approval from the device's general remote access status.
+    if (await refreshRemoteResult() &&
+        clients.value.some(client => client.uuid === uuid && client.recentRemoteApproval?.requestId === requestId)) return true
+    return status === false || status === 'false' ? false : null
+  }
+
+  const undoRemoteEnrollment = async (uuid, requestId) => {
+    try {
+      const data = await apiPostJson('/api/clients/undo-remote-enrollment', { uuid, request_id: requestId }, { signal: AbortSignal.timeout(10000) })
+      void refreshClients()
       return isSuccessfulStatus(data.status)
-    } catch (_) {
-      return null
+    } catch {
+      return false
     }
   }
 
@@ -551,7 +612,9 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     clientError,
     listError,
     setClientEnabled,
+    activeInviteId, cancellingInvite, inviteCancelFailed, issuedInvite, cancelRemoteInvite, refreshRemoteResult,
     approveRemoteEnrollment,
+    undoRemoteEnrollment,
     pairClient,
     refreshClients,
     setRemoteConnectEnabled,

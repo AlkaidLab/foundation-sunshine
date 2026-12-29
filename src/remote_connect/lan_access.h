@@ -1,6 +1,10 @@
 #pragma once
 
+#include "types.h"
+
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -17,6 +21,8 @@ namespace remote_connect::lan_access {
     bool up = false;
     bool physical = false;
     bool excluded = true;
+    // The adapter's FriendlyName as UTF-8. Empty when it could not be read.
+    std::string adapter_name;
   };
 
   // Conservative text check for known tunnel, mesh and virtual adapters.
@@ -24,19 +30,33 @@ namespace remote_connect::lan_access {
   bool
   excluded_adapter_text(std::string_view name_and_description);
 
+  // The virtual adapter identified by the running provider. `host`
+  // is the runtime's virtual IPv4 address; `adapter_name` is the dev_name the
+  // core was started with. Both must match a single virtual adapter.
+  struct tunnel_scope_t {
+    boost::asio::ip::address_v4 host;
+    std::string adapter_name;
+    std::string provider;
+  };
+
   // Pure policy: both addresses must be private IPv4 (including mapped IPv4),
   // and the local address must occur on exactly one suitable interface whose
-  // actual prefix also contains the remote address. IPv6 is not yet supported.
+  // actual prefix also contains the remote address. When `tunnel` is given,
+  // the local address may instead be that scope's own EasyTier adapter, which
+  // must carry `host` as a /24 and the scope's exact name; the
+  // remote address must still fall inside that /24. IPv6 is not yet supported.
   bool
   allowed_for_interfaces(const boost::asio::ip::address &local,
                          const boost::asio::ip::address &remote,
-                         const std::vector<interface_address_t> &interfaces) noexcept;
+                         const std::vector<interface_address_t> &interfaces,
+                         const std::optional<tunnel_scope_t> &tunnel = std::nullopt) noexcept;
 
-  // Enumerate actual interfaces at the time of the request. Unsupported
-  // platforms and enumeration errors fail closed. The addresses must come
-  // from the accepted socket, never from HTTP headers or request data.
-  // This is not a cryptographic proof of physical proximity: the caller must
-  // also authenticate and authorize the paired TLS client.
-  bool
-  allowed(const boost::asio::ip::address &local, const boost::asio::ip::address &remote) noexcept;
+  // Unknown is displayable for ordinary pairing but never eligible for enrollment.
+  connection_source_t
+  classify(const boost::asio::ip::address &local, const boost::asio::ip::address &remote,
+           const std::optional<tunnel_scope_t> &tunnel, const std::vector<interface_address_t> &interfaces);
+
+  connection_source_t
+  classify(const boost::asio::ip::address &local, const boost::asio::ip::address &remote,
+           const std::optional<tunnel_scope_t> &tunnel);
 }  // namespace remote_connect::lan_access

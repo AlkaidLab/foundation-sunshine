@@ -109,11 +109,32 @@ namespace telemetry {
     }
 
     void
-    refresh_consent_cache() {
+    set_stream_hooks(bool enabled) noexcept {
+      hooks::table().frame_encoded.store(enabled ? &telemetry::frame_encoded : nullptr, std::memory_order_release);
+      hooks::table().encode_ms.store(enabled ? &telemetry::encode_ms : nullptr, std::memory_order_release);
+      hooks::table().capture_ms.store(enabled ? &telemetry::capture_ms : nullptr, std::memory_order_release);
+      hooks::table().sample.store(enabled ? &telemetry::record_sample : nullptr, std::memory_order_release);
+      hooks::table().count.store(enabled ? &telemetry::record_count : nullptr, std::memory_order_release);
+      hooks::table().frame_done.store(enabled ? &telemetry::record_frame_done : nullptr, std::memory_order_release);
+    }
+
+    std::mutex consent_refresh_mutex;
+    bool consent_loaded = false;  // Both false can also mean the startup read failed.
+
+    void
+    refresh_consent_cache(bool saved) {
+      // A timed refresh must not overwrite a newer About-page choice or miss its purge.
+      std::lock_guard lock { consent_refresh_mutex };
       if (const auto snapshot = config::get_config_snapshot()) {
         const auto c = consent_from_snapshot(*snapshot);
-        consent_cache.usage.store(c.usage, std::memory_order_relaxed);
-        consent_cache.errors.store(c.errors, std::memory_order_relaxed);
+        const auto usage = consent_cache.usage.exchange(c.usage);
+        const auto errors = consent_cache.errors.exchange(c.errors);
+        if (!saved && consent_loaded && usage == c.usage && errors == c.errors) return;
+        consent_loaded = true;
+        if (const auto service = current()) {
+          set_stream_hooks(c.usage);
+          service->consent_changed();
+        }
       }
     }
 
@@ -357,7 +378,7 @@ namespace telemetry {
         try {
           const auto severity = record.attribute_values()["Severity"].extract<int>();
           const auto service = current();
-          if (!severity || !service) return;
+          if (!severity || !service || !errors_enabled()) return;
           const auto message = record.attribute_values()["Message"].extract<std::string>();
           const std::string_view text = message ? std::string_view { message.get() } : std::string_view {};
           service->note_log_line(severity.get(), text);
@@ -483,7 +504,7 @@ namespace telemetry {
           }
           if (now - last_config >= CONFIG_RECHECK) {
             last_config = now;
-            refresh_consent_cache();
+            refresh_consent_cache(false);
           }
           if (service_->streams_active() && now - last_tick >= TICK_INTERVAL) {
             last_tick = now;
@@ -568,12 +589,13 @@ namespace telemetry {
     if (runner) return;
     try {
       std::string endpoint { DEFAULT_ENDPOINT };
-      if (const auto snapshot = config::get_config_snapshot()) {
-        endpoint = read_endpoint_from(*snapshot);
-        const auto c = consent_from_snapshot(*snapshot);
-        consent_cache.usage.store(c.usage);
-        consent_cache.errors.store(c.errors);
-      }
+      std::unique_lock refresh { consent_refresh_mutex };
+      const auto snapshot = config::get_config_snapshot();
+      consent_loaded = snapshot.has_value();
+      if (snapshot) endpoint = read_endpoint_from(*snapshot);
+      const auto initial = snapshot ? consent_from_snapshot(*snapshot) : consent_t { false, false };
+      consent_cache.usage.store(initial.usage);
+      consent_cache.errors.store(initial.errors);
       service_options_t options;
       options.dir = platf::appdata() / "telemetry";
       options.endpoint = endpoint;
@@ -625,19 +647,18 @@ namespace telemetry {
       ctx.arch = arch_name();
       ctx.locale = config::sunshine.locale;
       service->set_context(std::move(ctx));
-      service->reconcile_consent();  // a choice that was turned off while the host was not running (the config file edited) gets its record now; the first run only remembers the choices
+      if (snapshot) service->consent_changed();  // Purge disabled categories left on disk by a previous run.
       service->begin_run_marker();  // the previous run did not end by itself? reported once, for that run
       {
         std::lock_guard lock { slot_mutex };
         service_slot() = service;
       }
       // the per-frame timings and counters of the streaming code reach the stream trackers through these (a null hook until now: the encode and capture sums of stream_quality were empty)
-      hooks::table().frame_encoded.store(&telemetry::frame_encoded, std::memory_order_release);
-      hooks::table().encode_ms.store(&telemetry::encode_ms, std::memory_order_release);
-      hooks::table().capture_ms.store(&telemetry::capture_ms, std::memory_order_release);
-      hooks::table().sample.store(&telemetry::record_sample, std::memory_order_release);
-      hooks::table().count.store(&telemetry::record_count, std::memory_order_release);
-      hooks::table().frame_done.store(&telemetry::record_frame_done, std::memory_order_release);
+      remote::observer.store(+[](const remote::observation_t &observation) noexcept {
+        if (const auto service = current()) service->record_remote(observation);
+      }, std::memory_order_release);
+      set_stream_hooks(usage_enabled());
+      refresh.unlock();
       log_sink = boost::make_shared<log_sink_t>(boost::make_shared<log_backend_t>());
       bl::core::get()->add_sink(log_sink);
 #ifdef _WIN32
@@ -673,12 +694,7 @@ namespace telemetry {
   stop() {
     std::lock_guard lifecycle { lifecycle_mutex };
     if (!runner) return;
-    hooks::table().frame_encoded.store(nullptr, std::memory_order_release);
-    hooks::table().encode_ms.store(nullptr, std::memory_order_release);
-    hooks::table().capture_ms.store(nullptr, std::memory_order_release);
-    hooks::table().sample.store(nullptr, std::memory_order_release);
-    hooks::table().count.store(nullptr, std::memory_order_release);
-    hooks::table().frame_done.store(nullptr, std::memory_order_release);
+    remote::observer.store(nullptr, std::memory_order_release);
     bool finished = true;
     try {
       if (const auto service = current()) {
@@ -703,8 +719,11 @@ namespace telemetry {
       runner.reset();
     else
       (void) runner.release();
+    // A final config refresh cannot reattach the hooks after the service is gone.
+    std::lock_guard refresh { consent_refresh_mutex };
     std::lock_guard lock { slot_mutex };
     service_slot().reset();
+    set_stream_hooks(false);
   }
 
   bool
@@ -737,8 +756,7 @@ namespace telemetry {
 
   void
   consent_changed() {
-    refresh_consent_cache();
-    if (const auto service = current()) service->consent_changed();
+    refresh_consent_cache(true);
   }
 
   void
@@ -885,6 +903,7 @@ namespace telemetry {
     // an application with a sparxie block is a Sparxie application however it is started (a direct start runs the game's own exe, not sparxie-launch)
     dims.app_kind = info.sparxie_app ? "sparxie" : classify_app_kind(info.app_name, info.app_cmd);
     dims.transport = transport_of(info.altp);
+    dims.network_path = info.network_path;
     dims.encoder = info.encoder;
     dims.capture_backend = info.capture_backend;
     if (info.sparxie_app) dims.sparxie_game = sparxie_game_id(info.sparxie_game);
@@ -895,6 +914,11 @@ namespace telemetry {
     if (info.mic) feature_used("stream.mic");
     if (info.vdd) feature_used("stream.vdd");
     if (dims.app_kind == "sparxie") feature_used("stream.sparxie");
+  }
+
+  void
+  video_peer_changed(std::uint32_t session_id) noexcept {
+    if (const auto service = current()) service->video_peer_changed(session_id);
   }
 
   void

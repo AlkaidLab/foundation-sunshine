@@ -4,6 +4,7 @@
  */
 #include "test_temp_paths.h"
 #include "src/config.h"
+#include "src/remote_connect/service.h"
 #include "src/platform/common.h"
 #include "src/platform/windows/nvprefs/nvprefs_interface.h"
 
@@ -101,3 +102,13 @@ namespace nvprefs {
   }
 
 }  // namespace nvprefs
+
+std::optional<remote_connect::lan_access::tunnel_scope_t>
+remote_connect::tunnel_scope() {
+  return std::nullopt;
+}
+
+std::string
+remote_connect::pairing_invite_id(const remote_connect::connection_source_t &) {
+  return {};
+}

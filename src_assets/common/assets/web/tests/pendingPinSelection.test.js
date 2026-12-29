@@ -18,7 +18,7 @@ test('a new PIN request preserves the active entry, but a lost target requires s
     await nextTick()
   }
   const pin = ref(''), name = ref('')
-  const flow = scope.run(() => usePendingPin(ref(true), pin, name))
+  const flow = scope.run(() => usePendingPin(ref(true), ref(''), pin, name))
   await poll(['A'])
   assert.equal(flow.selected.value.id, 'A')
   pin.value = '12'

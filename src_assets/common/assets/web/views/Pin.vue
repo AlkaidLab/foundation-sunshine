@@ -4,14 +4,9 @@
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-else-if="clientError && !showPairing && !selectedClient && !confirmAction" tone="error" icon="error">{{ clientError }}</MBanner>
 
+      <RemoteInviteNotice v-if="!showPairing" :pin="pin" />
       <MBanner v-if="remoteApprovalUnavailable" tone="warn">{{ $t('connections.remote_enrollment_unavailable') }}</MBanner>
       <MBanner v-if="remoteConnectMessage && !selectedClient && !remoteManagementOpen && !addNodeOpen && !batchNodesOpen" :tone="remoteConnectMessageTone">{{ remoteConnectMessage }}</MBanner>
-      <MBanner v-if="remoteApprovalApproved" tone="info" icon="verified_user">
-        {{ $t('connections.remote_enrollment_approved') }}
-        <template #actions>
-          <MButton variant="text" @click="remoteApprovalApproved = false">{{ $t('_common.close') }}</MButton>
-        </template>
-      </MBanner>
       <div class="pin-pairing">
         <MPromo tone="secondary" icon="dialpad" :title="tx.pinPair" :text="tx.pinPairText" @click="openPairing('pin')" />
         <MPromo tone="secondary" icon="qr_code_2" :title="tx.qrPair" :text="tx.qrPairText" @click="openPairing('qr')" />
@@ -21,12 +16,21 @@
       <MSection v-if="pendingApprovals.length" :title="$t('connections.remote_enrollment_approve')">
         <MGroup>
           <MItem v-for="client in pendingApprovals" :key="client.uuid" icon="verified_user">
-            <template #title><span data-redact="client">{{ client.name || $t('pin.unknown_client') }}</span></template>
+            <template #title><span data-redact="client">{{ client.name || $t('pin.unknown_client') }}</span> <bdi v-if="remoteConnect.canApproveEnrollment" data-redact="pin">{{ client.remoteEnrollment.code }}</bdi></template>
+            <template #default><bdi data-redact="client">{{ pairingSource(client.remoteEnrollment.source, t) }}</bdi></template>
             <template #trail><MButton v-if="remoteConnect.canApproveEnrollment" variant="tonal" size="sm" @click="requestRemoteApproval(client)">{{ $t('connections.remote_enrollment_approve') }}</MButton></template>
           </MItem>
         </MGroup>
         <MFooter v-if="!remoteConnect.canApproveEnrollment">{{ $t('connections.remote_enrollment_panel_only') }}</MFooter>
       </MSection>
+
+      <MBanner v-for="client in recentApprovals" :key="client.recentRemoteApproval.requestId" tone="info" icon="verified_user">
+        <span data-redact="client">{{ $t('connections.remote_enrollment_granted', { name: client.name || $t('pin.unknown_client') }) }}</span>
+        <bdi data-redact="pin">{{ client.recentRemoteApproval.code }}</bdi>
+        <template #actions>
+          <MButton variant="outlined" icon="undo" @click="showRecentApproval(client)">{{ $t('connections.remote_enrollment_undo') }}</MButton>
+        </template>
+      </MBanner>
 
       <MSection :title="$t('connections.paired')">
         <template #action><span class="pin-count">{{ clients.length }}</span></template>
@@ -90,14 +94,35 @@
       <div ref="pairForm" class="pin-pair" @keydown.capture="navigatePin">
         <MSeg block :disabled="pairingBusy" :model-value="pairMode" :label="$t('connections.pair_method')" :options="[{ value: 'pin', label: $t('pin.or_manual_pin'), icon: 'dialpad' }, { value: 'qr', label: $t('pin.qr_pairing'), icon: 'qr_code_2' }]" @update:model-value="setPairMode" />
 
-        <div v-show="pairMode === 'pin'" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin" tabindex="-1" autofocus @focus.self="focusPad">
+        <div v-show="pairMode === 'pin'" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin" tabindex="-1" autofocus @focus.self="focusPinStart">
+          <RemoteInviteNotice v-if="showPairing && !inviteImage" :pin="pin" />
+          <div v-if="canInvite || inviteImage" class="pin-pair__qr">
+            <template v-if="inviteImage">
+              <img :srcset="inviteImage + ' 2x'" style="max-width: min(100%, 340px); height: auto" :alt="$t('connections.remote_invite')" data-redact="pin" />
+              <p class="pin-pair__hint">{{ $t('pin.qr_expires_in', { seconds: inviteSeconds }) }}</p>
+              <MBanner tone="warn">{{ $t('connections.remote_invite_help') }}</MBanner>
+              <MButton v-for="client in inviteApprovals" :key="client.uuid" class="pin-approval" variant="tonal" icon="verified_user" data-redact="client" @click="requestRemoteApproval(client)">
+                <span>
+                  {{ $t('connections.remote_enrollment_title', { name: client.name || $t('pin.unknown_client') }) }}
+                  <bdi>{{ pairingSource(client.remoteEnrollment.source, t) }}</bdi>
+                  <bdi data-redact="pin">{{ client.remoteEnrollment.code }}</bdi>
+                </span>
+              </MButton>
+              <div>
+                <MButton variant="tonal" icon="content_copy" @click="copyInvite">{{ $t('shell.copy_link') }}</MButton>
+                <MButton variant="text" :disabled="pairingBusy" @click="clearInvite()">{{ $t('_common.cancel') }}</MButton>
+              </div>
+            </template>
+            <MButton v-else variant="tonal" icon="qr_code_2" :loading="inviteLoading" :disabled="pairingBusy || cancellingInvite" @click="generateInvite">{{ $t('connections.remote_invite') }}</MButton>
+          </div>
           <div v-if="!pinRequests.length || pairingBusy" class="pin-pair__wait"><MScallop :busy="pairingBusy" :label="$t('connections.waiting_client')"><MIcon name="dialpad" /></MScallop><span>{{ pairingBusy ? $t('connections.pairing') : $t('connections.waiting_client') }}</span></div>
           <p class="pin-pair__hint">{{ $t(needsPinChoice ? 'connections.pin_choose_device' : 'connections.pin_help') }}</p>
           <div v-if="pinRequests.length > 1 || needsPinChoice" class="pin-pair__requests" role="group" :aria-label="$t('pin.device_name')" data-redact="client">
             <MButton v-for="request in pinRequests" :key="request.id" :disabled="pairingBusy" :selected="selectedRequest?.id === request.id" variant="tonal" @click="chooseRequest(request)">
-              {{ request.device_name }} · {{ request.id.slice(0, 6) }}
+              {{ request.device_name }} · {{ request.id.slice(0, 6) }} · {{ pairingSource(request.source, t) }}
             </MButton>
           </div>
+          <p v-if="selectedRequest" class="pin-pair__hint" data-redact="client"><bdi>{{ pairingSource(selectedRequest.source, t) }}</bdi></p>
           <div class="pin-pair__name" data-redact="client">
             <MField v-model="pairingDeviceName" :label="$t('pin.device_name')" :disabled="pairingBusy || !selectedRequest" @keydown.enter.prevent="submitPairing" />
           </div>
@@ -312,18 +337,32 @@
       :show="!!confirmAction"
       dialog-id="client-action"
       :title="confirmationTitle"
-      :title-icon="isRemoteApproval ? 'verified_user' : 'warning'"
+      :title-icon="isUndo ? 'check_circle' : isRemoteApproval ? 'verified_user' : 'warning'"
       :tone="isRemoteApproval ? 'info' : 'danger'"
       :dismissible="!actionBusy"
       :close-label="$t('_common.close')"
       @close="confirmAction = null"
     >
-      <p>{{ confirmationBody }}</p>
+      <p v-if="isRemoteApproval" data-redact="client"><bdi>{{ pairingSource(confirmAction.client.remoteEnrollment.source, t) }}</bdi></p>
+      <p v-if="isUndo" data-redact="pin"><bdi>{{ confirmAction.client.remoteEnrollment.code }}</bdi></p>
+      <p ref="confirmationText" :data-redact="isRemoteApproval ? 'pin' : undefined">{{ confirmationBody }}</p>
+      <p v-if="isUndo" class="pin-confirm__how"><MIcon name="undo" />{{ $t('connections.remote_enrollment_undo_help') }}</p>
       <p v-if="confirmAction?.type === 'disable'" class="pin-confirm__how"><MIcon name="undo" />{{ $t('connections.disable_how') }}</p>
       <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
       <template #actions>
-        <MButton variant="text" :disabled="actionBusy" @click="confirmAction = null">{{ $t('_common.cancel') }}</MButton>
-        <MButton :variant="isRemoteApproval ? 'filled' : 'danger'" :disabled="actionBusy" @click="performAction">{{ confirmButtonLabel }}</MButton>
+        <div v-if="isRemoteApproval" class="pin-confirm__actions">
+          <MButton :key="confirmAction.type" variant="outlined" :class="{ 'pin-confirm__undo': isUndo }" :icon="isUndo ? 'undo' : 'verified_user'"
+            :loading="actionBusy" :disabled="actionBusy || undoGuard" @keydown.right.prevent="$event.currentTarget.nextElementSibling?.focus()" @click="performAction">
+            {{ $t(isUndo ? 'connections.remote_enrollment_undo' : 'connections.remote_enrollment_approve') }}
+          </MButton>
+          <MButton ref="safeAction" autofocus variant="filled" :disabled="actionBusy" @keydown.left.prevent="$event.currentTarget.previousElementSibling?.focus()" @click="confirmAction = null">
+            {{ $t(isUndo ? '_common.close' : '_common.cancel') }}
+          </MButton>
+        </div>
+        <template v-else>
+          <MButton variant="text" :disabled="actionBusy" @keydown.right.prevent="$event.currentTarget.nextElementSibling?.focus()" @click="confirmAction = null">{{ $t('_common.cancel') }}</MButton>
+          <MButton variant="danger" :disabled="actionBusy" @keydown.left.prevent="$event.currentTarget.previousElementSibling?.focus()" @click="performAction">{{ confirmButtonLabel }}</MButton>
+        </template>
       </template>
     </ConfirmDialog>
     <MSnackbar v-model="noticeOpen" :message="notice" />
@@ -338,20 +377,22 @@ import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import { formatHdrNits, usePin } from '../composables/usePin.js'
 import { usePendingPin } from '../composables/usePendingPin.js'
 import { navigatePin, watchPairingPad } from '../utils/pinNavigation.js'
+import { useRemoteInvite } from '../composables/useRemoteInvite.js'
+import RemoteInviteNotice from '../components/RemoteInviteNotice.vue'
 import { useQrPair } from '../composables/useQrPair.js'
 import { MAX_SAVED_NODES, useRemotePeerDraft } from '../composables/useRemotePeerDraft.js'
 import { deviceIconFor } from '../utils/homeData.js'
 import { clientTexts, filterClients, groupClients, kindOptions } from '../utils/clientList.js'
-import { PIN_LENGTH, brightnessErrors, canSaveDevice, canSubmitPairing, clientState } from '../utils/pairing.js'
+import { PIN_LENGTH, approvalsForInvite, brightnessErrors, canSaveDevice, canSubmitPairing, clientState, pairingSource } from '../utils/pairing.js'
 
 const { t, locale } = useI18n()
 const webShell = inject('webShell', null)
 const pin = usePin(t)
 const {
-  pairingDeviceName, clients, clientsAt, hdrProfileList, hasIccFileList, loading, saving, updating, clientError, listError,
+  pairingDeviceName, cancellingInvite, clients, clientsAt, hdrProfileList, hasIccFileList, loading, saving, updating, clientError, listError,
     remoteConnect, remoteConnectLoaded, remoteConnectSaving, remoteConnectMessage, remoteConnectMessageTone, remoteSwitchDisabled, remoteSwitchInfo,
     refreshClients: loadClients, setRemoteConnectEnabled, setRemoteAccessEnabled,
-  unpairAll, unpairSingle, saveClient, startEdit, cancelEdit, setClientEnabled, approveRemoteEnrollment, pairClient, loadConfig, loadColorProfiles,
+  unpairAll, unpairSingle, saveClient, startEdit, cancelEdit, setClientEnabled, approveRemoteEnrollment, undoRemoteEnrollment, pairClient, loadConfig, loadColorProfiles,
 } = pin
 // the page opens on the list skeleton and stays on it until the first list has come back (before that `loading` is still false and the empty state would show for a moment)
 const listed = ref(false)
@@ -416,6 +457,7 @@ const pairMode = ref('pin')
 const pinValue = ref('')
 const pairingBusy = ref(false)
 const pairForm = ref(null)
+const confirmationText = ref(null)
 const selectedUuid = ref(null)
 const selectedClient = computed(() => clients.value.find((client) => client.uuid === selectedUuid.value))
 const confirmAction = ref(null)
@@ -424,6 +466,7 @@ const notice = ref('')
 const noticeOpen = ref(false)
 const say = (text) => { notice.value = text; noticeOpen.value = true }
 let refreshTimer
+let disposed = false
 
 const stateOf = clientState
 // The second line says something the switch does not: that the client is streaming now, or the device size when one was chosen (a medium, tablet size too); a client without a chosen size is treated as medium by the host, so every row would read the same.
@@ -449,62 +492,98 @@ const profileOptions = computed(() => {
   if (current && !hdrProfileList.value.includes(current)) list.push({ value: current, label: current })
   return list.concat(hdrProfileList.value.map((profile) => ({ value: profile, label: profile })))
 })
-const isRemoteApproval = computed(() => confirmAction.value?.type === 'remote-approval')
-const confirmationTitle = computed(() => (isRemoteApproval.value ? t('connections.remote_enrollment_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })))
+const isUndo = computed(() => confirmAction.value?.type === 'remote-undo')
+const isRemoteApproval = computed(() => isUndo.value || confirmAction.value?.type === 'remote-approval')
+const safeAction = ref(null)
+const undoGuard = ref(false)
+watch(isUndo, (open, _, cleanup) => {
+  undoGuard.value = open
+  if (!open) return
+  // The undo control replaces Allow. Ignore the second click of a double-click.
+  const timer = setTimeout(() => { undoGuard.value = false }, 500)
+  cleanup(() => clearTimeout(timer))
+})
+const confirmationTitle = computed(() => {
+  if (isRemoteApproval.value) {
+    const name = confirmAction.value.client.name || t('pin.unknown_client')
+    return t(isUndo.value ? 'connections.remote_enrollment_granted' : 'connections.remote_enrollment_title', { name })
+  }
+  return confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })
+})
 const confirmationBody = computed(() => {
+  if (isUndo.value) return t('connections.remote_enrollment_approved')
   if (confirmAction.value?.type === 'remote-approval') {
     return t('connections.remote_enrollment_body', { code: confirmAction.value.client.remoteEnrollment.code })
   }
   return t(confirmAction.value?.type === 'disable' ? 'connections.disable_body' : confirmAction.value?.type === 'unpair-all' ? 'connections.unpair_all_body' : 'connections.unpair_body', { n: clients.value.length })
 })
 const confirmButtonLabel = computed(() => {
-  if (isRemoteApproval.value) return t('connections.remote_enrollment_approve')
   return confirmAction.value?.type === 'disable' ? t('connections.disable_action') : confirmAction.value?.type === 'unpair-all' ? t('troubleshooting.unpair_all') : t('connections.unpair')
 })
 
 // ---- Pairing ----
-const pinActive = computed(() => showPairing.value && pairMode.value === 'pin')
+const canInvite = computed(() => remoteConnectLoaded.value && remoteConnect.value.canApproveEnrollment &&
+  remoteConnect.value.enabled && remoteConnect.value.running && !remoteConnect.value.applyPending)
+const { inviteId, image: inviteImage, remaining: inviteSeconds, loading: inviteLoading, generate: generateInvite,
+  clear: clearInvite, copy: copyInvite } = useRemoteInvite(t, say, pin, id =>
+    pairingBusy.value || (actionBusy.value && id && confirmAction.value?.client?.remoteEnrollment?.inviteId === id))
+const pinActive = computed(() => showPairing.value && pairMode.value === 'pin' && !inviteLoading.value)
 const { requests: pinRequests, selected: selectedRequest, choose: chooseRequest } =
-  usePendingPin(pinActive, pinValue, pairingDeviceName)
+  usePendingPin(pinActive, inviteId, pinValue, pairingDeviceName)
 const needsPinChoice = computed(() => pinRequests.value.length > 0 && !selectedRequest.value)
 const pairReady = computed(() => !!selectedRequest.value && canSubmitPairing(pinValue.value, pairingDeviceName.value))
 const focusPad = () => pairForm.value?.querySelector(needsPinChoice.value ? '.pin-pair__requests .m-btn' : '.m-pin__key')?.focus()
 watch([needsPinChoice, selectedRequest], ([picking, target], [wasPicking, previous]) => {
   if (!pinActive.value || pairingBusy.value || confirmAction.value) return
-  if (picking !== wasPicking || (!previous && target)) focusPad()
+  if (picking !== wasPicking || (!previous && target && !inviteImage.value)) focusPad()
 }, { flush: 'post' })
+let focusInvite = false
+const focusPinStart = () => {
+  if (focusInvite) {
+    focusInvite = false
+    pairForm.value?.querySelector('.pin-pair__qr .m-btn')?.focus()
+  } else focusPad()
+}
 const focusPairSubmit = async () => {
   await nextTick()
   if (pairReady.value) pairForm.value?.closest('dialog')?.querySelector('.pin-pill')?.focus()
 }
-// MSheet opens its native dialog on the next Vue tick. Keep focus off
-// Close unless the operator has already moved to a control in the form.
-watch(pinActive, (active, _, cleanup) => {
+// The sheet's first control is Close. Keep a numeric keyboard submission
+// away from that button, including immediately after the invitation appears.
+watch([pinActive, inviteImage], ([active, image], _, cleanup) => {
   if (!active) return
+  // MSheet opens its native dialog on the next Vue tick.
   const frame = requestAnimationFrame(() => {
     const form = pairForm.value
-    if (form?.closest('dialog')?.open && !form.contains(document.activeElement)) focusPad()
+    if (!form?.closest('dialog')?.open || form.contains(document.activeElement)) return
+    if (image) form.querySelector('.pin-pair__qr .m-btn')?.focus({ preventScroll: true })
+    else focusPinStart()
   })
   cleanup(() => cancelAnimationFrame(frame))
 }, { flush: 'post' })
 const openPairing = (mode = 'pin') => {
   clientError.value = ''
   pinValue.value = ''
+  if (mode === 'qr') clearInvite()
   pairMode.value = mode === 'qr' ? 'qr' : 'pin'
   showPairing.value = true
   if (pairMode.value === 'qr' && !qrActive.value) void generateQrCode()
 }
 const closePairing = async () => {
+  clearInvite()
   showPairing.value = false
   pinValue.value = ''
   if (qrActive.value) await cancelQrCode()
 }
-watch(showPairing, (open, _, cleanup) => {
-  if (open) cleanup(watchPairingPad(() => pairForm.value, () => {
-    if (!pairingBusy.value) void closePairing()
+watch(() => showPairing.value || isRemoteApproval.value, (open, _, cleanup) => {
+  if (open) cleanup(watchPairingPad(() => confirmAction.value ? confirmationText.value : pairForm.value, () => {
+    if (pairingBusy.value || actionBusy.value) return
+    if (confirmAction.value) confirmAction.value = null
+    else void closePairing()
   }))
 })
 const setPairMode = async (mode) => {
+  if (mode !== 'pin') clearInvite()
   if (mode === 'pin' && qrActive.value) await cancelQrCode()
   pairMode.value = mode
 }
@@ -513,6 +592,8 @@ const submitPairing = async () => {
   pairingBusy.value = true
   try {
     if (await pairClient(pinValue.value, pairingDeviceName.value.trim(), selectedRequest.value.id)) {
+      // Keep the temporary tunnel up for panel approval and credential delivery.
+      clearInvite(false)
       await closePairing()
       say(t('connections.pair_sent'))
       await refreshClients()
@@ -551,19 +632,30 @@ const restoreClient = async (client) => {
   if (await setClientEnabled(client.uuid, true)) say(t('connections.restored', { name: client.name }))
 }
 const pendingApprovals = computed(() => clients.value.filter(client => client.remoteEnrollment))
+const inviteApprovals = computed(() => approvalsForInvite(pendingApprovals.value, inviteId.value))
+const recentApprovals = computed(() => remoteConnect.value.canApproveEnrollment
+  ? clients.value.filter(client => client.recentRemoteApproval) : [])
+const showRecentApproval = client => {
+  if (!remoteConnect.value.canApproveEnrollment || !client.recentRemoteApproval) return
+  clientError.value = ''
+  remoteApprovalUnavailable.value = false
+  confirmAction.value = { type: 'remote-undo', client: { ...client, remoteEnrollment: client.recentRemoteApproval } }
+}
 const remoteApprovalUnavailable = ref(false)
-const remoteApprovalApproved = ref(false)
 const approvalParam = new URLSearchParams(window.location.search).get('remoteApproval')
 const approvalRequestId = /^[a-f0-9]{64}$/.test(approvalParam || '') ? approvalParam : null
 let approvalHandled = false
 
 const refreshClients = async () => {
   const loaded = await loadClients()
-  if (loaded && approvalRequestId && !approvalHandled) {
+  if (!disposed && loaded && approvalRequestId && !approvalHandled) {
     approvalHandled = true
     const client = pendingApprovals.value.find(item => item.remoteEnrollment.requestId === approvalRequestId)
+    const approved = recentApprovals.value.find(item => item.recentRemoteApproval.requestId === approvalRequestId)
     if (client) requestRemoteApproval(client)
-    else remoteApprovalUnavailable.value = true
+    else if (approved) showRecentApproval(approved)
+    else if (remoteConnect.value.runtimeStateKnown) remoteApprovalUnavailable.value = true
+    else approvalHandled = false
   }
   return loaded
 }
@@ -571,7 +663,6 @@ const requestRemoteApproval = (client) => {
   if (!remoteConnect.value.canApproveEnrollment) return
   clientError.value = ''
   remoteApprovalUnavailable.value = false
-  remoteApprovalApproved.value = false
   confirmAction.value = { type: 'remote-approval', client }
 }
 const requestUnpair = (client) => {
@@ -580,7 +671,8 @@ const requestUnpair = (client) => {
   confirmAction.value = { type: 'unpair', client }
 }
 const performAction = async () => {
-  if (!confirmAction.value) return
+  if (!confirmAction.value || actionBusy.value || undoGuard.value) return
+  clientError.value = ''
   actionBusy.value = true
   try {
     const action = confirmAction.value
@@ -594,17 +686,32 @@ const performAction = async () => {
         remoteApprovalUnavailable.value = true
         return
       }
-      success = result === true
-    }
-    else success = await unpairAll()
+      if (result === true) {
+        confirmAction.value = { type: 'remote-undo', client: action.client }
+        if (inviteId.value && action.client.remoteEnrollment.inviteId === inviteId.value) {
+          clearInvite(false)
+          await closePairing()
+        }
+        return
+      }
+    } else if (action.type === 'remote-undo') {
+      if (await undoRemoteEnrollment(action.client.uuid, action.client.remoteEnrollment.requestId)) {
+        confirmAction.value = null
+        say(t('connections.remote_enrollment_undone'))
+      } else clientError.value = t('connections.remote_enrollment_undo_failed')
+      return
+    } else success = await unpairAll()
     if (success) {
       confirmAction.value = null
-      if (action.type === 'remote-approval') remoteApprovalApproved.value = true
-      else say(action.type === 'disable' ? t('connections.stopped_note', { name: action.client?.name }) : t('connections.action_done'))
+      say(action.type === 'disable' ? t('connections.stopped_note', { name: action.client?.name }) : t('connections.action_done'))
       if (!clients.value.length) openPairing()
     } else clientError.value ||= t('connections.action_failed')
   } finally {
     actionBusy.value = false
+    if (isRemoteApproval.value) {
+      await nextTick()
+      safeAction.value?.$el?.focus()
+    }
   }
 }
 
@@ -651,18 +758,28 @@ watch(qrPaired, async (paired) => {
 })
 onMounted(async () => {
   await loadConfig()
+  if (disposed) return
   const clientsLoaded = await refreshClients()
+  if (disposed) return
   listed.value = true
   await loadColorProfiles()
+  if (disposed) return
   if (!approvalRequestId) {
-    if (window.location.hash === '#pairing-qr') openPairing('qr')
+    if (window.location.hash === '#pairing-remote' && canInvite.value) {
+      focusInvite = true
+      openPairing()
+    }
+    else if (window.location.hash === '#pairing-qr') openPairing('qr')
     else if ((clientsLoaded && !clients.value.length) || window.location.hash === '#pairing') openPairing()
   }
   refreshTimer = setInterval(() => {
-    if (!selectedUuid.value && !showPairing.value && !confirmAction.value && !loading.value && !remoteConnectSaving.value && !document.hidden && !updating.value.size) void refreshClients()
+    if (!selectedUuid.value && (!showPairing.value || inviteImage.value || pin.activeInviteId.value) && !pairingBusy.value && !confirmAction.value && !loading.value && !remoteConnectSaving.value && !document.hidden && !updating.value.size) void refreshClients()
   }, 5000)
 })
-onUnmounted(() => clearInterval(refreshTimer))
+onUnmounted(() => {
+  disposed = true
+  clearInterval(refreshTimer)
+})
 const SHAPES = { mobile: 'cookie', tablet: 'clover', tv: 'sunny', laptop_mac: 'squircle', desktop_mac: 'squircle', desktop_windows: 'squircle', sports_esports: 'gem', view_in_ar: 'burst' }
 const shapeFor = (client) => SHAPES[deviceIconFor(client.name, client.os)] || 'circle'
 </script>
