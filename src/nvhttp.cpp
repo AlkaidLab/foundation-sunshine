@@ -420,19 +420,13 @@ namespace nvhttp {
   bool
   register_launch_ticket(pt::ptree &tree,
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
-    std::string_view result_node, bool prepared_display) {
+    std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
     auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
     if (const auto error = lifecycle.error()) {
       resume_conflict(tree, error);
       return false;
     }
-    // A fast ANNOUNCE can hand the display to a video session as soon as the
-    // ticket is visible. A failed publication still runs the HTTP rollback.
-    if (prepared_display) display_device::session_t::get().watch_exclusive_handshake();
-    auto unpublished = util::fail_guard([&]() {
-      if (prepared_display) display_device::session_t::get().cancel_handshake_restore();
-    });
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -442,7 +436,6 @@ namespace nvhttp {
     }
     if (result == rtsp_stream::launch_ticket_register_e::accepted ||
         result == rtsp_stream::launch_ticket_register_e::replaced) {
-      unpublished.disable();
       return true;
     }
 
@@ -802,7 +795,7 @@ namespace nvhttp {
       // The display should be restored by the fail guard in case something happens.
       need_to_restore_display_state = true;
 
-      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true, need_to_restore_display_state)) {
+      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, true)) {
         tree.put(result_path, 0);
 
         return;
@@ -852,7 +845,7 @@ namespace nvhttp {
                       << " ms, application start "sv << millis(launch_started - launch_prepared)
                       << " ms, total before the answer "sv << millis(launch_started - launch_begin) << " ms"sv;
     }
-    if (!register_launch_ticket(tree, launch_session, result_node, no_active_sessions)) {
+    if (!register_launch_ticket(tree, launch_session, result_node)) {
       // The application was started solely for this launch request. Roll it
       // back if the bounded ticket registry cannot publish the handshake.
       if (appid > 0 && proc::proc.running() == appid) {
@@ -1112,7 +1105,7 @@ namespace nvhttp {
       if (const auto error = display_owner.error()) return resume_conflict(tree, error);
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
-      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false, need_to_restore_display_state)) {
+      if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
         tree.put("root.resume", 0);
         return;
       }
@@ -1139,7 +1132,7 @@ namespace nvhttp {
     }
 #endif
 
-    if (!register_launch_ticket(tree, launch_session, "resume", no_active_sessions)) {
+    if (!register_launch_ticket(tree, launch_session, "resume")) {
       return;
     }
     need_to_restore_display_state = false;

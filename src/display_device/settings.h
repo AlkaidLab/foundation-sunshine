@@ -10,16 +10,6 @@
 
 namespace display_device {
 
-  // An exclusive snapshot may be discarded manually only for an idle,
-  // ordinary VDD. Explicit protection always requires a verified restore.
-  enum class exclusive_reset_e { busy, restore, discard };
-
-  constexpr exclusive_reset_e
-  exclusive_reset_action(bool session_busy, bool ordinary_vdd) {
-    if (session_busy) return exclusive_reset_e::busy;
-    return ordinary_vdd ? exclusive_reset_e::discard : exclusive_reset_e::restore;
-  }
-
   /**
    * @brief Reason for reverting display settings.
    * @note Used to distinguish different scenarios when reverting settings.
@@ -28,8 +18,7 @@ namespace display_device {
     stream_ended,      /**< Reverting after stream ended (normal cleanup). */
     topology_switch,   /**< Reverting before topology switch during config application. */
     config_cleanup,    /**< Cleaning up when no modifications are needed. */
-    persistence_reset, /**< Resetting persistence data. */
-    abandoned_handshake  /**< Exclusive VDD prepared but no video session started. */
+    persistence_reset  /**< Resetting persistence data. */
   };
 
   /**
@@ -251,10 +240,8 @@ namespace display_device {
 
 #ifdef _WIN32
     // Persist before Windows can move the primary or reassign outputs during VDD creation.
-    enum class baseline_result_e { ready, no_original, deferred, failed };
-    baseline_result_e save_exclusive_baseline(bool explicit_privacy);
-    bool load_exclusive_baseline();
-    bool has_ordinary_vdd_baseline() const;
+    bool save_privacy_baseline();
+    bool load_privacy_baseline();
 #endif
 
     /**

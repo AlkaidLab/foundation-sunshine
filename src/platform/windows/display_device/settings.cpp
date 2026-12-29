@@ -38,7 +38,7 @@ namespace display_device {
     [[nodiscard]] bool
     contains_modifications() const {
       return !is_topology_the_same(topology.initial, topology.modified) ||
-             !exclusive_primary.empty() ||
+             !privacy_primary.empty() ||
              !original_primary_display.empty() ||
              !original_modes.empty() ||
              !original_hdr_states.empty() ||
@@ -47,15 +47,25 @@ namespace display_device {
 
     friend void
     to_json(nlohmann::json &json, const persistent_data_t &data) {
-      json = static_cast<const display_restore_state_t &>(data);
+      json = {
+        { "topology", data.topology },
+        { "original_primary_display", data.original_primary_display },
+        { "original_modes", data.original_modes },
+        { "original_hdr_states", data.original_hdr_states },
+      };
       if (data.color_profile) {
         json["color_profile"] = *data.color_profile;
       }
+      if (!data.privacy_primary.empty()) json["privacy_primary"] = data.privacy_primary;
     }
 
     friend void
     from_json(const nlohmann::json &json, persistent_data_t &data) {
-      json.get_to(static_cast<display_restore_state_t &>(data));
+      json.at("topology").get_to(data.topology);
+      json.at("original_primary_display").get_to(data.original_primary_display);
+      json.at("original_modes").get_to(data.original_modes);
+      json.at("original_hdr_states").get_to(data.original_hdr_states);
+      data.privacy_primary = json.value("privacy_primary", std::string {});
       if (const auto profile = json.find("color_profile"); profile != json.end() && !profile->is_null()) {
         data.color_profile = profile->get<win_color_profile::state_t>();
       }
@@ -717,7 +727,9 @@ namespace display_device {
       if (!devices) {
         return false;
       }
-      const bool keep_vdd = data.keep_vdd_in_topology(*devices, ZAKO_NAME, config::video.vdd_keep_enabled);
+      // With no topology switch, keep_live_settings validates the entire clone group.
+      const bool keep_vdd = config::video.vdd_keep_enabled &&
+                            (!data.privacy_primary.empty() || is_topology_the_same(data.topology.initial, data.topology.modified));
       auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_vdd);
       const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_vdd);
       removed_ids.insert(removed_from_modified.begin(), removed_from_modified.end());
@@ -855,43 +867,47 @@ namespace display_device {
 
   settings_t::~settings_t() = default;
 
-  settings_t::baseline_result_e
-  settings_t::save_exclusive_baseline(bool explicit_privacy) {
-    if (filepath.empty()) return baseline_result_e::failed;
-    const auto unavailable = explicit_privacy ? baseline_result_e::failed : baseline_result_e::deferred;
-    if (is_changing_settings_going_to_fail()) return unavailable;
+  bool
+  settings_t::save_privacy_baseline() {
+    if (filepath.empty()) return false;
     const auto topology = get_current_topology();
     if (!persistent_data) persistent_data = load_settings(filepath);
     if (topology.empty()) {
       // A cold headless console has no original screen to save. An inaccessible CCD
       // query or a nonempty set of paths we could not identify is a different result.
       const auto active = w_utils::query_display_config(w_utils::ACTIVE_ONLY_DEVICES);
-      return active && active->paths.empty() ? baseline_result_e::no_original : unavailable;
+      return active && active->paths.empty();
     }
     const auto devices = enum_available_devices_checked();
-    if (!devices) return unavailable;
-    persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
-    if (!snapshot.capture_exclusive_baseline(topology, *devices, ZAKO_NAME, explicit_privacy)) return unavailable;
-    // A nonempty, consistent VDD-only desktop predates this request. Its
-    // sole output must not be retired by an abandoned handshake.
-    if (snapshot.exclusive_primary.empty()) return baseline_result_e::no_original;
-    if (!save_settings(filepath, snapshot)) return baseline_result_e::failed;
-    persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
-    return baseline_result_e::ready;
-  }
+    if (!devices) return false;
+    const auto primary = std::ranges::find_if(*devices, [](const auto &entry) {
+      return entry.second.device_state == device_state_e::primary;
+    });
+    if (primary == devices->end()) return false;
 
-  bool
-  settings_t::load_exclusive_baseline() {
-    if (persistent_data) return !persistent_data->exclusive_primary.empty();
-    auto saved = load_settings(filepath);
-    if (!saved || saved->exclusive_primary.empty()) return false;
-    persistent_data = std::move(saved);
+    persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
+    if (snapshot.topology.initial.empty()) snapshot.topology.initial = topology;
+    snapshot.topology.modified = topology;
+    if (snapshot.privacy_primary.empty()) {
+      const auto initial_ids = get_device_ids_from_topology(snapshot.topology.initial);
+      const bool saved_primary_available = initial_ids.contains(snapshot.original_primary_display) && devices->contains(snapshot.original_primary_display);
+      snapshot.privacy_primary = saved_primary_available ? snapshot.original_primary_display : primary->first;
+    }
+    // In exclusive mode this physical device becomes inactive. Replaying it as
+    // a working-layout primary during apply_config would make the launch fail.
+    snapshot.original_primary_display.clear();
+    if (!save_settings(filepath, snapshot)) return false;
+    persistent_data = std::make_unique<persistent_data_t>(std::move(snapshot));
     return true;
   }
 
   bool
-  settings_t::has_ordinary_vdd_baseline() const {
-    return persistent_data && persistent_data->ordinary_vdd;
+  settings_t::load_privacy_baseline() {
+    if (persistent_data) return !persistent_data->privacy_primary.empty();
+    auto saved = load_settings(filepath);
+    if (!saved || saved->privacy_primary.empty()) return false;
+    persistent_data = std::move(saved);
+    return true;
   }
 
   void
@@ -1090,7 +1106,7 @@ namespace display_device {
       // was applied.
       persistent_data_t new_settings { { topology_result->pair } };
       persistent_data_t &current_settings { persistent_data ? *persistent_data : new_settings };
-      if (!current_settings.exclusive_primary.empty()) current_settings.topology.modified = topology_result->pair.modified;
+      if (!current_settings.privacy_primary.empty()) current_settings.topology.modified = topology_result->pair.modified;
       const bool should_skip_new_vdd_only_persistence =
         is_vdd_mode &&
         !persistent_data &&
@@ -1151,7 +1167,7 @@ namespace display_device {
         // Error already logged
         return { apply_result_t::result_e::primary_display_fail };
       }
-      if (current_settings.exclusive_primary.empty()) current_settings.original_primary_display = *original_primary_display;
+      if (current_settings.privacy_primary.empty()) current_settings.original_primary_display = *original_primary_display;
 
       auto original_modes { handle_display_mode_configuration(config.resolution, config.refresh_rate, current_settings.original_modes, topology_result->metadata) };
       if (!original_modes) {
@@ -1266,7 +1282,7 @@ namespace display_device {
 
   bool
   settings_t::revert_settings(revert_reason_e reason, bool skip_vdd_destroy) {
-    static const char *reason_strs[] = { "串流结束", "拓扑切换", "配置清理", "重置持久化", "独占显示握手中断" };
+    static const char *reason_strs[] = { "串流结束", "拓扑切换", "配置清理", "重置持久化" };
     const char *reason_str = reason_strs[static_cast<int>(reason)];
     BOOST_LOG(info) << "正在恢复显示设备设置 (原因: " << reason_str << ")";
 
@@ -1280,15 +1296,13 @@ namespace display_device {
     if (persistent_data) {
       // 尝试恢复设置
       bool data_updated { false };
-      auto &data = *persistent_data;
-      const bool exclusive = !data.exclusive_primary.empty();
-      const auto restore_layout = [&]() {
-        return try_revert_settings(data, data_updated, skip_vdd_destroy || exclusive);
-      };
-      const bool success = exclusive ?
-        data.restore_exclusive(ZAKO_NAME, config::video.vdd_keep_enabled || skip_vdd_destroy, restore_layout,
-          []() { return display_device::session_t::get().destroy_vdd_monitor(); }) :
-        restore_layout();
+      // A previous process may have exited between changing the layout and recording its final topology.
+      if (!persistent_data->privacy_primary.empty() && is_topology_the_same(persistent_data->topology.initial, persistent_data->topology.modified)) {
+        const auto live = get_current_topology();
+        if (live.empty()) return false;
+        persistent_data->topology.modified = live;
+      }
+      bool success = try_revert_settings(*persistent_data, data_updated, skip_vdd_destroy);
       if (!success) {
         if (data_updated) {
           save_settings(filepath, *persistent_data);  // Best effort; retain remaining restore state for retry.
@@ -1348,8 +1362,7 @@ namespace display_device {
 
   void
   settings_t::remove_vdd_from_initial_topology(const std::string &vdd_id) {
-    // An exclusive snapshot follows the replacement ID via replace_vdd_id.
-    if (!persistent_data || !persistent_data->exclusive_primary.empty()) {
+    if (!persistent_data) {
       return;
     }
 

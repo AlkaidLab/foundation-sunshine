@@ -146,7 +146,6 @@ namespace nvhttp::stream_start {
           return "DISPLAY_PERSISTENCE_SAVE_FAILED";
         case result_e::revert_fail:
           return "DISPLAY_REVERT_FAILED";
-        case result_e::baseline_pending:
         case result_e::deferred_retry:
           return "DISPLAY_CONFIG_DEFERRED";
         case result_e::success:
@@ -208,7 +207,7 @@ namespace nvhttp::stream_start {
       bool &probe_matches_display_state,
       bool refresh_vdd_probe_target = false) {
       using result_e = display_device::session_t::configure_result_t::result_e;
-      if (!display_result.retryable()) {
+      if (display_result.result != result_e::deferred_retry) {
         return false;
       }
 
@@ -230,7 +229,7 @@ namespace nvhttp::stream_start {
         probe_matches_display_state = false;
         display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure);
 
-        if (display_result.retryable()) {
+        if (display_result.result == result_e::deferred_retry) {
           continue;
         }
         if (display_result.result != result_e::success) {
@@ -272,7 +271,6 @@ namespace nvhttp::stream_start {
       switch (result) {
         case result_e::success:
           return configure_outcome_e::ok;
-        case result_e::baseline_pending:
         case result_e::deferred_retry:
           return configure_outcome_e::retry_later;
         case result_e::modes_fail:
@@ -508,7 +506,7 @@ namespace nvhttp::stream_start {
       hdr::resolve_session_target(recovery_session);
 
       display_result = display_device::session_t::get().configure_display(config::video, recovery_session, is_reconfigure);
-      if (display_result.retryable()) {
+      if (display_result.result == display_device::session_t::configure_result_t::result_e::deferred_retry) {
         auto deferred_recovery_result = auto_recovery_result_t {};
         bool probe_matches_display_state = false;
         if (retry_deferred_display_config(
@@ -526,10 +524,9 @@ namespace nvhttp::stream_start {
           return true;
         }
 
-        // A pending baseline has not touched the display or installed a timer.
-        if (display_result.result != display_device::session_t::configure_result_t::result_e::baseline_pending) {
-          display_device::session_t::get().restore_state();
-        }
+        // A deferred attempt owns a retry timer and may already have created a
+        // VDD, so undo it before trying physical-display recovery.
+        display_device::session_t::get().restore_state();
         display_result = original_display_result;
         video::last_encoder_probe_result = original_probe_result;
         recovery_result.detail = "VDD-backed display recovery remained deferred and was rolled back.";
@@ -710,8 +707,7 @@ namespace nvhttp::stream_start {
   prepare_display_and_probe_encoders(
     pt::ptree &tree,
     rtsp_stream::launch_session_t &launch_session,
-    bool is_reconfigure,
-    bool &restore_on_failure) {
+    bool is_reconfigure) {
     const auto intent = display_device::resolve_display_intent(config::video, launch_session);
     if (!validate_display_intent(tree, intent)) {
       return false;
@@ -763,17 +759,16 @@ namespace nvhttp::stream_start {
 
     // Track whether the configured display was actually passed to the encoder
     // probe. Deferred configurations are reclassified after their final retry.
-    if (outcome == configure_outcome_e::ok || outcome == configure_outcome_e::retry_later) {
-      const bool initial_probe_allowed = display_result.can_probe();
-      if (initial_probe_allowed) {
-        const auto configured_probe_target = make_configured_probe_target(intent, probe_target);
-        const auto probe_started = std::chrono::steady_clock::now();
-        const auto probe_result = video::probe_encoders(configured_probe_target);
-        telemetry::stream_stage("encoder_init", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - probe_started).count());
-        probe_matches_display_state = true;
-        if (!probe_result) {
-          return true;
-        }
+    const bool initial_state_can_be_probed =
+      outcome == configure_outcome_e::ok || outcome == configure_outcome_e::retry_later;
+    if (initial_state_can_be_probed) {
+      const auto configured_probe_target = make_configured_probe_target(intent, probe_target);
+      const auto probe_started = std::chrono::steady_clock::now();
+      const auto probe_result = video::probe_encoders(configured_probe_target);
+      telemetry::stream_stage("encoder_init", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - probe_started).count());
+      probe_matches_display_state = true;
+      if (!probe_result) {
+        return true;
       }
 
       if (retry_deferred_display_config(
@@ -786,18 +781,6 @@ namespace nvhttp::stream_start {
             intent.target == display_device::display_intent_t::target_e::vdd)) {
         set_auto_recovery_status(tree, recovery_result);
         return true;
-      }
-
-      if (!initial_probe_allowed) {
-        // No fallback may accept the old desktop after a required baseline
-        // retry. Roll back only work that actually reached the display layer.
-        using result_e = display_device::session_t::configure_result_t::result_e;
-        restore_on_failure = display_result.can_probe() || display_result.cleanup_on_failure;
-        if (display_result.result != result_e::success) {
-          set_auto_recovery_status(tree, recovery_result);
-          set_display_config_error(tree, display_result);
-          return false;
-        }
       }
 
       // Every retry reconfigures the display, so display_result now describes the
