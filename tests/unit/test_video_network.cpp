@@ -167,6 +167,7 @@ namespace {
     bool recovered = true;
     bool following_recovered = true;
     std::chrono::nanoseconds next_wait {};
+    std::chrono::nanoseconds next_finish {};
   };
 
   // One empty tail-drop queue. Submit a batch atomically, draining
@@ -218,6 +219,7 @@ namespace {
       streaming::video_pacing_wire_bytes(ordinary, packet_bytes), interval, false, 0, single);
     result.next_wait = std::chrono::duration_cast<std::chrono::nanoseconds>(following.start - (start + next));
     result.following_recovered = send(ordinary, following, false);
+    result.next_finish = std::chrono::duration_cast<std::chrono::nanoseconds>(now - (start + next));
     return result;
   }
 }  // namespace
@@ -355,6 +357,11 @@ TEST(VideoNetwork, JoiningSessionBacklogAndRecoveryWaitOnlyForCurrentWindow) {
 
     // The shared sender cannot preempt a frame. Re-evaluate eligibility at
     // the boundary, including a second stream joining during the IDR.
+    const auto successor = pacer.begin_frame(last, false, true, 32'000'000, 360 * packet_bytes, period, false, 0, 1);
+    EXPECT_EQ(successor.batch_size(46, 96), 8u);
+    EXPECT_LE(successor.rate_bps * 10, idr.rate_bps * 7);
+    const auto large = pacer.begin_frame(last, false, true, 32'000'000, 600 * packet_bytes, period, false, 0, 1);
+    EXPECT_EQ(large.rate_bps, streaming::video_pacing_frame_rate_bps(32'000'000, 600 * packet_bytes, period));
     const auto joined = pacer.begin_frame(last, false, true, 32'000'000, 877 * packet_bytes, period);
     EXPECT_EQ(joined.start, ready);
     EXPECT_FALSE(joined.tail_rate_bps);
@@ -405,6 +412,15 @@ TEST(VideoNetwork, EarlyArrivalsPreserveBothFramesAcrossTheFecBoundary) {
       }
     }
   }
+}
+
+TEST(VideoNetwork, ImmediateSuccessorFitsOnePeriodWithoutAcceleratingAnotherLargeBurst) {
+  const auto pair = simulate(recovery(28), 800, schedule::production, 100us, 1, 256, 300);
+  ASSERT_TRUE(pair.recovered && pair.following_recovered);
+  EXPECT_LT(pair.next_finish, interval);
+  // Speeding up after an IDR already protected at 20% loses this pair.
+  const auto slow = simulate(video_fec::plan(750, 20, 2).value(), 575, schedule::production, 100us, 1, 512, 300);
+  EXPECT_TRUE(slow.recovered && slow.following_recovered);
 }
 
 TEST(VideoNetwork, PacingExtensionRespectsThresholdTransportAndDebt) {

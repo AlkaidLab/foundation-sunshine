@@ -203,7 +203,8 @@ namespace streaming {
       std::uint64_t rate_bps = 0;
       std::chrono::nanoseconds interval {};
       std::uint64_t tail_rate_bps = 0;  // Original rate, only for an extended IDR.
-      bool small_batches = false;
+      std::uint64_t successor_rate_limit = 0;
+      std::size_t batch_limit = SIZE_MAX;
       bool follows_idr = false;
       std::optional<std::uint32_t> extended_session;
       clock::time_point submitted_until {};
@@ -219,10 +220,9 @@ namespace streaming {
 
       std::size_t
       batch_size(std::size_t transport_limit, std::size_t sent) const noexcept {
-        // Split only the first transport batch. Keep all later slots,
-        // including the last batch of a normally paced frame, unchanged.
-        if (follows_idr && sent < transport_limit) return std::min<std::size_t>(8, transport_limit - sent);
-        return small_batches ? std::min<std::size_t>(16, transport_limit) : transport_limit;
+        // Keep the 8-packet cap throughout catch-up, otherwise only at the tail.
+        if (follows_idr && batch_limit > 8 && sent < transport_limit) return std::min<std::size_t>(8, transport_limit - sent);
+        return std::min(batch_limit, transport_limit);
       }
     };
 
@@ -261,9 +261,17 @@ namespace streaming {
           frame.tail_rate_bps = frame.rate_bps;
           frame.rate_bps = slower;
           frame.extended_session = isolated_session;
+          if (added_parity_bytes) frame.successor_rate_limit = slower / 2;
         }
       }
-      frame.small_batches = frame.tail_rate_bps || added_parity_bytes;
+      if (frame.tail_rate_bps || added_parity_bytes) frame.batch_limit = 16;
+      // After adding repairs to an IDR, let one smaller successor catch up.
+      // At 1.4 times its usual rate it stays at or below 70% of the IDR pace.
+      // This is a burst limit, not an estimate of network capacity.
+      if (frame.follows_idr && large_enough && !added_parity_bytes && frame.rate_bps <= successor_rate_limit_) {
+        frame.rate_bps += frame.rate_bps * 2 / 5;
+        frame.batch_limit = 8;
+      }
       return frame;
     }
 
@@ -276,6 +284,7 @@ namespace streaming {
 
     void
     end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, clock::time_point now) noexcept {
+      successor_rate_limit_ = frame.successor_rate_limit;
       idr_batch_end_ = frame.submitted_until;
       previous_idr_session_ = idr_batch_end_ == clock::time_point {} ? std::nullopt : frame.extended_session;
       // Only ordinary paced frames carry scheduled debt.
@@ -292,6 +301,7 @@ namespace streaming {
   private:
     clock::time_point next_frame_start_;
     clock::time_point idr_batch_end_ {};
+    std::uint64_t successor_rate_limit_ = 0;
     std::optional<std::uint32_t> previous_idr_session_;
   };
 
