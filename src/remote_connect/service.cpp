@@ -414,13 +414,17 @@ namespace remote_connect {
         if (!runtime.running(state_error)) {
           if (state_error.empty()) return true;
         }
-        if (active_invite && (steady_clock::now() >= invite_deadline || std::time(nullptr) >= active_invite->expiry_unix)) {
+        const bool withdrawing_invite = active_invite &&
+          (steady_clock::now() >= invite_deadline || std::time(nullptr) >= active_invite->expiry_unix);
+        if (withdrawing_invite) {
           if (!invite_used && invite_deadline != steady_clock::time_point::min()) {
             metrics::record({ metrics::action_e::invite_expired, metrics::method_e::invite });
           }
-          forget_invite_locked();
+          // Exclude the key now, but keep its ID for retry until the reload or stop is confirmed.
+          invite_deadline = steady_clock::time_point::min();
         }
-        if (state_error.empty() && refresh_keys_locked(keys, state_error, active_invite)) {
+        if (state_error.empty() && refresh_keys_locked(keys, state_error, withdrawing_invite ? std::nullopt : active_invite)) {
+          if (withdrawing_invite) forget_invite_locked();
           return true;
         }
         if (!state_error.empty()) {

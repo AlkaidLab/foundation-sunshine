@@ -595,6 +595,26 @@ TEST(RemoteConnectService, UnconfirmedWithdrawalKeepsOnlyTheIdForRetry) {
   EXPECT_TRUE(remote_connect::cancel_pairing_invite(id));
 }
 
+TEST(RemoteConnectService, PermissionRefreshKeepsUnconfirmedInviteWithdrawalRetryable) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto invite = issue_pairing_invite();
+  ASSERT_TRUE(invite);
+  const auto &id = invite->config.client_public_key;
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(cancel_pairing_invite(id));
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::close_failed);
+  EXPECT_EQ(remote_connect::status().active_invite_id, id);
+  EXPECT_FALSE(cancel_pairing_invite(id));
+  runtime_refresh_allowed = true;
+  runtime_stop_allowed = true;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  EXPECT_TRUE(start_keys().back().empty());
+}
+
 TEST(RemoteConnectService, FailedInviteWithdrawalClosesTheOldCore) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
