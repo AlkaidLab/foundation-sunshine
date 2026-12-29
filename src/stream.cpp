@@ -4067,11 +4067,6 @@ namespace stream {
               // The previous IDR's final batch still occupies the sender
               // when a new session or backlog disables intra-frame pacing.
               if (pacing.paced || (ratecontrol_frame_packets_sent == 0 && pacing.start > now)) {
-                if (pacing.spread() && streaming::should_yield_video_idr(
-                      *packets, packet->channel_data, seen_queue_clears, session::video_session_count(),
-                      layout->added_parity != 0 && frame_sent_packets == ratecontrol_frame_packets_sent)) {
-                  pacing.stop_spreading(ratecontrol_frame_packets_sent, packet_bytes);
-                }
                 const auto due = video_pacer.due(pacing, ratecontrol_frame_packets_sent, packet_bytes);
                 const auto send_now = std::chrono::steady_clock::now();
                 if (send_now < due) timer->sleep_for(due - send_now);

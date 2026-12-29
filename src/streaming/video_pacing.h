@@ -67,8 +67,7 @@ namespace streaming {
         sent_kbps < 0 || total_kbps <= sent_kbps || interval.count() <= 0 || !packet_bytes) return 0;
     const auto ns = std::min<std::int64_t>(interval.count(), 1'000'000'000);
     const auto spare = static_cast<std::uint64_t>(total_kbps - sent_kbps) * ns / 8'000'000 / packet_bytes;
-    // Even if the next frame arrives early, the sender must be able to
-    // serialize all committed parity at the original data-only pacing rate.
+    // Cap new parity at what the original data-only rate can send in the extra window.
     const auto extra_ns = static_cast<std::uint64_t>(video_pacing_extension(interval).count());
     const auto slots = data_packets * extra_ns * 100 / video_pacing_frame_share_percent / interval.count();
     return std::min<std::uint64_t>(spare, slots);
@@ -77,20 +76,6 @@ namespace streaming {
   inline bool
   should_spread_video_idr(bool idr, const video_fec::frame_t &layout, unsigned sessions) noexcept {
     return idr && layout.percentage && layout.count == video_fec::max_blocks && sessions == 1;
-  }
-
-  // Accelerating an IDR with newly committed repair packets can drop the
-  // reference its successor needs. Keep the existing bounded window for
-  // one dependent frame only. Recheck before every batch so a backlog,
-  // queue flush, recovery request or second stream still takes priority.
-  template <class Queue>
-  bool
-  should_yield_video_idr(Queue &packets, std::uint64_t channel, std::uint64_t seen_clears, unsigned sessions, bool added_parity) {
-    if (sessions != 1) return true;
-    return packets.peek_if([&](const auto &next, std::size_t depth, std::uint64_t clears) {
-      return !added_parity || depth != 1 || clears != seen_clears || !next || next->channel_data != channel ||
-             next->is_idr() || next->after_ref_frame_invalidation || next->pyrowave_prefix;
-    });
   }
 
   /**
@@ -215,7 +200,8 @@ namespace streaming {
    * @brief The schedule of the video send thread: where each paced frame starts and when each batch is due.
    *
    * A frame is paced when it is large enough or immediately follows an extended IDR in the same stream. A
-   * waiting frame disables pacing within the current frame. Scheduled debt is capped at one frame interval.
+   * backlog at dequeue disables pacing. The rate stays fixed until the next frame.
+   * Scheduled debt is capped at one frame interval.
    * Separately, even an unpaced frame must respect the last batch of an extended IDR. If submission runs
    * late, only one batch at the regular rate can remain outstanding from the actual submission time.
    */
@@ -229,7 +215,6 @@ namespace streaming {
       std::uint64_t rate_bps = 0;
       std::chrono::nanoseconds interval {};
       std::uint64_t regular_rate_bps = 0;
-      std::chrono::nanoseconds offset {};
       bool small_batches = false;
       bool follows_idr = false;
       bool extended_idr = false;
@@ -243,20 +228,6 @@ namespace streaming {
         if (!extended_idr || !accepted) return;
         const auto end = now + video_packet_slot(accepted, packet_bytes, regular_rate_bps);
         submitted_until = std::max(submitted_until, end);
-      }
-
-      bool
-      spread() const noexcept {
-        return regular_rate_bps > rate_bps;
-      }
-
-      void
-      stop_spreading(std::size_t sent, std::size_t packet_bytes) noexcept {
-        // Change the slope at the next slot, not at the start of the frame.
-        // Otherwise every slot borrowed so far becomes due in one burst.
-        if (!spread()) return;
-        offset = video_packet_slot(sent, packet_bytes, rate_bps) - video_packet_slot(sent, packet_bytes, regular_rate_bps);
-        rate_bps = regular_rate_bps;
       }
 
       std::size_t
@@ -301,10 +272,10 @@ namespace streaming {
       // least 40% of the interval free, and add at most 2 ms at low FPS.
       if (isolated_large_idr && frame.paced && frame.start == now) {
         frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval, extra);
-        frame.extended_idr = frame.spread();
+        frame.extended_idr = frame.regular_rate_bps > frame.rate_bps;
         if (frame.extended_idr) frame.extended_session = isolated_session;
       }
-      frame.small_batches = frame.paced && (frame.spread() || added_parity_bytes != 0);
+      frame.small_batches = frame.paced && (frame.extended_idr || added_parity_bytes != 0);
       return frame;
     }
 
@@ -312,7 +283,7 @@ namespace streaming {
     [[nodiscard]] clock::time_point
     due(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes) const noexcept {
       if (!frame.paced) return frame.start;
-      return frame.start + frame.offset + video_packet_slot(packets_sent, packet_bytes, frame.rate_bps);
+      return frame.start + video_packet_slot(packets_sent, packet_bytes, frame.rate_bps);
     }
 
     void

@@ -11,7 +11,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <utility>
 #include <vector>
 
 #include "utility.h"
@@ -344,16 +343,6 @@ namespace safe {
       // raise() and try_raise() change _queue under _lock; reading it unlocked is a data race.
       std::lock_guard ul { _lock };
       return _continue && !_queue.empty();
-    }
-
-    // Inspect one consistent snapshot without consuming the front item.
-    // The predicate runs under the queue lock and must not retain references.
-    template <class Predicate>
-    bool
-    peek_if(Predicate &&matches) {
-      std::lock_guard ul { _lock };
-      return _continue && !_queue.empty() &&
-             matches(std::as_const(_queue).front(), _queue.size(), _clears.load(std::memory_order_relaxed));
     }
 
     template <class Rep, class Period>
