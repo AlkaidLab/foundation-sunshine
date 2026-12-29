@@ -22,6 +22,7 @@
 
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/remote_connect/service.h"
 #include "src/tray/system_tray.h"
 #include "src/tray/tray_state.h"
 #include "src/uuid.h"
@@ -354,6 +355,12 @@ namespace nvhttp::pairing_pending {
   add_result_e
   add(pair_session_t session, std::string_view device_name,
     remote_connect::connection_source_t source, const std::string &retry_id, response_t &response) {
+    // Cancellation takes the enrollment lock before clearing the queue. Keep that order through insertion.
+    std::unique_lock<std::recursive_mutex> invite_lock;
+    if (!source.invite_id.empty()) {
+      invite_lock = std::unique_lock { remote_connect::paired_enrollment_mutex() };
+      if (remote_connect::pairing_invite_id(source) != source.invite_id) return add_result_e::superseded;
+    }
     std::lock_guard lock { mutex };
     const auto now_steady = std::chrono::steady_clock::now();
     purge_expired_locked(now_steady);

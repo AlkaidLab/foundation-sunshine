@@ -103,6 +103,12 @@ namespace nvprefs {
 
 }  // namespace nvprefs
 
+std::recursive_mutex &
+remote_connect::paired_enrollment_mutex() {
+  static std::recursive_mutex mutex;
+  return mutex;
+}
+
 std::optional<remote_connect::lan_access::tunnel_scope_t>
 remote_connect::tunnel_scope() {
   return std::nullopt;

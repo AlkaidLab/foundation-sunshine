@@ -263,6 +263,24 @@ namespace {
   };
 }  // namespace
 
+TEST_F(PairingPending, AnInviteWithdrawnAfterLookupCannotEnterThePinQueue) {
+  namespace pending = nvhttp::pairing_pending;
+  nvhttp::pair_session_t session;
+  session.client.uniqueID = "late-client";
+  remote_connect::connection_source_t source { remote_connect::source_kind_e::overlay, "EasyTier", "100.64.10.7", std::string(64, 'a') };
+  nvhttp::cancel_pending_invite(source.invite_id);
+  bool deferred = false;
+  web::detail::ResponseChannel channel;
+  channel.begin_stream = [&](bool) { deferred = true; };
+  channel.send = [](auto, auto, bool, bool) {};
+  channel.closed = [] { return false; };
+  channel.read_ended = [] { return false; };
+  pending::response_t response = std::make_shared<web::Server<web::HTTP>::Response>(web::Request {}, std::move(channel));
+  EXPECT_EQ(pending::add(std::move(session), "Phone", source, {}, response), pending::add_result_e::superseded);
+  EXPECT_FALSE(deferred);
+  EXPECT_TRUE(pending::snapshot().requests.empty());
+}
+
 TEST_F(PairingPending, ListsSanitisesAndPinsOneRequest) {
   std::string device_name = "  Living";
   device_name.push_back('\x01');
