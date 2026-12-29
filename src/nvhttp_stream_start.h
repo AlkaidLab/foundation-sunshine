@@ -27,6 +27,7 @@ namespace nvhttp::stream_start {
   prepare_display_and_probe_encoders(
     boost::property_tree::ptree &tree,
     rtsp_stream::launch_session_t &launch_session,
-    bool is_reconfigure);
+    bool is_reconfigure,
+    bool &restore_on_failure);
 
 }  // namespace nvhttp::stream_start

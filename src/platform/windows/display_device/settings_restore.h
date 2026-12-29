@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 
 #include "settings_topology.h"
 
@@ -33,10 +34,20 @@ namespace display_device {
     std::string original_primary_display;
     device_display_mode_map_t original_modes;
     hdr_state_map_t original_hdr_states;
-    std::string privacy_primary;  // Restore after the original physical outputs are active again.
+    std::string exclusive_primary;  // Restore after the original outputs are active again.
+    bool ordinary_vdd = false;  // Only an ordinary exclusive session permits a manual forced reset.
+
+    bool capture_exclusive_baseline(const active_topology_t &live, const device_info_map_t &devices, const std::string &vdd_name, bool explicit_privacy);
+    bool keep_vdd_in_topology(const device_info_map_t &devices, const std::string &vdd_name, bool resident) const;
+    bool restore_exclusive(const std::string &vdd_name, bool keep_vdd,
+      const std::function<bool()> &restore_layout,
+      const std::function<bool()> &remove_vdd);
 
     void replace_vdd_id(const std::string &old_id, const std::string &new_id);
   };
+
+  void to_json(nlohmann::json &json, const display_restore_state_t &data);
+  void from_json(const nlohmann::json &json, display_restore_state_t &data);
 
   struct display_restore_result_t {
     active_topology_t active_topology;

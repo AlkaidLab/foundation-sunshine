@@ -157,7 +157,7 @@ namespace display_device {
       auto &session = session_t::get();
       std::lock_guard lock { session.mutex };
       // A locked console may still need its last active path at next startup.
-      if (session.pending_restore_ && session.settings.load_privacy_baseline()) return;
+      if (session.settings.load_exclusive_baseline()) return;
 #endif
       vdd_utils::destroy_vdd_monitor_nolog();
     }
@@ -201,6 +201,7 @@ namespace display_device {
     current_device_prep.reset();
     current_vdd_prep.reset();
     current_use_vdd.reset();
+    exclusive_vdd_prepared_ = false;
     // 常驻或无头保护会留下 VDD，它之后的首次 HDR 提交仍需要强制项，
     // 新建标记留到 VDD 显示配置成功应用时再清除。
     pending_vdd_.clear(false);
@@ -436,10 +437,10 @@ namespace display_device {
       }
       restore_state_impl();
     }
-    else if (pending_restore_ && settings.load_privacy_baseline()) {
+    else if (pending_restore_ && settings.load_exclusive_baseline()) {
       restore_state_impl();
     }
-    if (pending_restore_ && settings.load_privacy_baseline()) {
+    if (pending_restore_ && settings.load_exclusive_baseline()) {
       return { configure_result_t::result_e::privacy_screen_fail,
         "Windows has not restored the previous physical display layout.",
         "Unlock the host and reconnect after the original displays are available." };
@@ -521,11 +522,24 @@ namespace display_device {
       should_prepare_vdd && !is_system_rdp_vdd_session &&
       parsed_config->vdd_prep == parsed_config_t::vdd_prep_e::display_off;
 
+    bool owns_exclusive_rollback = will_disable_physical_displays;
     // 在创建 VDD 可能使 Windows 自动激活显示器、Sunshine 应用目标布局之前保存拓扑。
     if (should_prepare_vdd) {
 #ifdef _WIN32
-      if (exclusive_vdd_off) {
-        if (!settings.save_privacy_baseline()) {
+      // VDD creation, identity changes and SETMODES can all change the live
+      // desktop. Persist the original outputs even if a VDD already exists.
+      if (will_disable_physical_displays || exclusive_vdd_off) {
+        const auto baseline = settings.save_exclusive_baseline(exclusive_vdd_off);
+        if (baseline == settings_t::baseline_result_e::no_original) {
+          owns_exclusive_rollback = false;
+        }
+        if (baseline == settings_t::baseline_result_e::deferred) {
+          // A usable encoder says nothing about whether the requested
+          // exclusive desktop was applied. NVHTTP retries before probing.
+          return { configure_result_t::result_e::baseline_pending,
+            "Windows cannot read the original monitor layout yet.", "Unlock the console desktop and reconnect if needed." };
+        }
+        if (baseline == settings_t::baseline_result_e::failed) {
           return { configure_result_t::result_e::privacy_screen_fail,
             "The original monitor layout could not be saved.", "Check the active console displays and Sunshine settings folder." };
         }
@@ -544,10 +558,7 @@ namespace display_device {
                               "有待恢复的设置，保留原有初始拓扑");
         cancel_pending_display_retry();
       }
-      else if (vdd_already_exists) {
-        BOOST_LOG(debug) << "VDD already exists, skipping initial topology save (topology may be corrupted)";
-      }
-      else if (!is_system_rdp_vdd_session) {
+      else if (!vdd_already_exists && !is_system_rdp_vdd_session && !settings.has_persistent_data()) {
         pending_vdd_.initial_topology = get_current_topology();
         BOOST_LOG(debug) << "Pre-saved initial topology before VDD creation: " << to_string(*pending_vdd_.initial_topology);
       }
@@ -588,6 +599,7 @@ namespace display_device {
     current_device_prep = parsed_config->device_prep;
     current_vdd_prep = parsed_config->vdd_prep;
     current_use_vdd = parsed_config->use_vdd;
+    exclusive_vdd_prepared_ = owns_exclusive_rollback;
 
     if (is_system_rdp_vdd_session) {
       // SYSTEM 服务可以在 RDP 会话中创建 VDD，但此时 Windows 无法提供
@@ -606,7 +618,9 @@ namespace display_device {
 
     const bool should_defer_display_settings = settings.is_changing_settings_going_to_fail();
 #ifdef _WIN32
-    if (protect_topology && should_defer_display_settings) {
+    // If CCD access was lost after preparation, undo the partial switch.
+    // A deferred mode update cannot make a live stream exclusive later.
+    if ((protect_topology || will_disable_physical_displays) && should_defer_display_settings) {
       restore_state_impl(revert_reason_e::config_cleanup);
       return { configure_result_t::result_e::privacy_screen_fail,
         "Windows display settings are unavailable.", "Unlock the console desktop and reconnect." };
@@ -1195,13 +1209,18 @@ namespace display_device {
   }
 
   void
+  session_t::watch_exclusive_handshake() {
+    std::lock_guard lock { mutex };
+    // Explicit physical screen protection already restores on last lease release.
+#ifdef _WIN32
+    if (privacy_.configured()) return;
+#endif
+    if (exclusive_vdd_prepared_) deferred_restore_.watch_handshake();
+  }
+
+  void
   session_t::defer_restore(std::string stopped_instance) {
-    auto request = std::make_shared<const std::string>(std::move(stopped_instance));
-    auto pending = deferred_restore_.load();
-    // A stale ticket must never narrow an ordinary session's restore request.
-    while (!pending || !pending->empty()) {
-      if (deferred_restore_.compare_exchange_weak(pending, request)) return;
-    }
+    deferred_restore_.defer(stopped_instance);
   }
 
   void
@@ -1211,26 +1230,28 @@ namespace display_device {
 
     // Match launch lock order. Only the background worker waits for the application.
     std::unique_lock<std::recursive_mutex> owner;
-    if (!request->empty()) {
-      owner = proc::proc.lock_stopped_instance(*request);
+    if (!request->stopped_instance.empty()) {
+      owner = proc::proc.lock_stopped_instance(request->stopped_instance);
       if (!owner) {
-        deferred_restore_.compare_exchange_strong(request, nullptr);
+        deferred_restore_.discard(request);
         return;
       }
     }
 
     std::lock_guard lock { mutex };
-    if (deferred_restore_.load() != request) return;
 #ifdef _WIN32
     if (privacy_.acquire()) return;
 #endif
-    if (rtsp_stream::session_busy()) return;
-    restore_state_impl();
+    if (rtsp_stream::session_busy() || !deferred_restore_.discard(request)) return;
+    if (request->handshake()) {
+      BOOST_LOG(info) << "Exclusive VDD handshake ended without a video session; restoring the desktop";
+    }
+    restore_state_impl(request->handshake() ? revert_reason_e::abandoned_handshake : revert_reason_e::stream_ended);
   }
 
   void
   session_t::cancel_deferred_restore() {
-    deferred_restore_.store(nullptr);
+    deferred_restore_.paused();
   }
 
 #ifdef _WIN32
@@ -1248,7 +1269,7 @@ namespace display_device {
     return { current_vdd_client_id, current_vdd_device_id };
   }
 
-  void
+  bool
   session_t::reset_persistence() {
     std::lock_guard lock { mutex };
 #ifdef _WIN32
@@ -1256,41 +1277,42 @@ namespace display_device {
     if (privacy_.configured()) {
       if (auto lease = privacy_.acquire()) lease->store(false);
       terminate_privacy_streams(privacy_.generation(), revert_reason_e::persistence_reset);
-      return;
+      return true;
     }
-    // A previous session may still be waiting for Windows to accept the saved layout.
-    // The restore path removes that baseline only after a successful revert.
-    if (settings.load_privacy_baseline()) {
-      restore_state_impl(revert_reason_e::persistence_reset);
-      return;
+    if (settings.load_exclusive_baseline()) {
+      switch (exclusive_reset_action(rtsp_stream::session_busy(), settings.has_ordinary_vdd_baseline())) {
+        case exclusive_reset_e::busy:
+          return false;
+        case exclusive_reset_e::restore:
+          restore_state_impl(revert_reason_e::persistence_reset);
+          return true;
+        case exclusive_reset_e::discard:
+          break;
+      }
     }
 #endif
     settings.reset_persistence();
-    cancel_deferred_restore();
+    deferred_restore_.clear();
     stop_timer_and_clear_vdd_state();
     current_vdd_client_id.clear();
+    return true;
   }
 
   void
   session_t::restore_state_impl(revert_reason_e reason) {
-    cancel_deferred_restore();
+    deferred_restore_.clear();
 #ifdef _WIN32
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing
     // the VDD. The layer itself is pass-through, but registration must remain
     // scoped to the stream that requested HDR on a Zako display.
     platf::vulkan_hdr_bridge::disable();
-    if (settings.load_privacy_baseline()) {
-      // During exclusive capture the VDD can be the only active Windows path.
-      // Removing it first can leave CCD with no active source from which to restore.
+    if (settings.load_exclusive_baseline()) {
+      // The same persisted operation protects HTTP rollback, retries, shutdown
+      // and crash recovery. The settings layer retires the VDD only after CCD
+      // confirms an original output is back.
       const auto revert = [this, reason]() {
-        if (settings.is_changing_settings_going_to_fail() || !settings.revert_settings(reason, true)) return false;
-        if (!config::video.vdd_keep_enabled) {
-          const auto vdd = find_device_by_friendlyname(ZAKO_NAME);
-          const auto active = get_device_ids_from_topology(get_current_topology());
-          if (!vdd.empty() && !active.empty() && !active.contains(vdd)) destroy_vdd_monitor();
-        }
-        return true;
+        return !settings.is_changing_settings_going_to_fail() && settings.revert_settings(reason);
       };
       if (revert()) {
         stop_timer_and_clear_vdd_state();
