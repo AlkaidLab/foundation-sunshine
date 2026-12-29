@@ -7,9 +7,11 @@ export function usePendingPin(active, pin, name) {
   const requests = ref([])
   const selectedId = ref('')
   const selected = computed(() => requests.value.find(r => r.id === selectedId.value))
-  let choice = ''
-  function choose(request, manual = true) {
-    if (manual) choice = request.id
+  let picking = false
+  function choose(request) {
+    // Keep an automatic selection as long as its request lives. After it
+    // disappears, require a deliberate choice even across an empty poll.
+    picking = !request && (picking || !!selectedId.value || requests.value.length > 1)
     if ((request?.id || '') === selectedId.value) return
     pin.value = ''
     name.value = request?.device_name || ''
@@ -18,7 +20,7 @@ export function usePendingPin(active, pin, name) {
 
   watch(active, (open, _, cleanup) => {
     requests.value = []
-    choice = ''
+    picking = false
     selectedId.value = ''
     pin.value = ''
     name.value = ''
@@ -32,8 +34,7 @@ export function usePendingPin(active, pin, name) {
     })
     const unwatch = watch(pending.requests, (list) => {
       requests.value = list
-      if (!list.some(request => request.id === choice)) choice = ''
-      choose(pinTarget(list, choice), false)
+      choose(pinTarget(list, selectedId.value, picking))
     })
     pending.start()
     cleanup(() => {

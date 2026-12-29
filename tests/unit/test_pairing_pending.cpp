@@ -192,9 +192,10 @@ namespace {
     }
 
     void
-    startSocketPair(boost::asio::ip::tcp::socket &socket, const std::string &following = {}) {
+    startSocketPair(boost::asio::ip::tcp::socket &socket, const std::string &following = {},
+                    const std::string &uid = "retry", const std::string &cert = "3000") {
       socket.connect({ boost::asio::ip::address_v4::loopback(), pair_port });
-      const std::string query = "GET /pair?uniqueid=retry&clientcert=3000&salt=00112233445566778899aabbccddeeff"
+      const std::string query = "GET /pair?uniqueid=" + uid + "&clientcert=" + cert + "&salt=00112233445566778899aabbccddeeff"
                                 "&phrase=getservercert&clientname=Phone HTTP/1.1\r\nHost: localhost\r\n\r\n";
       boost::asio::write(socket, boost::asio::buffer(query + following));
     }
@@ -353,7 +354,7 @@ TEST_F(PairingPending, PipelinedInputDoesNotCancelTheFirstReply) {
   for (const bool together : { true, false }) {
     boost::asio::io_context context;
     boost::asio::ip::tcp::socket socket(context);
-    startSocketPair(socket, together ? next : "");
+    startSocketPair(socket, together ? next : "", together ? "combined" : "separate");
     ASSERT_TRUE(waitForPendingCount(1));
     const auto id = nvhttp::get_pending_pair_requests().requests.front().id;
     if (!together) boost::asio::write(socket, boost::asio::buffer(next));
@@ -416,6 +417,56 @@ TEST_F(PairingPending, GracefulCloseAllowsSameClientToRetryWithANewRequestId) {
   expectPairStatus(retried, 200);
 }
 
+TEST_F(PairingPending, FreshAttemptUidRetiresOnlyTheSamePeersAbandonedPinWait) {
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket first(context), other(context);
+  startSocketPair(first, {}, "old");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto old_id = nvhttp::get_pending_pair_requests().requests.front().id;
+  first.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  ASSERT_TRUE(waitForReadEnd(old_id));
+  first.close();
+
+  // A different certificate on the same address with the same name must survive.
+  startSocketPair(other, {}, "other", "3001");
+  ASSERT_TRUE(waitForPendingCount(2));
+  const auto before = nvhttp::get_pending_pair_requests();
+  const auto other_id = before.requests.back().id;
+  other.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  ASSERT_TRUE(waitForReadEnd(other_id));
+
+  auto &retry = startPair("new", "Phone");
+  ASSERT_TRUE(nvhttp::wait_for_pending_pair_change(before.generation, 2s));
+  const auto after = nvhttp::get_pending_pair_requests();
+  ASSERT_EQ(after.requests.size(), 2u);
+  EXPECT_FALSE(nvhttp::pin_for_pending_request(old_id, "1234", "Old"));
+  EXPECT_EQ(after.requests.front().id, other_id);
+  ASSERT_TRUE(nvhttp::pin_for_pending_request(after.requests.back().id, "1234", "Phone"));
+  expectPairStatus(retry, 200);
+  expectPinXml(other, other_id);
+}
+
+TEST_F(PairingPending, FreshUidDoesNotChooseBetweenTwoHalfClosedRequestsWithTheSameCertificate) {
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::socket first(context), second(context);
+  startSocketPair(first, {}, "first");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto first_id = nvhttp::get_pending_pair_requests().requests.front().id;
+  startSocketPair(second, {}, "second");
+  ASSERT_TRUE(waitForPendingCount(2));
+  const auto second_id = nvhttp::get_pending_pair_requests().requests.back().id;
+  first.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  second.shutdown(boost::asio::ip::tcp::socket::shutdown_send);
+  ASSERT_TRUE(waitForReadEnd(first_id));
+  ASSERT_TRUE(waitForReadEnd(second_id));
+  auto &third = startPair("third", "Phone");
+  ASSERT_TRUE(waitForPendingCount(3));
+  ASSERT_TRUE(nvhttp::reject_pending_pair_request(nvhttp::get_pending_pair_requests().requests.back().id));
+  expectPairStatus(third, 403);
+  expectPinXml(first, first_id);
+  expectPinXml(second, second_id);
+}
+
 TEST_F(PairingPending, ExpiresWithTheSessionTimeout) {
   nvhttp::set_pending_pair_timeout_for_test(200ms);
   auto &pair = startPair("client-expire", "Expiring client");
@@ -452,6 +503,44 @@ TEST_F(PairingPending, MultipleRequestsAndRejection) {
 
   EXPECT_TRUE(nvhttp::pin_for_pending_request(first_id, "4321", "First client"));
   expectPairStatus(first, 200);
+}
+
+TEST_F(PairingPending, ASecondGetServerCertCannotReplaceAHandshakeAfterPin) {
+  auto &first = startPair("shared", "Phone A");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto id = nvhttp::get_pending_pair_requests().requests.front().id;
+  expectPairStatus(startPair("shared", "Phone B"), 409);
+  ASSERT_TRUE(nvhttp::pin_for_pending_request(id, "1234", "Phone A"));
+  expectPairStatus(first, 200);
+  expectPairStatus(startPair("shared", "Phone B"), 409);
+  EXPECT_TRUE(nvhttp::get_pending_pair_requests().requests.empty());
+
+  // The first handshake is still there, and a terminal phase error releases its UID.
+  web::Client<web::HTTP> client("127.0.0.1:" + std::to_string(pair_port), false);
+  const auto response = client.request("GET", "/pair?uniqueid=shared&serverchallengeresp=00");
+  EXPECT_NE(response->content.string().find("Out of order call to serverchallengeresp"), std::string::npos);
+  auto &next = startPair("shared", "Phone B");
+  ASSERT_TRUE(waitForPendingCount(1));
+  ASSERT_TRUE(nvhttp::reject_pending_pair_request(nvhttp::get_pending_pair_requests().requests.front().id));
+  expectPairStatus(next, 403);
+}
+
+TEST_F(PairingPending, AbandonedHandshakeExpiresIndependentlyOfThePinWait) {
+  nvhttp::set_pair_handshake_timeout_for_test(100ms);
+  auto &first = startPair("abandoned", "Phone A");
+  ASSERT_TRUE(waitForPendingCount(1));
+  ASSERT_TRUE(nvhttp::pin_for_pending_request(nvhttp::get_pending_pair_requests().requests.front().id, "1234", "Phone A"));
+  expectPairStatus(first, 200);
+  auto &other = startPair("different", "Phone B");
+  ASSERT_TRUE(waitForPendingCount(1));
+  const auto other_id = nvhttp::get_pending_pair_requests().requests.front().id;
+  std::this_thread::sleep_for(150ms);
+  auto &retry = startPair("abandoned", "Phone A");
+  ASSERT_TRUE(waitForPendingCount(2));
+  ASSERT_TRUE(nvhttp::pin_for_pending_request(other_id, "5678", "Phone B"));
+  expectPairStatus(other, 200);
+  ASSERT_TRUE(nvhttp::reject_pending_pair_request(nvhttp::get_pending_pair_requests().requests.front().id));
+  expectPairStatus(retry, 403);
 }
 
 TEST_F(PairingPending, PinWithoutIdTargetsOldest) {

@@ -152,9 +152,21 @@ POST /api/pin remains unchanged and accepts the same optional id.
   60-second window.
 - A second getservercert with the same client uniqueid receives 409 while
   the first request is waiting. After a plain HTTP peer closes its sending
-  side, a retry from the same address with the same client certificate may
-  replace that request. It reuses the slot and gets a fresh request ID.
+  side, a retry with the same certificate and normalized peer address
+  may replace that request. A fresh UID can replace a single matching
+  half-closed request. When multiple candidates match, no request is
+  selected by guesswork. A retry reuses the slot and gets a fresh request ID.
   If creation is rate limited, the original request can still receive its PIN.
+- Once the host accepts a PIN, that UID stays reserved for the remainder
+  of the handshake (at most 30 seconds). A duplicate getservercert returns
+  GameStream status 409 without consuming another preset PIN. Follow-up
+  requests must arrive from the same normalized peer address. Completion,
+  a terminal handshake failure or timeout releases the UID.
+- Clients can choose a fresh uniqueid per pairing attempt and keep it
+  across all phases. The PIN queue uses a separate host-generated request
+  ID. Once paired, the device record is identified by its certificate and
+  host-assigned UUID. The local QR preset PIN is single-use and expires
+  after 120 seconds.
 - The host closes the connection after the pairing XML. A pipelined request
   does not cancel that response and is not processed on this connection.
 - Logs contain only a short request-id prefix, the device-name byte length and
@@ -177,6 +189,7 @@ pairing_pending_unit_tests and covers:
 - expiry with the session timeout and the waiting client's 408;
 - multiple simultaneous requests and rejection with 403;
 - the legacy no-id PIN selecting the oldest request;
+- duplicate UIDs before and after PIN entry, phase failure and abandoned handshakes;
 - the long poll returning early on change and honouring its timeout;
 - the per-source pending limit;
 - authentication and cross-site rejection;
