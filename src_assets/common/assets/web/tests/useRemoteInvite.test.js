@@ -83,6 +83,38 @@ test('failed cancellation keeps a retry handle and another page recovers only th
   assert.deepEqual(requests, [invite.id, invite.id, invite.id])
 })
 
+test('a pending cancellation only deduplicates requests for its own invitation', async t => {
+  const { pin } = setup(t)
+  const next = 'b'.repeat(64)
+  const pending = new Map()
+  const sent = []
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    assert.equal(url, '/api/remote-connect/invite/cancel')
+    const { id } = JSON.parse(options.body)
+    sent.push(id)
+    return new Promise(resolve => pending.set(id, resolve))
+  })
+  pin.issuedInvite(invite.id)
+  const first = pin.cancelRemoteInvite(invite.id)
+  pin.issuedInvite(next)
+  assert.equal(pin.cancellingInvite.value, false)
+  const second = pin.cancelRemoteInvite(next)
+  const duplicate = pin.cancelRemoteInvite(next)
+  assert.deepEqual(sent, [invite.id, next])
+  pending.get(invite.id)(response({ status: true }))
+  await first
+  assert.equal(pin.cancellingInvite.value, true)
+  assert.equal(pin.activeInviteId.value, next)
+  pending.get(next)(response({ status: false }))
+  assert.deepEqual(await Promise.all([second, duplicate]), [false, false])
+  assert.equal(pin.cancellingInvite.value, false)
+  assert.equal(pin.inviteCancelFailed.value, true)
+  const retry = pin.cancelRemoteInvite(next)
+  pending.get(next)(response({ status: true }))
+  assert.equal(await retry, true)
+  assert.equal(pin.activeInviteId.value, '')
+})
+
 test('an old cancellation result cannot clear or mark a replacement invitation as failed', async t => {
   const { pin } = setup(t)
   pin.issuedInvite(invite.id)

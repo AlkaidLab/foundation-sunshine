@@ -122,7 +122,9 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
   // The host retains only the public invitation ID. A new page can revoke
   // it without restoring the QR, link or temporary private key.
   const activeInviteId = ref('')
-  const cancellingInvite = ref(false)
+  // A late response may still be revoking an older invitation.
+  const cancellations = ref(new Map())
+  const cancellingInvite = computed(() => cancellations.value.has(activeInviteId.value))
   const inviteCancelFailed = ref(false)
   function observeInvite(id) {
     if (id === activeInviteId.value) return
@@ -133,9 +135,14 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     invalidatePendingList()
     observeInvite(id)
   }
-  async function cancelRemoteInvite(id) {
-    if (!id || cancellingInvite.value) return false
-    cancellingInvite.value = true
+  function cancelRemoteInvite(id) {
+    if (!id) return Promise.resolve(false)
+    if (!cancellations.value.has(id)) {
+      cancellations.value.set(id, revokeInvite(id).finally(() => cancellations.value.delete(id)))
+    }
+    return cancellations.value.get(id)
+  }
+  async function revokeInvite(id) {
     try {
       const data = await apiPostJson('/api/remote-connect/invite/cancel', { id }, { keepalive: true, signal: AbortSignal.timeout(10000) })
       if (!isSuccessfulStatus(data.status)) throw new Error()
@@ -144,8 +151,6 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     } catch {
       if (activeInviteId.value === id) inviteCancelFailed.value = true
       return false
-    } finally {
-      cancellingInvite.value = false
     }
   }
   const refreshClients = async () => {
