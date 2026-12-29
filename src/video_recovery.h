@@ -103,6 +103,15 @@ namespace video {
       total += us;
       peak = std::max(peak, us);
     }
+
+    // Moving the start earlier can only increase an existing sample. No
+    // history is needed to maintain the peak. Round both endpoints as in add().
+    void
+    extend(recovery_clock::duration original, recovery_clock::duration revised) {
+      const auto us = std::chrono::duration_cast<std::chrono::microseconds>(revised);
+      total += us - std::chrono::duration_cast<std::chrono::microseconds>(original);
+      peak = std::max(peak, us);
+    }
   };
 
   // Encoder thread only. Track exceptional inputs by PTS, since an AMF
@@ -140,7 +149,7 @@ namespace video {
 
     template <class Invalidate>
     bool
-    consume(const recovery_batch_t &batch, Invalidate invalidate) {
+    consume(const recovery_batch_t &batch, Invalidate invalidate, recovery_clock::time_point now = recovery_clock::now()) {
       bool explicit_idr = false;
       for (size_t i = 0; i < batch.idr.size(); ++i) {
         if (batch.idr[i]) {
@@ -154,7 +163,8 @@ namespace video {
       if (!batch.rfi) return explicit_idr;
       const auto rfi_time = batch.first_rfi == recovery_clock::time_point {} ? batch.requested : batch.first_rfi;
       if (needs_idr()) {
-        if (!next->first_rfi) next->first_rfi = rfi_time;
+        next->requested = std::min(next->requested, batch.requested);
+        if (!next->first_rfi || rfi_time < *next->first_rfi) next->first_rfi = rfi_time;
         return true;
       }
 
@@ -163,7 +173,7 @@ namespace video {
       // Retain the PTS for late output attribution, but stop coalescing
       // retries once output has passed it or the pipeline has stalled.
       const auto already_pending = std::any_of(in_flight.begin(), in_flight.end(), [&](const auto &entry) {
-        return entry.first > last_output && rfi_time < entry.second.submitted_at + std::chrono::milliseconds(50) &&
+        return entry.first > last_output && now < entry.second.submitted_at + std::chrono::milliseconds(50) &&
                (entry.second.idr || first >= entry.second.first) && last < entry.first;
       });
       if (!batch.invalid && (last < last_idr || (first >= covered_first && last < covered_until) || already_pending)) {
@@ -200,9 +210,16 @@ namespace video {
       rejecting = true;
     }
 
+    bool
+    backing_off() const {
+      return retry_at != recovery_clock::time_point::min() && retry_at != recovery_clock::time_point::max();
+    }
+
     recovery_clock::time_point
     wait_deadline(recovery_clock::time_point deadline) const {
-      return retry_at == recovery_clock::time_point::min() ? deadline : std::min(deadline, retry_at);
+      // A scheduled retry replaces the idle repeat, even at high frame rates.
+      // Immediate retries interrupt the wait through retry_due().
+      return backing_off() ? retry_at : deadline;
     }
 
     bool
@@ -273,7 +290,7 @@ namespace video {
         if (index > last_idr && (ticket.idr || index > covered_until)) {
           if (successor != in_flight.end()) {
             // An accepted IDR is only provisional until its output arrives.
-            inherit_request(successor->second, ticket);
+            inherit_submitted_request(successor->second, ticket);
           }
           else if (!ticket.idr) {
             fallback(rfi_result_e::driver_error, ticket.requested);
@@ -332,6 +349,24 @@ namespace video {
     recovery_latency_t to_submit, to_output, rfi_to_submit, rfi_to_output;
 
   private:
+    void
+    inherit_submitted_request(ticket_t &target, const ticket_t &previous) {
+      const auto original = target;
+      inherit_request(target, previous);
+      // A bitrate change alone does not warrant forcing IDR. Carry over
+      // the original recovery obligation and its one-retry budget.
+      if (target.idr == idr_source_e::bitrate && previous.idr && previous.idr != idr_source_e::bitrate) {
+        target.idr = previous.idr;
+        target.retried_idr = previous.retried_idr;
+      }
+      const auto begin = target.submitted_at;
+      to_submit.extend(begin - original.requested, begin - target.requested);
+      if (target.first_rfi) {
+        if (original.first_rfi) rfi_to_submit.extend(begin - *original.first_rfi, begin - *target.first_rfi);
+        else rfi_to_submit.add(begin - *target.first_rfi);
+      }
+    }
+
     static void
     inherit_request(ticket_t &target, const ticket_t &previous) {
       target.requested = std::min(target.requested, previous.requested);

@@ -4049,9 +4049,11 @@ namespace video {
       // the original deadline, including with VRR disabled.
       image_pop_result_t frame;
       while (true) {
-        frame = pop_image_interruptible(session->recovery.wait_deadline(deadline), input_activity_boost_policy.useful && !input_boost_active);
+        const auto wait_until = session->recovery.wait_deadline(deadline);
+        const bool allow_boost = input_activity_boost_policy.useful && !input_boost_active && !session->recovery.backing_off();
+        frame = pop_image_interruptible(wait_until, allow_boost);
         if (amf_output_failed || shutdown_event->peek() || !images->running() || reinit_event.peek()) break;
-        if (!requests.pending() || session->consume_recovery(requests) || frame || clock::now() >= deadline) break;
+        if (!requests.pending() || session->consume_recovery(requests) || frame || clock::now() >= wait_until) break;
       }
 
       if (amf_output_failed) {
