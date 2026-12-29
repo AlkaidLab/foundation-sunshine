@@ -184,7 +184,8 @@ namespace {
     const auto wire = streaming::video_pacing_wire_bytes(layout, packet_bytes);
     const bool spread = policy == schedule::production && streaming::should_spread_video_idr(true, layout, sessions);
     const auto added = policy == schedule::production ? layout.added_parity * packet_bytes : 0;
-    auto frame = pacer.begin_frame(start, next == 0ns, true, 32'000'000, wire, interval, spread, added);
+    const auto single = sessions == 1 ? std::optional { 1u } : std::nullopt;
+    auto frame = pacer.begin_frame(start, next == 0ns, true, 32'000'000, wire, interval, spread, added, single);
     if (policy == schedule::extended) frame.rate_bps = streaming::video_pacing_frame_rate_bps(32'000'000, wire, interval, interval * 4 / 10);
     const auto batch = policy == schedule::extended || policy == schedule::small_batches ? 8u : 65536 / packet_bytes;
     auto now = start;
@@ -193,11 +194,12 @@ namespace {
     const auto send = [&](const frame_t &plan, pacer_t::frame_t pacing, bool first) {
       bool recovered = true;
       std::size_t sent = 0;
+      std::size_t last_batch = 0;
       for (const auto &block : plan.blocks) {
         int lost = 0;
         std::size_t left = block.data + block.parity;
         while (left) {
-          const auto count = std::min(left, pacing.batch_size(batch));
+          const auto count = std::min(left, pacing.batch_size(batch, sent));
           if (first && spread && now >= start + next) pacing.stop_spreading(sent, packet_bytes);
           const auto due = pacing.paced ? std::max(now, pacer.due(pacing, sent, packet_bytes)) : pacing.start;
           queue = std::max(0.0, queue - std::chrono::duration<double>(due - now).count() * mbps * 125'000);
@@ -207,18 +209,20 @@ namespace {
             else ++lost;
           }
           sent += count;
+          last_batch = count;
           left -= count;
         }
         if (first) result.lost += lost;
         recovered &= lost <= block.parity;
       }
-      pacer.end_frame(pacing, sent, packet_bytes, now);
+      pacer.end_frame(pacing, sent, packet_bytes, last_batch, now);
       return recovered;
     };
     result.recovered = send(layout, frame, true);
     const auto ordinary = video_fec::plan(following_data, 20, 2).value();
-    const auto following = pacer.begin_frame(std::max(now, start + next), false, true, 32'000'000,
-      streaming::video_pacing_wire_bytes(ordinary, packet_bytes), interval);
+    const auto large = streaming::should_pace_video_frame(false, following_data * (packet_bytes - 32), 65536);
+    const auto following = pacer.begin_frame(std::max(now, start + next), false, large, 32'000'000,
+      streaming::video_pacing_wire_bytes(ordinary, packet_bytes), interval, false, 0, single);
     result.next_wait = std::chrono::duration_cast<std::chrono::nanoseconds>(following.start - (start + next));
     result.following_recovered = send(ordinary, following, false);
     return result;
@@ -275,7 +279,7 @@ TEST(VideoNetwork, YieldingKeepsNextBatchOnTimeWithoutACatchUpBurst) {
   const auto later = pacer.due(frame, 656, packet_bytes);
   frame.stop_spreading(640, packet_bytes);
   EXPECT_FALSE(frame.spread());
-  EXPECT_EQ(frame.batch_size(46), 16u);
+  EXPECT_EQ(frame.batch_size(46, 640), 16u);
   EXPECT_EQ(pacer.due(frame, 640, packet_bytes), next);
   EXPECT_GT(pacer.due(frame, 656, packet_bytes), next);
   EXPECT_LT(pacer.due(frame, 656, packet_bytes), later);
@@ -305,6 +309,63 @@ TEST(VideoNetwork, EarlyArrivalsPreserveDeliveryAndBoundFollowingFrameWait) {
   }
 }
 
+TEST(VideoNetwork, ArrivalDuringFinalSleepKeepsLastBatchAtRegularRate) {
+  const pacer_t::clock::time_point start {};
+  pacer_t pacer(start);
+  // 848 data packets and 172 parity packets. The final block ends in
+  // 15 packets, with no opportunity to yield once its sleep has begun.
+  const auto frame = pacer.begin_frame(start, false, true, 32'000'000, 1020 * packet_bytes, interval, true, 0, 1);
+  ASSERT_TRUE(frame.spread());
+  const auto last = pacer.due(frame, 1005, packet_bytes);
+  const auto arrival = last - 50us;
+  ASSERT_GT(arrival, pacer.due(frame, 989, packet_bytes));
+  pacer.end_frame(frame, 1020, packet_bytes, 15, last);
+  const auto next = pacer.begin_frame(last, false, true, 32'000'000, 72 * packet_bytes, interval, false, 0, 1);
+  EXPECT_EQ(next.start - last, streaming::video_packet_slot(15, packet_bytes, frame.regular_rate_bps));
+  EXPECT_GT(next.start - arrival, 170us);
+  EXPECT_LT(next.start, pacer.due(frame, 1020, packet_bytes));
+  EXPECT_EQ(next.batch_size(46, 0), 8u);
+  EXPECT_EQ(next.batch_size(46, 40), 6u);
+  EXPECT_EQ(next.batch_size(46, 46), 46u);
+  EXPECT_EQ(next.rate_bps, streaming::video_pacing_frame_rate_bps(32'000'000, 72 * packet_bytes, interval));
+}
+
+TEST(VideoNetwork, ShortFramePacingOnlyAppliesToOneImmediateSuccessorInTheSameSession) {
+  const pacer_t::clock::time_point start {};
+  pacer_t pacer(start);
+  auto idr = pacer.begin_frame(start, false, true, 32'000'000, 877 * packet_bytes, interval, true, 28 * packet_bytes, 1);
+  idr.stop_spreading(640, packet_bytes);
+  const auto last = pacer.due(idr, 866, packet_bytes);
+  pacer.end_frame(idr, 877, packet_bytes, 11, last);
+  const auto small = [&](auto now, std::optional<std::uint32_t> session, bool waiting = false) {
+    return pacer.begin_frame(now, waiting, false, 32'000'000, 48 * packet_bytes, interval, false, 0, session);
+  };
+  EXPECT_FALSE(small(last, 2).paced);
+  EXPECT_FALSE(small(last, std::nullopt).paced);
+  EXPECT_FALSE(small(last, 1, true).paced);
+  EXPECT_FALSE(small(pacer.next_frame_start() + streaming::video_pacing_extension(interval) / 2, 1).paced);
+  const auto next = small(last, 1);
+  ASSERT_TRUE(next.paced);
+  EXPECT_EQ(next.batch_size(4, 0), 4u);
+  const auto finish = pacer.due(next, 46, packet_bytes);
+  EXPECT_LT(finish - next.start, streaming::video_pacing_extension(interval) / 2);
+  pacer.end_frame(next, 48, packet_bytes, 2, finish);
+  EXPECT_FALSE(small(finish, 1).paced);
+}
+
+TEST(VideoNetwork, OrdinaryFramesSurviveTheTailOfAnExtendedIdr) {
+  const auto frame = recovery(28);
+  int pairs = 0;
+  for (auto data : { 12u, 24u, 40u, 60u, 100u, 300u }) {
+    for (auto arrival = 100us; arrival <= interval; arrival += 100us) {
+      const auto result = simulate(frame, 800, schedule::production, arrival, 1, 256, data);
+      EXPECT_TRUE(result.following_recovered) << data << " packets at " << arrival;
+      pairs += result.recovered && result.following_recovered;
+    }
+  }
+  EXPECT_GE(pairs, 492);
+}
+
 TEST(VideoNetwork, PacingExtensionRespectsThresholdTransportAndDebt) {
   const pacer_t::clock::time_point start {};
   pacer_t pacer(start);
@@ -312,12 +373,12 @@ TEST(VideoNetwork, PacingExtensionRespectsThresholdTransportAndDebt) {
   EXPECT_FALSE(pacer.begin_frame(start, false, false, 32'000'000, wire, interval, true).spread());
   EXPECT_FALSE(pacer.begin_frame(start, true, true, 32'000'000, wire, interval, true).spread());
   const auto frame = pacer.begin_frame(start, false, true, 32'000'000, wire, 100ms, true);
-  EXPECT_EQ(frame.batch_size(46), 16u);
-  EXPECT_EQ(frame.batch_size(4), 4u);
+  EXPECT_EQ(frame.batch_size(46, 0), 16u);
+  EXPECT_EQ(frame.batch_size(4, 0), 4u);
   EXPECT_LE(pacer.due(frame, 877, packet_bytes), start + 52ms + 1us);
-  pacer.end_frame(frame, 877, packet_bytes, start + 51ms);
-  EXPECT_LE(pacer.next_frame_start(), start + 51ms);
+  pacer.end_frame(frame, 877, packet_bytes, 11, start + 51ms);
+  EXPECT_LT(pacer.next_frame_start(), start + 52ms);
   const auto regular = pacer.begin_frame(start + 100ms, false, true, 32'000'000, wire, interval);
-  pacer.end_frame(regular, 877, packet_bytes, start + 108ms);
+  pacer.end_frame(regular, 877, packet_bytes, 11, start + 108ms);
   EXPECT_FALSE(pacer.begin_frame(start + 108ms, false, true, 32'000'000, wire, interval, true).spread());
 }

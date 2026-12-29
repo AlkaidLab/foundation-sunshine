@@ -3908,8 +3908,8 @@ namespace stream {
       const bool waiting = packets->peek();
       const bool sender_busy = queue_pressure.busy(frame_dequeue_time, waiting, session->video.send_pressure);
       const auto sessions = session::video_session_count();
-      const auto large_enough = streaming::should_pace_video_frame(
-        packet->is_idr(), encoded_bytes, static_cast<std::size_t>(std::max(0, config::video.video_pacing_threshold)));
+      const auto threshold = static_cast<std::size_t>(std::max(0, config::video.video_pacing_threshold));
+      const auto large_enough = streaming::should_pace_video_frame(packet->is_idr(), encoded_bytes, threshold);
       const auto sustained = streaming::video_pacing_rate_bps(measured_kbps, allocation.encoder_kbps);
       const bool can_pace = large_enough && sustained && video_pacer.next_frame_start() <= std::chrono::steady_clock::now();
       const auto spare = sender_busy || !can_pace ? 0 :
@@ -3951,8 +3951,9 @@ namespace stream {
         // Newly admitted parity may use extra slots, but must not raise the original pacing rate.
         const auto wire_bytes = streaming::video_pacing_wire_bytes(*layout, packet_bytes);
         const auto now = std::chrono::steady_clock::now();
-        const bool isolated_large_idr = !sender_busy &&
-                                        streaming::should_spread_video_idr(packet->is_idr(), *layout, sessions);
+        const bool isolated = sessions == 1 && !sender_busy && !is_pyrowave && threshold != 0;
+        const bool isolated_large_idr = isolated && streaming::should_spread_video_idr(packet->is_idr(), *layout, sessions);
+        const bool track_tail = isolated && (!packet->is_idr() || isolated_large_idr);
         auto pacing = video_pacer.begin_frame(
           now,
           waiting,
@@ -3961,9 +3962,11 @@ namespace stream {
           wire_bytes,
           frame_interval,
           isolated_large_idr,
-          layout->added_parity * packet_bytes);
+          layout->added_parity * packet_bytes,
+          track_tail ? std::optional { session->launch_session_id } : std::nullopt);
 
         size_t ratecontrol_frame_packets_sent = 0;
+        size_t last_batch_size = 0;
 
         // RTP video timestamps use the 90 kHz media clock and the original
         // capture presentation timestamp. Frames without a capture timestamp
@@ -4057,7 +4060,7 @@ namespace stream {
                 prefix->tag, (uint8_t *) inspect, &iv);
             }
 
-            if (x - next_shard_to_send + 1 >= pacing.batch_size(send_batch_size) ||
+            if (x - next_shard_to_send + 1 >= pacing.batch_size(send_batch_size, ratecontrol_frame_packets_sent) ||
                 x + 1 == shards.size()) {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
@@ -4141,12 +4144,13 @@ namespace stream {
               frame_send_batch_latency_logger.second_point_now_and_log();
 
               ratecontrol_frame_packets_sent += current_batch_size;
+              last_batch_size = current_batch_size;
               next_shard_to_send = x + 1;
             }
           }
 
           // remember this in case the next frame comes immediately
-          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, packet_bytes, std::chrono::steady_clock::now());
+          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, packet_bytes, last_batch_size, std::chrono::steady_clock::now());
 
           frame_network_latency_logger.second_point_now_and_log();
 

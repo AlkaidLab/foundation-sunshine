@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace streaming {
 
@@ -199,7 +200,7 @@ namespace streaming {
   /**
    * @brief The schedule of the video send thread: where each paced frame starts and when each batch is due.
    *
-   * A frame is paced when it is large enough, the stream has a frame interval, and no frame is waiting behind it. A
+   * A frame is paced when it is large enough or immediately follows an extended IDR in the same stream. A
    * waiting frame means the thread is already late, and pacing would only make it later, so that frame goes out at
    * once and the thread catches up. The schedule a frame leaves is never later than one frame interval after it began,
    * so it cannot reach into the next capture.
@@ -216,6 +217,8 @@ namespace streaming {
       std::uint64_t regular_rate_bps = 0;
       std::chrono::nanoseconds offset {};
       bool small_batches = false;
+      bool follows_idr = false;
+      std::optional<std::uint32_t> extended_session;
 
       bool
       spread() const noexcept {
@@ -232,7 +235,10 @@ namespace streaming {
       }
 
       std::size_t
-      batch_size(std::size_t transport_limit) const noexcept {
+      batch_size(std::size_t transport_limit, std::size_t sent) const noexcept {
+        // Split only the first transport batch. Keep all later slots,
+        // including the last batch of a normally paced frame, unchanged.
+        if (follows_idr && sent < transport_limit) return std::min<std::size_t>(8, transport_limit - sent);
         return small_batches ? std::min<std::size_t>(16, transport_limit) : transport_limit;
       }
     };
@@ -249,19 +255,28 @@ namespace streaming {
       std::size_t wire_bytes,
       std::chrono::nanoseconds frame_interval,
       bool isolated_large_idr = false,
-      std::size_t added_parity_bytes = 0) const noexcept {
+      std::size_t added_parity_bytes = 0,
+      std::optional<std::uint32_t> isolated_session = std::nullopt) const noexcept {
       frame_t frame;
       frame.start = now;
       frame.interval = frame_interval;
-      frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes - added_parity_bytes, frame_interval);
+      // Only the immediate successor can share the IDR's tail. Even a frame
+      // below the normal threshold can otherwise arrive as one large burst.
+      const auto extra = video_pacing_extension(frame_interval);
+      frame.follows_idr = sustained_bps && !frame_waiting && !isolated_large_idr && isolated_session &&
+                          isolated_session == previous_idr_session_ && now < next_frame_start_ + extra / 2;
+      // A sub-threshold frame gets half the extra window (at most 1 ms),
+      // never the half-frame budget used by a regular large frame.
+      const auto interval = frame.follows_idr && !large_enough ? extra : frame_interval;
+      frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes - added_parity_bytes, interval);
       frame.regular_rate_bps = frame.rate_bps;
-      frame.paced = large_enough && !frame_waiting && frame.rate_bps != 0;
+      frame.paced = (large_enough || frame.follows_idr) && !frame_waiting && frame.rate_bps != 0;
       if (frame.paced) frame.start = std::max(next_frame_start_, now);
       // Only borrow time when the shared sender is caught up. Leave at
       // least 40% of the interval free, and add at most 2 ms at low FPS.
       if (isolated_large_idr && frame.paced && frame.start == now) {
-        const auto extra = video_pacing_extension(frame_interval);
         frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval, extra);
+        if (frame.spread()) frame.extended_session = isolated_session;
       }
       frame.small_batches = frame.paced && (frame.spread() || added_parity_bytes != 0);
       return frame;
@@ -274,16 +289,17 @@ namespace streaming {
     }
 
     void
-    end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, clock::time_point now) noexcept {
+    end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, std::size_t last_batch, clock::time_point now) noexcept {
+      previous_idr_session_ = frame.extended_session;
       if (!frame.paced) {
         next_frame_start_ = now;
         return;
       }
-      // Keep the serialization time of the last batch after yielding.
-      // Dropping the offset here lets the following frame burst into it.
-      // If still spreading, discard the unused part of the extension.
-      const auto rate = frame.spread() ? frame.regular_rate_bps : frame.rate_bps;
-      next_frame_start_ = frame.start + std::min(frame.offset + video_packet_slot(packets_sent, packet_bytes, rate), frame.interval);
+      // A frame can arrive during the final sleep, after the last check
+      // for waiting frames. Keep the last batch at the regular rate.
+      const auto end = frame.spread() ? now + video_packet_slot(last_batch, packet_bytes, frame.regular_rate_bps) :
+                                        due(frame, packets_sent, packet_bytes);
+      next_frame_start_ = std::min(end, frame.start + frame.interval);
     }
 
     [[nodiscard]] clock::time_point
@@ -293,6 +309,7 @@ namespace streaming {
 
   private:
     clock::time_point next_frame_start_;
+    std::optional<std::uint32_t> previous_idr_session_;
   };
 
 }  // namespace streaming
