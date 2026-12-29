@@ -109,16 +109,16 @@ namespace {
       EXPECT_FALSE(tracker.consume(batch, invalidate, start + 3ms));
       EXPECT_FALSE(tracker.pending());
       tracker.output(8, false, false, start + 3ms);
-      EXPECT_EQ(tracker.to_output.samples, 0);
+      EXPECT_EQ(tracker.stats.to_output.samples, 0);
       tracker.output(9, idr, !idr, start + 7ms);
-      EXPECT_EQ(tracker.to_submit.total, 2ms);
-      EXPECT_EQ(tracker.to_output.total, 7ms);
-      EXPECT_EQ(tracker.rfi_to_submit.total, 2ms);
-      EXPECT_EQ(tracker.rfi_to_output.total, 7ms);
-      EXPECT_EQ(tracker.idr_outputs, idr ? 1 : 0);
-      EXPECT_EQ(tracker.rfi_outputs, idr ? 0 : 1);
+      EXPECT_EQ(tracker.stats.to_submit.total, 2ms);
+      EXPECT_EQ(tracker.stats.to_output.total, 7ms);
+      EXPECT_EQ(tracker.stats.rfi_to_submit.total, 2ms);
+      EXPECT_EQ(tracker.stats.rfi_to_output.total, 7ms);
+      EXPECT_EQ(tracker.stats.idr_outputs, idr ? 1 : 0);
+      EXPECT_EQ(tracker.stats.rfi_outputs, idr ? 0 : 1);
       EXPECT_FALSE(tracker.consume({ start + 8ms, {}, 1, 6, 8 }, invalidate));
-      EXPECT_EQ(tracker.covered, 2);
+      EXPECT_EQ(tracker.stats.covered, 2);
       EXPECT_EQ(calls, 1);
       EXPECT_TRUE(tracker.consume({ start + 9ms, {}, 1, 6, 9 }, invalidate));
       EXPECT_EQ(calls, 2);
@@ -141,19 +141,19 @@ namespace {
     // A held HDR input or failed submission has no accepted PTS.
     tracker.output(4, false, false, recovery_clock::now());
     EXPECT_TRUE(tracker.needs_idr());
-    EXPECT_EQ(tracker.to_submit.samples, 0);
+    EXPECT_EQ(tracker.stats.to_submit.samples, 0);
     tracker.submitted(6, recovery_clock::now());
     tracker.output(6, false, false, recovery_clock::now());
-    EXPECT_EQ(tracker.missed, 1);
-    EXPECT_EQ(tracker.to_output.samples, 0);
+    EXPECT_EQ(tracker.stats.missed, 1);
+    EXPECT_EQ(tracker.stats.to_output.samples, 0);
     requests.request_idr(idr_source_e::client);
     EXPECT_TRUE(tracker.consume(requests.take(), unexpected));
     tracker.submitted(7, recovery_clock::now());
     tracker.output(7, true, false, recovery_clock::now());
-    EXPECT_EQ(tracker.to_output.samples, 1);
-    EXPECT_EQ(tracker.requests[static_cast<size_t>(idr_source_e::client)], 2);
-    EXPECT_EQ(tracker.idr_outputs, 1);
-    EXPECT_EQ(tracker.rfi_to_output.samples, 1);
+    EXPECT_EQ(tracker.stats.to_output.samples, 1);
+    EXPECT_EQ(tracker.stats.requests[static_cast<size_t>(idr_source_e::client)], 2);
+    EXPECT_EQ(tracker.stats.idr_outputs, 1);
+    EXPECT_EQ(tracker.stats.rfi_to_output.samples, 1);
   }
 
   TEST(VideoRecovery, MissingOutputStopsSuppressingRetriesButStillMatchesLatePts) {
@@ -174,10 +174,10 @@ namespace {
       // The mailbox timestamp is unchanged even if consumption was delayed.
       EXPECT_TRUE(tracker.consume(duplicate, invalidate, retry));
       tracker.submitted(11, retry);
-      EXPECT_EQ(tracker.rfi_to_submit.total, 1ms + (retry - duplicate.requested));
+      EXPECT_EQ(tracker.stats.rfi_to_submit.total, 1ms + (retry - duplicate.requested));
       tracker.output(11, false, true, retry + 1ms);
       tracker.output(9, false, false, retry + 2ms);
-      EXPECT_EQ(tracker.missed, 1);
+      EXPECT_EQ(tracker.stats.missed, 1);
       EXPECT_FALSE(tracker.pending());
       EXPECT_FALSE(tracker.consume({ retry + 3ms, {}, 1, 6, 6 }, invalidate));
     }
@@ -191,10 +191,10 @@ namespace {
     ASSERT_TRUE(tracker.consume({ t, {}, 1, 6, 6 }, [](auto, auto) { return rfi_result_e::unsupported; }));
     tracker.submitted(9, t + 20ms);
     tracker.output(9, true, false, t + 30ms);
-    EXPECT_EQ(tracker.to_submit.total, 20ms);
-    EXPECT_EQ(tracker.to_output.total, 30ms);
-    EXPECT_EQ(tracker.rfi_to_submit.total, 20ms);
-    EXPECT_EQ(tracker.rfi_to_output.total, 30ms);
+    EXPECT_EQ(tracker.stats.to_submit.total, 20ms);
+    EXPECT_EQ(tracker.stats.to_output.total, 30ms);
+    EXPECT_EQ(tracker.stats.rfi_to_submit.total, 20ms);
+    EXPECT_EQ(tracker.stats.rfi_to_output.total, 30ms);
   }
 
   TEST(VideoRecovery, BitrateSuccessorPreservesClientRetryWithoutRenewingBudget) {
@@ -235,13 +235,13 @@ namespace {
     tracker.output(10, false, false, t + 6ms);
     tracker.output(9, false, false, t + 7ms);
     tracker.output(11, true, false, t + 8ms);
-    for (auto stats : { tracker.to_submit, tracker.rfi_to_submit }) {
+    for (auto stats : { tracker.stats.to_submit, tracker.stats.rfi_to_submit }) {
       EXPECT_EQ(stats.samples, 3);
       EXPECT_EQ(stats.total, 7ms);
       EXPECT_EQ(stats.peak, 5ms);
     }
-    EXPECT_EQ(tracker.to_output.total, 8ms);
-    EXPECT_EQ(tracker.rfi_to_output.total, 8ms);
+    EXPECT_EQ(tracker.stats.to_output.total, 8ms);
+    EXPECT_EQ(tracker.stats.rfi_to_output.total, 8ms);
   }
 
   TEST(VideoRecovery, FailedRfiAndMissedSuccessorIdrRetryOnce) {
@@ -263,8 +263,8 @@ namespace {
       tracker.output(11, success, false, start + 7ms);
       EXPECT_FALSE(tracker.pending());
       EXPECT_FALSE(tracker.retry_due());
-      EXPECT_EQ(tracker.missed, success ? 2 : 3);
-      EXPECT_EQ(tracker.rfi_to_output.total, success ? 7ms : 0ms);
+      EXPECT_EQ(tracker.stats.missed, success ? 2 : 3);
+      EXPECT_EQ(tracker.stats.rfi_to_output.total, success ? 7ms : 0ms);
       tracker.request_idr(idr_source_e::client, start + 8ms);
       EXPECT_TRUE(tracker.needs_idr());
     }
@@ -296,7 +296,7 @@ namespace {
       EXPECT_EQ(frames.pop_until(tracker.wait_deadline(rejected + period), [&] { return tracker.retry_due(); }), 10);
       EXPECT_FALSE(frames.pop_until(tracker.wait_deadline(deadline), [&] { return tracker.retry_due(); }));
       EXPECT_TRUE(tracker.retry_due());
-      EXPECT_EQ(tracker.to_submit.samples, 0);
+      EXPECT_EQ(tracker.stats.to_submit.samples, 0);
       tracker.attempting();
       tracker.submitted(11, recovery_clock::now());
       EXPECT_TRUE(tracker.awaiting_rfi(11));
@@ -313,15 +313,15 @@ namespace {
     tracker.submitted(9, start + 1ms);
     tracker.output(9, false, false, start + 3ms);
     EXPECT_TRUE(tracker.needs_idr());
-    EXPECT_EQ(tracker.rfi_outputs, 0);
+    EXPECT_EQ(tracker.stats.rfi_outputs, 0);
     EXPECT_TRUE(tracker.retry_due());
     tracker.attempting();
     EXPECT_FALSE(tracker.retry_due());
     EXPECT_TRUE(tracker.needs_idr());
-    EXPECT_EQ(tracker.fallbacks[static_cast<size_t>(rfi_result_e::driver_error)], 1);
+    EXPECT_EQ(tracker.stats.fallbacks[static_cast<size_t>(rfi_result_e::driver_error)], 1);
     tracker.submitted(10, start + 5ms);
     tracker.output(10, true, false, start + 6ms);
-    EXPECT_EQ(tracker.to_output.total, 6ms);
+    EXPECT_EQ(tracker.stats.to_output.total, 6ms);
   }
 
   void
@@ -446,14 +446,14 @@ namespace {
     tracker.output(9, false, false, start + 4ms);
     EXPECT_FALSE(tracker.pending());
     EXPECT_FALSE(tracker.retry_due());
-    for (auto stats : { tracker.to_submit, tracker.rfi_to_submit }) {
+    for (auto stats : { tracker.stats.to_submit, tracker.stats.rfi_to_submit }) {
       EXPECT_EQ(stats.samples, 2);
       EXPECT_EQ(stats.total, 4ms);
       EXPECT_EQ(stats.peak, 3ms);
     }
     tracker.output(10, true, false, start + 5ms);
-    EXPECT_EQ(tracker.idr_outputs, 1);
-    EXPECT_EQ(tracker.to_output.samples, 1);
+    EXPECT_EQ(tracker.stats.idr_outputs, 1);
+    EXPECT_EQ(tracker.stats.to_output.samples, 1);
   }
 
   TEST(VideoRecovery, RebuildDiscardsOldTicketsAndKeepsSessionCounts) {
@@ -462,14 +462,14 @@ namespace {
     tracker.request_idr(idr_source_e::client, start);
     tracker.submitted(5, start);
     tracker.rebuilt();
-    EXPECT_EQ(tracker.missed, 1);
-    EXPECT_EQ(tracker.requests[static_cast<size_t>(idr_source_e::client)], 1);
-    EXPECT_EQ(tracker.requests[static_cast<size_t>(idr_source_e::rebuild)], 1);
+    EXPECT_EQ(tracker.stats.missed, 1);
+    EXPECT_EQ(tracker.stats.requests[static_cast<size_t>(idr_source_e::client)], 1);
+    EXPECT_EQ(tracker.stats.requests[static_cast<size_t>(idr_source_e::rebuild)], 1);
     EXPECT_TRUE(tracker.needs_idr());
     tracker.submitted(6, recovery_clock::now());
     tracker.output(6, true, false, recovery_clock::now());
-    EXPECT_EQ(tracker.to_output.samples, 1);
-    EXPECT_EQ(tracker.unrequested_idr, 0);
+    EXPECT_EQ(tracker.stats.to_output.samples, 1);
+    EXPECT_EQ(tracker.stats.unrequested_idr, 0);
   }
 
   TEST(AmfLtr, DisabledByDefault) {
