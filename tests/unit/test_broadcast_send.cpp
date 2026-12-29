@@ -74,7 +74,7 @@ TEST(BroadcastSend, OnlyAcceptedIdrTailPacketsDelayTheNextFrame) {
     idr.note_submission(result.sent, bytes, now);
     pacer.end_frame(idr, 877, bytes, now);
     const auto next = pacer.begin_frame(now, true, false, 0, 15 * bytes, 16'666'666ns);
-    EXPECT_EQ(next.start - now, streaming::video_packet_slot(accepted, bytes, idr.regular_rate_bps));
+    EXPECT_EQ(next.start - now, streaming::video_packet_slot(accepted, bytes, idr.tail_rate_bps));
   }
 }
 

@@ -690,7 +690,7 @@ namespace stream {
 
       std::uint64_t lowseq;
       std::unique_ptr<streaming::video_ccfb_t> ccfb;
-      streaming::video_send_pressure_t send_pressure;
+      std::chrono::steady_clock::time_point socket_busy_until {};
       udp::endpoint peer;
 
       std::optional<crypto::cipher::gcm_t> cipher;
@@ -3698,7 +3698,7 @@ namespace stream {
     }
 
     streaming::video_pacer_t video_pacer;
-    streaming::video_send_pressure_t queue_pressure;
+    std::chrono::steady_clock::time_point queue_busy_until {};
 
     crash::watched_thread_t crash_watch("video-broadcast", 20000);
 
@@ -3737,7 +3737,7 @@ namespace stream {
         // the queue is shared by all video sessions: a clear is counted for the session whose packet is handled next (exact with one stream, which is the usual case)
         const auto [clears, dropped] = packets->clear_stats();
         if (clears != seen_queue_clears) {
-          queue_pressure.note(std::chrono::steady_clock::now());
+          queue_busy_until = std::chrono::steady_clock::now() + streaming::video_send_cooldown;
           telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::queue_flushes, clears - seen_queue_clears);
           telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::queue_frames_dropped, dropped - seen_queue_dropped);
           seen_queue_clears = clears;
@@ -3871,7 +3871,7 @@ namespace stream {
       // different inner FEC blocks. The PyroWave client obtains frame
       // boundaries from PYRF instead of the legacy frame header, but the
       // outer NV_VIDEO_PACKET headers are still required by RTP transport.
-      auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
+      const std::size_t blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
       auto payload_blocksize = blocksize - sizeof(video_packet_raw_t);
       std::vector<uint8_t> payload_new;
       if (is_pyrowave) {
@@ -3906,13 +3906,14 @@ namespace stream {
         session->config.monitor.bitrate_budget->observe_fec(requested_fec, now_ms);
       }
       const bool waiting = packets->peek();
-      const bool sender_busy = queue_pressure.busy(frame_dequeue_time, waiting, session->video.send_pressure);
+      const bool sender_busy = streaming::video_sender_busy(waiting, frame_dequeue_time, queue_busy_until, session->video.socket_busy_until);
       const auto sessions = session::video_session_count();
       const auto threshold = static_cast<std::size_t>(std::max(0, config::video.video_pacing_threshold));
       const auto large_enough = streaming::should_pace_video_frame(packet->is_idr(), encoded_bytes, threshold);
       const auto sustained = streaming::video_pacing_rate_bps(measured_kbps, allocation.encoder_kbps);
-      const bool can_pace = large_enough && sustained && video_pacer.next_frame_start() <= std::chrono::steady_clock::now();
-      const auto spare = sender_busy || !can_pace ? 0 :
+      const bool isolated = sessions == 1 && !sender_busy && !is_pyrowave && threshold != 0;
+      const bool can_add_parity = isolated && large_enough && sustained && video_pacer.next_frame_start() <= std::chrono::steady_clock::now();
+      const auto spare = !can_add_parity ? 0 :
         streaming::spare_video_packets(allocation.total_kbps, measured_kbps, frame_interval, packet_bytes, frame_data, sessions);
       const auto layout = is_pyrowave ? video_fec::plan(frame_data, 0, minimum) :
         session->config.fec_control->plan_for_send(frame_data, requested_fec, minimum,
@@ -3951,7 +3952,6 @@ namespace stream {
         // Newly admitted parity may use extra slots, but must not raise the original pacing rate.
         const auto wire_bytes = streaming::video_pacing_wire_bytes(*layout, packet_bytes);
         const auto now = std::chrono::steady_clock::now();
-        const bool isolated = sessions == 1 && !sender_busy && !is_pyrowave && threshold != 0;
         const bool isolated_large_idr = isolated && streaming::should_spread_video_idr(packet->is_idr(), *layout, sessions);
         const bool track_tail = isolated && (!packet->is_idr() || isolated_large_idr);
         auto pacing = video_pacer.begin_frame(
@@ -4014,7 +4014,7 @@ namespace stream {
             shards.headers.begin(),
             shards.prefixsize,
             shards.payload_buffers,
-            shards.blocksize,
+            blocksize,
             0,
             0,
             (uintptr_t) sock.native_handle(),
@@ -4088,11 +4088,11 @@ namespace stream {
 #ifdef _WIN32
               if (session->video.direct_usb) {
                 std::vector<char> batch;
-                batch.reserve(current_batch_size * (shards.blocksize + shards.prefixsize + 2));
+                batch.reserve(current_batch_size * (packet_bytes + 2));
                 bool batch_valid = true;
                 for (size_t y = next_shard_to_send; y <= x; ++y) {
                   const auto prefix = shards.prefixsize ? std::string_view(shards.prefix(y), shards.prefixsize) : std::string_view {};
-                  if (!usb_stream_tunnel::append_video_datagram(batch, prefix, { shards.data(y), shards.blocksize })) {
+                  if (!usb_stream_tunnel::append_video_datagram(batch, prefix, { shards.data(y), blocksize })) {
                     batch_valid = false;
                     break;
                   }
@@ -4118,22 +4118,20 @@ namespace stream {
                 if (ccfb) ccfb->prepare(lowseq + next_shard_to_send, current_batch_size, packet->frame_index(), packet->is_idr(), lowseq + shards.data_shards);
                 const auto submitted = [&](std::size_t first, std::size_t count) {
                   frame_sent_parity += shards.parity_in(first, count);
-                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now(), shards.prefixsize + shards.blocksize);
+                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now(), packet_bytes);
                 };
                 const auto result = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send, submitted);
                 sent_packets = result.sent;
                 dropped_packets = result.dropped_for_backpressure;
               }
-              if (pacing.extended_idr && sent_packets) {
-                pacing.note_submission(sent_packets, packet_bytes, std::chrono::steady_clock::now());
-              }
+              if (pacing.tail_rate_bps && sent_packets) pacing.note_submission(sent_packets, packet_bytes, std::chrono::steady_clock::now());
               if (dropped_packets) {
-                session->video.send_pressure.note(std::chrono::steady_clock::now());
+                session->video.socket_busy_until = std::chrono::steady_clock::now() + streaming::video_send_cooldown;
                 telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::send_would_block_packets, dropped_packets);
               }
               frame_sent_packets += sent_packets;
               if (sent_packets != 0) {
-                note_measured_send(session.get(), static_cast<std::uint64_t>(shards.prefixsize + shards.blocksize) * sent_packets);
+                note_measured_send(session.get(), static_cast<std::uint64_t>(packet_bytes) * sent_packets);
                 if (!session->first_video_packet_logged.exchange(true)) {
                   BOOST_LOG(info) << "First video packet sent: frame "sv << packet->frame_index()
                                   << (packet->is_idr() ? " (key frame)"sv : ""sv)

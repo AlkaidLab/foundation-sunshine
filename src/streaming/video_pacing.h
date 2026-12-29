@@ -31,26 +31,14 @@ namespace streaming {
   /// Normal pacing budget, before the bounded extension for an isolated IDR.
   constexpr std::uint64_t video_pacing_frame_share_percent = 50;
 
-  // The broadcast thread owns this state. A socket rejection or queue
-  // flush suppresses extra work for one send meter bucket, even after the
-  // queue has drained. Leave existing protection and pacing intact.
-  class video_send_pressure_t {
-  public:
-    using clock = std::chrono::steady_clock;
+  // A flush affects every stream. Socket pressure affects only its session.
+  constexpr auto video_send_cooldown = std::chrono::milliseconds(100);
 
-    void
-    note(clock::time_point now) noexcept {
-      until_ = now + std::chrono::milliseconds(100);
-    }
-
-    bool
-    busy(clock::time_point now, bool waiting, const video_send_pressure_t &socket) const noexcept {
-      return waiting || now < until_ || now < socket.until_;
-    }
-
-  private:
-    clock::time_point until_ {};
-  };
+  inline bool
+  video_sender_busy(bool waiting, std::chrono::steady_clock::time_point now,
+    std::chrono::steady_clock::time_point queue_until, std::chrono::steady_clock::time_point socket_until) noexcept {
+    return waiting || now < std::max(queue_until, socket_until);
+  }
 
   inline std::chrono::nanoseconds
   video_pacing_extension(std::chrono::nanoseconds interval) noexcept {
@@ -214,10 +202,9 @@ namespace streaming {
       clock::time_point start {};
       std::uint64_t rate_bps = 0;
       std::chrono::nanoseconds interval {};
-      std::uint64_t regular_rate_bps = 0;
+      std::uint64_t tail_rate_bps = 0;  // Original rate, only for an extended IDR.
       bool small_batches = false;
       bool follows_idr = false;
-      bool extended_idr = false;
       std::optional<std::uint32_t> extended_session;
       clock::time_point submitted_until {};
 
@@ -225,8 +212,8 @@ namespace streaming {
       // shorter batch must not erase an earlier batch's remaining slot.
       void
       note_submission(std::size_t accepted, std::size_t packet_bytes, clock::time_point now) noexcept {
-        if (!extended_idr || !accepted) return;
-        const auto end = now + video_packet_slot(accepted, packet_bytes, regular_rate_bps);
+        if (!tail_rate_bps || !accepted) return;
+        const auto end = now + video_packet_slot(accepted, packet_bytes, tail_rate_bps);
         submitted_until = std::max(submitted_until, end);
       }
 
@@ -256,26 +243,27 @@ namespace streaming {
       frame_t frame;
       frame.start = std::max(now, idr_batch_end_);
       frame.interval = frame_interval;
-      // Only the immediate successor can share the IDR's tail. Even a frame
-      // below the normal threshold can otherwise arrive as one large burst.
+      if (frame_waiting || !sustained_bps) return frame;
+
+      // A small successor gets half the extra window (at most 1 ms).
       const auto extra = video_pacing_extension(frame_interval);
-      frame.follows_idr = sustained_bps && !frame_waiting && !isolated_large_idr && isolated_session &&
-                          isolated_session == previous_idr_session_ && now < idr_batch_end_ + extra / 2;
-      // A sub-threshold frame gets half the extra window (at most 1 ms),
-      // never the half-frame budget used by a regular large frame.
-      const auto interval = frame.follows_idr && !large_enough ? extra : frame_interval;
-      frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes - added_parity_bytes, interval);
-      frame.regular_rate_bps = frame.rate_bps;
-      frame.paced = (large_enough || frame.follows_idr) && !frame_waiting && frame.rate_bps != 0;
-      if (frame.paced) frame.start = std::max(next_frame_start_, frame.start);
-      // Only borrow time when the shared sender is caught up. Leave at
-      // least 40% of the interval free, and add at most 2 ms at low FPS.
-      if (isolated_large_idr && frame.paced && frame.start == now) {
-        frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval, extra);
-        frame.extended_idr = frame.regular_rate_bps > frame.rate_bps;
-        if (frame.extended_idr) frame.extended_session = isolated_session;
+      frame.follows_idr = !isolated_large_idr && isolated_session && isolated_session == previous_idr_session_ &&
+                          now < idr_batch_end_ + extra / 2;
+      if (!large_enough && !frame.follows_idr) return frame;
+
+      frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes - added_parity_bytes, large_enough ? frame_interval : extra);
+      if (!frame.rate_bps) return frame;
+      frame.paced = true;
+      frame.start = std::max(next_frame_start_, frame.start);
+      if (isolated_large_idr && frame.start == now) {
+        const auto slower = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval, extra);
+        if (slower < frame.rate_bps) {
+          frame.tail_rate_bps = frame.rate_bps;
+          frame.rate_bps = slower;
+          frame.extended_session = isolated_session;
+        }
       }
-      frame.small_batches = frame.paced && (frame.extended_idr || added_parity_bytes != 0);
+      frame.small_batches = frame.tail_rate_bps || added_parity_bytes;
       return frame;
     }
 
@@ -290,17 +278,15 @@ namespace streaming {
     end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, clock::time_point now) noexcept {
       idr_batch_end_ = frame.submitted_until;
       previous_idr_session_ = idr_batch_end_ == clock::time_point {} ? std::nullopt : frame.extended_session;
-      if (!frame.paced) {
-        next_frame_start_ = now;
-        return;
-      }
-      const auto scheduled = frame.extended_idr ? idr_batch_end_ : due(frame, packets_sent, packet_bytes);
-      next_frame_start_ = std::min(scheduled, frame.start + frame.interval);
+      // Only ordinary paced frames carry scheduled debt.
+      if (!frame.paced) next_frame_start_ = now;
+      else if (frame.tail_rate_bps) next_frame_start_ = idr_batch_end_;
+      else next_frame_start_ = std::min(due(frame, packets_sent, packet_bytes), frame.start + frame.interval);
     }
 
     [[nodiscard]] clock::time_point
     next_frame_start() const noexcept {
-      return std::max(next_frame_start_, idr_batch_end_);
+      return next_frame_start_;
     }
 
   private:
