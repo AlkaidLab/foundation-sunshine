@@ -1050,7 +1050,12 @@ namespace telemetry {
           { "t", item.t },
           { "log", item.text },
         };
-        const auto result = deps_.post(options_.endpoint + "/v1/anomaly-log", body.dump());
+        // Opt-out also invalidates excerpts already dequeued, even if the user opts back in during TLS setup.
+        const auto result = deps_.post_log(options_.endpoint + "/v1/anomaly-log", body.dump(), [this, generation] {
+          std::unique_lock logs { logs_mutex_ };
+          if (generation != log_generation_ || !consent_now().errors) return std::unique_lock<std::mutex> {};
+          return logs;
+        });
         const bool retry = result.status == 0 || result.status == 408 || result.status == 425 || result.status == 429 || result.status >= 500;
         if (result.status >= 200 && result.status < 300) {
           ++sent;

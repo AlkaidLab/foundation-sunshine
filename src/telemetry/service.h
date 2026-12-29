@@ -3,7 +3,7 @@
  * @brief The telemetry sender: event buffer, disk queue, retry with backoff, consent, install identity and the stream trackers.
  *
  * Everything the host needs to count and send, with its dependencies injected (clock, the HTTP post, the consent answer), so it is unit tested without a
- * network or a host. telemetry.h wires one instance to the host. No call here waits for the network except pump(), which only the sender thread calls.
+ * network or a host. telemetry.h wires one instance to the host. Only the sender thread waits for the network in pump() and pump_logs().
  *
  * Rules (contract: docs/privacy_telemetry.md):
  *   - Nothing is kept or sent for a kind whose consent is off; a consent that turns off drops what waits, in memory and on disk.
@@ -135,6 +135,8 @@ namespace telemetry {
     std::function<std::string()> boot_id;
     /** Runs inside flush() before each batch write to the disk queue; the tests use it to move a consent change into the middle of a flush. */
     std::function<void()> before_queue_write;
+    /** Like post, with permission checked when the transport starts writing the excerpt. */
+    std::function<post_result_t(const std::string &, const std::string &, const write_permission_t &)> post_log;
   };
 
   struct service_counts_t {
@@ -430,7 +432,7 @@ namespace telemetry {
     // taken before mutex_ and ring_mutex_ and never after them
     mutable std::mutex logs_mutex_;
     std::deque<pending_log_t> pending_logs_;
-    std::uint64_t log_generation_ = 0;  // under logs_mutex_, invalidates retries after opt-out
+    std::uint64_t log_generation_ = 0;  // under logs_mutex_, invalidates prepared excerpts and retries after opt-out
     std::string gpu_driver_;  // under mutex_
     remote_config_t config_;  // under mutex_
     std::unique_ptr<self_baseline_t> baseline_;

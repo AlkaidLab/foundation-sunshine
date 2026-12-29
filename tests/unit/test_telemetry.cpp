@@ -55,6 +55,7 @@ namespace {
     std::vector<std::string> shot_images;  ///< the picture each upload was given
     std::vector<std::string> log_ids;  ///< the install id (or the one-time report id) each session log upload was made under
     std::function<void()> before_queue_write;  ///< what the service calls before each batch write of a flush: a test moves a consent change into the middle of one
+    std::function<void()> before_log_post;
     std::unique_ptr<service_t> svc;
 
     explicit harness_t(service_options_t options = {}, double tier1_rate = 1.0) {
@@ -84,6 +85,12 @@ namespace {
         post_result_t answer { next_status };
         answer.body = next_body;
         return answer;
+      };
+      deps.post_log = [this, post = deps.post](const std::string &url, const std::string &body, const write_permission_t &permission) {
+        if (before_log_post) before_log_post();
+        auto admission = permission();
+        if (!admission) return post_result_t {};
+        return post(url, body);
       };
       svc = std::make_unique<service_t>(options, deps);
       context_t c;
@@ -2203,6 +2210,28 @@ TEST(TelemetryStreamHealth, DisablingErrorsClearsPendingExcerptsAndIgnoresLogsUn
   while (h.svc->pump() > 0) {}
   EXPECT_FALSE(names_of(h.posted).contains("error"));
   EXPECT_FALSE(names_of(h.posted).contains("log_summary"));
+}
+
+TEST(TelemetryStreamHealth, OptOutAfterDequeueDiscardsThePreparedExcerptEvenAfterOptIn) {
+  harness_t h;
+  stream_dims_t dims;
+  dims.fps = 60;
+  h.svc->stream_begin(dims, 9, "c");
+  h.svc->note_log_line(2, "before");
+  feed_stream(h, 9, 3600, 20, true);
+  h.now += 60000;
+  h.svc->tick_streams({});
+  bool prepared = false;
+  h.before_log_post = [&] {
+    prepared = true;
+    h.consent.errors = false;
+    h.svc->consent_changed();
+    h.consent.errors = true;
+    h.svc->consent_changed();
+  };
+  EXPECT_EQ(h.svc->pump_logs(), 0);
+  EXPECT_TRUE(prepared);
+  EXPECT_TRUE(h.urls.empty());
 }
 
 TEST(TelemetryStreamHealth, NoExcerptLeavesWhileErrorReportsAreOff) {

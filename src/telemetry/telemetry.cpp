@@ -139,8 +139,8 @@ namespace telemetry {
     }
 
     post_result_t
-    http_post(const std::string &url, const std::string &content_type, const std::string &body) {
-      return post_once(url, content_type, body, std::string { "FoundationSunshine/" } + build_info::version());
+    http_post(const std::string &url, const std::string &content_type, const std::string &body, const write_permission_t &permission = {}) {
+      return post_once(url, content_type, body, std::string { "FoundationSunshine/" } + build_info::version(), 10, 5, {}, permission);
     }
 
     std::string
@@ -609,6 +609,9 @@ namespace telemetry {
       service_deps_t deps;
       deps.consent = [] { return consent_t { consent_cache.usage.load(std::memory_order_relaxed), consent_cache.errors.load(std::memory_order_relaxed) }; };
       deps.post = [](const std::string &url, const std::string &body) { return http_post(url, "application/json", body); };
+      deps.post_log = [](const std::string &url, const std::string &body, const write_permission_t &permission) {
+        return http_post(url, "application/json", body, permission);
+      };
       deps.session_log = [](const std::string &endpoint, const std::string &install_id, const std::string &version) { return crash::upload_session_log(endpoint, install_id, version); };
       deps.session_log_state = [] { return std::string { crash::session_log_state() }; };
       deps.session_shot = [](const std::string &endpoint, const std::string &install_id, const std::string &version, const std::string &image) { return crash::upload_session_shot(endpoint, install_id, version, image); };
