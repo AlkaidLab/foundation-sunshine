@@ -58,6 +58,7 @@ extern "C" {
 #include "client_fingerprint.h"
 #include "config.h"
 #include "crash/crash.h"
+#include "crash/crash_context.h"
 #include "display_device/display_device.h"
 #include "display_device/session.h"
 #include "ds5/control_extension.h"
@@ -5116,6 +5117,7 @@ namespace stream {
 
         // If this is the last non-control-only session, invoke the platform callbacks
         if (unregister_video_session() == 0) {
+          crash::context::notify_last_video_stream_ended();
           launch_splash::end();  // the stream ended: a splash that is still up goes with it
           bool restore_display_state { true };
           if (proc::proc.running()) {

@@ -1769,8 +1769,8 @@ namespace telemetry {
           last_end_by_client_.clear();
         }
         if (!c.errors) {
+          if (!crash_streams_.empty()) crash::context::stream_ended();
           crash_streams_.clear();
-          crash::context::stream_ended();
           std::lock_guard logs { logs_mutex_ };
           ++log_generation_;
           pending_logs_.clear();

@@ -11,6 +11,7 @@
 #include <set>
 #include <thread>
 
+#include "src/crash/crash_context.h"
 #include "src/log_text.h"
 #include "src/telemetry/device_facts.h"
 #include "src/telemetry/error_code.h"
@@ -990,6 +991,23 @@ TEST(TelemetryRemote, MergingKeepsDaysSourcesAndConfigurationBucketsSeparate) {
   EXPECT_EQ(events[2]["props"]["bound_nodes"], 1);
   EXPECT_EQ(events[3]["props"]["devices"], 4);
   EXPECT_FALSE(events[4].contains("count"));
+}
+
+TEST(TelemetryStream, ConsentChangesDoNotSignalSuccessfulVideoTeardown) {
+  harness_t h;
+  static std::atomic_int finished;
+  finished = 0;
+  const auto previous = crash::context::g_stream_end_hook.exchange(+[]() noexcept { ++finished; });
+  h.svc->stream_begin(stream_dims_t {}, 71, "client");
+  h.consent.errors = false;
+  h.svc->consent_changed();
+  EXPECT_EQ(crash::context::state().streaming.load(), 0);
+  h.svc->consent_changed();
+  h.svc->stream_end(71, "client_cancel");
+  EXPECT_EQ(finished.load(), 0);
+  crash::context::notify_last_video_stream_ended();
+  EXPECT_EQ(finished.load(), 1);
+  crash::context::g_stream_end_hook.store(previous);
 }
 
 TEST(TelemetryRemote, AReenabledSenderDoesNotResumeAnOldStream) {
