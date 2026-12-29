@@ -4954,6 +4954,14 @@ namespace stream {
 #ifdef _WIN32
       if (session.video.direct_usb) session.video.direct_usb->close();
 #endif
+      // Release held keys as soon as the session is stopping, instead of
+      // waiting for join() to get past the video/audio/control threads: a
+      // client that disconnects while holding a modifier must not leave it
+      // latched on the host if teardown stalls. join() resets again, which
+      // is a no-op for already-released keys.
+      if (session.input) {
+        input::reset(session.input);
+      }
       session.signal_shutdown();
     }
 

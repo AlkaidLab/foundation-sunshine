@@ -99,8 +99,21 @@ TEST_F(KeyboardStateTest, TracksClientModifierWhenItIsRemapped) {
   input::testing::release_held_keys();
 
   EXPECT_EQ(taken(), (std::vector<std::string> {
-    "+91", "+32", "-32", "-91",
-  }));
+                       "+91",
+                       "+32",
+                       "-32",
+                       "-91",
+                       // Modifier backstop sweep (91 already released above)
+                       "-16",
+                       "-160",
+                       "-161",
+                       "-17",
+                       "-162",
+                       "-163",
+                       "-18",
+                       "-165",
+                       "-92",
+                     }));
 }
 
 TEST_F(KeyboardStateTest, SupportsTheRightAltToWindowsMapping) {
@@ -178,7 +191,63 @@ TEST_F(KeyboardStateTest, ReleasesMappedHostKeyOnDisconnect) {
   press(input, VKEY_LMENU, MODIFIER_ALT);
   input::testing::release_held_keys();
 
-  EXPECT_EQ(taken(), (std::vector<std::string> { "+91", "-91" }));
+  EXPECT_EQ(taken(), (std::vector<std::string> {
+                       "+91",
+                       "-91",
+                       "-16",
+                       "-160",
+                       "-161",
+                       "-17",
+                       "-162",
+                       "-163",
+                       "-18",
+                       "-165",
+                       "-92",
+                     }));
+}
+
+TEST_F(KeyboardStateTest, ReleasesHeldRightShiftOnDisconnect) {
+  auto input = input::testing::make_input();
+
+  press(input, VKEY_RSHIFT, MODIFIER_SHIFT);
+  input::testing::release_held_keys();
+
+  EXPECT_EQ(taken(), (std::vector<std::string> {
+                       "+161",
+                       "-161",
+                       "-16",
+                       "-160",
+                       "-17",
+                       "-162",
+                       "-163",
+                       "-18",
+                       "-164",
+                       "-165",
+                       "-91",
+                       "-92",
+                     }));
+}
+
+TEST_F(KeyboardStateTest, ReleasesModifiersEvenWhenUntracked) {
+  auto input = input::testing::make_input();
+
+  // No key was ever pressed through the tracked path; the backstop sweep
+  // must still release every modifier so none can stay latched.
+  input::testing::release_held_keys();
+
+  EXPECT_EQ(taken(), (std::vector<std::string> {
+                       "-16",
+                       "-160",
+                       "-161",
+                       "-17",
+                       "-162",
+                       "-163",
+                       "-18",
+                       "-164",
+                       "-165",
+                       "-91",
+                       "-92",
+                     }));
 }
 
 TEST_F(KeyboardStateTest, IgnoresDuplicatePressesAndUnmatchedReleases) {
