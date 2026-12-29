@@ -301,7 +301,7 @@ TEST(VideoNetwork, SuccessorsRespectActualIdrTailEvenAfterTheDeadline) {
     pacer.end_frame(idr, 1020, packet_bytes, submitted);
     ASSERT_EQ(pacer.next_frame_start(), ready);
 
-    // A dependent frame arriving in the last sleep keeps its original rate.
+    // The successor can catch up only after the final submitted batch.
     const auto next = pacer.begin_frame(submitted, false, true, 32'000'000, 72 * packet_bytes, interval, false, 0, 1);
     EXPECT_EQ(next.start, ready);
     const auto arrival = submitted - 50us;
@@ -309,9 +309,8 @@ TEST(VideoNetwork, SuccessorsRespectActualIdrTailEvenAfterTheDeadline) {
     EXPECT_GT(next.start - arrival, 170us);
     EXPECT_LT(next.start, pacer.due(idr, 1020, packet_bytes) + late);
     EXPECT_EQ(next.batch_size(46, 0), 8u);
-    EXPECT_EQ(next.batch_size(46, 40), 6u);
-    EXPECT_EQ(next.batch_size(46, 46), 46u);
-    EXPECT_EQ(next.rate_bps, streaming::video_pacing_frame_rate_bps(32'000'000, 72 * packet_bytes, interval));
+    EXPECT_EQ(next.batch_size(46, 46), 8u);
+    EXPECT_LE(next.rate_bps * 10, idr.rate_bps * 6);
 
     for (bool waiting : { false, true }) {
       const auto other = pacer.begin_frame(submitted, waiting, waiting, 32'000'000, (waiting ? 72 : 15) * packet_bytes, interval);
@@ -418,7 +417,13 @@ TEST(VideoNetwork, ImmediateSuccessorFitsOnePeriodWithoutAcceleratingAnotherLarg
   const auto pair = simulate(recovery(28), 800, schedule::production, 100us, 1, 256, 300);
   ASSERT_TRUE(pair.recovered && pair.following_recovered);
   EXPECT_LT(pair.next_finish, interval);
-  // Speeding up after an IDR already protected at 20% loses this pair.
+  const auto protected_idr = video_fec::plan(848, 20, 2).value();
+  for (int mbps : { 950, 1150 }) {
+    const auto full = simulate(protected_idr, mbps, schedule::production, 100us, 1, 256, 300);
+    ASSERT_TRUE(full.recovered && full.following_recovered);
+    EXPECT_LT(full.next_finish, interval);
+  }
+  // Unbounded catch-up after an IDR already protected at 20% loses this pair.
   const auto slow = simulate(video_fec::plan(750, 20, 2).value(), 575, schedule::production, 100us, 1, 512, 300);
   EXPECT_TRUE(slow.recovered && slow.following_recovered);
 }
