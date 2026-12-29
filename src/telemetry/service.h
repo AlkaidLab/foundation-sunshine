@@ -331,6 +331,8 @@ namespace telemetry {
     collect_logs(std::int64_t now, bool close_hour);
     void
     on_window(stream_stats_t &stats, const health::window_t &window, std::int64_t now);
+    bool
+    queue_anomaly_log(const health::anomaly_t &anomaly, std::int64_t now);
     void
     emit_health_chunk(stream_stats_t &stats, std::int64_t now);
     void
@@ -407,6 +409,8 @@ namespace telemetry {
     mutable std::shared_mutex streams_mutex_;
     std::set<std::uint32_t> crash_streams_;
     std::map<std::uint32_t, std::shared_ptr<stream_stats_t>> streams_;
+    // Errors only: track severe anomalies without client identity, reconnects or usage summaries.
+    std::map<std::uint32_t, health::stream_health_t> error_windows_;
     std::map<std::string, std::int64_t> last_end_by_client_;
     std::map<std::uint32_t, std::string> client_of_;
 

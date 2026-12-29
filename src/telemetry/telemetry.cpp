@@ -109,13 +109,13 @@ namespace telemetry {
     }
 
     void
-    set_stream_hooks(bool enabled) noexcept {
-      hooks::table().frame_encoded.store(enabled ? &telemetry::frame_encoded : nullptr, std::memory_order_release);
-      hooks::table().encode_ms.store(enabled ? &telemetry::encode_ms : nullptr, std::memory_order_release);
-      hooks::table().capture_ms.store(enabled ? &telemetry::capture_ms : nullptr, std::memory_order_release);
-      hooks::table().sample.store(enabled ? &telemetry::record_sample : nullptr, std::memory_order_release);
-      hooks::table().count.store(enabled ? &telemetry::record_count : nullptr, std::memory_order_release);
-      hooks::table().frame_done.store(enabled ? &telemetry::record_frame_done : nullptr, std::memory_order_release);
+    set_stream_hooks(consent_t consent) noexcept {
+      hooks::table().frame_encoded.store(consent.usage ? &telemetry::frame_encoded : nullptr, std::memory_order_release);
+      hooks::table().encode_ms.store(consent.usage ? &telemetry::encode_ms : nullptr, std::memory_order_release);
+      hooks::table().capture_ms.store(consent.any() ? &telemetry::capture_ms : nullptr, std::memory_order_release);
+      hooks::table().sample.store(consent.any() ? &telemetry::record_sample : nullptr, std::memory_order_release);
+      hooks::table().count.store(consent.any() ? &telemetry::record_count : nullptr, std::memory_order_release);
+      hooks::table().frame_done.store(consent.usage ? &telemetry::record_frame_done : nullptr, std::memory_order_release);
     }
 
     std::mutex consent_refresh_mutex;
@@ -132,7 +132,7 @@ namespace telemetry {
         if (!saved && consent_loaded && usage == c.usage && errors == c.errors) return;
         consent_loaded = true;
         if (const auto service = current()) {
-          set_stream_hooks(c.usage);
+          set_stream_hooks(c);
           service->consent_changed();
         }
       }
@@ -513,7 +513,7 @@ namespace telemetry {
               std::lock_guard lock { probe_mutex };
               probe = probe_fn;
             }
-            service_->tick_streams(probe ? probe() : std::vector<session_probe_t> {});
+            service_->tick_streams(probe && usage_enabled() ? probe() : std::vector<session_probe_t> {});
           }
           if (now - last_flush >= FLUSH_INTERVAL || service_->flush_wanted()) {
             last_flush = now;
@@ -660,7 +660,7 @@ namespace telemetry {
       remote::observer.store(+[](const remote::observation_t &observation) noexcept {
         if (const auto service = current()) service->record_remote(observation);
       }, std::memory_order_release);
-      set_stream_hooks(usage_enabled());
+      set_stream_hooks(initial);
       refresh.unlock();
       log_sink = boost::make_shared<log_sink_t>(boost::make_shared<log_backend_t>());
       bl::core::get()->add_sink(log_sink);
@@ -726,7 +726,7 @@ namespace telemetry {
     std::lock_guard refresh { consent_refresh_mutex };
     std::lock_guard lock { slot_mutex };
     service_slot().reset();
-    set_stream_hooks(false);
+    set_stream_hooks({ false, false });
   }
 
   bool

@@ -601,7 +601,13 @@ namespace telemetry {
         crash_streams_.insert(session_id);
         crash::context::stream_started(dims.codec, dims.width, dims.height, dims.fps, dims.hdr, dims.transport, dims.client_kind);
       }
-      if (!consent.usage) return;
+      if (!consent.usage) {
+        if (consent.errors) {
+          std::unique_lock lock { streams_mutex_ };
+          error_windows_.try_emplace(session_id, now);
+        }
+        return;
+      }
       auto with_driver = dims;
       {
         std::lock_guard lock { mutex_ };
@@ -799,6 +805,9 @@ namespace telemetry {
       std::shared_lock lock { streams_mutex_ };
       const auto found = streams_.find(session_id);
       if (found != streams_.end()) found->second->health().record(metric, ms);
+      else if (metric == hooks::metric_e::host_ms || metric == hooks::metric_e::backlog_ms || metric == hooks::metric_e::capture_ms) {
+        if (auto it = error_windows_.find(session_id); it != error_windows_.end()) it->second.record(metric, ms);
+      }
     }
     catch (...) {
     }
@@ -810,6 +819,9 @@ namespace telemetry {
       std::shared_lock lock { streams_mutex_ };
       const auto found = streams_.find(session_id);
       if (found != streams_.end()) found->second->health().count(counter, n);
+      else if (counter == hooks::counter_e::frames_sent || counter == hooks::counter_e::queue_flushes) {
+        if (auto it = error_windows_.find(session_id); it != error_windows_.end()) it->second.count(counter, n);
+      }
     }
     catch (...) {
     }
@@ -840,6 +852,18 @@ namespace telemetry {
     emit(kind_e::experience, "stream_health", props);
   }
 
+  bool
+  service_t::queue_anomaly_log(const health::anomaly_t &anomaly, std::int64_t now) {
+    if (!anomaly.severe) return false;
+    std::lock_guard logs { logs_mutex_ };
+    if (!consent_now().errors || pending_logs_.size() >= 2 || !anomaly_log_allowed(now)) return false;
+    auto text = log_excerpt(now);
+    if (text.empty()) return false;
+    anomaly_log_commit(now);
+    pending_logs_.push_back({ anomaly.code, now, session_id_, std::move(text), 0 });
+    return true;
+  }
+
   void
   service_t::on_window(stream_stats_t &stats, const health::window_t &window, std::int64_t now) {
     for (const auto &a : window.anomalies) {
@@ -866,21 +890,7 @@ namespace telemetry {
       if (const auto enc = stats.health().encoder(); !enc.empty()) props["encoder"] = enc;
       if (!d.capture_backend.empty()) props["capture_backend"] = d.capture_backend;
       if (!d.gpu_driver.empty()) props["gpu_driver"] = d.gpu_driver;
-      // a severe anomaly sends an anonymized excerpt of the host log around it, at most a few times per install and day
-      bool log = false;
-      if (a.severe && consent_now().errors) {
-        std::lock_guard logs { logs_mutex_ };
-        if (anomaly_log_allowed(now)) {
-          // two excerpts wait at most: when they do, the ones waiting are kept and the new one takes no room
-          auto text = pending_logs_.size() < 2 ? log_excerpt(now) : std::string {};
-          if (!text.empty()) {
-            anomaly_log_commit(now);
-            pending_logs_.push_back({ a.code, now, session_id_, std::move(text), 0 });
-            log = true;
-          }
-        }
-      }
-      props["log"] = log;
+      props["log"] = queue_anomaly_log(a, now);
       emit(kind_e::experience, "stream_anomaly", props);
     }
     // the install's own baseline: one small event when its statistics got clearly worse than they used to be
@@ -1085,6 +1095,13 @@ namespace telemetry {
       const auto now = deps_.now_ms();
       {
         std::unique_lock lock { streams_mutex_ };
+        if (auto errors = error_windows_.extract(session_id); !errors.empty()) {
+          lock.unlock();
+          if (const auto window = errors.mapped().finish(now, {})) {
+            for (const auto &anomaly : window->anomalies) queue_anomaly_log(anomaly, now);
+          }
+          return;
+        }
         const auto found = streams_.find(session_id);
         if (found == streams_.end()) return;
         stats = std::move(found->second);
@@ -1167,6 +1184,9 @@ namespace telemetry {
         found->second->on_capture_ms(ms);
         found->second->health().record(hooks::metric_e::capture_ms, ms);
       }
+      else if (auto it = error_windows_.find(session_id); it != error_windows_.end()) {
+        it->second.record(hooks::metric_e::capture_ms, ms);
+      }
     }
     catch (...) {
     }
@@ -1175,15 +1195,21 @@ namespace telemetry {
   bool
   service_t::streams_active() const {
     std::shared_lock lock { streams_mutex_ };
-    return !streams_.empty();
+    return !streams_.empty() || !error_windows_.empty();
   }
 
   void
   service_t::tick_streams(const std::vector<session_probe_t> &probes) {
     try {
       std::lock_guard lifecycle { stream_lifecycle_mutex_ };
-      if (!consent_now().usage) return;
       const auto now = deps_.now_ms();
+      // The lifecycle lock keeps these windows alive while samples arrive on the stream threads.
+      for (auto &[id, health] : error_windows_) {
+        if (const auto window = health.tick(now, {})) {
+          for (const auto &anomaly : window->anomalies) queue_anomaly_log(anomaly, now);
+        }
+      }
+      if (!consent_now().usage) return;
       std::vector<std::shared_ptr<stream_stats_t>> active;
       {
         std::shared_lock lock { streams_mutex_ };
@@ -1767,11 +1793,19 @@ namespace telemetry {
       // Never resume a session that crossed an opt-out, even after a quick opt-in.
       {
         std::lock_guard lifecycle { stream_lifecycle_mutex_ };
-        if (!c.usage) {
+        {
           std::unique_lock lock { streams_mutex_ };
-          streams_.clear();
-          client_of_.clear();
-          last_end_by_client_.clear();
+          if (!c.errors) error_windows_.clear();
+          if (!c.usage) {
+            // Start fresh diagnostics for running streams. Never promote these to usage sessions on opt-in.
+            if (c.errors) {
+              const auto now = deps_.now_ms();
+              for (const auto &[id, stats] : streams_) error_windows_.try_emplace(id, now);
+            }
+            streams_.clear();
+            client_of_.clear();
+            last_end_by_client_.clear();
+          }
         }
         if (!c.errors) {
           if (!crash_streams_.empty()) crash::context::stream_ended();

@@ -1025,12 +1025,13 @@ TEST(TelemetryRemote, AReenabledSenderDoesNotResumeAnOldStream) {
   h.consent.usage = false;
   h.svc->consent_changed();
   h.svc->stream_begin(dims, 52, "sample");
-  EXPECT_FALSE(h.svc->streams_active());
+  EXPECT_TRUE(h.svc->streams_active());  // Error detection still needs its timer.
   h.now += 60000;
   h.consent.usage = true;
   h.svc->consent_changed();
   h.svc->stream_end(51, "client_cancel");
   h.svc->stream_end(52, "client_cancel");
+  EXPECT_FALSE(h.svc->streams_active());
   EXPECT_TRUE(h.svc->preview().empty());
   h.svc->stream_begin(dims, 53, "sample");
   h.svc->video_peer_changed(53);
@@ -2099,6 +2100,62 @@ namespace {
     }
   }
 }  // namespace
+
+TEST(TelemetryStreamHealth, ErrorsOnlyReportsASevereWindowWithoutUsageOrExperience) {
+  harness_t h;
+  h.consent = { false, true };
+  h.svc->stream_begin(stream_dims_t {}, 9, "client");
+  h.svc->note_log_line(2, "queue cleared");
+  feed_stream(h, 9, 60, 20, true);
+  h.now += 60'000;
+  h.svc->tick_streams({});
+  ASSERT_EQ(h.svc->pump_logs(), 1);
+  ASSERT_EQ(h.posted.size(), 1u);
+  EXPECT_TRUE(h.urls.front().ends_with("/v1/anomaly-log"));
+  EXPECT_EQ(h.posted.front()["code"], "XP_QUEUE_FLUSH");
+  EXPECT_FALSE(h.posted.front().contains("events"));
+  h.svc->stream_end(9, "client_cancel");
+  EXPECT_FALSE(h.svc->streams_active());
+  EXPECT_TRUE(h.svc->preview().empty());
+  EXPECT_FALSE(fs::exists(h.dir.path / "stream_baseline.json"));
+}
+
+TEST(TelemetryStreamHealth, DisablingErrorsDropsDiagnosticWindowsAndPendingExcerpts) {
+  harness_t h;
+  h.consent = { false, true };
+  h.svc->stream_begin(stream_dims_t {}, 9, "client");
+  h.svc->note_log_line(2, "queue cleared");
+  feed_stream(h, 9, 60, 20, true);
+  h.now += 60'000;
+  h.svc->tick_streams({});
+  ASSERT_TRUE(h.svc->streams_active());
+  h.consent.errors = false;
+  h.svc->consent_changed();
+  EXPECT_FALSE(h.svc->streams_active());
+  h.consent.errors = true;
+  h.svc->consent_changed();
+  h.svc->stream_end(9, "client_cancel");
+  EXPECT_EQ(h.svc->pump_logs(), 0);
+  EXPECT_TRUE(h.urls.empty());
+}
+
+TEST(TelemetryStreamHealth, TurningOffUsageKeepsErrorDetectionUntilTheStreamEnds) {
+  harness_t h;
+  h.svc->stream_begin(stream_dims_t {}, 9, "client");
+  h.consent.usage = false;
+  h.svc->consent_changed();
+  h.svc->note_log_line(2, "capture stalled");
+  feed_stream(h, 9, 60, 20, false);
+  h.svc->record_capture_ms(9, 5000);
+  h.now += 10'000;
+  h.consent.usage = true;
+  h.svc->consent_changed();
+  h.svc->stream_end(9, "client_cancel");
+  ASSERT_EQ(h.svc->pump_logs(), 1);
+  EXPECT_EQ(h.posted.back()["code"], "XP_CAPTURE_STALL");
+  EXPECT_TRUE(h.svc->preview().empty());
+  EXPECT_FALSE(h.svc->streams_active());
+}
 
 TEST(TelemetryStreamHealth, ASevereWindowEmitsTheAnomalyAndTheStreamEndSendsTheChunk) {
   harness_t h;
