@@ -1,7 +1,11 @@
 <template>
   <div class="pin-page">
     <MPage :title="$t('connections.remote_access_title')" :updated="clientsAt" :refreshing="loading || remoteConnectSaving" refreshable :locale="String(locale)" @refresh="refreshClients()">
-      <template #actions><MButton class="remote-help-action" variant="text" icon="help" @click="helpOpen = true">{{ $t('connections.remote_help_title') }}</MButton><MButton class="remote-help-action" variant="text" icon="verified_user" @click="securityOpen = true">{{ $t('connections.remote_security_title') }}</MButton></template>
+      <div class="remote-help-actions">
+        <MButton class="remote-help-action" variant="text" icon="help" @click="helpOpen = true">{{ $t('connections.remote_help_title') }}</MButton>
+        <MButton class="remote-help-action" variant="text" icon="verified_user" @click="securityOpen = true">{{ $t('connections.remote_security_title') }}</MButton>
+        <MButton class="remote-help-action" variant="text" icon="handshake" :title="relay.title" aria-haspopup="dialog" @click="relayOpen = true">{{ relay.button }}</MButton>
+      </div>
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-if="remoteConnectMessage" :tone="remoteConnectMessageTone">{{ remoteConnectMessage }}</MBanner>
       <MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }} <MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton></MBanner>
@@ -71,6 +75,18 @@
       </ol>
       <template #actions><MButton variant="tonal" @click="helpOpen = false">{{ $t('_common.close') }}</MButton></template>
     </MDialog>
+    <MDialog v-model="relayOpen" class="remote-help-dialog remote-relay-dialog" :title="relay.button" icon="handshake" tone="info">
+      <p>{{ relay.current }}</p>
+      <p>{{ relay.model }}</p>
+      <p>{{ relay.invitation }}</p>
+      <div class="remote-relay-contact">
+        <span>{{ relay.contact }}</span>
+        <bdi dir="ltr">{{ relayEmail }}</bdi>
+        <MButton variant="text" icon="content_copy" @click="copyRelayEmail">{{ $t('_common.copy') }}</MButton>
+        <span role="status">{{ relayCopyMessage ? $t(relayCopyMessage) : '' }}</span>
+      </div>
+      <template #actions><MButton variant="tonal" @click="relayOpen = false">{{ $t('_common.close') }}</MButton></template>
+    </MDialog>
     <MDialog v-model="securityOpen" class="remote-help-dialog remote-security-dialog" :title="$t('connections.remote_security_title')" icon="verified_user" tone="info">
       <ol class="remote-help-security">
         <li v-for="(item, index) in securityNotes" :key="index"><span class="remote-help-security-number">{{ index + 1 }}</span><span>{{ item }}</span></li>
@@ -87,7 +103,22 @@
       </div>
       <template #actions><MButton variant="tonal" @click="securityOpen = false">{{ $t('_common.close') }}</MButton></template>
     </MDialog>
-    <MSheet :model-value="addNodeOpen" :title="$t('connections.remote_custom_add_nodes')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closeAddNode()"><div class="pin-custom-peer-editor"><MBanner tone="info" icon="verified_user"><strong>{{ $t('connections.remote_custom_technology') }}</strong><br>{{ $t('connections.remote_custom_secure_mode_required') }}</MBanner><MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }}</MBanner><MField v-model="newNodeName" :label="$t('connections.remote_custom_name_optional')" :placeholder="$t('connections.remote_custom_name_placeholder')" :error="newNodeNameError" :disabled="remoteConnectSaving" /><MField v-model="newNodeAddress" :label="$t('connections.remote_custom_url')" :placeholder="$t('connections.remote_custom_placeholder')" :error="newNodeError" :disabled="remoteConnectSaving" /><MButton variant="text" icon="add" :disabled="remoteConnectSaving" @click="openBatchNodes">{{ $t('connections.remote_custom_add_multiple') }}</MButton></div><template #actions><MButton variant="text" @click="closeAddNode">{{ $t('_common.cancel') }}</MButton><MButton class="pin-pill" :disabled="!!newNodeError || !!newNodeNameError || remoteConnectSaving" @click="addSingleNode">{{ $t('connections.remote_custom_add_to_list') }}</MButton></template></MSheet>
+    <MSheet :model-value="addNodeOpen" :title="$t('connections.remote_custom_add_nodes')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closeAddNode()">
+      <div class="pin-custom-peer-editor">
+        <MBanner tone="info" icon="verified_user"><strong>{{ $t('connections.remote_custom_technology') }}</strong><br>{{ $t('connections.remote_custom_secure_mode_required') }}</MBanner>
+        <MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }}</MBanner>
+        <MField v-model="newNodeName" :label="$t('connections.remote_custom_name_optional')" :placeholder="$t('connections.remote_custom_name_placeholder')" :error="newNodeNameError" :disabled="remoteConnectSaving" />
+        <MField v-model="newNodeAddress" :label="$t('connections.remote_custom_url')" :placeholder="$t('connections.remote_custom_placeholder')" :error="newNodeError" :disabled="remoteConnectSaving" />
+        <div class="pin-custom-peer-editor__actions">
+          <MButton variant="text" icon="add" :disabled="remoteConnectSaving" @click="openBatchNodes">{{ $t('connections.remote_custom_add_multiple') }}</MButton>
+          <MButton class="remote-help-action" variant="text" icon="handshake" :title="relay.title" aria-haspopup="dialog" @click="relayOpen = true">{{ relay.button }}</MButton>
+        </div>
+      </div>
+      <template #actions>
+        <MButton variant="text" @click="closeAddNode">{{ $t('_common.cancel') }}</MButton>
+        <MButton class="pin-pill" :disabled="!!newNodeError || !!newNodeNameError || remoteConnectSaving" @click="addSingleNode">{{ $t('connections.remote_custom_add_to_list') }}</MButton>
+      </template>
+    </MSheet>
     <MSheet :model-value="batchNodesOpen" :title="$t('connections.remote_custom_add_multiple')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closeBatchNodes()"><div class="pin-custom-peer-editor"><MFooter>{{ $t('connections.remote_custom_batch_help', { count: Math.max(0, MAX_SAVED_NODES - nodeDraft.length) }) }}</MFooter><MField v-model="batchNodeInput" type="textarea" :rows="5" :label="$t('connections.remote_custom_batch_input')" :disabled="remoteConnectSaving" /><MButton variant="filled" icon="search" :disabled="remoteConnectSaving" @click="parseBatchNodes">{{ $t('connections.remote_custom_identify') }}</MButton><div v-if="batchCandidates.length" class="pin-batch-candidates"><label v-for="candidate in batchCandidates" :key="candidate.key" class="pin-batch-candidate"><input v-model="candidate.selected" type="checkbox" :disabled="!candidate.peer || candidate.duplicate || (!candidate.selected && batchSelectedCount >= MAX_SAVED_NODES - nodeDraft.length)" /><span><strong>{{ candidate.peer || candidate.raw }}</strong></span></label></div></div><template #actions><MButton variant="text" @click="closeBatchNodes">{{ $t('_common.cancel') }}</MButton><MButton class="pin-pill" :disabled="!batchSelectedCount || remoteConnectSaving" @click="addBatchNodes">{{ $t('connections.remote_custom_add_selected', { count: batchSelectedCount }) }}</MButton></template></MSheet>
     <ConfirmDialog :show="clearNodesConfirm" dialog-id="clear-remote-nodes" :title="$t('connections.remote_custom_clear_title')" title-icon="warning" tone="danger" :close-label="$t('_common.close')" @close="clearNodesConfirm = false"><p>{{ $t('connections.remote_custom_clear_warning') }}</p><template #actions><MButton variant="text" @click="clearNodesConfirm = false">{{ $t('_common.cancel') }}</MButton><MButton variant="danger" :disabled="!nodeDraftCanSave" @click="confirmSaveNodeDraft">{{ $t('connections.remote_custom_clear_confirm') }}</MButton></template></ConfirmDialog>
     <ConfirmDialog :show="startConfirm" dialog-id="start-remote-connect" :title="$t('connections.remote_access_enable')" :close-label="$t('_common.close')" @close="startConfirm = false">
@@ -104,7 +135,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MBanner, MButton, MChip, MDialog, MEmpty, MField, MFooter, MGroup, MIcon, MItem, MPage, MSection, MSheet, MSwitchItem } from 'foundation-ui/vue'
+import { MBanner, MButton, MChip, MDialog, MEmpty, MField, MFooter, MGroup, MIcon, MItem, MPage, MSection, MSheet, MSwitchItem, remoteTexts } from 'foundation-ui/vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import { usePin } from '../composables/usePin.js'
 import { MAX_SAVED_NODES, useRemotePeerDraft } from '../composables/useRemotePeerDraft.js'
@@ -112,7 +143,20 @@ import { useRemotePeerStatus } from '../composables/useRemotePeerStatus.js'
 import { maskEasyTierPeer } from '../utils/easyTierPeer.js'
 
 const { t, locale } = useI18n()
+const relay = computed(() => remoteTexts(locale.value).relay)
 const helpOpen = ref(false)
+const relayOpen = ref(false)
+const relayEmail = 'alkaidlab@sky-hua.xyz'
+const relayCopyMessage = ref('')
+watch(relayOpen, () => { relayCopyMessage.value = '' })
+async function copyRelayEmail() {
+  try {
+    await navigator.clipboard.writeText(relayEmail)
+    relayCopyMessage.value = '_common.copied'
+  } catch {
+    relayCopyMessage.value = 'apps.copy_failed_manual'
+  }
+}
 const securityOpen = ref(false)
 const helpSteps = computed(() => t('connections.remote_help_steps').split(/\r?\n/).map((step) => step.replace(/^\d+\.\s*/, '').trim()).filter(Boolean))
 const securityNotes = computed(() => t('connections.remote_help_security').split(/\r?\n/).map((item) => item.replace(/^•\s*/, '').trim()).filter(Boolean))

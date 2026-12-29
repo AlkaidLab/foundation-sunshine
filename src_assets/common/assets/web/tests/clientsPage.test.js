@@ -51,7 +51,8 @@ test('remote connection is a separate stream page directly after client pairing'
   assert.match(shell, /'remote-connect': lazy\(\(\) => import\('\.\/RemoteConnect\.vue'\)\)/)
   assert.match(page, /const openRemotePage = \(\) => window\.location\.assign\('\/remote-connect'\)/)
   assert.match(remote, /<MPage :title="\$t\('connections\.remote_access_title'\)"/)
-  assert.match(remote, /<template #actions>[\s\S]*@click="helpOpen = true"[\s\S]*@click="securityOpen = true"[\s\S]*<\/template>/)
+  const helpActions = remote.split('<div class="remote-help-actions">')[1].split('</div>')[0]
+  assert.match(helpActions, /@click="helpOpen = true"[\s\S]*@click="securityOpen = true"[\s\S]*@click="relayOpen = true"/)
   assert.match(remote, /class="remote-help-steps"[\s\S]*v-for="\(step, index\) in helpSteps"[\s\S]*v-model="securityOpen"[\s\S]*class="remote-help-security"[\s\S]*v-for="\(item, index\) in securityNotes"[\s\S]*remote_help_direct_only[\s\S]*remote_help_status_note/)
   assert.match(remote, /v-model="securityOpen" class="remote-help-dialog remote-security-dialog"[\s\S]*<ol class="remote-help-security">[\s\S]*v-for="\(item, index\) in securityNotes"[\s\S]*remote-help-security-number/)
   assert.equal((remote.match(/class="remote-dialog-close"/g) || []).length, 0, 'help dialogs do not add a duplicate close button')
@@ -85,6 +86,30 @@ test('remote connection is a separate stream page directly after client pairing'
   assert.doesNotMatch(remote, /remote_access_restart_hint/)
   assert.doesNotMatch(remote, /runtimeAvailable[^\n]*:disabled/, 'runtime state does not lock a stopped service from being enabled')
   assert.equal(locales.zh.navbar.clients, '客户端配对')
+})
+
+test('both relay partnership buttons open the same notice independently of node configuration', () => {
+  const remote = read('views/RemoteConnect.vue')
+  const header = remote.split('<div class="remote-help-actions">')[1].split('</div>')[0]
+  const addNodes = remote.split('<MSheet :model-value="addNodeOpen"')[1].split('</MSheet>')[0]
+  assert.doesNotMatch(remote.slice(remote.indexOf('① '), remote.indexOf('② ')), /relayOpen/)
+  assert.match(read('styles/m3e-web.less'), /\.remote-help-actions \{[^}]*justify-content: flex-start/)
+  const button = /<MButton [^>]*@click="relayOpen = true"[^>]*>\{\{ relay\.button \}\}<\/MButton>/
+  for (const area of [header, addNodes]) {
+    assert.match(area, button)
+    assert.doesNotMatch(area.match(button)[0], /disabled|v-if/)
+  }
+  assert.equal(remote.match(/<MDialog v-model="relayOpen"/g)?.length, 1)
+  const notice = remote.split('<MDialog v-model="relayOpen"')[1].split('</MDialog>')[0]
+  assert.match(notice, /relay\.current[\s\S]*relay\.model[\s\S]*relay\.invitation[\s\S]*relay\.contact[\s\S]*relayEmail/)
+  assert.match(notice, /:title="relay\.button"/)
+  assert.doesNotMatch(notice, /remote-help-notices|<MIcon/)
+  assert.match(remote, /remoteTexts\(locale\.value\)\.relay/)
+  assert.match(notice, /@click="copyRelayEmail"/)
+  assert.match(notice, /@click="relayOpen = false"/)
+  assert.doesNotMatch(notice, /openAddNode|saveNodeDraft|setRemoteConnectEnabled/)
+  assert.match(remote, /const relayEmail = 'alkaidlab@sky-hua\.xyz'/)
+  assert.match(remote, /navigator\.clipboard\.writeText\(relayEmail\)/)
 })
 
 test('saved peers are edited as an ordered local draft; batch identification remains optional inside add', () => {

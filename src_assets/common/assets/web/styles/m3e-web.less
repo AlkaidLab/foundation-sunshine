@@ -361,13 +361,16 @@ html[data-bs-theme] {
 
 /* Remote connection help stays centered on desktop and uses the full viewport on narrow screens. */
 .remote-help-dialog { width: min(720px, calc(100vw - 32px)); max-width: min(720px, calc(100vw - 32px)); }
-.remote-help-action { white-space: nowrap; }
+.remote-help-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 4px; }
+.remote-help-action { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; min-height: var(--m-btn-h); }
 .remote-help-dialog .m-dialog__panel {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas: "icon title" "body body" "actions actions";
   align-items: center;
   width: 100%;
+  min-height: min(440px, calc(100dvh - 48px));
   background: var(--md-sys-color-surface-container);
 }
 .remote-help-dialog .m-dialog__icon {
@@ -381,7 +384,7 @@ html[data-bs-theme] {
   font-size: 24px;
 }
 .remote-help-dialog .m-dialog__title { grid-area: title; align-self: center; text-align: start; }
-.remote-help-dialog .m-dialog__body { grid-area: body; width: 100%; }
+.remote-help-dialog .m-dialog__body { grid-area: body; align-self: stretch; width: 100%; }
 .remote-help-dialog .m-dialog__actions { grid-area: actions; }
 .remote-help-subheading { margin: 8px 0 0; color: var(--md-sys-color-on-surface); font: var(--m-title-medium); }
 .remote-help-steps, .remote-help-security { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
@@ -392,13 +395,26 @@ html[data-bs-theme] {
 .remote-help-notices { display: grid; gap: 8px; }
 .remote-help-notices p { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; gap: 10px; margin: 0; padding: 12px 14px; border-radius: 16px; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface); line-height: 1.5; }
 .remote-help-notices p .m-icon { font-size: 20px; }
+.remote-relay-dialog .m-dialog__body { --relay-indent: 2em; gap: 16px; text-align: start; color: var(--md-sys-color-on-surface); font-size: max(1.125rem, 18px); line-height: 1.75; }
+.remote-relay-dialog p { margin: 0; text-indent: var(--relay-indent); }
+.remote-relay-contact { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding-inline-start: var(--relay-indent); color: var(--md-sys-color-on-surface-variant); }
+.remote-relay-contact [role="status"]:empty { display: none; }
+.remote-relay-contact bdi { user-select: all; overflow-wrap: anywhere; color: var(--md-sys-color-on-surface); font-weight: 500; }
+@media (max-width: 439px) {
+  .remote-relay-contact > span:first-child { flex-basis: 100%; }
+  .remote-relay-contact .m-btn { padding-inline: 6px; }
+}
+@media (max-width: 349px) {
+  .remote-relay-dialog .m-dialog__body { gap: 12px; }
+  .remote-relay-contact .m-btn__lead { display: none; }
+}
 .remote-connect-status { display: inline-flex; align-items: center; gap: 7px; }
 .remote-connect-status .m-icon { color: var(--md-sys-color-success, #2e7d32); }
 @media (max-width: 599.98px) {
-  .pin-page .m-page__actions { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-  .pin-page .m-page__actions .remote-help-action { min-width: 0; padding-inline: 8px; }
+  .remote-help-action { min-width: 0; padding-inline: 8px; }
   .remote-help-dialog { width: 100vw; max-width: none; height: 100dvh; max-height: 100dvh; margin: 0; }
   .remote-help-dialog .m-dialog__panel { width: 100%; height: 100%; max-height: 100dvh; padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom)); border-radius: 0; }
+  .remote-relay-dialog .m-dialog__title { font: var(--m-title-large); text-wrap: balance; }
   .remote-help-subheading { margin-top: 4px; font: var(--m-title-small-emphasized); }
   .remote-help-steps { gap: 8px; }
   .remote-help-steps li, .remote-help-security li { grid-template-columns: 30px minmax(0, 1fr); gap: 8px; padding: 11px 12px; }
