@@ -896,14 +896,33 @@ namespace nvhttp {
   }
 
   static bool
-  authorize_stream_route(const req_https_t &request, pt::ptree &tree, const char *result) {
+  authorize_stream_route(const req_https_t &request, const resp_https_t &response, const char *xml_result) {
     if (remote_connect::allows_stream(net::addr_to_normalized_string(request->local_endpoint().address()),
                                       net::addr_to_normalized_string(request->remote_endpoint().address()),
                                       get_client_cert_uuid_from_request(request))) return true;
-    tree.put(result, 0);
-    tree.put("root.<xmlattr>.status_code", 403);
-    tree.put("root.<xmlattr>.status_message", "Remote access requires device authorization");
+    constexpr auto message = "Remote access requires device authorization";
+    response->close_connection_after_response = true;
+    if (xml_result) {
+      pt::ptree tree;
+      tree.put(xml_result, 0);
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", message);
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
+    } else {
+      const nlohmann::json error {{"success", false}, {"status_code", 403}, {"status_message", message}};
+      response->write(web::StatusCode::forbidden, error.dump(), web::CaseInsensitiveMultimap {{"Content-Type", "application/json"}});
+    }
     return false;
+  }
+
+  // Pairing and enrollment are available before approval. Host controls require the same grant as streaming.
+  static https_server_t::Handler
+  authorized_control(https_server_t::Handler handler, const char *xml_result = nullptr) {
+    return [handler = std::move(handler), xml_result](resp_https_t response, req_https_t request) {
+      if (authorize_stream_route(request, response, xml_result)) handler(std::move(response), std::move(request));
+    };
   }
 
   void
@@ -912,6 +931,7 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
+    if (!authorize_stream_route(request, response, "root.gamesession")) return;
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -930,8 +950,6 @@ namespace nvhttp {
         display_device::session_t::get().restore_state();
       }
     });
-
-    if (!authorize_stream_route(request, tree, "root.gamesession")) return;
 
     // a stream needs the encoder probe and the input devices; both finish within seconds of the start
     if (!startup::await_stream_ready()) {
@@ -949,6 +967,7 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
+    if (!authorize_stream_route(request, response, "root.resume")) return;
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -967,8 +986,6 @@ namespace nvhttp {
         display_device::session_t::get().restore_state();
       }
     });
-
-    if (!authorize_stream_route(request, tree, "root.resume")) return;
 
     // If the system is in Away Mode, exit it now since we're resuming a session
     if (platf::is_away_mode_active()) {
@@ -1436,15 +1453,15 @@ namespace nvhttp {
     https_server.resource["^/appasset$"]["GET"] = apps::asset;
     https_server.resource["^/displays$"]["GET"] = display_control::get_displays;
     https_server.resource["^/display-scale-options$"]["GET"] = display_scale::get_options;
-    https_server.resource["^/display-scale$"]["POST"] = display_scale::set;
-    https_server.resource["^/rotate-display$"]["GET"] = display_control::rotate;
+    https_server.resource["^/display-scale$"]["POST"] = authorized_control(display_scale::set);
+    https_server.resource["^/rotate-display$"]["GET"] = authorized_control(display_control::rotate);
     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) { launch(host_audio, resp, req); };
     https_server.resource["^/resume$"]["GET"] = [&host_audio](auto resp, auto req) { resume(host_audio, resp, req); };
-    https_server.resource["^/cancel$"]["GET"] = cancel;
-    https_server.resource["^/pcsleep$"]["GET"] = sleep;
-    https_server.resource["^/supercmd$"]["GET"] = apps::exec_super_cmd;
-    https_server.resource["^/bitrate$"]["GET"] = dynamic_params::change_bitrate;
-    https_server.resource["^/stream/settings$"]["GET"] = dynamic_params::change;
+    https_server.resource["^/cancel$"]["GET"] = authorized_control(cancel, "root.cancel");
+    https_server.resource["^/pcsleep$"]["GET"] = authorized_control(sleep, "root.pcsleep");
+    https_server.resource["^/supercmd$"]["GET"] = authorized_control(apps::exec_super_cmd, "root.supercmd");
+    https_server.resource["^/bitrate$"]["GET"] = authorized_control(dynamic_params::change_bitrate, "root.bitrate");
+    https_server.resource["^/stream/settings$"]["GET"] = authorized_control(dynamic_params::change, "root.success");
     https_server.resource["^/sessions$"]["GET"] = sessions::get;
 
     // Clipboard blob routes are mirrored onto nvhttp so paired Moonlight
