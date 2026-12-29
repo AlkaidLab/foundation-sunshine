@@ -220,6 +220,20 @@ target_link_libraries(video_pacing_unit_tests PRIVATE gtest_main sunshine_projec
 set_target_properties(video_pacing_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME video_pacing_unit_tests COMMAND video_pacing_unit_tests)
 
+add_executable(video_fec_unit_tests
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_fec.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_network.cpp
+        ${CMAKE_SOURCE_DIR}/src/streaming/fec.cpp
+        ${CMAKE_SOURCE_DIR}/src/streaming/bitrate.cpp
+        ${CMAKE_SOURCE_DIR}/third-party/nanors/rs.c
+        ${CMAKE_SOURCE_DIR}/third-party/nanors/deps/obl/oblas_common.c
+        ${CMAKE_SOURCE_DIR}/third-party/nanors/deps/obl/oblas_lite.c)
+target_include_directories(video_fec_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}"
+        "${CMAKE_SOURCE_DIR}/third-party/nanors" "${CMAKE_SOURCE_DIR}/third-party/nanors/deps/obl")
+target_link_libraries(video_fec_unit_tests PRIVATE gtest_main Boost::math sunshine_project_options sunshine_coverage)
+set_target_properties(video_fec_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME video_fec_unit_tests COMMAND video_fec_unit_tests)
+
 add_executable(expected_failures_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_expected_failures.cpp)
 target_include_directories(expected_failures_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(expected_failures_unit_tests PRIVATE gtest_main Boost::asio sunshine_project_options sunshine_coverage)

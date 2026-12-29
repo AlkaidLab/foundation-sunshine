@@ -16,6 +16,8 @@
  */
 #pragma once
 
+#include "fec.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -25,16 +27,51 @@ namespace streaming {
 
   constexpr std::uint64_t video_pacing_headroom_percent = 80;
 
-  /// A paced frame is spread over at most this share of the frame interval, whatever its size.
+  /// Normal pacing budget, before the bounded extension for an isolated IDR.
   constexpr std::uint64_t video_pacing_frame_share_percent = 50;
+
+  // The broadcast thread owns this state. A socket rejection or queue
+  // flush suppresses extra work for one send meter bucket, even after the
+  // queue has drained. Leave existing protection and pacing intact.
+  class video_send_pressure_t {
+  public:
+    using clock = std::chrono::steady_clock;
+
+    void
+    note(clock::time_point now) noexcept {
+      until_ = now + std::chrono::milliseconds(100);
+    }
+
+    bool
+    busy(clock::time_point now, bool waiting) const noexcept {
+      return waiting || now < until_;
+    }
+
+  private:
+    clock::time_point until_ {};
+  };
+
+  // Allow at most one frame interval of unused session budget for parity
+  // that used to be skipped. Recent socket output (including audio) only
+  // consumes this budget. Neither value measures available path capacity.
+  inline std::size_t
+  spare_video_packets(int total_kbps, int sent_kbps, std::chrono::nanoseconds interval, std::size_t packet_bytes) noexcept {
+    if (sent_kbps < 0 || total_kbps <= sent_kbps || interval.count() <= 0 || !packet_bytes) return 0;
+    const auto ns = std::min<std::int64_t>(interval.count(), 1'000'000'000);
+    return static_cast<std::uint64_t>(total_kbps - sent_kbps) * ns / 8'000'000 / packet_bytes;
+  }
+
+  inline bool
+  should_spread_video_idr(bool idr, const video_fec::frame_t &layout, unsigned sessions) noexcept {
+    return idr && layout.percentage && layout.count == video_fec::max_blocks && sessions == 1;
+  }
 
   /**
    * @brief The sustained pacing rate: what a frame of ordinary size is paced at.
    *
-   * A measurement above the encoder budget is a lower bound on the path, so
-   * it is used as the path rate. A lower measurement is this process's own
-   * recent output (the meter divides by the whole window) and pacing from it
-   * ratchets down. Otherwise pace at the configured rate with headroom.
+   * Keep up with recent output above the encoder budget to avoid building
+   * a local queue. The meter counts submissions, including parity and audio.
+   * It cannot tell how much the receiver or the path can handle.
    */
   inline std::uint64_t
   video_pacing_rate_bps(int measured_kbps, int configured_kbps) noexcept {
@@ -54,13 +91,15 @@ namespace streaming {
    * @param sustained_bps The rate from video_pacing_rate_bps().
    * @param wire_bytes The bytes this frame puts on the wire, parity included.
    * @param frame_interval The capture interval of the stream.
+   * @param extra Additional time for an isolated key frame.
    * @return 0 when the frame cannot be paced (no sustained rate or no interval).
    */
   inline std::uint64_t
-  video_pacing_frame_rate_bps(std::uint64_t sustained_bps, std::size_t wire_bytes, std::chrono::nanoseconds frame_interval) noexcept {
+  video_pacing_frame_rate_bps(std::uint64_t sustained_bps, std::size_t wire_bytes, std::chrono::nanoseconds frame_interval,
+    std::chrono::nanoseconds extra = {}) noexcept {
     if (sustained_bps == 0 || frame_interval.count() <= 0) return 0;
-    const long double budget_seconds = static_cast<long double>(frame_interval.count()) * 1e-9L *
-                                       static_cast<long double>(video_pacing_frame_share_percent) / 100.0L;
+    const auto budget_ns = frame_interval.count() * (video_pacing_frame_share_percent / 100.0L) + extra.count();
+    const auto budget_seconds = budget_ns * 1e-9L;
     const auto needed = static_cast<long double>(wire_bytes) * 8.0L / budget_seconds;
     return std::max(sustained_bps, static_cast<std::uint64_t>(needed + 0.5L));
   }
@@ -162,6 +201,22 @@ namespace streaming {
       clock::time_point start {};
       std::uint64_t rate_bps = 0;
       std::chrono::nanoseconds interval {};
+      std::uint64_t regular_rate_bps = 0;
+
+      bool
+      spread() const noexcept {
+        return regular_rate_bps > rate_bps;
+      }
+
+      void
+      stop_spreading() noexcept {
+        rate_bps = regular_rate_bps;
+      }
+
+      std::size_t
+      batch_size(std::size_t transport_limit) const noexcept {
+        return spread() ? std::min<std::size_t>(16, transport_limit) : transport_limit;
+      }
     };
 
     explicit video_pacer_t(clock::time_point now = clock::now()):
@@ -174,13 +229,21 @@ namespace streaming {
       bool large_enough,
       std::uint64_t sustained_bps,
       std::size_t wire_bytes,
-      std::chrono::nanoseconds frame_interval) const noexcept {
+      std::chrono::nanoseconds frame_interval,
+      bool isolated_large_idr = false) const noexcept {
       frame_t frame;
       frame.start = now;
       frame.interval = frame_interval;
       frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval);
+      frame.regular_rate_bps = frame.rate_bps;
       frame.paced = large_enough && !frame_waiting && frame.rate_bps != 0;
       if (frame.paced) frame.start = std::max(next_frame_start_, now);
+      // Only borrow time when the shared sender is caught up. Leave at
+      // least 40% of the interval free, and add at most 2 ms at low FPS.
+      if (isolated_large_idr && frame.paced && frame.start == now) {
+        const auto extra = std::min<std::chrono::nanoseconds>(frame_interval / 10, std::chrono::milliseconds(2));
+        frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval, extra);
+      }
       return frame;
     }
 
@@ -196,7 +259,10 @@ namespace streaming {
         next_frame_start_ = now;
         return;
       }
-      next_frame_start_ = std::min(frame.start + video_packet_slot(packets_sent, packet_bytes, frame.rate_bps), frame.start + frame.interval);
+      // A frame can arrive during the last batch's sleep. Never charge
+      // that frame the extended IDR schedule's remaining packet slots.
+      const auto rate = frame.spread() ? frame.regular_rate_bps : frame.rate_bps;
+      next_frame_start_ = std::min(frame.start + video_packet_slot(packets_sent, packet_bytes, rate), frame.start + frame.interval);
     }
 
     [[nodiscard]] clock::time_point
