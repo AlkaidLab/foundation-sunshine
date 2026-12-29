@@ -1,5 +1,6 @@
 #include "src/streaming/fec_shards.h"
 #include "src/streaming/video_pacing.h"
+#include "src/thread_safe.h"
 
 #include <cstdio>
 #include <gtest/gtest.h>
@@ -165,6 +166,18 @@ TEST(VideoNetwork, IndependentLossAndSixteenPacketBurstsNeedDifferentProtection)
 }
 
 namespace {
+  struct queued_video_t {
+    std::uint64_t channel_data = 1;
+    bool idr = false;
+    bool after_ref_frame_invalidation = false;
+    bool pyrowave_prefix = false;
+
+    bool is_idr() const {
+      return idr;
+    }
+  };
+  using queue_t = safe::queue_t<std::optional<queued_video_t>>;
+
   enum class schedule { half, small_batches, extended, production };
   struct simulation_t {
     int lost = 0;
@@ -189,6 +202,7 @@ namespace {
     if (policy == schedule::extended) frame.rate_bps = streaming::video_pacing_frame_rate_bps(32'000'000, wire, interval, interval * 4 / 10);
     const auto batch = policy == schedule::extended || policy == schedule::small_batches ? 8u : 65536 / packet_bytes;
     auto now = start;
+    queue_t waiting;
     double queue = 0;
     simulation_t result;
     const auto send = [&](const frame_t &plan, pacer_t::frame_t pacing, bool first) {
@@ -200,7 +214,12 @@ namespace {
         std::size_t left = block.data + block.parity;
         while (left) {
           const auto count = std::min(left, pacing.batch_size(batch, sent));
-          if (first && spread && now >= start + next) pacing.stop_spreading(sent, packet_bytes);
+          if (first && pacing.spread() && spread) {
+            if (now >= start + next && !waiting.peek()) waiting.raise(queued_video_t {});
+            if (streaming::should_yield_video_idr(waiting, 1, 0, sessions, added != 0)) {
+              pacing.stop_spreading(sent, packet_bytes);
+            }
+          }
           const auto due = pacing.paced ? std::max(now, pacer.due(pacing, sent, packet_bytes)) : pacing.start;
           queue = std::max(0.0, queue - std::chrono::duration<double>(due - now).count() * mbps * 125'000);
           now = due;
@@ -377,17 +396,46 @@ TEST(VideoNetwork, UnpacedSuccessorsRespectOnlyTheSubmittedIdrBatchEvenAfterTheD
   }
 }
 
-TEST(VideoNetwork, OrdinaryFramesSurviveTheTailOfAnExtendedIdr) {
+TEST(VideoNetwork, OnlyOneDependentFrameCanWaitForNewlyProtectedIdr) {
+  queue_t waiting(2);
+  const auto yield = [&](unsigned sessions = 1, bool added = true) {
+    return streaming::should_yield_video_idr(waiting, 1, 0, sessions, added);
+  };
+  EXPECT_FALSE(yield());
+  EXPECT_TRUE(yield(2));
+  waiting.raise(queued_video_t {});
+  EXPECT_FALSE(yield());
+  EXPECT_TRUE(yield(1, false));
+  EXPECT_TRUE(yield(2));
+  waiting.raise(queued_video_t {});
+  EXPECT_TRUE(yield());
+  waiting.raise(queued_video_t {});  // Overflow leaves a single ordinary frame.
+  EXPECT_TRUE(yield());
+  EXPECT_FALSE(streaming::should_yield_video_idr(waiting, 1, 1, 1, true));
+  ASSERT_TRUE(waiting.pop());
+  EXPECT_FALSE(waiting.peek());
+
+  for (auto next : { queued_video_t { 2 }, queued_video_t { 1, true },
+         queued_video_t { 1, false, true }, queued_video_t { 1, false, false, true } }) {
+    queue_t other;
+    other.raise(next);
+    EXPECT_TRUE(streaming::should_yield_video_idr(other, 1, 0, 1, true));
+  }
+}
+
+TEST(VideoNetwork, NewlyProtectedIdrAndItsSuccessorBothSurviveEarlyArrivals) {
   const auto frame = recovery(28);
-  int pairs = 0;
+  const auto isolated = simulate(frame, 800, schedule::production);
+  ASSERT_EQ(isolated.lost, 0);
   for (auto data : { 12u, 24u, 40u, 60u, 100u, 300u }) {
     for (auto arrival = 100us; arrival <= interval; arrival += 100us) {
       const auto result = simulate(frame, 800, schedule::production, arrival, 1, 256, data);
+      EXPECT_EQ(result.lost, 0) << data << " packets at " << arrival;
+      EXPECT_TRUE(result.recovered) << data << " packets at " << arrival;
       EXPECT_TRUE(result.following_recovered) << data << " packets at " << arrival;
-      pairs += result.recovered && result.following_recovered;
+      EXPECT_LE(result.next_wait, std::max(0ns, interval / 2 + streaming::video_pacing_extension(interval) - arrival));
     }
   }
-  EXPECT_GE(pairs, 492);
 }
 
 TEST(VideoNetwork, PacingExtensionRespectsThresholdTransportAndDebt) {

@@ -79,6 +79,20 @@ namespace streaming {
     return idr && layout.percentage && layout.count == video_fec::max_blocks && sessions == 1;
   }
 
+  // Accelerating an IDR with newly committed repair packets can drop the
+  // reference its successor needs. Keep the existing bounded window for
+  // one dependent frame only. Recheck before every batch so a backlog,
+  // queue flush, recovery request or second stream still takes priority.
+  template <class Queue>
+  bool
+  should_yield_video_idr(Queue &packets, std::uint64_t channel, std::uint64_t seen_clears, unsigned sessions, bool added_parity) {
+    if (sessions != 1) return true;
+    return packets.peek_if([&](const auto &next, std::size_t depth, std::uint64_t clears) {
+      return !added_parity || depth != 1 || clears != seen_clears || !next || next->channel_data != channel ||
+             next->is_idr() || next->after_ref_frame_invalidation || next->pyrowave_prefix;
+    });
+  }
+
   /**
    * @brief The sustained pacing rate: what a frame of ordinary size is paced at.
    *

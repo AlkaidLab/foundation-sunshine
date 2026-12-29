@@ -1,5 +1,6 @@
 #include "src/streaming/broadcast_send.h"
 #include "src/streaming/video_ccfb.h"
+#include "src/streaming/video_pacing.h"
 
 #include <array>
 #include <chrono>
@@ -53,6 +54,27 @@ TEST(BroadcastSend, BatchWouldBlockDropsWithoutFallback) {
 
   EXPECT_EQ(result.sent, 0u);
   EXPECT_EQ(result.dropped_for_backpressure, 4u);
+}
+
+TEST(BroadcastSend, OnlyAcceptedIdrTailPacketsDelayTheNextFrame) {
+  using pacer_t = streaming::video_pacer_t;
+  const pacer_t::clock::time_point start {};
+  constexpr std::size_t bytes = 1416;
+  for (auto accepted : { 0u, 2u, 4u }) {
+    batch_fixture_t f;
+    const auto result = streaming::submit_video_batch(f.batch, [] { return true; }, [&](auto &batch) {
+      batch.submitted_prefix = accepted;
+      batch.would_block = accepted < batch.block_count;
+      return !batch.would_block;
+    }, [](auto &) { return false; });
+    ASSERT_EQ(result.sent, accepted);
+    pacer_t pacer(start);
+    const auto idr = pacer.begin_frame(start, false, true, 32'000'000, 877 * bytes, 16'666'666ns, true, 28 * bytes, 1);
+    const auto now = pacer.due(idr, 877 - f.batch.block_count, bytes);
+    pacer.end_frame(idr, 877, bytes, result.sent, now);
+    const auto next = pacer.begin_frame(now, true, false, 0, 15 * bytes, 16'666'666ns);
+    EXPECT_EQ(next.start - now, streaming::video_packet_slot(accepted, bytes, idr.regular_rate_bps));
+  }
 }
 
 TEST(BroadcastSend, FallbackAccountsForAcceptedPacketsAndDropsBlockedTail) {

@@ -3966,7 +3966,7 @@ namespace stream {
           track_tail ? std::optional { session->launch_session_id } : std::nullopt);
 
         size_t ratecontrol_frame_packets_sent = 0;
-        size_t last_batch_size = 0;
+        size_t last_batch_sent = 0;
 
         // RTP video timestamps use the 90 kHz media clock and the original
         // capture presentation timestamp. Frames without a capture timestamp
@@ -4068,7 +4068,9 @@ namespace stream {
               // The previous IDR's final batch still occupies the sender
               // when a new session or backlog disables intra-frame pacing.
               if (pacing.paced || (ratecontrol_frame_packets_sent == 0 && pacing.start > now)) {
-                if (pacing.spread() && (packets->peek() || session::video_session_count() != 1)) {
+                if (pacing.spread() && streaming::should_yield_video_idr(
+                      *packets, packet->channel_data, seen_queue_clears, session::video_session_count(),
+                      layout->added_parity != 0 && frame_sent_packets == ratecontrol_frame_packets_sent)) {
                   pacing.stop_spreading(ratecontrol_frame_packets_sent, packet_bytes);
                 }
                 const auto due = video_pacer.due(pacing, ratecontrol_frame_packets_sent, packet_bytes);
@@ -4145,14 +4147,16 @@ namespace stream {
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
 
+              // Attempts advance this frame's slots. Only submitted packets
+              // occupy the sender after the final batch.
               ratecontrol_frame_packets_sent += current_batch_size;
-              last_batch_size = current_batch_size;
+              last_batch_sent = sent_packets;
               next_shard_to_send = x + 1;
             }
           }
 
           // remember this in case the next frame comes immediately
-          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, packet_bytes, last_batch_size, std::chrono::steady_clock::now());
+          video_pacer.end_frame(pacing, ratecontrol_frame_packets_sent, packet_bytes, last_batch_sent, std::chrono::steady_clock::now());
 
           frame_network_latency_logger.second_point_now_and_log();
 
