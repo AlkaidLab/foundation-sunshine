@@ -206,7 +206,9 @@ if (WIN32)
     set_target_properties(audio_devices_dump PROPERTIES CXX_STANDARD 23 LINK_SEARCH_START_STATIC 1)
 endif ()
 
-add_executable(video_idle_policy_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_video_idle_policy.cpp)
+add_executable(video_idle_policy_unit_tests
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_idle_policy.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_recovery.cpp)
 target_include_directories(video_idle_policy_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(video_idle_policy_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
 set_target_properties(video_idle_policy_unit_tests PROPERTIES CXX_STANDARD 23)

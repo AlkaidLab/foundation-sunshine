@@ -9,6 +9,7 @@
 #include "thread_safe.h"
 #include "video_colorspace.h"
 #include "video_idle_policy.h"
+#include "video_recovery.h"
 
 #include <boost/smart_ptr/shared_ptr.hpp>
 
@@ -496,8 +497,19 @@ namespace video {
     virtual void
     request_normal_frame() = 0;
 
-    virtual void
-    invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+    recovery_tracker_t recovery;
+
+    virtual rfi_result_e
+    invalidate_ref_frames(uint64_t, uint64_t) {
+      return rfi_result_e::unsupported;
+    }
+
+    bool
+    consume_recovery(recovery_requests_t &requests) {
+      return requests.pending() && recovery.consume(requests.take(), [this](auto first, auto last) {
+        return invalidate_ref_frames(first, last);
+      });
+    }
 
     // Accepts an encoder target; transport/FEC allocation happens once upstream.
     virtual bool
@@ -737,6 +749,7 @@ namespace video {
   void
   capture(
     safe::mail_t mail,
+    recovery_requests_t &requests,
     config_t config,
     std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events = std::nullopt,
