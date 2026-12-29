@@ -353,6 +353,30 @@ TEST(VideoNetwork, ShortFramePacingOnlyAppliesToOneImmediateSuccessorInTheSameSe
   EXPECT_FALSE(small(finish, 1).paced);
 }
 
+TEST(VideoNetwork, UnpacedSuccessorsRespectOnlyTheSubmittedIdrBatchEvenAfterTheDeadline) {
+  const pacer_t::clock::time_point start {};
+  for (const auto late : { 0ms, 7ms, 100ms }) {
+    pacer_t pacer(start);
+    const auto idr = pacer.begin_frame(start, false, true, 32'000'000, 1020 * packet_bytes, interval, true, 0, 1);
+    const auto submitted = pacer.due(idr, 1005, packet_bytes) + late;
+    const auto occupied = streaming::video_packet_slot(15, packet_bytes, idr.regular_rate_bps);
+    pacer.end_frame(idr, 1020, packet_bytes, 15, submitted);
+    EXPECT_EQ(pacer.next_frame_start(), submitted + occupied);
+    for (bool waiting : { false, true }) {
+      // A second session joins during the last sleep, or backlog makes
+      // this sender skip pacing even for a large frame.
+      const auto next = pacer.begin_frame(submitted, waiting, waiting, 32'000'000, (waiting ? 72 : 15) * packet_bytes, interval);
+      EXPECT_FALSE(next.paced);
+      EXPECT_FALSE(next.follows_idr);
+      EXPECT_EQ(next.batch_size(46, 0), 46u);
+      EXPECT_EQ(pacer.due(next, 0, packet_bytes), submitted + occupied);
+      EXPECT_EQ(pacer.due(next, 46, packet_bytes), submitted + occupied);
+    }
+    const auto ready = submitted + occupied + 1us;
+    EXPECT_EQ(pacer.begin_frame(ready, true, false, 0, 15 * packet_bytes, interval).start, ready);
+  }
+}
+
 TEST(VideoNetwork, OrdinaryFramesSurviveTheTailOfAnExtendedIdr) {
   const auto frame = recovery(28);
   int pairs = 0;

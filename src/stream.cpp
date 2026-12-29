@@ -4065,7 +4065,9 @@ namespace stream {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (pacing.paced) {
+              // The previous IDR's final batch still occupies the sender
+              // when a new session or backlog disables intra-frame pacing.
+              if (pacing.paced || (ratecontrol_frame_packets_sent == 0 && pacing.start > now)) {
                 if (pacing.spread() && (packets->peek() || session::video_session_count() != 1)) {
                   pacing.stop_spreading(ratecontrol_frame_packets_sent, packet_bytes);
                 }
