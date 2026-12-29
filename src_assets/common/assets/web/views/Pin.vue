@@ -91,17 +91,17 @@
         <MSeg block :disabled="pairingBusy" :model-value="pairMode" :label="$t('connections.pair_method')" :options="[{ value: 'pin', label: $t('pin.or_manual_pin'), icon: 'dialpad' }, { value: 'qr', label: $t('pin.qr_pairing'), icon: 'qr_code_2' }]" @update:model-value="setPairMode" />
 
         <div v-show="pairMode === 'pin'" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin" tabindex="-1" autofocus @focus.self="focusPad">
-          <div v-if="!selectedRequest || pairingBusy" class="pin-pair__wait"><MScallop :busy="pairingBusy" :label="$t('connections.waiting_client')"><MIcon name="dialpad" /></MScallop><span>{{ pairingBusy ? $t('connections.pairing') : $t('connections.waiting_client') }}</span></div>
-          <p class="pin-pair__hint">{{ $t(pinRequests.length > 1 && !selectedRequest ? 'connections.pin_choose_device' : 'connections.pin_help') }}</p>
-          <div v-if="pinRequests.length > 1" class="pin-pair__requests" role="group" :aria-label="$t('pin.device_name')" data-redact="client">
+          <div v-if="!pinRequests.length || pairingBusy" class="pin-pair__wait"><MScallop :busy="pairingBusy" :label="$t('connections.waiting_client')"><MIcon name="dialpad" /></MScallop><span>{{ pairingBusy ? $t('connections.pairing') : $t('connections.waiting_client') }}</span></div>
+          <p class="pin-pair__hint">{{ $t(needsPinChoice ? 'connections.pin_choose_device' : 'connections.pin_help') }}</p>
+          <div v-if="pinRequests.length > 1 || needsPinChoice" class="pin-pair__requests" role="group" :aria-label="$t('pin.device_name')" data-redact="client">
             <MButton v-for="request in pinRequests" :key="request.id" :disabled="pairingBusy" :selected="selectedRequest?.id === request.id" variant="tonal" @click="chooseRequest(request)">
               {{ request.device_name }} · {{ request.id.slice(0, 6) }}
             </MButton>
           </div>
           <div class="pin-pair__name" data-redact="client">
-            <MField v-model="pairingDeviceName" :label="$t('pin.device_name')" :disabled="pairingBusy" @keydown.enter.prevent="submitPairing" />
+            <MField v-model="pairingDeviceName" :label="$t('pin.device_name')" :disabled="pairingBusy || !selectedRequest" @keydown.enter.prevent="submitPairing" />
           </div>
-          <MPinPad v-if="pinActive && !confirmAction" data-redact="pin" @complete="focusPairSubmit" v-model="pinValue" :length="PIN_LENGTH" label="PIN" :backspace-label="$t('pin.delete_digit')" :disabled="pairingBusy" />
+          <MPinPad v-if="pinActive && !confirmAction" data-redact="pin" @complete="focusPairSubmit" v-model="pinValue" :length="PIN_LENGTH" label="PIN" :backspace-label="$t('pin.delete_digit')" :disabled="pairingBusy || !selectedRequest" />
           <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
         </div>
 
@@ -466,8 +466,13 @@ const confirmButtonLabel = computed(() => {
 const pinActive = computed(() => showPairing.value && pairMode.value === 'pin')
 const { requests: pinRequests, selected: selectedRequest, choose: chooseRequest } =
   usePendingPin(pinActive, pinValue, pairingDeviceName)
+const needsPinChoice = computed(() => pinRequests.value.length > 0 && !selectedRequest.value)
 const pairReady = computed(() => !!selectedRequest.value && canSubmitPairing(pinValue.value, pairingDeviceName.value))
-const focusPad = () => pairForm.value?.querySelector('.m-pin__key')?.focus()
+const focusPad = () => pairForm.value?.querySelector(needsPinChoice.value ? '.pin-pair__requests .m-btn' : '.m-pin__key')?.focus()
+watch([needsPinChoice, selectedRequest], ([picking, target], [wasPicking, previous]) => {
+  if (!pinActive.value || pairingBusy.value || confirmAction.value) return
+  if (picking !== wasPicking || (!previous && target)) focusPad()
+}, { flush: 'post' })
 const focusPairSubmit = async () => {
   await nextTick()
   if (pairReady.value) pairForm.value?.closest('dialog')?.querySelector('.pin-pill')?.focus()

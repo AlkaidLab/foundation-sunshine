@@ -109,6 +109,8 @@ namespace nvhttp {
      * @brief used as a security measure to prevent out of order calls
      */
     PAIR_PHASE last_phase = PAIR_PHASE::NONE;
+    std::string peer_address;
+    std::chrono::steady_clock::time_point handshake_deadline {};
   };
 
   /**
@@ -238,6 +240,8 @@ namespace nvhttp {
 #ifdef SUNSHINE_TESTS
   void
   set_pending_pair_timeout_for_test(std::chrono::milliseconds timeout);
+  void
+  set_pair_handshake_timeout_for_test(std::chrono::milliseconds timeout);
   void
   reset_pairing_sessions_for_test();
   /// Record a completed pairing without the handshake.

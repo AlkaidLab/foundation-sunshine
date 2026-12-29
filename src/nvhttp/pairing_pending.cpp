@@ -421,16 +421,25 @@ namespace nvhttp::pairing_pending {
     std::lock_guard lock { mutex };
     const auto now = std::chrono::steady_clock::now();
     purge_expired_locked(now);
+    // A new attempt can have a fresh UID. Only supersede a plain HTTP
+    // wait whose sending side has ended on this same certificate and peer address.
+    // A live UID conflict always takes precedence over a possible retry.
+    pending_match_t retry;
+    bool ambiguous = false;
     for (auto &[id, entry] : entries) {
       const auto &client = entry.session.client;
-      if (client.uniqueID != session.client.uniqueID) continue;
-      if (entry.source_address == source_address && client.cert == session.client.cert &&
-          entry.response.has_left() && entry.response.left()->read_ended()) {
-        return { false, id };
+      const bool same_uid = client.uniqueID == session.client.uniqueID;
+      const bool can_retry = entry.response.has_left() && entry.response.left()->read_ended() &&
+                             entry.source_address == source_address && !client.cert.empty() && client.cert == session.client.cert;
+      if (same_uid) return can_retry ? pending_match_t { false, id } : pending_match_t { true, {} };
+      if (can_retry) {
+        if (!retry.retry_id.empty()) ambiguous = true;
+        retry.retry_id = id;
       }
-      return { true, {} };
     }
-    return {};
+    // Two half-closed requests can share a restored identity. Never guess
+    // which one to retire solely from the unordered map's iteration order.
+    return ambiguous ? pending_match_t {} : retry;
   }
 
   void

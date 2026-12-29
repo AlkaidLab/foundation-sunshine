@@ -175,6 +175,18 @@ namespace nvhttp {
     static std::shared_mutex client_state_mutex;
     static std::recursive_mutex client_mutation_mutex;
     static pair_rate_limiter_t pair_rate_limit;
+    constexpr std::chrono::milliseconds default_handshake_timeout = 30s;
+    auto handshake_timeout = default_handshake_timeout;
+
+    // The PIN response ends the first HTTP request. The remaining GameStream
+    // exchange uses new connections and owns its UID until completion or timeout.
+    void
+    expire_handshake_locked(const std::string &uid) {
+      const auto it = map_id_sess.find(uid);
+      if (it != map_id_sess.end() && it->second.handshake_deadline <= std::chrono::steady_clock::now()) {
+        map_id_sess.erase(it);
+      }
+    }
 
     using args_t = web::CaseInsensitiveMultimap;
 
@@ -337,7 +349,7 @@ namespace nvhttp {
     pair_impl(std::shared_ptr<typename web::ServerBase<T>::Response> response, std::shared_ptr<typename web::ServerBase<T>::Request> request) {
       log_request<T>(request);
 
-      auto client_ip = request->remote_endpoint().address().to_string();
+      const auto client_ip = net::addr_to_normalized_string(request->remote_endpoint().address());
       pair_rate_limit.cleanup();
 
       pt::ptree tree;
@@ -359,6 +371,7 @@ namespace nvhttp {
       auto uniqID { get_arg(args, "uniqueid") };
 
       std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
+      expire_handshake_locked(uniqID);
 
       args_t::const_iterator it;
       if (it = args.find("phrase"); it != std::end(args)) {
@@ -373,12 +386,13 @@ namespace nvhttp {
 
           pair_session_t sess;
           sess.client.uniqueID = uniqID;
+          sess.peer_address = client_ip;
           sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
           const auto pending = pairing_pending::match(sess, client_ip);
-          if (pending.conflict) {
+          if (pending.conflict || map_id_sess.contains(uniqID)) {
             BOOST_LOG(warning) << "Rejecting duplicate pairing request with the same uniqueid";
             tree.put("root.<xmlattr>.status_code", 409);
-            tree.put("root.<xmlattr>.status_message", "A pairing request with this uniqueid is already waiting for PIN entry");
+            tree.put("root.<xmlattr>.status_message", "A pairing request with this uniqueid is already in progress");
             tree.put("root.paired", 0);
             return;
           }
@@ -408,7 +422,7 @@ namespace nvhttp {
             tree.put("root.paired", 0);
             return;
           }
-          auto ptr = map_id_sess.insert_or_assign(sess.client.uniqueID, std::move(sess)).first;
+          auto ptr = map_id_sess.try_emplace(uniqID, std::move(sess)).first;
 
           // Retrying an existing PIN prompt must not consume a newly armed QR PIN.
           const bool retry = !pending.retry_id.empty();
@@ -474,7 +488,7 @@ namespace nvhttp {
       }
 
       auto sess_it = map_id_sess.find(uniqID);
-      if (sess_it == std::end(map_id_sess)) {
+      if (sess_it == std::end(map_id_sess) || sess_it->second.peer_address != client_ip) {
         tree.put("root.<xmlattr>.status_code", 400);
         tree.put("root.<xmlattr>.status_message", "Invalid uniqueid");
         return;
@@ -742,6 +756,12 @@ namespace nvhttp {
 
     auto key = crypto::gen_aes_key(salt, pin);
     sess.cipher_key = std::make_unique<crypto::aes_t>(key);
+    sess.handshake_deadline = std::chrono::steady_clock::now() + handshake_timeout;
+    task_pool.pushDelayed([uid = sess.client.uniqueID]() {
+      std::lock_guard lock(map_id_sess_mutex);
+      // A retry might already own this UID. Check its own deadline.
+      expire_handshake_locked(uid);
+    }, handshake_timeout);
 
     tree.put("root.paired", 1);
     tree.put("root.pairname", client_name);
@@ -962,9 +982,16 @@ namespace nvhttp {
   }
 
   void
+  set_pair_handshake_timeout_for_test(std::chrono::milliseconds timeout) {
+    std::lock_guard lock(map_id_sess_mutex);
+    handshake_timeout = timeout;
+  }
+
+  void
   reset_pairing_sessions_for_test() {
     std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
     map_id_sess.clear();
+    handshake_timeout = default_handshake_timeout;
     pairing_pending::reset_for_test();
     {
       std::lock_guard lock { pair_rate_limit.mutex };

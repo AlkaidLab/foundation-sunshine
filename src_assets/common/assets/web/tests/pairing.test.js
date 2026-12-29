@@ -43,6 +43,9 @@ test('multiple requests require a live choice even when both names are identical
   assert.equal(pinTarget([first, second], ''), null)
   assert.equal(pinTarget([first, second], second.id), second)
   assert.equal(pinTarget([first, second], 'expired'), null)
+  assert.equal(pinTarget([first], second.id), null)
+  assert.equal(pinTarget([first], '', true), null)
+  assert.equal(pinTarget([second, first], first.id), first)
 })
 
 test('directional PIN navigation skips disabled delete and the empty keypad cell', () => {
