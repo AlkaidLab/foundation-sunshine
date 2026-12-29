@@ -106,7 +106,7 @@ namespace {
         EXPECT_FALSE(video::vrr_may_skip_encode(true, false, tracker.pending(), floor, false, 8, 1ms, true));
       }
       tracker.submitted(9, start + 2ms);
-      EXPECT_FALSE(tracker.consume(batch, invalidate));
+      EXPECT_FALSE(tracker.consume(batch, invalidate, start + 3ms));
       EXPECT_FALSE(tracker.pending());
       tracker.output(8, false, false, start + 3ms);
       EXPECT_EQ(tracker.to_output.samples, 0);
