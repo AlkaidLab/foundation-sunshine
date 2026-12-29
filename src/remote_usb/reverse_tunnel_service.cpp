@@ -90,14 +90,7 @@ namespace remote_usb {
               self->finish();
               return;
             }
-            std::unique_ptr<X509, decltype(&X509_free)> cert(
-#if OPENSSL_VERSION_MAJOR >= 3
-              SSL_get1_peer_certificate(self->stream_.native_handle()),
-#else
-              SSL_get_peer_certificate(self->stream_.native_handle()),
-#endif
-              X509_free);
-            if (cert) self->authorization_ = self->config_.authorization_for_cert(cert.get());
+            self->authorization_ = self->current_authorization();
             if (self->authorization_.expired()) {
               self->finish();
               return;
@@ -123,13 +116,34 @@ namespace remote_usb {
       }
 
     private:
+      client_session::authorization_ref_t
+      current_authorization() {
+        try {
+          std::unique_ptr<X509, decltype(&X509_free)> cert(
+#if OPENSSL_VERSION_MAJOR >= 3
+            SSL_get1_peer_certificate(stream_.native_handle()),
+#else
+            SSL_get_peer_certificate(stream_.native_handle()),
+#endif
+            X509_free);
+          if (cert) {
+            const auto &socket = stream_.next_layer();
+            return config_.authorization_for_cert(cert.get(), socket.local_endpoint().address(), socket.remote_endpoint().address());
+          }
+        }
+        catch (const std::exception &) {
+          // A connection that has lost its endpoint cannot be authorized.
+        }
+        return {};
+      }
+
       void
       watch_revocation() {
         revocation_timer_.expires_after(std::chrono::seconds(1));
         revocation_timer_.async_wait([weak = weak_from_this()](boost::system::error_code error) {
           const auto self = weak.lock();
           if (error || !self || self->done()) return;
-          if (self->authorization_.expired()) {
+          if (self->authorization_.expired() || self->current_authorization().expired()) {
             self->finish();
           }
           else {
@@ -182,7 +196,7 @@ namespace remote_usb {
 
       void
       handle_handshake_line() {
-        if (authorization_.expired()) {
+        if (authorization_.expired() || current_authorization().expired()) {
           finish();
           return;
         }

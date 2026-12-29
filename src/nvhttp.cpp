@@ -896,15 +896,24 @@ namespace nvhttp {
   }
 
   static bool
-  authorize_stream_route(const req_https_t &request, const resp_https_t &response, const char *xml_result) {
-    if (remote_connect::allows_stream(net::addr_to_normalized_string(request->local_endpoint().address()),
-                                      net::addr_to_normalized_string(request->remote_endpoint().address()),
-                                      get_client_cert_uuid_from_request(request))) return true;
+  remote_access_allowed(const req_https_t &request) {
+    return remote_connect::allows_stream(net::addr_to_normalized_string(request->local_endpoint().address()),
+                                         net::addr_to_normalized_string(request->remote_endpoint().address()),
+                                         get_client_cert_uuid_from_request(request));
+  }
+
+  static void
+  deny_remote_access(const resp_https_t &response, std::string_view path) {
+    static const std::map<std::string_view, const char *> xml_results {
+      { "/launch", "root.gamesession" }, { "/resume", "root.resume" }, { "/cancel", "root.cancel" },
+      { "/pcsleep", "root.pcsleep" }, { "/supercmd", "root.supercmd" }, { "/bitrate", "root.bitrate" },
+      { "/stream/settings", "root.success" },
+    };
     constexpr auto message = "Remote access requires device authorization";
     response->close_connection_after_response = true;
-    if (xml_result) {
+    if (const auto result = xml_results.find(path); result != xml_results.end()) {
       pt::ptree tree;
-      tree.put(xml_result, 0);
+      tree.put(result->second, 0);
       tree.put("root.<xmlattr>.status_code", 403);
       tree.put("root.<xmlattr>.status_message", message);
       std::ostringstream data;
@@ -914,15 +923,22 @@ namespace nvhttp {
       const nlohmann::json error {{"success", false}, {"status_code", 403}, {"status_message", message}};
       response->write(web::StatusCode::forbidden, error.dump(), web::CaseInsensitiveMultimap {{"Content-Type", "application/json"}});
     }
-    return false;
   }
 
-  // Pairing and enrollment are available before approval. Host controls require the same grant as streaming.
-  static https_server_t::Handler
-  authorized_control(https_server_t::Handler handler, const char *xml_result = nullptr) {
-    return [handler = std::move(handler), xml_result](resp_https_t response, req_https_t request) {
-      if (authorize_stream_route(request, response, xml_result)) handler(std::move(response), std::move(request));
-    };
+  void
+  protect_remote_routes(https_server_t &server, const std::function<bool(const req_https_t &)> &allowed) {
+    // Only discovery, pairing and enrollment may precede a grant. Check each request, including on keep-alive.
+    for (auto &[pattern, methods] : server.resource) {
+      for (auto &[method, handler] : methods) {
+        if (method == "GET" && (pattern.str == "^/serverinfo$" || pattern.str == "^/pair$")) continue;
+        if (method == "POST" && (pattern.str == "^/api/v1/easytier-enrollment/challenge$" ||
+                                  pattern.str == "^/api/v1/easytier-enrollment/complete$")) continue;
+        handler = [allowed, next = std::move(handler)](resp_https_t response, req_https_t request) {
+          if (!allowed(request)) return deny_remote_access(response, request->path);
+          next(std::move(response), std::move(request));
+        };
+      }
+    }
   }
 
   void
@@ -931,7 +947,8 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
-    if (!authorize_stream_route(request, response, "root.gamesession")) return;
+    // A grant can be revoked while this request waits for stream_start_mutex.
+    if (!remote_access_allowed(request)) return deny_remote_access(response, request->path);
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -967,7 +984,7 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
-    if (!authorize_stream_route(request, response, "root.resume")) return;
+    if (!remote_access_allowed(request)) return deny_remote_access(response, request->path);
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -1390,7 +1407,11 @@ namespace nvhttp {
         tunnel_config.verify_client_cert = [](X509 *cert) {
           return pairing::verify_client_certificate(cert, false) == nullptr;
         };
-        tunnel_config.authorization_for_cert = pairing::session_authorization;
+        tunnel_config.authorization_for_cert = [](X509 *cert, const auto &local, const auto &peer) -> client_session::authorization_ref_t {
+          const auto uuid = pairing::client_uuid_for_cert(cert);
+          if (uuid.empty() || !remote_connect::allows_stream(net::addr_to_normalized_string(local), net::addr_to_normalized_string(peer), uuid)) return {};
+          return pairing::session_authorization(std::string_view { uuid });
+        };
         // Optional USB forwarding must never claim a core TCP listener first.
         const auto tunnel_port = tunnel_config.port;
         const bool reserved_port = tunnel_port == port_http || tunnel_port == port_https ||
@@ -1453,15 +1474,15 @@ namespace nvhttp {
     https_server.resource["^/appasset$"]["GET"] = apps::asset;
     https_server.resource["^/displays$"]["GET"] = display_control::get_displays;
     https_server.resource["^/display-scale-options$"]["GET"] = display_scale::get_options;
-    https_server.resource["^/display-scale$"]["POST"] = authorized_control(display_scale::set);
-    https_server.resource["^/rotate-display$"]["GET"] = authorized_control(display_control::rotate);
+    https_server.resource["^/display-scale$"]["POST"] = display_scale::set;
+    https_server.resource["^/rotate-display$"]["GET"] = display_control::rotate;
     https_server.resource["^/launch$"]["GET"] = [&host_audio](auto resp, auto req) { launch(host_audio, resp, req); };
     https_server.resource["^/resume$"]["GET"] = [&host_audio](auto resp, auto req) { resume(host_audio, resp, req); };
-    https_server.resource["^/cancel$"]["GET"] = authorized_control(cancel, "root.cancel");
-    https_server.resource["^/pcsleep$"]["GET"] = authorized_control(sleep, "root.pcsleep");
-    https_server.resource["^/supercmd$"]["GET"] = authorized_control(apps::exec_super_cmd, "root.supercmd");
-    https_server.resource["^/bitrate$"]["GET"] = authorized_control(dynamic_params::change_bitrate, "root.bitrate");
-    https_server.resource["^/stream/settings$"]["GET"] = authorized_control(dynamic_params::change, "root.success");
+    https_server.resource["^/cancel$"]["GET"] = cancel;
+    https_server.resource["^/pcsleep$"]["GET"] = sleep;
+    https_server.resource["^/supercmd$"]["GET"] = apps::exec_super_cmd;
+    https_server.resource["^/bitrate$"]["GET"] = dynamic_params::change_bitrate;
+    https_server.resource["^/stream/settings$"]["GET"] = dynamic_params::change;
     https_server.resource["^/sessions$"]["GET"] = sessions::get;
 
     // Clipboard blob routes are mirrored onto nvhttp so paired Moonlight
@@ -1537,6 +1558,7 @@ namespace nvhttp {
     auto accept_and_run_https = [&](nvhttp::https_server_t *server) {
       try {
         BOOST_LOG(info) << "Starting nvhttps server on port ["sv << server->config.port << "]";
+        protect_remote_routes(*server, remote_access_allowed);
         server->start();
       }
       catch (boost::system::system_error &err) {

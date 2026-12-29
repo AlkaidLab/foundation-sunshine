@@ -213,6 +213,59 @@ TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
   EXPECT_FALSE(nvhttp::pairing::session_authorization(new_cert.get()).expired());
 }
 
+TEST(PairedRoutes, OnlyDiscoveryPairingAndEnrollmentPrecedeRemoteApproval) {
+  using server_t = web::Server<web::PairedHTTPS>;
+  server_t server;
+  int calls = 0;
+  const auto handler = [&](auto response, auto) {
+    ++calls;
+    response->write("handler reached");
+  };
+  for (const auto *path : { "/serverinfo", "/pair", "/api/v1/usb-forwarding", "/applist", "/cancel" }) {
+    server.resource[std::string("^") + path + "$"]["GET"] = handler;
+  }
+  for (const auto *path : { "/api/v1/easytier-enrollment/challenge", "/api/v1/easytier-enrollment/complete",
+                            "/ai/completions", "/pair", "/future-feature" }) {
+    server.resource[std::string("^") + path + "$"]["POST"] = handler;
+  }
+  bool approved = false;
+  nvhttp::protect_remote_routes(server, [&](const auto &req) { return approved && req->client_uuid == "phone"; });
+  const auto request = [&](const std::string &method, const std::string &path) {
+    auto req = std::make_shared<web::Request>();
+    req->method = method;
+    req->path = path;
+    req->client_uuid = "phone";
+    std::string reply;
+    web::detail::ResponseChannel channel;
+    channel.send = [&](std::string bytes, auto, bool, bool) { reply += bytes; };
+    server.resource.at("^" + path + "$").at(method)(std::make_shared<server_t::Response>(*req, std::move(channel)), req);
+    return reply;
+  };
+  request("GET", "/serverinfo");
+  request("GET", "/pair");
+  request("POST", "/api/v1/easytier-enrollment/challenge");
+  request("POST", "/api/v1/easytier-enrollment/complete");
+  ASSERT_EQ(calls, 4);
+  for (const bool granted : { false, true, false }) {
+    approved = granted;
+    const auto before = calls;
+    const auto ai = request("POST", "/ai/completions");
+    const auto usb = request("GET", "/api/v1/usb-forwarding");
+    EXPECT_EQ(calls, before + (granted ? 2 : 0));
+    if (!granted) {
+      EXPECT_TRUE(ai.starts_with("HTTP/1.1 403"));
+      EXPECT_TRUE(usb.starts_with("HTTP/1.1 403"));
+      EXPECT_EQ(usb.find("token"), std::string::npos);
+    }
+  }
+  EXPECT_TRUE(request("GET", "/applist").starts_with("HTTP/1.1 403"));
+  EXPECT_TRUE(request("POST", "/pair").starts_with("HTTP/1.1 403"));
+  EXPECT_TRUE(request("POST", "/future-feature").starts_with("HTTP/1.1 403"));
+  const auto cancel = request("GET", "/cancel");
+  EXPECT_NE(cancel.find(R"(status_code="403")"), std::string::npos);
+  EXPECT_NE(cancel.find("<cancel>0</cancel>"), std::string::npos);
+}
+
 TEST_F(PairingPolicy, PausedTlsPeerGetsForbiddenAndRemovedPeerGetsUnauthorized) {
   using namespace std::chrono_literals;
   namespace asio = boost::asio;

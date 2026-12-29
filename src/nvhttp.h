@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -70,6 +71,10 @@ namespace nvhttp {
   using SunshineHTTPS = web::PairedHTTPS;
 
   using req_https_t = std::shared_ptr<typename web::ServerBase<SunshineHTTPS>::Request>;
+
+  // Install after registering the paired routes, immediately before starting the listener.
+  void
+  protect_remote_routes(web::Server<SunshineHTTPS> &server, const std::function<bool(const req_https_t &)> &allowed);
 
   /// Return the UUID authenticated by the paired client certificate on this
   /// request's TLS connection. An empty value means no paired identity exists.
