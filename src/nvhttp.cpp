@@ -895,6 +895,17 @@ namespace nvhttp {
     need_to_restore_display_state = false;
   }
 
+  static bool
+  authorize_stream_route(const req_https_t &request, pt::ptree &tree, const char *result) {
+    if (remote_connect::allows_stream(net::addr_to_normalized_string(request->local_endpoint().address()),
+                                      net::addr_to_normalized_string(request->remote_endpoint().address()),
+                                      get_client_cert_uuid_from_request(request))) return true;
+    tree.put(result, 0);
+    tree.put("root.<xmlattr>.status_code", 403);
+    tree.put("root.<xmlattr>.status_message", "Remote access requires device authorization");
+    return false;
+  }
+
   void
   launch(bool &host_audio, resp_https_t response, req_https_t request) {
     std::lock_guard start_lock { stream_start_mutex };
@@ -920,6 +931,8 @@ namespace nvhttp {
       }
     });
 
+    if (!authorize_stream_route(request, tree, "root.gamesession")) return;
+
     // a stream needs the encoder probe and the input devices; both finish within seconds of the start
     if (!startup::await_stream_ready()) {
       tree.put("root.<xmlattr>.status_code", 503);
@@ -936,12 +949,6 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
-
-    // If the system is in Away Mode, exit it now since we're resuming a session
-    if (platf::is_away_mode_active()) {
-      BOOST_LOG(info) << "Exiting Away Mode due to incoming resume request"sv;
-      platf::exit_away_mode();
-    }
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -960,6 +967,14 @@ namespace nvhttp {
         display_device::session_t::get().restore_state();
       }
     });
+
+    if (!authorize_stream_route(request, tree, "root.resume")) return;
+
+    // If the system is in Away Mode, exit it now since we're resuming a session
+    if (platf::is_away_mode_active()) {
+      BOOST_LOG(info) << "Exiting Away Mode due to incoming resume request"sv;
+      platf::exit_away_mode();
+    }
 
     if (!startup::await_stream_ready()) {
       tree.put("root.<xmlattr>.status_code", 503);

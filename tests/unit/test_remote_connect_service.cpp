@@ -612,6 +612,38 @@ TEST(RemoteConnectService, FailedInviteWithdrawalClosesTheOldCore) {
   EXPECT_EQ(start_keys().back(), permanent);
 }
 
+TEST(RemoteConnectService, StreamRequiresAnEnabledGrantOnlyOnTheManagedTunnel) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  const auto phone = device("phone", 0x11, 0x43);
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto invite = issue_pairing_invite();
+  ASSERT_TRUE(invite);
+  const auto &host = invite->config.host_virtual_ipv4;
+  const auto &guest = invite->config.client_virtual_ipv4;
+  const auto paired = host.substr(0, host.rfind('.') + 1) + std::to_string(lan_client_octet(phone.gamestream_certificate_sha256));
+  ASSERT_TRUE(nvhttp::is_client_enabled("tablet"));
+  EXPECT_TRUE(allows_stream("192.168.5.1", "192.168.5.2", "tablet"));
+  EXPECT_FALSE(allows_stream(host, guest, "tablet"));
+  EXPECT_FALSE(allows_stream(host, paired, "tablet"));
+  EXPECT_FALSE(allows_stream(host, paired, ""));
+  EXPECT_FALSE(allows_stream(host, guest, "phone"));
+  EXPECT_TRUE(allows_stream(host, paired, "phone"));
+  ASSERT_TRUE(cancel_pairing_invite(invite->config.client_public_key));
+  EXPECT_FALSE(allows_stream(host, guest, "tablet"));
+  EXPECT_TRUE(allows_stream(host, paired, "phone"));
+  runtime_query_fails = true;
+  EXPECT_FALSE(allows_stream(host, paired, "phone"));
+  runtime_query_fails = false;
+  ASSERT_EQ(set_device_enabled("phone", false), settings_result_e::applied);
+  EXPECT_FALSE(allows_stream(host, paired, "phone"));
+  EXPECT_TRUE(allows_stream("192.168.5.1", "192.168.5.2", "phone"));
+  ASSERT_EQ(set_device_enabled("phone", true), settings_result_e::applied);
+  EXPECT_TRUE(allows_stream(host, paired, "phone"));
+  nvhttp::paired_certificates.at("phone").fill(0x38);
+  EXPECT_FALSE(allows_stream(host, paired, "phone"));
+}
+
 TEST(RemoteConnectService, TunnelScopeTracksTheRunningCore) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   EXPECT_FALSE(remote_connect::tunnel_scope().has_value());
@@ -795,7 +827,14 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
       EXPECT_TRUE(start_keys().back().empty());
     }
     EXPECT_FALSE(recent_lan_approval(identity.uuid));
+    if (invite) {
+      EXPECT_FALSE(allows_stream(invite->config.host_virtual_ipv4, identity.source.address, identity.uuid));
+    }
     ASSERT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
+    // Approval alone is not a device grant. The client still has to complete enrollment.
+    if (invite) {
+      EXPECT_FALSE(allows_stream(invite->config.host_virtual_ipv4, identity.source.address, identity.uuid));
+    }
     const auto receipt = recent_lan_approval(identity.uuid);
     ASSERT_TRUE(receipt);
     EXPECT_EQ(receipt->source, identity.source);
@@ -829,12 +868,17 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     const auto approved_challenge = issue_lan_challenge(identity);
     ASSERT_TRUE(approved_challenge);
     enroll(*approved_challenge, result);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(allows_stream(result->host_virtual_ipv4, result->client_virtual_ipv4, identity.uuid));
+    if (invite) {
+      EXPECT_FALSE(allows_stream(result->host_virtual_ipv4, identity.source.address, identity.uuid));
+    }
     if (undo_after) {
-      ASSERT_TRUE(result);
       ASSERT_TRUE(recent_lan_approval(identity.uuid));
       EXPECT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
       ASSERT_EQ(device_record_store::load(device_record_path()).record.active.size(), 1u);
       ASSERT_TRUE(undo_lan_enrollment(identity.uuid, pending->request_id));
+      EXPECT_FALSE(allows_stream(result->host_virtual_ipv4, result->client_virtual_ipv4, identity.uuid));
       const auto revision = device_record_store::load(device_record_path()).record.revision;
       EXPECT_TRUE(undo_lan_enrollment(identity.uuid, pending->request_id));
       EXPECT_EQ(counts[action::approval_undone], 1);

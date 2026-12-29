@@ -395,6 +395,12 @@ namespace remote_connect {
       return easytier::state_directory() / "remote-devices.json";
     }
 
+    bool
+    device_permitted(const credential_transaction::device_t &device) {
+      if (!nvhttp::client_certificate_matches(device.id, device.gamestream_certificate_sha256)) return false;
+      return !settings || std::find(settings->disabled_clients.begin(), settings->disabled_clients.end(), device.id) == settings->disabled_clients.end();
+    }
+
     // These effects run inside the authorizer. Do not re-enter it here.
     device_authorization_effects_t
     authorization_effects() {
@@ -425,10 +431,7 @@ namespace remote_connect {
         restore_pending = enabled();
         return stop_locked();
       };
-      effects.permits = [](const credential_transaction::device_t &device) {
-        if (!nvhttp::client_certificate_matches(device.id, device.gamestream_certificate_sha256)) return false;
-        return !settings || std::find(settings->disabled_clients.begin(), settings->disabled_clients.end(), device.id) == settings->disabled_clients.end();
-      };
+      effects.permits = device_permitted;
       effects.next_transaction_id = []() -> std::optional<credential_transaction::transaction_id_t> {
         credential_transaction::transaction_id_t id {};
         // A zero id is what reduce() treats as "no transaction".
@@ -643,6 +646,25 @@ namespace remote_connect {
     return lan_access::tunnel_scope_t { host, runtime.device_name(), tunnel_provider };
   }
 
+  static std::string
+  device_address(const std::string &host, const lan_bytes_t &certificate) {
+    return host.substr(0, host.rfind('.') + 1) + std::to_string(lan_client_octet(certificate));
+  }
+
+  bool
+  allows_stream(std::string_view local, std::string_view peer, const std::string &client_uuid) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    // A failed process query must not turn a tunnel request into a LAN request.
+    const auto &host = settings ? settings->virtual_ip : disk_settings.virtual_ip;
+    if (host.empty() || local != host) return true;
+    if (!accepting_settings || !enabled() || !running_host_key || retry_settings || stop_pending || restore_pending ||
+        client_uuid.empty() || !devices_adopted || !authorizer->ready()) return false;
+    const auto device = authorizer->device(client_uuid);
+    if (!device || !device_permitted(*device) || peer != device_address(host, device->gamestream_certificate_sha256)) return false;
+    std::string error;
+    return runtime.running(error);
+  }
+
   std::optional<pairing_invite_t>
   issue_pairing_invite() {
     std::lock_guard pairing_lock(pairing_mutex);
@@ -810,7 +832,7 @@ namespace remote_connect {
       core_config::key_hex(credential->easytier_public_key),
       core_config::key_hex(credential->easytier_private_key),
       host_ip,
-      host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
+      device_address(host_ip, identity.certificate_sha256),
       discovery_peers(settings->custom_peer, settings->custom_backup_peers),
       false,
       net::map_port(nvhttp::PORT_HTTP),

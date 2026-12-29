@@ -41,6 +41,9 @@ namespace remote_connect {
   bool cancel_pairing_invite(std::string_view public_key);
   std::string pairing_invite_id(const connection_source_t &source);
 
+  // Endpoints are normalized socket addresses. The UUID comes from the TLS certificate.
+  bool allows_stream(std::string_view local, std::string_view peer, const std::string &client_uuid);
+
   struct device_access_t {
     std::string uuid;
     bool enabled = true;
