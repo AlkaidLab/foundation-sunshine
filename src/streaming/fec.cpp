@@ -133,11 +133,14 @@ namespace video_fec {
       limit = std::max(limit, select_percentage(*loss, data, minimum_parity, ceiling));
     }
     for (auto ratio = limit; ratio > 0; --ratio) {
-      const auto candidate = plan(data, ratio, minimum_parity);
+      auto candidate = plan(data, ratio, minimum_parity);
       if (!candidate || candidate->skipped) continue;
       std::size_t parity = 0;
       for (std::size_t i = 0; i < candidate->count; ++i) parity += candidate->blocks[i].parity;
-      if (parity <= budget.spare_packets) return candidate;
+      if (parity <= budget.spare_packets) {
+        candidate->added_parity = parity;
+        return candidate;
+      }
     }
     return original;
   }

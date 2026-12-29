@@ -22,29 +22,34 @@ namespace {
 
 TEST(VideoNetwork, OnlyUnusedSessionBudgetCanPayForAdditionalShards) {
   const auto spare = [](int sent, std::size_t bytes = packet_bytes) {
-    return streaming::spare_video_packets(40'000, sent, interval, bytes);
+    return streaming::spare_video_packets(40'000, sent, interval, bytes, 849, 1);
   };
   EXPECT_EQ(spare(40'000), 0u);
   EXPECT_EQ(spare(80'000), 0u);
   EXPECT_EQ(spare(0), 58u);
-  EXPECT_EQ(streaming::spare_video_packets(40'000, 0, 0ns, packet_bytes), 0u);
+  EXPECT_EQ(streaming::spare_video_packets(40'000, 0, 0ns, packet_bytes, 849, 1), 0u);
+  EXPECT_EQ(streaming::spare_video_packets(40'000, 0, 100ms, packet_bytes, 849, 1), 33u);
   EXPECT_TRUE(recovery(spare(35'000)).skipped);
   EXPECT_EQ(recovery(spare(30'000)).percentage, 1u);
   EXPECT_EQ(recovery(spare(20'800)).percentage, 3u);
   EXPECT_EQ(recovery(spare(20'800, packet_bytes + 32)).percentage, 2u);
 }
 
-TEST(VideoNetwork, QueueAndLocalBackpressureSuppressExtraWorkPerSession) {
+TEST(VideoNetwork, QueueFlushIsSharedButSocketPressureStaysLocal) {
   const pacer_t::clock::time_point now {};
-  streaming::video_send_pressure_t first, other;
-  EXPECT_TRUE(first.busy(now, true));
-  EXPECT_FALSE(first.busy(now, false));
+  streaming::video_send_pressure_t queue, first, other;
+  EXPECT_TRUE(queue.busy(now, true, first));
+  EXPECT_FALSE(queue.busy(now, false, first));
   first.note(now);
-  EXPECT_TRUE(first.busy(now + 99ms, false));
-  EXPECT_FALSE(other.busy(now + 99ms, false));
-  first.note(now + 99ms);
-  EXPECT_TRUE(first.busy(now + 100ms, false));
-  EXPECT_FALSE(first.busy(now + 199ms, false));
+  EXPECT_TRUE(queue.busy(now + 99ms, false, first));
+  EXPECT_FALSE(queue.busy(now + 99ms, false, other));
+  // A sees the flush and disconnects. B now has the sender to itself.
+  queue.note(now + 99ms);
+  const auto next = [&](auto time) {
+    return recovery(queue.busy(time, false, other) ? 0 : streaming::spare_video_packets(40'000, 20'000, interval, packet_bytes, 849, 1));
+  };
+  EXPECT_TRUE(next(now + 198ms).skipped);
+  EXPECT_EQ(next(now + 199ms).added_parity, 28u);
 }
 
 TEST(VideoNetwork, PlannedBlocksEncodeRecoverAndCountExactlyWhatIsSent) {
@@ -164,47 +169,58 @@ namespace {
   struct simulation_t {
     int lost = 0;
     bool recovered = true;
+    bool following_recovered = true;
     std::chrono::nanoseconds next_wait {};
   };
 
-  // One empty 256 KiB tail-drop queue. Submit a batch atomically, draining
+  // One empty tail-drop queue. Submit a batch atomically, draining
   // continuously at the stated link rate. A following ordinary frame may
   // become ready at any time on the shared broadcast thread.
   simulation_t
-  simulate(const frame_t &layout, int mbps, schedule policy, std::chrono::nanoseconds next = interval, unsigned sessions = 1) {
+  simulate(const frame_t &layout, int mbps, schedule policy, std::chrono::nanoseconds next = interval,
+    unsigned sessions = 1, int kib = 256, std::size_t following_data = 60) {
     const pacer_t::clock::time_point start {};
     pacer_t pacer(start);
     const auto wire = streaming::video_pacing_wire_bytes(layout, packet_bytes);
     const bool spread = policy == schedule::production && streaming::should_spread_video_idr(true, layout, sessions);
-    auto frame = pacer.begin_frame(start, next == 0ns, true, 32'000'000, wire, interval, spread);
+    const auto added = policy == schedule::production ? layout.added_parity * packet_bytes : 0;
+    auto frame = pacer.begin_frame(start, next == 0ns, true, 32'000'000, wire, interval, spread, added);
     if (policy == schedule::extended) frame.rate_bps = streaming::video_pacing_frame_rate_bps(32'000'000, wire, interval, interval * 4 / 10);
     const auto batch = policy == schedule::extended || policy == schedule::small_batches ? 8u : 65536 / packet_bytes;
     auto now = start;
-    std::size_t sent = 0;
     double queue = 0;
     simulation_t result;
-    for (const auto &block : layout.blocks) {
-      int lost = 0;
-      std::size_t left = block.data + block.parity;
-      while (left) {
-        const auto count = std::min(left, frame.batch_size(batch));
-        if (spread && frame.spread() && now >= start + next) frame.stop_spreading();
-        const auto due = frame.paced ? std::max(now, pacer.due(frame, sent, packet_bytes)) : now;
-        queue = std::max(0.0, queue - std::chrono::duration<double>(due - now).count() * mbps * 125'000);
-        now = due;
-        for (std::size_t i = 0; i < count; ++i) {
-          if (queue + packet_bytes <= 256 * 1024) queue += packet_bytes;
-          else ++lost;
+    const auto send = [&](const frame_t &plan, pacer_t::frame_t pacing, bool first) {
+      bool recovered = true;
+      std::size_t sent = 0;
+      for (const auto &block : plan.blocks) {
+        int lost = 0;
+        std::size_t left = block.data + block.parity;
+        while (left) {
+          const auto count = std::min(left, pacing.batch_size(batch));
+          if (first && spread && now >= start + next) pacing.stop_spreading(sent, packet_bytes);
+          const auto due = pacing.paced ? std::max(now, pacer.due(pacing, sent, packet_bytes)) : pacing.start;
+          queue = std::max(0.0, queue - std::chrono::duration<double>(due - now).count() * mbps * 125'000);
+          now = due;
+          for (std::size_t i = 0; i < count; ++i) {
+            if (queue + packet_bytes <= kib * 1024) queue += packet_bytes;
+            else ++lost;
+          }
+          sent += count;
+          left -= count;
         }
-        sent += count;
-        left -= count;
+        if (first) result.lost += lost;
+        recovered &= lost <= block.parity;
       }
-      result.lost += lost;
-      result.recovered &= lost <= block.parity;
-    }
-    pacer.end_frame(frame, sent, packet_bytes, now);
-    const auto following = pacer.begin_frame(std::max(now, start + next), false, true, 32'000'000, 80'000, interval);
+      pacer.end_frame(pacing, sent, packet_bytes, now);
+      return recovered;
+    };
+    result.recovered = send(layout, frame, true);
+    const auto ordinary = video_fec::plan(following_data, 20, 2).value();
+    const auto following = pacer.begin_frame(std::max(now, start + next), false, true, 32'000'000,
+      streaming::video_pacing_wire_bytes(ordinary, packet_bytes), interval);
     result.next_wait = std::chrono::duration_cast<std::chrono::nanoseconds>(following.start - (start + next));
+    result.following_recovered = send(ordinary, following, false);
     return result;
   }
 }  // namespace
@@ -229,8 +245,46 @@ TEST(VideoNetwork, StrongerParityCanTurnDeliveryIntoCongestionLoss) {
   }
 }
 
-TEST(VideoNetwork, BorrowedTimeYieldsToFollowingFramesAndOtherSessions) {
-  const auto frame = recovery(28);
+TEST(VideoNetwork, SharedSenderKeepsOriginalProtectionWithoutAddingParity) {
+  const auto spare = streaming::spare_video_packets(40'000, 20'000, interval, packet_bytes, 849, 2);
+  EXPECT_EQ(spare, 0u);
+  const auto shared = recovery(spare);
+  EXPECT_TRUE(shared.skipped);
+  const auto previous = simulate(recovery(28), 950, schedule::half, interval, 2);
+  EXPECT_EQ(previous.lost, 23);
+  EXPECT_FALSE(previous.recovered);
+  for (auto arrival = 100us; arrival <= interval; arrival += 100us) {
+    const auto pair = simulate(shared, 950, schedule::production, arrival, 2);
+    EXPECT_EQ(pair.lost, 0) << arrival;
+    EXPECT_TRUE(pair.following_recovered) << arrival;
+    EXPECT_EQ(pair.next_wait, simulate(recovery(0), 950, schedule::half, arrival).next_wait) << arrival;
+  }
+
+  video_fec::controller_t control;
+  const auto exact = control.plan_for_send(848, 20, 2, { 20, spare, true }, 0).value();
+  EXPECT_EQ(exact.percentage, 20u);
+  EXPECT_EQ(exact.added_parity, 0u);
+  EXPECT_EQ(simulate(exact, 1000, schedule::production, interval, 2).lost, simulate(exact, 1000, schedule::half).lost);
+}
+
+TEST(VideoNetwork, YieldingKeepsNextBatchOnTimeWithoutACatchUpBurst) {
+  const pacer_t::clock::time_point start {};
+  pacer_t pacer(start);
+  auto frame = pacer.begin_frame(start, false, true, 32'000'000, 877 * packet_bytes, interval, true, 28 * packet_bytes);
+  const auto next = pacer.due(frame, 640, packet_bytes);
+  const auto later = pacer.due(frame, 656, packet_bytes);
+  frame.stop_spreading(640, packet_bytes);
+  EXPECT_FALSE(frame.spread());
+  EXPECT_EQ(frame.batch_size(46), 16u);
+  EXPECT_EQ(pacer.due(frame, 640, packet_bytes), next);
+  EXPECT_GT(pacer.due(frame, 656, packet_bytes), next);
+  EXPECT_LT(pacer.due(frame, 656, packet_bytes), later);
+  EXPECT_EQ(frame.rate_bps, streaming::video_pacing_frame_rate_bps(32'000'000, 849 * packet_bytes, interval));
+}
+
+TEST(VideoNetwork, EarlyArrivalsPreserveDeliveryAndBoundFollowingFrameWait) {
+  const auto frame = recovery(streaming::spare_video_packets(40'000, 20'000, interval, packet_bytes, 849, 1));
+  ASSERT_EQ(frame.added_parity, 28u);
   EXPECT_FALSE(streaming::should_spread_video_idr(false, frame, 1));
   EXPECT_FALSE(streaming::should_spread_video_idr(true, recovery(0), 1));
   EXPECT_FALSE(streaming::should_spread_video_idr(true, frame, 2));
@@ -239,12 +293,15 @@ TEST(VideoNetwork, BorrowedTimeYieldsToFollowingFramesAndOtherSessions) {
   EXPECT_EQ(simulate(frame, 1000, schedule::production, 0ns).next_wait, 0ns);
   EXPECT_GT(simulate(frame, 1000, schedule::extended, 9ms).next_wait, 5ms);
   for (auto arrival = 100us; arrival <= interval; arrival += 100us) {
-    const auto baseline = simulate(frame, 1000, schedule::half, arrival);
-    const auto guarded = simulate(frame, 1000, schedule::production, arrival);
-    const auto shared = simulate(frame, 1000, schedule::production, arrival, 2);
-    EXPECT_LE(guarded.next_wait, baseline.next_wait + 200us) << arrival;
-    EXPECT_EQ(shared.next_wait, baseline.next_wait);
-    EXPECT_EQ(shared.lost, baseline.lost);
+    const auto baseline = simulate(recovery(0), 950, schedule::half, arrival);
+    const auto guarded = simulate(frame, 950, schedule::production, arrival);
+    ASSERT_EQ(baseline.lost, 0) << arrival;
+    ASSERT_TRUE(baseline.following_recovered) << arrival;
+    EXPECT_EQ(guarded.lost, 0) << arrival;
+    EXPECT_TRUE(guarded.following_recovered) << arrival;
+    EXPECT_TRUE(simulate(frame, 950, schedule::production, arrival, 1, 256, 100).following_recovered) << arrival;
+    EXPECT_LE(guarded.next_wait, baseline.next_wait + streaming::video_pacing_extension(interval)) << arrival;
+    EXPECT_EQ(simulate(frame, 1200, schedule::production, arrival, 1, 64).lost, 0) << arrival;
   }
 }
 

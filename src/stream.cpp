@@ -3698,6 +3698,7 @@ namespace stream {
     }
 
     streaming::video_pacer_t video_pacer;
+    streaming::video_send_pressure_t queue_pressure;
 
     crash::watched_thread_t crash_watch("video-broadcast", 20000);
 
@@ -3736,7 +3737,7 @@ namespace stream {
         // the queue is shared by all video sessions: a clear is counted for the session whose packet is handled next (exact with one stream, which is the usual case)
         const auto [clears, dropped] = packets->clear_stats();
         if (clears != seen_queue_clears) {
-          session->video.send_pressure.note(std::chrono::steady_clock::now());
+          queue_pressure.note(std::chrono::steady_clock::now());
           telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::queue_flushes, clears - seen_queue_clears);
           telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::queue_frames_dropped, dropped - seen_queue_dropped);
           seen_queue_clears = clears;
@@ -3905,8 +3906,14 @@ namespace stream {
         session->config.monitor.bitrate_budget->observe_fec(requested_fec, now_ms);
       }
       const bool waiting = packets->peek();
-      const bool sender_busy = session->video.send_pressure.busy(frame_dequeue_time, waiting);
-      const auto spare = sender_busy ? 0 : streaming::spare_video_packets(allocation.total_kbps, measured_kbps, frame_interval, packet_bytes);
+      const bool sender_busy = queue_pressure.busy(frame_dequeue_time, waiting, session->video.send_pressure);
+      const auto sessions = session::video_session_count();
+      const auto large_enough = streaming::should_pace_video_frame(
+        packet->is_idr(), encoded_bytes, static_cast<std::size_t>(std::max(0, config::video.video_pacing_threshold)));
+      const auto sustained = streaming::video_pacing_rate_bps(measured_kbps, allocation.encoder_kbps);
+      const bool can_pace = large_enough && sustained && video_pacer.next_frame_start() <= std::chrono::steady_clock::now();
+      const auto spare = sender_busy || !can_pace ? 0 :
+        streaming::spare_video_packets(allocation.total_kbps, measured_kbps, frame_interval, packet_bytes, frame_data, sessions);
       const auto layout = is_pyrowave ? video_fec::plan(frame_data, 0, minimum) :
         session->config.fec_control->plan_for_send(frame_data, requested_fec, minimum,
           { packet->fec_percentage, spare, packet->is_idr() }, now_ms);
@@ -3941,22 +3948,20 @@ namespace stream {
         // Generic Segmentation Offload on Linux can't do more than 64.
         send_batch_size = std::min<size_t>(64, send_batch_size);
 
-        // The pacing rate is raised until this frame fits its share of the frame interval, and a frame is not paced while
-        // another one waits in the queue: pacing must not hold the thread past the next capture. See streaming/video_pacing.h.
-        // The size is the planned wire size, parity included: a client minimum of parity packets can exceed the percentage.
+        // Newly admitted parity may use extra slots, but must not raise the original pacing rate.
         const auto wire_bytes = streaming::video_pacing_wire_bytes(*layout, packet_bytes);
         const auto now = std::chrono::steady_clock::now();
         const bool isolated_large_idr = !sender_busy &&
-                                        streaming::should_spread_video_idr(packet->is_idr(), *layout, session::video_session_count());
+                                        streaming::should_spread_video_idr(packet->is_idr(), *layout, sessions);
         auto pacing = video_pacer.begin_frame(
           now,
           waiting,
-          streaming::should_pace_video_frame(
-            packet->is_idr(), encoded_bytes, static_cast<std::size_t>(std::max(0, config::video.video_pacing_threshold))),
-          streaming::video_pacing_rate_bps(measured_kbps, allocation.encoder_kbps),
+          large_enough,
+          sustained,
           wire_bytes,
           frame_interval,
-          isolated_large_idr);
+          isolated_large_idr,
+          layout->added_parity * packet_bytes);
 
         size_t ratecontrol_frame_packets_sent = 0;
 
@@ -4059,7 +4064,7 @@ namespace stream {
               // to account for the last send_batch() of the previous frame.
               if (pacing.paced) {
                 if (pacing.spread() && (packets->peek() || session::video_session_count() != 1)) {
-                  pacing.stop_spreading();
+                  pacing.stop_spreading(ratecontrol_frame_packets_sent, packet_bytes);
                 }
                 const auto due = video_pacer.due(pacing, ratecontrol_frame_packets_sent, packet_bytes);
                 const auto send_now = std::chrono::steady_clock::now();

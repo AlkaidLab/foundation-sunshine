@@ -42,6 +42,7 @@ namespace video_fec {
     std::size_t count = 0;
     bool skipped = false;
     unsigned percentage = 0;  // Nominal ratio before per-block minimums and rounding.
+    std::size_t added_parity = 0;  // Repair packets for an otherwise unprotected frame.
   };
   struct send_budget_t {
     unsigned allowance;  // Captured when this frame was submitted to the encoder.

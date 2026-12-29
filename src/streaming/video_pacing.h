@@ -43,22 +43,34 @@ namespace streaming {
     }
 
     bool
-    busy(clock::time_point now, bool waiting) const noexcept {
-      return waiting || now < until_;
+    busy(clock::time_point now, bool waiting, const video_send_pressure_t &socket) const noexcept {
+      return waiting || now < until_ || now < socket.until_;
     }
 
   private:
     clock::time_point until_ {};
   };
 
+  inline std::chrono::nanoseconds
+  video_pacing_extension(std::chrono::nanoseconds interval) noexcept {
+    return std::min<std::chrono::nanoseconds>(interval / 10, std::chrono::milliseconds(2));
+  }
+
   // Allow at most one frame interval of unused session budget for parity
   // that used to be skipped. Recent socket output (including audio) only
   // consumes this budget. Neither value measures available path capacity.
   inline std::size_t
-  spare_video_packets(int total_kbps, int sent_kbps, std::chrono::nanoseconds interval, std::size_t packet_bytes) noexcept {
-    if (sent_kbps < 0 || total_kbps <= sent_kbps || interval.count() <= 0 || !packet_bytes) return 0;
+  spare_video_packets(int total_kbps, int sent_kbps, std::chrono::nanoseconds interval, std::size_t packet_bytes,
+    std::size_t data_packets, unsigned sessions) noexcept {
+    if (sessions != 1 || data_packets > video_fec::max_data_shards_per_frame ||
+        sent_kbps < 0 || total_kbps <= sent_kbps || interval.count() <= 0 || !packet_bytes) return 0;
     const auto ns = std::min<std::int64_t>(interval.count(), 1'000'000'000);
-    return static_cast<std::uint64_t>(total_kbps - sent_kbps) * ns / 8'000'000 / packet_bytes;
+    const auto spare = static_cast<std::uint64_t>(total_kbps - sent_kbps) * ns / 8'000'000 / packet_bytes;
+    // Even if the next frame arrives early, the sender must be able to
+    // serialize all committed parity at the original data-only pacing rate.
+    const auto extra_ns = static_cast<std::uint64_t>(video_pacing_extension(interval).count());
+    const auto slots = data_packets * extra_ns * 100 / video_pacing_frame_share_percent / interval.count();
+    return std::min<std::uint64_t>(spare, slots);
   }
 
   inline bool
@@ -202,6 +214,8 @@ namespace streaming {
       std::uint64_t rate_bps = 0;
       std::chrono::nanoseconds interval {};
       std::uint64_t regular_rate_bps = 0;
+      std::chrono::nanoseconds offset {};
+      bool small_batches = false;
 
       bool
       spread() const noexcept {
@@ -209,13 +223,17 @@ namespace streaming {
       }
 
       void
-      stop_spreading() noexcept {
+      stop_spreading(std::size_t sent, std::size_t packet_bytes) noexcept {
+        // Change the slope at the next slot, not at the start of the frame.
+        // Otherwise every slot borrowed so far becomes due in one burst.
+        if (!spread()) return;
+        offset = video_packet_slot(sent, packet_bytes, rate_bps) - video_packet_slot(sent, packet_bytes, regular_rate_bps);
         rate_bps = regular_rate_bps;
       }
 
       std::size_t
       batch_size(std::size_t transport_limit) const noexcept {
-        return spread() ? std::min<std::size_t>(16, transport_limit) : transport_limit;
+        return small_batches ? std::min<std::size_t>(16, transport_limit) : transport_limit;
       }
     };
 
@@ -230,27 +248,29 @@ namespace streaming {
       std::uint64_t sustained_bps,
       std::size_t wire_bytes,
       std::chrono::nanoseconds frame_interval,
-      bool isolated_large_idr = false) const noexcept {
+      bool isolated_large_idr = false,
+      std::size_t added_parity_bytes = 0) const noexcept {
       frame_t frame;
       frame.start = now;
       frame.interval = frame_interval;
-      frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval);
+      frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes - added_parity_bytes, frame_interval);
       frame.regular_rate_bps = frame.rate_bps;
       frame.paced = large_enough && !frame_waiting && frame.rate_bps != 0;
       if (frame.paced) frame.start = std::max(next_frame_start_, now);
       // Only borrow time when the shared sender is caught up. Leave at
       // least 40% of the interval free, and add at most 2 ms at low FPS.
       if (isolated_large_idr && frame.paced && frame.start == now) {
-        const auto extra = std::min<std::chrono::nanoseconds>(frame_interval / 10, std::chrono::milliseconds(2));
+        const auto extra = video_pacing_extension(frame_interval);
         frame.rate_bps = video_pacing_frame_rate_bps(sustained_bps, wire_bytes, frame_interval, extra);
       }
+      frame.small_batches = frame.paced && (frame.spread() || added_parity_bytes != 0);
       return frame;
     }
 
     /// The time batch number packets_sent (counted in packets already submitted) may go out.
     [[nodiscard]] clock::time_point
     due(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes) const noexcept {
-      return frame.start + video_packet_slot(packets_sent, packet_bytes, frame.rate_bps);
+      return frame.start + frame.offset + video_packet_slot(packets_sent, packet_bytes, frame.rate_bps);
     }
 
     void
@@ -259,10 +279,11 @@ namespace streaming {
         next_frame_start_ = now;
         return;
       }
-      // A frame can arrive during the last batch's sleep. Never charge
-      // that frame the extended IDR schedule's remaining packet slots.
+      // Keep the serialization time of the last batch after yielding.
+      // Dropping the offset here lets the following frame burst into it.
+      // If still spreading, discard the unused part of the extension.
       const auto rate = frame.spread() ? frame.regular_rate_bps : frame.rate_bps;
-      next_frame_start_ = std::min(frame.start + video_packet_slot(packets_sent, packet_bytes, rate), frame.start + frame.interval);
+      next_frame_start_ = frame.start + std::min(frame.offset + video_packet_slot(packets_sent, packet_bytes, rate), frame.interval);
     }
 
     [[nodiscard]] clock::time_point
