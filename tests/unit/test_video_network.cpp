@@ -417,11 +417,14 @@ TEST(VideoNetwork, ImmediateSuccessorFitsOnePeriodWithoutAcceleratingAnotherLarg
   const auto pair = simulate(recovery(28), 800, schedule::production, 100us, 1, 256, 300);
   ASSERT_TRUE(pair.recovered && pair.following_recovered);
   EXPECT_LT(pair.next_finish, interval);
-  const auto protected_idr = video_fec::plan(848, 20, 2).value();
-  for (int mbps : { 950, 1150 }) {
-    const auto full = simulate(protected_idr, mbps, schedule::production, 100us, 1, 256, 300);
-    ASSERT_TRUE(full.recovered && full.following_recovered);
-    EXPECT_LT(full.next_finish, interval);
+  for (int packets : { 640, 675, 700, 720, 848 }) {
+    SCOPED_TRACE(packets);
+    const auto protected_idr = video_fec::plan(packets, 20, 2).value();
+    for (int mbps : { 950, 1150 }) {
+      const auto full = simulate(protected_idr, mbps, schedule::production, 100us, 1, 256, 300);
+      ASSERT_TRUE(full.recovered && full.following_recovered);
+      EXPECT_LT(full.next_finish, interval);
+    }
   }
   // Unbounded catch-up after an IDR already protected at 20% loses this pair.
   const auto slow = simulate(video_fec::plan(750, 20, 2).value(), 575, schedule::production, 100us, 1, 512, 300);

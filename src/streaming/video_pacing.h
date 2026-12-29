@@ -203,7 +203,7 @@ namespace streaming {
       std::uint64_t rate_bps = 0;
       std::chrono::nanoseconds interval {};
       std::uint64_t tail_rate_bps = 0;  // Original rate, only for an extended IDR.
-      std::uint64_t successor_rate_cap = 0;
+      bool added_parity = false;
       std::size_t batch_limit = SIZE_MAX;
       bool follows_idr = false;
       std::optional<std::uint32_t> extended_session;
@@ -261,16 +261,23 @@ namespace streaming {
           frame.tail_rate_bps = frame.rate_bps;
           frame.rate_bps = slower;
           frame.extended_session = isolated_session;
-          frame.successor_rate_cap = slower * (added_parity_bytes ? 7 : 6) / 10;
+          frame.added_parity = added_parity_bytes != 0;
         }
       }
       if (frame.tail_rate_bps || added_parity_bytes) frame.batch_limit = 16;
-      // Recover time borrowed by the IDR only for a smaller successor.
-      // A fully protected IDR can leave more parity in the bottleneck queue,
-      // so cap catch-up at 60% of its pace (70% after fallback protection).
-      if (frame.follows_idr && large_enough && !added_parity_bytes && frame.rate_bps <= successor_eligibility_bps_) {
-        frame.rate_bps = std::min(frame.rate_bps + frame.rate_bps * 2 / 5, successor_rate_cap_);
-        frame.batch_limit = 8;
+      // Recover time borrowed by the IDR without accelerating a second large burst.
+      if (frame.follows_idr && large_enough && !added_parity_bytes) {
+        const auto normal = frame.rate_bps;
+        if (normal <= previous_idr_rate_bps_ / 2) {
+          const auto cap = previous_idr_rate_bps_ * (previous_idr_added_parity_ ? 7 : 6) / 10;
+          frame.rate_bps = std::min(normal + normal * 2 / 5, cap);
+        }
+        // After full protection, allow moderate successors to catch up even
+        // near the half-rate boundary. 1.22 * 4/7 stays below 70% of IDR pace.
+        if (!previous_idr_added_parity_ && wire_bytes <= 512 * 1024 && normal <= previous_idr_rate_bps_ * 4 / 7) {
+          frame.rate_bps = std::max(frame.rate_bps, normal + normal * 22 / 100);
+        }
+        if (frame.rate_bps > normal) frame.batch_limit = 8;
       }
       return frame;
     }
@@ -284,8 +291,8 @@ namespace streaming {
 
     void
     end_frame(const frame_t &frame, std::size_t packets_sent, std::size_t packet_bytes, clock::time_point now) noexcept {
-      successor_eligibility_bps_ = frame.rate_bps / 2;
-      successor_rate_cap_ = frame.successor_rate_cap;
+      previous_idr_rate_bps_ = frame.rate_bps;
+      previous_idr_added_parity_ = frame.added_parity;
       idr_batch_end_ = frame.submitted_until;
       previous_idr_session_ = idr_batch_end_ == clock::time_point {} ? std::nullopt : frame.extended_session;
       // Only ordinary paced frames carry scheduled debt.
@@ -302,8 +309,8 @@ namespace streaming {
   private:
     clock::time_point next_frame_start_;
     clock::time_point idr_batch_end_ {};
-    std::uint64_t successor_eligibility_bps_ = 0;
-    std::uint64_t successor_rate_cap_ = 0;
+    std::uint64_t previous_idr_rate_bps_ = 0;
+    bool previous_idr_added_parity_ = false;
     std::optional<std::uint32_t> previous_idr_session_;
   };
 
