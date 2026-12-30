@@ -325,6 +325,9 @@ target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto Boost
         Boost::property_tree
         sunshine::host_headers sunshine_project_options sunshine_coverage)
 target_compile_definitions(poster_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
+if (WIN32)
+    target_link_libraries(poster_unit_tests PRIVATE webp)
+endif ()
 set_target_properties(poster_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME poster_unit_tests COMMAND poster_unit_tests)
 

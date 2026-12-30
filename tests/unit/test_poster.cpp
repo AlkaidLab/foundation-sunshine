@@ -26,6 +26,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+  #include <webp/decode.h>
+#endif
+
 namespace {
 
   std::filesystem::path
@@ -110,23 +114,54 @@ TEST(Poster, FullRepresentationPreservesPixelsAndUsesByteEtag) {
 
 TEST(Poster, BackgroundPreviewIsBoundedAndScaled) {
   const auto root = test_root();
-  const auto source = write_png(root / "source.png", 1600, 900, true);
+  const auto source = write_png(root / "source.png", 2560, 1440, true);
   nvhttp::apps::poster::schedule(source);
-  std::optional<nvhttp::apps::poster::representation_t> preview;
-  for (int attempt = 0; attempt < 100 && !preview; ++attempt) {
-    preview = nvhttp::apps::poster::preview(source);
-    if (!preview) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
+  const auto preview = nvhttp::apps::poster::preview_when_ready(source, std::chrono::seconds(30));
   ASSERT_TRUE(preview);
   EXPECT_LE(preview->length, nvhttp::apps::poster::preview_limit_bytes);
   int width = 0;
   int height = 0;
+#ifdef _WIN32
+  EXPECT_EQ(preview->content_type, "image/webp");
+  std::ifstream input(preview->path, std::ios::binary);
+  const std::vector<unsigned char> bytes(std::istreambuf_iterator<char> { input }, {});
+  auto *decoded = WebPDecodeRGBA(bytes.data(), bytes.size(), &width, &height);
+  ASSERT_NE(decoded, nullptr);
+  WebPFree(decoded);
+  EXPECT_EQ(width, 1920);
+  EXPECT_EQ(height, 1080);
+#else
   const auto pixels = decode(preview->path, width, height);
   EXPECT_FALSE(pixels.empty());
   EXPECT_LE(std::max(width, height), nvhttp::apps::poster::preview_longest_side);
+#endif
   EXPECT_TRUE(nvhttp::apps::poster::wait_idle());
   test_support::remove_tree_quiet(root);
 }
+
+#ifdef _WIN32
+TEST(Poster, TruncatedWebpIsRejectedAndRebuilt) {
+  using namespace nvhttp::apps::poster;
+  const auto root = test_root();
+  const auto source = write_png(root / "portrait.png", 480, 800, true);
+  schedule(source);
+  ASSERT_TRUE(wait_idle());
+  const auto first = preview(source);
+  ASSERT_TRUE(first);
+  ASSERT_GT(first->length, 32u);
+  std::filesystem::resize_file(first->path, 32);
+  EXPECT_FALSE(preview(source));
+  schedule(source);
+  ASSERT_TRUE(wait_idle());
+  const auto rebuilt = preview(source);
+  ASSERT_TRUE(rebuilt);
+  EXPECT_EQ(rebuilt->length, first->length);
+  const auto original = full(source);
+  ASSERT_TRUE(original);
+  EXPECT_EQ(original->path, source);
+  test_support::remove_tree_quiet(root);
+}
+#endif
 
 TEST(Poster, EvictedPreviewIsGeneratedAgain) {
   // A successfully generated version can be rebuilt after its cache file is removed.
@@ -209,7 +244,11 @@ TEST(Poster, NonAsciiSourceCachesUnderAppdataWithAnAsciiName) {
   // Random pixels may need several shrinking passes.
   const auto preview = nvhttp::apps::poster::preview_when_ready(source, std::chrono::seconds(30));
   ASSERT_TRUE(preview);
+#ifdef _WIN32
+  EXPECT_EQ(preview->path.parent_path(), platf::appdata() / "cache" / "poster");
+#else
   EXPECT_EQ(preview->path.parent_path(), platf::appdata() / "covers" / "cache" / "poster");
+#endif
   const auto name = preview->path.filename().string();
   ASSERT_FALSE(name.empty());
   EXPECT_TRUE(std::all_of(name.begin(), name.end(), [](unsigned char character) { return character < 0x80; }));
