@@ -306,6 +306,8 @@ const showFramePage = (id, path) => {
   embeddedId.value = id
 }
 if (embedded) {
+  // The panel reuses the document, so changing the view alone keeps the previous page's scroll offset.
+  watch(embeddedId, () => window.scrollTo({ top: 0, behavior: 'instant' }))
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.data?.type !== 'foundation-frame-go' || typeof event.data.path !== 'string') return
     const path = event.data.path
