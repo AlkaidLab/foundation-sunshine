@@ -36,6 +36,7 @@
 #include "src/nvhttp.h"
 #include "src/nvhttp/pairing.h"
 #include "src/nvhttp/pairing_pending.h"
+#include "src/remote_connect/service.h"
 #include "src/utility.h"
 
 namespace {
@@ -262,6 +263,53 @@ namespace {
     }
   };
 }  // namespace
+
+#ifdef PAIRING_PENDING_TEST_STUBS
+namespace test_support {
+  extern std::string active_pairing_invite;
+}
+
+TEST_F(PairingPending, CancellationWaitsForAnAcceptedInviteThenRemovesItsRequest) {
+  namespace pending = nvhttp::pairing_pending;
+  const std::string id(64, 'a');
+  auto &gate = remote_connect::paired_enrollment_mutex();
+  {
+    std::lock_guard lock { gate };
+    test_support::active_pairing_invite = id;
+  }
+  auto reset = util::fail_guard([&] {
+    std::lock_guard lock { gate };
+    test_support::active_pairing_invite.clear();
+  });
+  std::future<void> cancellation;
+  web::detail::ResponseChannel channel;
+  channel.begin_stream = [&](bool) {
+    // The request passed the ID check but is not yet in the queue. Probe from
+    // another thread because the enrollment mutex is recursive.
+    std::promise<bool> checked;
+    auto held = checked.get_future();
+    cancellation = std::async(std::launch::async, [&, checked = std::move(checked)]() mutable {
+      std::unique_lock lock { gate, std::try_to_lock };
+      checked.set_value(!lock.owns_lock());
+      if (!lock.owns_lock()) lock.lock();
+      test_support::active_pairing_invite.clear();
+      nvhttp::cancel_pending_invite(id);
+    });
+    EXPECT_TRUE(held.get());
+  };
+  channel.send = [](auto, auto, bool, bool) {};
+  channel.closed = [] { return false; };
+  channel.read_ended = [] { return false; };
+  pending::response_t response = std::make_shared<web::Server<web::HTTP>::Response>(web::Request {}, std::move(channel));
+  nvhttp::pair_session_t session;
+  session.client.uniqueID = "active-client";
+  remote_connect::connection_source_t source { remote_connect::source_kind_e::overlay, "EasyTier", "100.64.10.7", id };
+  ASSERT_EQ(pending::add(std::move(session), "Phone", source, {}, response), pending::add_result_e::added);
+  ASSERT_TRUE(cancellation.valid());
+  cancellation.get();
+  EXPECT_TRUE(pending::snapshot().requests.empty());
+}
+#endif
 
 TEST_F(PairingPending, AnInviteWithdrawnAfterLookupCannotEnterThePinQueue) {
   namespace pending = nvhttp::pairing_pending;

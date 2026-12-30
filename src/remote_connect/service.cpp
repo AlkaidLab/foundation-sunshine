@@ -704,19 +704,24 @@ namespace remote_connect {
       host, address, discovery_peers(settings->custom_peer, settings->custom_backup_peers),
       false, net::map_port(nvhttp::PORT_HTTP),
     };
+    // The replacement key set omits the old invitation. Keep its cancellation ID
+    // until the core confirms that set, or withdrawal confirms a clean key set or stop.
+    core_config::invitation_t next_invite { config.client_public_key, expires };
+    if (!refresh_keys_locked(*keys, error, next_invite)) {
+      // Even a first publication may have reached the core before its acknowledgement failed.
+      if (!active_invite) active_invite = std::move(next_invite);
+      withdraw_invite_locked();
+      return std::nullopt;
+    }
     if (active_invite && !invite_used) {
       const bool expired = steady_clock::now() >= invite_deadline || std::time(nullptr) >= active_invite->expiry_unix;
       metrics::record({ expired ? metrics::action_e::invite_expired : metrics::action_e::invite_replaced, metrics::method_e::invite });
     }
     forget_invite_locked();
     invite_used = false;
-    active_invite = core_config::invitation_t { config.client_public_key, expires };
+    active_invite = std::move(next_invite);
     invite_address = std::move(address);
     invite_deadline = steady_clock::now() + lifetime;
-    if (!refresh_keys_locked(*keys, error, active_invite)) {
-      withdraw_invite_locked();
-      return std::nullopt;
-    }
     metrics::record({ metrics::action_e::invite_created, metrics::method_e::invite });
     return pairing_invite_t { std::move(config), expires };
   }

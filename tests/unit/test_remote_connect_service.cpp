@@ -577,6 +577,37 @@ TEST(RemoteConnectService, InvitationsRotateExpireAndNeverBecomeDeviceGrants) {
   EXPECT_EQ(start_keys().back(), permanent);
 }
 
+TEST(RemoteConnectService, FailedRotationKeepsTheOldIdUntilWithdrawalIsConfirmed) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto permanent = start_keys().back();
+  const auto first = issue_pairing_invite();
+  ASSERT_TRUE(first);
+  const auto &id = first->config.client_public_key;
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(issue_pairing_invite());
+  EXPECT_EQ(remote_connect::status().active_invite_id, id);
+  EXPECT_TRUE(pairing_invite_id({ source_kind_e::overlay, "EasyTier", first->config.client_virtual_ipv4, {} }).empty());
+  EXPECT_FALSE(cancel_pairing_invite(id));
+  runtime_refresh_allowed = true;
+  runtime_stop_allowed = true;
+  EXPECT_TRUE(cancel_pairing_invite(id));
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  EXPECT_EQ(start_keys().back(), permanent);
+}
+
+TEST(RemoteConnectService, RotationCannotIssueAnInviteAfterStoppingTheCore) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_TRUE(issue_pairing_invite());
+  runtime_refresh_allowed = false;
+  EXPECT_FALSE(issue_pairing_invite());
+  EXPECT_FALSE(tunnel_scope());
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  runtime_refresh_allowed = true;
+}
+
 TEST(RemoteConnectService, UnconfirmedWithdrawalKeepsOnlyTheIdForRetry) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);

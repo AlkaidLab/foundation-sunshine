@@ -1668,7 +1668,7 @@ else ()
     target_link_libraries(pairing_pending_unit_tests PRIVATE m)
 endif ()
 target_compile_definitions(pairing_pending_unit_tests PRIVATE
-        ${SUNSHINE_DEFINITIONS} ${TEST_DEFINITIONS})
+        ${SUNSHINE_DEFINITIONS} ${TEST_DEFINITIONS} PAIRING_PENDING_TEST_STUBS)
 target_compile_options(pairing_pending_unit_tests PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(pairing_pending_unit_tests PROPERTIES CXX_STANDARD 23)

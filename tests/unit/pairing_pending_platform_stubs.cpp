@@ -114,7 +114,12 @@ remote_connect::tunnel_scope() {
   return std::nullopt;
 }
 
+namespace test_support {
+  std::string active_pairing_invite;
+}
+
 std::string
-remote_connect::pairing_invite_id(const remote_connect::connection_source_t &) {
-  return {};
+remote_connect::pairing_invite_id(const remote_connect::connection_source_t &source) {
+  std::lock_guard lock { paired_enrollment_mutex() };
+  return source.kind == source_kind_e::overlay ? test_support::active_pairing_invite : std::string {};
 }
