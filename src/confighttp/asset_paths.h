@@ -8,6 +8,7 @@
 #include <optional>
 #include <string_view>
 #ifdef _WIN32
+  #include <boost/algorithm/string/predicate.hpp>
   #include <boost/winapi/error_codes.hpp>
   #include <boost/winapi/file_management.hpp>
   #include <boost/winapi/get_last_error.hpp>
@@ -62,6 +63,32 @@ namespace confighttp::assets {
     return true;
   }
 
+#ifdef _WIN32
+  // Old Windows previews could include the user's wallpaper. Only remove files
+  // named by the previous encoder, never follow junctions or recurse.
+  inline std::error_code
+  remove_legacy_previews(const std::filesystem::path &config) {
+    namespace fs = std::filesystem;
+    const auto directory = config / "covers" / "cache" / "poster";
+    if (!is_child_path(directory, config)) return std::make_error_code(std::errc::permission_denied);
+    std::error_code ec;
+    fs::directory_iterator it(directory, ec), end;
+    if (ec == std::errc::no_such_file_or_directory) return {};
+    std::error_code failure;
+    for (; !ec && it != end; it.increment(ec)) {
+      const auto name = it->path().filename().native();
+      const auto split = name.find_first_not_of(L"0123456789");
+      if (split == 0 || split > 20) continue;
+      const auto suffix = std::wstring_view(name).substr(split);
+      if (suffix != L"-preview.png" && suffix != L"-preview.jpg" && suffix != L"-full.png") continue;
+      std::error_code file_error;
+      if (is_child_path(it->path(), config) && it->is_regular_file(file_error)) fs::remove(it->path(), file_error);
+      if (file_error) failure = file_error;
+    }
+    return ec ? ec : failure;
+  }
+#endif
+
   inline std::optional<std::filesystem::path>
   resolve_boxart_path(const std::filesystem::path &assets, const std::filesystem::path &covers, const std::filesystem::path &requested) {
     namespace fs = std::filesystem;
@@ -84,6 +111,18 @@ namespace confighttp::assets {
       const auto candidate = fs::weakly_canonical(canonical_root / requested, ec);
       if (ec || !is_child_path(candidate, canonical_root)) continue;
       if (root == assets && candidate.parent_path() != canonical_root) continue;
+#ifdef _WIN32
+      // Block the old cache even before migration or when files are locked.
+      if (root == covers) {
+        const auto relative = candidate.lexically_relative(canonical_root).lexically_normal();
+        const auto matches = [](std::wstring_view component, std::wstring_view expected) {
+          return boost::iequals(component.substr(0, component.find_last_not_of(L" .") + 1), expected);
+        };
+        auto part = relative.begin();
+        if (part != relative.end() && matches(part->native(), L"cache") &&
+            ++part != relative.end() && matches(part->native(), L"poster")) continue;
+      }
+#endif
       if (fs::is_regular_file(candidate, ec) && !ec) return candidate;
     }
     return std::nullopt;
