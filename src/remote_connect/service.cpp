@@ -789,7 +789,8 @@ namespace remote_connect {
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(const lan_client_identity_t &identity, const lan_bytes_t &challenge,
     const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code,
-    std::string *new_approval_id, bool refresh_only) {
+    std::string *new_approval_id, bool refresh_only, bool *grant_revoked) {
+    if (grant_revoked) *grant_revoked = false;
     approval_code.clear();
     if (new_approval_id) new_approval_id->clear();
     std::lock_guard pairing_lock(pairing_mutex);
@@ -808,7 +809,10 @@ namespace remote_connect {
     // mTLS identity and enabled pairing were rechecked above under that lock.
     auto credential = authorizer->device(identity.uuid);
     // A saved client can outlive a revoked grant. Refresh must not open a new approval.
-    if (refresh_only && !credential) return std::nullopt;
+    if (refresh_only && !credential) {
+      if (grant_revoked) *grant_revoked = true;
+      return std::nullopt;
+    }
     if (credential && credential->gamestream_certificate_sha256 != identity.certificate_sha256) return std::nullopt;
     const auto method = enrollment_method(identity.source);
     if (method == metrics::method_e::invite && !invite_used) {

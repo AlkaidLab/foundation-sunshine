@@ -139,8 +139,13 @@ namespace nvhttp::easytier_enrollment {
     std::string approval_code;
     std::string new_approval_id;
     const bool refresh_only = request->header.count("X-EasyTier-Refresh-Only") != 0;
+    bool grant_revoked = false;
     const auto result = remote_connect::complete_lan_enrollment(
-      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id, refresh_only);
+      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id, refresh_only, &grant_revoked);
+    if (grant_revoked) {
+      write_json(response, StatusCode::gone, { { "error", "enrollment_revoked" } });
+      return;
+    }
     if (!new_approval_id.empty()) {
       const auto clients = nvhttp::get_all_clients();
       std::string name;

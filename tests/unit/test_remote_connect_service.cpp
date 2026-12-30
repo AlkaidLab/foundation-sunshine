@@ -839,6 +839,7 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   ASSERT_EQ(length, public_key.size());
   std::string approval_code;
   std::string new_approval_id;
+  bool grant_revoked = false;
   const auto enroll = [&](const lan_challenge_t &current, std::optional<lan_enrollment_result_t> &result, bool refresh_only = false) {
     key_t host(EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, current.host_ephemeral_public_key.data(), 32), EVP_PKEY_free);
     ctx_t derive(EVP_PKEY_CTX_new(client.get(), nullptr), EVP_PKEY_CTX_free);
@@ -859,11 +860,12 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     ASSERT_NE(HMAC(EVP_sha256(), shared.data(), static_cast<int>(shared.size()), transcript.data(), transcript.size(), proof.data(), &produced), nullptr);
     ASSERT_EQ(produced, proof.size());
     approval_code.clear();
-    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code, &new_approval_id, refresh_only);
+    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code, &new_approval_id, refresh_only, &grant_revoked);
   };
   std::optional<lan_enrollment_result_t> result;
   nvhttp::consent_for_phone = combined ? identity.source.invite_id : "";
   enroll(*challenge, result, existing_grant);
+  EXPECT_FALSE(grant_revoked);
   if (combined) {
     EXPECT_TRUE(nvhttp::consent_for_phone.empty());
     EXPECT_EQ(counts[action::approval_requested], 0);
@@ -993,6 +995,10 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
       ASSERT_TRUE(refresh);
       enroll(*refresh, result, true);
       EXPECT_FALSE(result);
+      EXPECT_TRUE(grant_revoked);
+      enroll(*refresh, result, true);
+      EXPECT_FALSE(result);
+      EXPECT_FALSE(grant_revoked);
       EXPECT_TRUE(approval_code.empty());
       EXPECT_TRUE(new_approval_id.empty());
       EXPECT_FALSE(pending_lan_approval(identity.uuid));

@@ -84,7 +84,7 @@ namespace remote_connect {
   complete_lan_enrollment(
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
     const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code,
-    std::string *new_approval_id = nullptr, bool refresh_only = false);
+    std::string *new_approval_id = nullptr, bool refresh_only = false, bool *grant_revoked = nullptr);
 
   // Short-lived panel recovery information. Never written to the device record.
   struct approval_receipt_t {
