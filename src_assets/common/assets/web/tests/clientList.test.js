@@ -60,6 +60,27 @@ test('the options carry the counts and only the kinds that exist', () => {
   assert.equal(clientTexts('zh-CN').pinPair, 'PIN 配对')
 })
 
+test('Korean pairing actions keep the device labels and English fallback', () => {
+  for (const locale of ['ko', 'ko-KR', 'ko_KR']) {
+    const copy = clientTexts(locale)
+    assert.equal(copy.pinPair, 'PIN으로 페어링')
+    assert.equal(copy.pinPairText, '기기에 표시된 네 자리 PIN 입력')
+    assert.equal(copy.qrPair, 'QR 코드로 페어링')
+    assert.equal(copy.qrPairText, '연결할 기기로 QR 코드 스캔')
+    assert.equal(copy.phone, '휴대폰')
+    assert.equal(copy.all, clientTexts('en').all)
+  }
+})
+
+test('unknown locales fall back to English without overriding localized device labels', () => {
+  assert.equal(clientTexts('en').pinPair, 'Pair with a PIN')
+  assert.deepEqual(clientTexts('xx'), clientTexts('en'))
+  assert.equal(clientTexts('fr').phone, 'Téléphones')
+  assert.equal(clientTexts('ja').phone, '電話')
+  assert.equal(clientTexts('zh-TW').qrPair, '二维码配对')
+  assert.equal(clientTexts('zh-TW').phone, '手機')
+})
+
 test('a chosen device size shows in the row even when it is the default (medium, a tablet); a defaulted one does not', () => {
   const view = readFileSync(new URL('../views/Pin.vue', import.meta.url), 'utf8')
   const pin = readFileSync(new URL('../composables/usePin.js', import.meta.url), 'utf8')
