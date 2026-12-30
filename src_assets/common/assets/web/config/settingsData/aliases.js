@@ -1,9 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// What people call each setting instead of its label, by the key of the setting, in both languages: the words they typed into the search and did not find.
+// Settings use their config keys. Pages use the full search document ID so a page and a
+// setting with the same name (e.g. gamepad) can have separate aliases.
 // The search finds a row by these before it looks at the shared synonym table of foundation-ui (search/synonyms.js), so a word that names ONE setting belongs
 // here, and a word that names a kind of thing (声音, audio, 码率) belongs in the table. Keep a list short: three to ten words people really use.
 // The pinyin of every Han character used here has to be in foundation-ui's table (src_assets/common/assets/web/tests/searchEval.test.js checks it).
 export const ALIASES = Object.freeze({
+  // 串流与设备
+  'page:remote-connect': [
+    '远程连接', '遠端連線', '我要远程串流', '远程串流', '异地串流', '外网串流', '远程组网', '远程邀请', '邀请远程设备', '远程授权',
+    '添加节点', '绑定节点', 'easytier', 'et', 'remote connection', 'remote direct access', 'remote streaming', 'remote invite', 'mesh network', 'nodes',
+  ],
+  'page:pin': ['客户端管理', '已配对设备', '取消配对', '解除配对', '移除设备', '配对码', '扫码配对', 'paired devices', 'unpair', 'pairing code'],
+  'page:apps': ['游戏列表', '应用列表', '游戏管理', '编辑游戏', '游戏封面', 'game library', 'app list', 'edit game', 'box art'],
+  'page:downloads': ['下载月光', '月光下载', 'moonlight下载', '客户端下载', '客户端安装包', '安装客户端', 'android客户端', 'ios客户端', 'download moonlight', 'moonlight download', 'client installers', 'android client', 'ios client'],
+  'page:password': ['修改密码', '更改密码', '修改用户名', '登录密码', 'change password', 'change username'],
+
+  // 输入、音频与显示
+  'page:gamepad': ['手柄设置', '虚拟手柄', '手柄配置', 'gamepad settings', 'virtual gamepad'],
+  'page:keyboard': ['键盘设置', '键盘映射', '按键映射', 'keyboard settings', 'key mapping'],
+  'page:mouse': ['鼠标设置', '触控设置', '触摸设置', 'mouse settings', 'touch settings'],
+  'page:usb': ['usb透传', 'usb 透传', 'usb重定向', 'usb挂载', 'usb passthrough', 'usb redirection'],
+  'page:audio-output': ['切换声卡', '声音输出', '播放设备', '切换音频设备', 'playback devices', 'sound output'],
+  'page:microphone': ['麦克风回传', '麦克风转发', '话筒回传', 'microphone forwarding', 'mic passthrough'],
+  'page:display-output': ['切换屏幕', '切换显示器', '选择屏幕', 'switch monitor', 'select screen'],
+  'page:display-modes': ['分辨率设置', '刷新率设置', '自定义分辨率', '自定义刷新率', 'custom resolution', 'refresh rate settings'],
+  'page:display-hdr': ['hdr设置', 'hdr校准', 'hdr settings', 'hdr calibration'],
+  'page:display-encoders': ['编码设置', '编码器设置', '码率设置', 'encoder settings', 'bitrate settings'],
+  'page:display-advanced': ['高级显示设置', '高级视频设置', '捕获设置', 'advanced display settings', 'advanced video settings', 'capture settings'],
+  'page:vdd': ['虚拟屏管理', '虚拟显示器设置', '虚拟屏幕设置', 'vdd', 'virtual monitor'],
+
+  // 系统与诊断
+  'page:network': ['网络检测', '网络状态', '查看公网ip', 'nat检测', '网络连通性', 'network overview', 'network status', 'nat type'],
+  'page:components': ['驱动状态', '驱动检测', '组件检查', 'driver status', 'component status'],
+  'page:troubleshooting': ['查看日志', '导出日志', '排查问题', '错误日志', '日志与排错', '故障诊断', '导出诊断包', 'ai 诊断', 'view logs', 'export logs', 'troubleshooting', 'diagnostics', 'diagnostic package', 'ai diagnosis'],
+  'page:doctor': ['系统体检', '一键体检', '主机自检', 'health check', 'host diagnostics'],
+  'page:latency-clock': ['延迟测试', '测延迟', '串流延迟测试', '屏幕延迟', 'latency test', 'measure latency', 'latency clock'],
+  'page:stream-timer': ['串流计时', '串流时间', '定时提醒', 'stream duration', 'stream timer'],
+  'page:appearance': ['外观设置', '切换主题', '主题设置', '深色模式', 'change theme', 'dark mode', 'appearance settings'],
+  'page:about': ['版本信息', '当前版本', '开源协议', '软件版本', 'version info', 'licenses'],
+
   // 常规
   locale: ['语言', '界面语言', '中文', '英文', 'language', 'interface language'],
   sunshine_name: ['主机名', '电脑名称', '计算机名', '设备名称', 'host name', 'computer name', 'pc name'],
@@ -67,7 +102,7 @@ export const ALIASES = Object.freeze({
   microphone_redirect_backend: ['麦克风方式', '虚拟麦克风', '麦克风驱动', 'vb-cable', 'voicemeeter', 'virtual microphone', 'mic mode'],
   mat_live: ['mat', '空间音频', '环绕声', 'dolby atmos', 'spatial audio'],
   // 网络
-  external_endpoints: ['公网', '外网', '远程', '公网访问', '公网地址', '外网访问', '远程串流', '出门', 'remote access', 'public address', 'wan', 'outside'],
+  external_endpoints: ['公网', '外网', '远程', '公网访问', '公网地址', '外网访问', '出门', 'remote access', 'public address', 'wan', 'outside'],
   port: ['端口', '端口号', '基础端口', '47989', 'port number', 'base port'],
   mdns_broadcast: ['发现', '找不到主机', '局域网发现', '自动发现', 'mdns', 'bonjour', 'discovery', 'lan discovery', '广播'],
   upnp: ['端口映射', '自动映射', '路由器', '端口转发', 'upnp', 'nat', 'port forwarding', 'router'],
@@ -142,3 +177,12 @@ export const ALIASES = Object.freeze({
   sw_tune: ['cpu 编码', '软件编码', 'x264', '没有显卡', 'software encoding'],
   min_threads: ['cpu 线程', '线程数', 'cpu threads'],
 })
+
+export function withPageAliases(doc) {
+  const aliases = doc.type === 'page' && ALIASES[doc.id]
+  if (!aliases) return doc
+  // These row summaries are instructions or mention unrelated actions (e.g. reset).
+  // Search by the page's own terms instead of indexing the entire sentence.
+  const useSummary = !['page:troubleshooting', 'page:latency-clock', 'page:downloads'].includes(doc.id)
+  return { ...doc, aliases, keywords: useSummary ? doc.keywords : '' }
+}

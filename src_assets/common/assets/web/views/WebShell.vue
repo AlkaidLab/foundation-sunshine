@@ -78,6 +78,7 @@ import { trackEvents, setTelemetryContext } from '../config/telemetry.js'
 import { answerRedactRequests, announcementTexts, feedbackTexts, isCompactNav, MSheet, MFeedbackButton, openFeedbackHere, homeTexts, MContextProvider, useTelemetryConsent, MErrorHost, installErrorHandlers, setErrorContext, startAutoReport, MPageLoading, useNotify, useSystemNotices, useFeedbackReplies, MStatusBell, MPage, MGroup, MItem, MSection, MIcon, MBrand, MCaption, MCaptionVersion, MCaptionBack, MBackChip, useCaptionRoom, createJumpHistory, useBackVariant, showsButton, showsChip, captionTexts, MCoachMarks, MPairPrompt, MPinHost, pinSpecForPage, pinTexts, pinToHome, isPinnedOnHome, createPairingPending, MSnackbar, connectTexts, useConnectDialog, MUnifiedSearch, useUnifiedSearch, requestPageFilter, searchTexts, actionDocs, settingDocs, clientDocs, appDocs, tileDocs, addTileToHome, MHostOffline, useHostConnection, MButton, MContextMenu, MNavList, MScene, resetTexts, aboutTexts, latencyClockTexts, statusTexts, networkOverviewTexts, doctorTexts, testToolTexts, createNav, useAnnouncements, MAnnouncementButton, MAnnouncementPopup, ackedAt, useAppearance, useSettingsList, useErrors, useDeveloperMode, DevReportHost, registerDevReport } from 'foundation-ui/vue'
 import { afterCheck, afterOpened, noticeView, readNotice, writeNotice } from 'foundation-ui/update'
 import { SEARCH_INDEX } from '../config/settingsData/index.js'
+import { withPageAliases } from '../config/settingsData/aliases.js'
 import { categoryOfRow, labelOf, parseSettingsHash, rowIdOf, settingsHash } from 'foundation-ui/settings/index.js'
 import { canOpenBigScreen, openBigScreenOnHost } from '../composables/openBigScreen.js'
 import ShellUtils from '../components/layout/ShellUtils.vue'
@@ -632,7 +633,7 @@ const pageDocsOf = computed(() => Object.entries(PAGES).filter(([id, p]) => p.ic
 // the navigation bar itself: 音频, 显示与视频 ... open their list like the rail does (search for what the bar is called)
 const railDocsOf = computed(() => RAIL.map((r) => ({ id: `rail-${r.id}`, title: t(r.label), icon: r.icon, route: r.id, path: '', keywords: labelOf(String(uiLocale.value).startsWith('zh') ? 'en' : 'zh', r.label), railId: r.id })))
 const searchDocs = computed(() => [
-  ...settingDocs([...railDocsOf.value, ...pageDocsOf.value, ...settingsList.searchItems.value], { prefix: settingsPlace, locale: String(uiLocale.value) }),
+  ...settingDocs([...railDocsOf.value, ...pageDocsOf.value, ...settingsList.searchItems.value], { prefix: settingsPlace, locale: String(uiLocale.value) }).map(withPageAliases),
   // the big screen opens on the host's own machine: a page anywhere else does not offer the action
   ...actionDocs(String(uiLocale.value), actionHandlers.value, searchT.value.types.action).filter((d) => d.id !== 'action:openDesktop' || bigScreenHere.value),
   ...clientDocs(hostClients.value, { place: railLabel('stream') }),

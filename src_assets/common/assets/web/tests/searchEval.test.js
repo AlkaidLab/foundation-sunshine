@@ -54,16 +54,32 @@ test('did you mean: a query that matches nothing offers the nearest settings and
   assert.ok(SUGGESTIONS.length >= 3)
 })
 
-test('aliases: each belongs to a setting of the index, is a short list of words, and nothing is listed twice', () => {
+test('aliases belong to an indexed setting or navigation page and contain no duplicates', () => {
   const ids = new Set(SEARCH_INDEX.map((e) => e.id))
+  const pages = new Set(searchDocsOf('zh').filter(d => d.type === 'page').map(d => d.id))
   for (const [id, list] of Object.entries(ALIASES)) {
-    assert.ok(ids.has(id), `${id} is not a setting of the index`)
+    assert.ok(id.startsWith('page:') ? pages.has(id) : ids.has(id), `${id} is not in the search index`)
     assert.ok(Array.isArray(list) && list.length >= 1 && list.length <= 20, `${id}: ${list.length} aliases`)
     assert.equal(new Set(list).size, list.length, `${id} lists a word twice`)
     for (const w of list) assert.ok(typeof w === 'string' && w.trim() === w && w.length >= 2 && w === w.toLowerCase(), `${id}: "${w}"`)
   }
   // the settings people look for most have aliases
   for (const id of ['stream_audio', 'audio_sink', 'virtual_sink', 'stream_mic', 'resolution_change', 'max_bitrate', 'controller', 'external_endpoints', 'locale']) assert.ok(ALIASES[id], id)
+})
+
+test('page aliases open the intended route even when a setting or action also matches', () => {
+  for (const locale of ['zh', 'en']) {
+    const index = buildIndex(searchDocsOf(locale))
+    for (const [query, route] of [
+      ['ET', 'remote-connect'], ['远程串流', 'remote-connect'], ['配对码', 'pin'], ['Moonlight下载', 'downloads'],
+      ['手柄设置', 'gamepad'], ['鼠标设置', 'mouse'], ['USB重定向', 'usb'], ['分辨率设置', 'display-modes'],
+      ['HDR校准', 'display-hdr'], ['编码设置', 'display-encoders'], ['高级视频设置', 'display-advanced'],
+    ]) {
+      const page = search(index, query).flat.find(doc => doc.type === 'page')
+      assert.equal(page?.entry.route, route, `${locale}: ${query}`)
+    }
+    assert.equal(search(index, '外网访问').flat[0]?.id, 'setting:external_endpoints')
+  }
 })
 
 test('every Han character of the search docs has its pinyin in foundation-ui (a character without it only loses the whole-word pinyin: its initial still works)', () => {
@@ -75,7 +91,10 @@ test('every Han character of the search docs has its pinyin in foundation-ui (a 
 
 test('the navigation bar is searchable, and the mirror of the shell used here still matches the shell', () => {
   const shell = readFileSync(new URL('../views/WebShell.vue', import.meta.url), 'utf8')
-  for (const [id, [rail, key]] of Object.entries(NAV_PAGES)) assert.ok(new RegExp(`['"]?${id}['"]?: \\{ rail: '${rail}'[^}]*label: '${key.replace(/\./g, '\\.')}'`).test(shell), `${id} in WebShell.vue`)
+  for (const [id, [rail, key]] of Object.entries(NAV_PAGES)) {
+    const title = typeof key === 'function' ? `text: .*?${key.name}\\(locale\\)` : `label: '${key.replace(/\./g, '\\.')}'`
+    assert.ok(new RegExp(`['"]?${id}['"]?: \\{ rail: '${rail}'[^}]*${title}`).test(shell), `${id} in WebShell.vue`)
+  }
   for (const [id, icon, key] of NAV_RAILS) assert.ok(shell.includes(`{ id: '${id}', icon: '${icon}', label: '${key}' }`), `rail ${id} in WebShell.vue`)
   assert.match(shell, /railDocsOf/)
   const index = buildIndex(searchDocsOf('zh'))
