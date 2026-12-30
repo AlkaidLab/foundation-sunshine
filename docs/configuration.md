@@ -58,13 +58,23 @@ To turn off remote access, set `enabled` to `false` and keep those values. If th
 and the network identity is missing, restore the configuration from a private backup. Sunshine
 rejects incomplete identity changes, including attempts to clear these fields during a reload.
 
-Use `udp://host:port` or `tcp://host:port` in the file. The Web UI also accepts `host:port` for UDP.
+The Web UI accepts `host:port` for UDP and normalizes addresses when you save them. If you edit
+the file by hand, Sunshine rejects addresses that are not already in canonical form. Use
+`udp://host:port` or `tcp://host:port` with a lowercase scheme, a lowercase ASCII domain name
+without a trailing dot (Punycode for internationalized names), and a port from 1 to 65535
+without leading zeros. For IPv6, enclose the address in brackets. When in doubt, save the node
+in the Web UI and copy the exact address from `saved_peers`.
+
 Save up to 128 addresses in `saved_peers`. Optional names in `peer_names` appear only on the host.
 Choose one saved address as the primary node in `custom_peer` and up to two other saved addresses
 in `custom_backup_peers`. Bind at least one node before enabling EasyTier.
 
-Keep the legacy fields `peer` and `profile`. Sunshine mirrors the primary node in `peer` for older
-hosts and imports it when reading files that predate the node list. Sunshine writes version 2
+Keep the legacy fields `peer` and `profile`. When you change node bindings in the Web UI, Sunshine
+copies the primary address to `peer` for older hosts. If you edit `custom_peer` by hand, update
+`peer` to match, including when clearing the address. Restarting Sunshine or applying the file
+leaves `peer` unchanged, so an older host could use the previous node after a rollback.
+
+Sunshine imports `peer` when reading files that predate the node list. It writes version 2
 when `disabled_clients` lists paused devices or a network reset is pending.
 
 After editing, restart Sunshine or apply the saved settings with an authenticated WebUI POST to
