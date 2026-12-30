@@ -10,11 +10,11 @@
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-if="remoteConnectMessage" :tone="remoteConnectMessageTone">{{ remoteConnectMessage }}</MBanner>
       <MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }} <MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton></MBanner>
-      <MSection :title="`① ${$t('connections.remote_custom_add_nodes')}`">
+      <MSection :title="`① ${$t('connections.remote_custom_add_nodes')}`" ref="addStep" class="remote-setup-step" tabindex="-1">
         <template #action><MChip v-if="remoteConnect.savedPeers.length" tone="ok" icon="check_circle" role="status">{{ $t('connections.remote_step_nodes_added') }}</MChip></template>
         <MButton variant="tonal" icon="add" :disabled="!remoteConnectLoaded || remoteConnectSaving || editingNodeKey !== null || nodeDraft.length >= MAX_SAVED_NODES" @click="openAddNode">{{ $t('connections.remote_custom_add_nodes') }}</MButton>
       </MSection>
-      <MSection :title="`② ${$t('connections.remote_custom_bound_title')}`">
+      <MSection :title="`② ${$t('connections.remote_custom_bound_title')}`" ref="bindStep" class="remote-setup-step" tabindex="-1">
         <template #action><MChip v-if="remoteConnect.customPeers.length" tone="ok" icon="check_circle" role="status">{{ $t('connections.remote_step_nodes_bound') }}</MChip></template>
         <MBanner v-if="startupPeer" tone="info">
           {{ $t('connections.remote_access_peer_override') }}
@@ -62,13 +62,13 @@
         <MBanner v-if="boundPeersDirty && remoteConnect.enabled && boundPeersDraft.length" tone="warn">{{ $t('connections.remote_custom_apply_warning') }}</MBanner>
         <div v-if="nodeDraftDirty && !nodeDraftConflict" class="pin-peer-list__footer"><MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton><MButton variant="filled" :loading="remoteConnectSaving" :disabled="!nodeDraftCanSave" @click="saveNodeDraft">{{ $t(remoteConnect.enabled && boundPeersDirty ? 'connections.remote_custom_save_apply' : 'connections.remote_custom_save_draft') }}</MButton></div>
       </MSection>
-      <MSection :title="`③ ${$t('connections.remote_access_title')}`">
+      <MSection :title="`③ ${$t('connections.remote_access_title')}`" ref="enableStep" class="remote-setup-step" tabindex="-1">
         <template #action><MChip v-if="remoteServiceStatus" :tone="remoteServiceStatus.tone" :icon="remoteServiceStatus.icon" role="status">{{ $t(remoteServiceStatus.key) }}</MChip></template>
         <MGroup><MSwitchItem :model-value="remoteConnect.enabled" :title="$t('connections.remote_access_enable')" :info="$t(remoteSwitchInfo)" :disabled="remoteSwitchDisabled" @update:model-value="setRemoteConnectEnabled" /></MGroup>
       </MSection>
       <MSection :title="`④ ${$t('connections.remote_step_invite')}`">
         <MGroup>
-          <MItem action :disabled="!pairSheet?.canInvite || remoteConnectSaving" icon="hub" :title="$t('connections.remote_invite')" :text="$t('connections.remote_step_invite_hint')" @click="pairSheet.openPairing('remote')"><template #trail><MIcon name="chevron_right" /></template></MItem>
+          <MItem action :disabled="remoteConnectSaving" icon="hub" :title="$t('connections.remote_invite')" :text="$t('connections.remote_step_invite_hint')" @click="pairSheet.openPairing('remote')"><template #trail><MIcon name="chevron_right" /></template></MItem>
         </MGroup>
       </MSection>
       <MSection :title="`⑤ ${$t('connections.remote_step_pair')}`">
@@ -79,7 +79,7 @@
         </MGroup>
       </MSection>
     </MPage>
-    <PairingSheet ref="pairSheet" guided :pin="pin" @notice="showNotice" @paired="refreshClients" @approve="reviewApproval" @granted="reviewApproval" />
+    <PairingSheet ref="pairSheet" guided :pin="pin" @setup="focusSetup" @notice="showNotice" @paired="refreshClients" @approve="reviewApproval" @granted="reviewApproval" />
     <MSnackbar v-model="noticeOpen" :message="notice" />
     <MDialog v-model="helpOpen" class="remote-help-dialog" :title="$t('connections.remote_help_title')" icon="help" tone="info">
       <ol class="remote-help-steps">
@@ -145,7 +145,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MBanner, MButton, MChip, MDialog, MEmpty, MField, MFooter, MGroup, MIcon, MItem, MPage, MSection, MSheet, MSnackbar, MSwitchItem, remoteTexts } from 'foundation-ui/vue'
 import PairingSheet from '../components/PairingSheet.vue'
@@ -228,6 +228,26 @@ const {
   clearNodesConfirm, stopBlocked, discardNodeDraft, saveNodeDraft, confirmSaveNodeDraft,
 } = draft
 const { peerStatuses, peerFailure, peerFailureKey, queryFailure, startupPeer, visible } = useRemotePeerStatus(pin, boundPeersDraft)
+const webShell = inject('webShell', null)
+const addStep = ref(null)
+const bindStep = ref(null)
+const enableStep = ref(null)
+function focusSetup(step) {
+  // A node still in the local draft needs binding or saving, not a duplicate entry.
+  if (step === 1 && nodeDraft.value.length) step = 2
+  const section = [addStep, bindStep, enableStep][step - 1]?.value?.$el
+  if (!section) return
+  section.focus({ preventScroll: true })
+  section.scrollIntoView({ block: 'center' })
+  if (step === 1 && remoteConnectLoaded.value && !remoteConnectSaving.value && editingNodeKey.value === null) {
+    openAddNode()
+  }
+}
+watch(() => [webShell?.pending?.value?.remoteSetupStep, remoteConnectLoaded.value, addStep.value], ([step, loaded, mounted]) => {
+  if (!step || !loaded || !mounted) return
+  webShell.pending.value = ''
+  focusSetup(step)
+}, { flush: 'post' })
 
 // Only the client list can tell us when the host has finished applying a change.
 watch(() => visible.value && (remoteConnect.value.applyPending || !!pin.activeInviteId.value), (pending, _, onCleanup) => {

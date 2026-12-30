@@ -2,6 +2,24 @@
 
 export const PIN_LENGTH = 4
 
+// Only saved bindings and startup overrides are usable by the running service.
+export function invitePrerequisite(state, loaded) {
+  if (!loaded) return { reason: 'remote_access_unavailable', retry: true }
+  if (!state.canApproveEnrollment) return { reason: 'remote_invite_panel_only' }
+  if (state.enabledOverridden && !state.enabled) return { reason: 'remote_access_switch_override' }
+  if (!state.peerOverridden && !state.customPeers?.length) {
+    return state.savedPeers?.length
+      ? { reason: 'remote_custom_bind_required', step: 2, action: 'remote_custom_bound_title' }
+      : { reason: 'remote_invite_add_peer', step: 1, action: 'remote_custom_add_nodes' }
+  }
+  if (!state.enabled && !state.credentialsConfigured) return { reason: 'remote_access_needs_credentials' }
+  if (state.applyPending) return { reason: 'remote_service_applying', retry: true }
+  if (!state.enabled) return { reason: 'remote_invite_enable', step: 3, action: 'remote_access_title' }
+  if (!state.runtimeStateKnown) return { reason: 'remote_access_unavailable', retry: true }
+  if (!state.running) return { reason: 'remote_access_starting', retry: true }
+  return null
+}
+
 // A provider is a host-supplied display name. Never infer it from an IP or a device name.
 export function pairingSource(source, t) {
   const overlay = source?.kind === 'overlay'

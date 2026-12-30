@@ -4,8 +4,27 @@ import { applyRootMessage, themeCssOk } from '../utils/embeddedRoot.js'
 
 const fakeRoot = () => {
   const style = new Map(); const classes = new Set(); const attrs = new Map()
-  return { style: { setProperty: (n, v) => style.set(n, v), removeProperty: (n) => style.delete(n) }, classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) }, setAttribute: (n, v) => attrs.set(n, v), _: { style, classes, attrs } }
+  return { style: { setProperty: (n, v) => style.set(n, v), removeProperty: (n) => style.delete(n) }, classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) }, setAttribute: (n, v) => attrs.set(n, v), removeAttribute: n => attrs.delete(n), _: { style, classes, attrs } }
 }
+
+test('Panel text preferences enable the shared type ramp and reset with the default snapshot', () => {
+  const root = fakeRoot()
+  let names = new Set()
+  const apply = props => { names = applyRootMessage(root, { type: 'foundation-root', props }, names) }
+  for (const size of [12, 13, 15, 16, 17, 18]) {
+    apply({ '--m-text-scale': (size / 14).toFixed(4) })
+    assert.equal(root._.attrs.get('data-text-size'), String(size))
+    assert.equal(Number(root._.style.get('--m-text-scale')), size / 14)
+  }
+  apply({})
+  assert.equal(root._.attrs.has('data-text-size'), false)
+  assert.equal(root._.style.has('--m-text-scale'), false)
+  for (const scale of ['0', '20', '1.1', 'var(--m-card)']) {
+    apply({ '--m-text-scale': scale })
+    assert.equal(root._.attrs.has('data-text-size'), false)
+    assert.equal(root._.style.has('--m-text-scale'), false)
+  }
+})
 
 test('colour tokens, the picture flag and the scheme are applied; everything else is dropped', () => {
   const root = fakeRoot()
