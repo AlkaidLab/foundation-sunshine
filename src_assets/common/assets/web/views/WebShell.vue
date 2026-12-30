@@ -77,7 +77,7 @@ import QRCode from 'qrcode'
 import { trackEvents, setTelemetryContext } from '../config/telemetry.js'
 import { answerRedactRequests, announcementTexts, feedbackTexts, isCompactNav, MSheet, MFeedbackButton, openFeedbackHere, homeTexts, MContextProvider, useTelemetryConsent, MErrorHost, installErrorHandlers, setErrorContext, startAutoReport, MPageLoading, useNotify, useSystemNotices, useFeedbackReplies, MStatusBell, MPage, MGroup, MItem, MSection, MIcon, MBrand, MCaption, MCaptionVersion, MCaptionBack, MBackChip, useCaptionRoom, createJumpHistory, useBackVariant, showsButton, showsChip, captionTexts, MCoachMarks, MPairPrompt, MPinHost, pinSpecForPage, pinTexts, pinToHome, isPinnedOnHome, createPairingPending, MSnackbar, connectTexts, useConnectDialog, MUnifiedSearch, useUnifiedSearch, requestPageFilter, searchTexts, actionDocs, settingDocs, clientDocs, appDocs, tileDocs, addTileToHome, MHostOffline, useHostConnection, MButton, MContextMenu, MNavList, MScene, resetTexts, aboutTexts, latencyClockTexts, statusTexts, networkOverviewTexts, doctorTexts, testToolTexts, createNav, useAnnouncements, MAnnouncementButton, MAnnouncementPopup, ackedAt, useAppearance, useSettingsList, useErrors, useDeveloperMode, DevReportHost, registerDevReport } from 'foundation-ui/vue'
 import { afterCheck, afterOpened, noticeView, readNotice, writeNotice } from 'foundation-ui/update'
-import { SEARCH_INDEX } from '../config/settingsData/index.js'
+import { ALIASES, SEARCH_INDEX } from '../config/settingsData/index.js'
 import { categoryOfRow, labelOf, parseSettingsHash, rowIdOf, settingsHash } from 'foundation-ui/settings/index.js'
 import { canOpenBigScreen, openBigScreenOnHost } from '../composables/openBigScreen.js'
 import ShellUtils from '../components/layout/ShellUtils.vue'
@@ -628,7 +628,7 @@ const actionHandlers = computed(() => ({
   quitHost: async () => { try { await apiFetch('/api/boom') } catch { /* the host stops before it answers */ } },
   openDesktop: () => openBigScreenOnHost().catch((e) => { connectNotice.value = `${homeTexts(String(uiLocale.value)).openDesktopFailed}${e?.message ? `: ${e.message}` : ''}` }),
 }))
-const pageDocsOf = computed(() => Object.entries(PAGES).filter(([id, p]) => p.icon && p.rail !== 'config' && id !== 'reset').filter(onThisHost).map(([id, p]) => ({ id, title: pageLabel(p), icon: p.icon, route: id, path: railLabel(p.rail), keywords: rowKeywords(ROW_OF_PAGE[id]) })))
+const pageDocsOf = computed(() => Object.entries(PAGES).filter(([id, p]) => p.icon && p.rail !== 'config' && id !== 'reset').filter(onThisHost).map(([id, p]) => ({ id, title: pageLabel(p), icon: p.icon, route: id, path: railLabel(p.rail), keywords: rowKeywords(ROW_OF_PAGE[id]), aliases: ALIASES['page:' + id] })))
 // the navigation bar itself: 音频, 显示与视频 ... open their list like the rail does (search for what the bar is called)
 const railDocsOf = computed(() => RAIL.map((r) => ({ id: `rail-${r.id}`, title: t(r.label), icon: r.icon, route: r.id, path: '', keywords: labelOf(String(uiLocale.value).startsWith('zh') ? 'en' : 'zh', r.label), railId: r.id })))
 const searchDocs = computed(() => [
