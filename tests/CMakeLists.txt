@@ -54,6 +54,12 @@ if (WIN32)
 endif ()
 add_test(NAME endpoint_refresh_unit_tests COMMAND endpoint_refresh_unit_tests)
 
+add_executable(dns_txt_unit_tests ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_dns_txt.cpp)
+target_link_libraries(dns_txt_unit_tests PRIVATE gtest_main alkaidlab::dns sunshine_project_options sunshine_coverage)
+target_compile_options(dns_txt_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+set_target_properties(dns_txt_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME dns_txt_unit_tests COMMAND dns_txt_unit_tests)
+
 # Adapter contract only: DSP fidelity belongs to the SDK, wire validation to common-c.
 add_executable(authored_ir_extended_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp
@@ -1614,6 +1620,13 @@ if (WIN32)
     set_target_properties(remote_connect_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
 add_test(NAME remote_connect_unit_tests COMMAND remote_connect_unit_tests)
+
+# Opt-in live DNSSEC check. It is excluded from the default build and CTest run.
+add_executable(remote_connect_dnssec_probe EXCLUDE_FROM_ALL
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/remote_connect_dnssec_probe.cpp)
+target_link_libraries(remote_connect_dnssec_probe PRIVATE alkaidlab::dns sunshine_project_options Threads::Threads)
+target_compile_options(remote_connect_dnssec_probe PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+set_target_properties(remote_connect_dnssec_probe PROPERTIES CXX_STANDARD 23)
 
 # Focused pending-pairing suite. It links the pairing registry, the Web UI
 # route module and their direct dependencies instead of the full host graph.
