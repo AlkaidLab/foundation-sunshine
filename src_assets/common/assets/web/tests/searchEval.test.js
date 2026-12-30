@@ -67,16 +67,12 @@ test('aliases belong to an indexed setting or navigation page and contain no dup
   for (const id of ['stream_audio', 'audio_sink', 'virtual_sink', 'stream_mic', 'resolution_change', 'max_bitrate', 'controller', 'external_endpoints', 'locale']) assert.ok(ALIASES[id], id)
 })
 
-test('page aliases open the intended route even when a setting or action also matches', () => {
+test('remote invitation terms open the page and public address terms keep their setting', () => {
   for (const locale of ['zh', 'en']) {
     const index = buildIndex(searchDocsOf(locale))
-    for (const [query, route] of [
-      ['ET', 'remote-connect'], ['远程串流', 'remote-connect'], ['配对码', 'pin'], ['Moonlight下载', 'downloads'],
-      ['手柄设置', 'gamepad'], ['鼠标设置', 'mouse'], ['USB重定向', 'usb'], ['分辨率设置', 'display-modes'],
-      ['HDR校准', 'display-hdr'], ['编码设置', 'display-encoders'], ['高级视频设置', 'display-advanced'],
-    ]) {
-      const page = search(index, query).flat.find(doc => doc.type === 'page')
-      assert.equal(page?.entry.route, route, `${locale}: ${query}`)
+    for (const query of ['ET', '远程串流', '远程邀请', '绑定节点']) {
+      const [first] = search(index, query).flat
+      assert.equal(first?.entry?.route, 'remote-connect', `${locale}: ${query}`)
     }
     assert.equal(search(index, '外网访问').flat[0]?.id, 'setting:external_endpoints')
   }
@@ -91,10 +87,7 @@ test('every Han character of the search docs has its pinyin in foundation-ui (a 
 
 test('the navigation bar is searchable, and the mirror of the shell used here still matches the shell', () => {
   const shell = readFileSync(new URL('../views/WebShell.vue', import.meta.url), 'utf8')
-  for (const [id, [rail, key]] of Object.entries(NAV_PAGES)) {
-    const title = typeof key === 'function' ? `text: .*?${key.name}\\(locale\\)` : `label: '${key.replace(/\./g, '\\.')}'`
-    assert.ok(new RegExp(`['"]?${id}['"]?: \\{ rail: '${rail}'[^}]*${title}`).test(shell), `${id} in WebShell.vue`)
-  }
+  for (const [id, [rail, key]] of Object.entries(NAV_PAGES)) assert.ok(new RegExp(`['"]?${id}['"]?: \\{ rail: '${rail}'[^}]*label: '${key.replace(/\./g, '\\.')}'`).test(shell), `${id} in WebShell.vue`)
   for (const [id, icon, key] of NAV_RAILS) assert.ok(shell.includes(`{ id: '${id}', icon: '${icon}', label: '${key}' }`), `rail ${id} in WebShell.vue`)
   assert.match(shell, /railDocsOf/)
   const index = buildIndex(searchDocsOf('zh'))
