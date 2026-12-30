@@ -120,12 +120,7 @@ namespace nvhttp::apps::poster {
     // enter cache paths. This object is intentionally leaked because the worker is detached.
     std::filesystem::path
     cache_root() {
-#ifdef _WIN32
-      // Wallpaper previews must stay outside the public /boxart tree.
-      static const auto *root = new std::filesystem::path(platf::appdata() / "cache" / "poster");
-#else
       static const auto *root = new std::filesystem::path(platf::appdata() / "covers" / "cache" / "poster");
-#endif
       return *root;
     }
 

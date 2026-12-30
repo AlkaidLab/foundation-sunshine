@@ -244,11 +244,7 @@ TEST(Poster, NonAsciiSourceCachesUnderAppdataWithAnAsciiName) {
   // Random pixels may need several shrinking passes.
   const auto preview = nvhttp::apps::poster::preview_when_ready(source, std::chrono::seconds(30));
   ASSERT_TRUE(preview);
-#ifdef _WIN32
-  EXPECT_EQ(preview->path.parent_path(), platf::appdata() / "cache" / "poster");
-#else
   EXPECT_EQ(preview->path.parent_path(), platf::appdata() / "covers" / "cache" / "poster");
-#endif
   const auto name = preview->path.filename().string();
   ASSERT_FALSE(name.empty());
   EXPECT_TRUE(std::all_of(name.begin(), name.end(), [](unsigned char character) { return character < 0x80; }));
