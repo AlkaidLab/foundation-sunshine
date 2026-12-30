@@ -21,7 +21,7 @@
           <MItem v-for="client in pendingApprovals" :key="client.uuid" icon="verified_user">
             <template #title><span data-redact="client">{{ client.name || $t('pin.unknown_client') }}</span> <bdi v-if="remoteConnect.canApproveEnrollment" data-redact="pin">{{ client.remoteEnrollment.code }}</bdi></template>
             <template #default><bdi data-redact="client">{{ pairingSource(client.remoteEnrollment.source, t) }}</bdi></template>
-            <template #trail><MButton v-if="remoteConnect.canApproveEnrollment" variant="tonal" size="sm" @click="requestRemoteApproval(client)">{{ $t('connections.remote_enrollment_approve') }}</MButton></template>
+            <template #trail><MButton v-if="remoteConnect.canApproveEnrollment" variant="outlined" icon="verified_user" class="pin-review-button" @click="requestRemoteApproval(client)">{{ $t('connections.remote_review_action') }}</MButton></template>
           </MItem>
         </MGroup>
         <MFooter v-if="!remoteConnect.canApproveEnrollment">{{ $t('connections.remote_enrollment_panel_only') }}</MFooter>
@@ -285,6 +285,7 @@
     <ConfirmDialog
       :show="!!confirmAction"
       dialog-id="client-action"
+      :class="{ 'pin-access-dialog': isRemoteApproval, 'pin-access-dialog--granted': isUndo }"
       :title="confirmationTitle"
       :title-icon="isUndo ? 'check_circle' : isRemoteApproval ? 'verified_user' : 'warning'"
       :tone="isRemoteApproval ? 'info' : 'danger'"
@@ -292,10 +293,19 @@
       :close-label="$t('_common.close')"
       @close="confirmAction = null"
     >
-      <p v-if="isRemoteApproval" data-redact="client"><bdi>{{ pairingSource(confirmAction.client.remoteEnrollment.source, t) }}</bdi></p>
-      <p v-if="isUndo && !confirmAction.client.remoteEnrollment.pairingId" data-redact="pin"><bdi>{{ confirmAction.client.remoteEnrollment.code }}</bdi></p>
-      <p ref="confirmationText" :data-redact="isRemoteApproval ? 'pin' : undefined">{{ confirmationBody }}</p>
-      <p v-if="isUndo" class="pin-confirm__how"><MIcon name="undo" />{{ $t('connections.remote_enrollment_undo_help') }}</p>
+      <div v-if="isRemoteApproval" ref="confirmationText" class="pin-access">
+        <div class="pin-access__source">
+          <MIcon name="hub" />
+          <bdi data-redact="client">{{ pairingSource(confirmAction.client.remoteEnrollment.source, t) }}</bdi>
+          <bdi v-if="isUndo && !confirmAction.client.remoteEnrollment.pairingId" class="pin-access__code" dir="ltr" data-redact="pin">{{ confirmAction.client.remoteEnrollment.code }}</bdi>
+        </div>
+        <p class="pin-access__next" :data-redact="isUndo ? undefined : 'pin'">
+          <MIcon :name="isUndo ? 'mobile' : 'verified_user'" />
+          <span>{{ confirmationBody }}</span>
+        </p>
+        <p v-if="isUndo" class="pin-access__note">{{ $t('connections.remote_enrollment_undo_help') }}</p>
+      </div>
+      <p v-else>{{ confirmationBody }}</p>
       <p v-if="confirmAction?.type === 'disable'" class="pin-confirm__how"><MIcon name="undo" />{{ $t('connections.disable_how') }}</p>
       <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
       <template #actions>
@@ -304,7 +314,7 @@
             :loading="actionBusy" :disabled="actionBusy || undoGuard" @keydown.right.prevent="$event.currentTarget.nextElementSibling?.focus()" @click="performAction">
             {{ $t(isUndo ? 'connections.remote_enrollment_undo' : 'connections.remote_enrollment_approve') }}
           </MButton>
-          <MButton ref="safeAction" autofocus variant="filled" :disabled="actionBusy" @keydown.left.prevent="$event.currentTarget.previousElementSibling?.focus()" @click="confirmAction = null">
+          <MButton ref="safeAction" autofocus variant="filled" :icon="isUndo ? 'check' : ''" :disabled="actionBusy" @keydown.left.prevent="$event.currentTarget.previousElementSibling?.focus()" @click="confirmAction = null">
             {{ $t(isUndo ? '_common.close' : '_common.cancel') }}
           </MButton>
         </div>

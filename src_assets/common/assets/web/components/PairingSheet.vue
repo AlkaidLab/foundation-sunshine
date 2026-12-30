@@ -65,7 +65,7 @@
         </div>
       </div>
 
-      <div v-if="showPinForm" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin" :class="{ 'pin-pair__pin--wide': widePin }" tabindex="-1" autofocus @focus.self="focusPad">
+      <div v-if="showPinForm" id="pair-pin-panel" role="tabpanel" class="pin-pair__pin" tabindex="-1" autofocus @focus.self="focusPad">
         <div class="pin-pair__details">
           <p class="pin-pair__hint">{{ $t(needsPinChoice ? 'connections.pin_choose_device' : consentInvite ? 'connections.remote_invite_consent' : 'connections.pin_help') }}</p>
           <div v-if="pinRequests.length > 1 || needsPinChoice" class="pin-pair__requests" role="group" :aria-label="$t('pin.device_name')" data-redact="client">
@@ -80,13 +80,13 @@
         </div>
         <MPinPad v-if="showPairing && !blocked" data-redact="pin" @complete="focusPairSubmit" v-model="pinValue" :length="PIN_LENGTH" label="PIN" :backspace-label="$t('pin.delete_digit')" :disabled="pairingBusy || !selectedRequest" />
         <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
-        <div v-if="widePin" ref="inlineSubmit" class="pin-pair__submit"></div>
+        <div ref="inlineSubmit" class="pin-pair__submit"></div>
       </div>
     </div>
     <template v-if="showPinForm" #actions>
-      <Teleport :to="inlineSubmit" :disabled="!inlineSubmit">
-        <MButton v-if="consentInvite" variant="text" :disabled="pairingBusy" @click="closePairing()">{{ $t('_common.cancel') }}</MButton>
-        <MButton class="pin-pill" icon="check" @keydown.up.prevent="focusPad" @keydown.enter="$event.repeat && $event.preventDefault()" :loading="pairingBusy" :disabled="!pairReady" @click="submitPairing">{{ $t(consentInvite ? 'connections.remote_invite_pair' : 'pin.send') }}</MButton>
+      <Teleport :to="inlineSubmit" :disabled="!inlineSubmit || !widePin">
+        <MButton v-if="consentInvite" variant="outlined" class="pin-consent-cancel" :disabled="pairingBusy" @click="closePairing()">{{ $t('_common.cancel') }}</MButton>
+        <MButton class="pin-pill" :class="{ 'pin-consent-submit': consentInvite }" :icon="consentInvite ? 'verified_user' : 'check'" @keydown.up.prevent="focusPad" @keydown.enter="$event.repeat && $event.preventDefault()" :loading="pairingBusy" :disabled="!pairReady" @click="submitPairing">{{ $t(consentInvite ? 'connections.remote_invite_pair' : 'pin.send') }}</MButton>
       </Teleport>
     </template>
   </MSheet>
@@ -122,12 +122,15 @@ const pairForm = ref(null)
 const pairHeader = computed(() => pairForm.value?.closest('dialog')?.querySelector('.m-sheet__head'))
 const inlineSubmit = ref(null)
 const widePin = ref(false)
-watch(pairForm, (form, _, cleanup) => {
-  if (!form || typeof ResizeObserver !== 'function') return
+// CSS decides whether the button has space beside the keypad. Observing its
+// slot also catches text-size changes that leave the window width unchanged.
+watch(inlineSubmit, (slot, _, cleanup) => {
+  widePin.value = false
+  if (!slot || typeof ResizeObserver !== 'function') return
   const observer = new ResizeObserver(([entry]) => {
-    widePin.value = entry.contentRect.width >= 500
+    widePin.value = entry.contentRect.width > 0
   })
-  observer.observe(form)
+  observer.observe(slot)
   cleanup(() => observer.disconnect())
 })
 

@@ -14,9 +14,20 @@ export function applyRootMessage(root, data, previous = new Set()) {
   const set = new Set()
   for (const [name, value] of Object.entries(data.props)) {
     if (!PROP.test(name) || typeof value !== 'string' || !VALUE.test(value) || BAD.test(value)) continue
+    // Foundation UI's type ramp is gated by data-text-size. The panel sends
+    // its 12–18 px preference as a ratio to 14 px, rounded to four decimals.
+    if (name === '--m-text-scale') {
+      const size = Math.round(Number(value) * 14)
+      if (!Number.isFinite(size) || size < 12 || size > 18 || Math.abs(Number(value) * 14 - size) > 0.001) continue
+      root.setAttribute('data-text-size', String(size))
+      root.style.setProperty(name, String(size / 14))
+      set.add(name)
+      continue
+    }
     root.style.setProperty(name, value); set.add(name)
   }
   for (const name of previous) if (!set.has(name)) root.style.removeProperty(name)
+  if (!set.has('--m-text-scale')) root.removeAttribute('data-text-size')
   const classes = Array.isArray(data.classes) ? data.classes : []
   for (const c of CLASSES) root.classList.toggle(c, classes.includes(c))
   if (data.theme === 'light' || data.theme === 'dark') root.setAttribute('data-bs-theme', data.theme)
