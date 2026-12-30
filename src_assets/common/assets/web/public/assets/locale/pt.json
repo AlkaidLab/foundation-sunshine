@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "Não foi possível confirmar o cancelamento. A ligação pode continuar válida. Tente novamente.",
     "remote_invite_consent": "Após o emparelhamento, este dispositivo poderá ligar-se a este PC pela Internet.",
     "remote_invite_error": "Não foi possível atualizar o convite. Verifique o acesso remoto e tente novamente.",
-    "remote_invite_help": "Partilhe apenas com pessoas de confiança. Num cliente Moonlight compatível, leia o código QR ou cole a ligação, selecione o anfitrião e introduza o PIN apresentado no telemóvel.",
+    "remote_invite_help": "Partilhe apenas com pessoas de confiança. Num cliente Moonlight compatível, leia o código QR ou cole a ligação, selecione o anfitrião e volte ao painel de controlo do anfitrião. Introduza aí o PIN apresentado no telemóvel.",
     "remote_invite_pair": "Emparelhar e permitir o acesso remoto",
     "remote_invite_recovered": "O convite continua ativo. Se já leu o código, selecione o anfitrião no Moonlight. O código QR original já não está disponível. Para voltar a ler, cancele o convite e crie outro.",
     "remote_invite_resume": "Retomar emparelhamento",

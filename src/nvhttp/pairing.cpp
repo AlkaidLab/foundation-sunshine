@@ -609,7 +609,8 @@ namespace nvhttp {
 
       std::unique_lock lock { client_state_mutex };
       for (auto &previous : client_root.named_devices) {
-        if (!previous.session_authorization) continue;
+        // A newly paired client may still be registering before its first session.
+        if (!previous.enabled || (!previous.session_authorization && previous.consent.invite_id.empty())) continue;
         const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
           return loaded.enabled && loaded.uuid == previous.uuid &&
                  (loaded.cert == previous.cert ||
@@ -617,6 +618,7 @@ namespace nvhttp {
         });
         if (match != client.named_devices.end()) {
           match->session_authorization = std::move(previous.session_authorization);
+          match->consent = std::move(previous.consent);
         }
       }
       http::unique_id = std::move(*unique_id_p);
@@ -1006,8 +1008,8 @@ namespace nvhttp {
   }
 
   void
-  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family) {
-    add_authorized_client(name, std::move(cert), std::move(family));
+  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family, invite_consent_t consent) {
+    add_authorized_client(name, std::move(cert), std::move(family), std::move(consent));
   }
 #endif
 

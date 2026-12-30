@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "Não foi possível confirmar o cancelamento. O link ainda pode funcionar. Tente novamente.",
     "remote_invite_consent": "Após o pareamento, este dispositivo poderá se conectar a este PC pela Internet.",
     "remote_invite_error": "Não foi possível atualizar o convite. Verifique o acesso remoto e tente novamente.",
-    "remote_invite_help": "Compartilhe apenas com pessoas de confiança. Em um cliente Moonlight compatível, escaneie o código QR ou cole o link, selecione o host e insira o PIN exibido no celular.",
+    "remote_invite_help": "Compartilhe apenas com pessoas de confiança. Em um cliente Moonlight compatível, escaneie o código QR ou cole o link, selecione o host e volte ao painel de controle do host. Digite o PIN exibido no celular nesse painel.",
     "remote_invite_pair": "Parear e permitir acesso remoto",
     "remote_invite_recovered": "O convite ainda está ativo. Se já escaneou o código, selecione o host no Moonlight. O QR code original não está disponível. Para escanear novamente, cancele o convite e gere outro.",
     "remote_invite_resume": "Retomar pareamento",

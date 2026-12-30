@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "Nie udało się potwierdzić anulowania. Link może nadal działać. Spróbuj ponownie.",
     "remote_invite_consent": "Po sparowaniu to urządzenie będzie mogło łączyć się z tym komputerem przez Internet.",
     "remote_invite_error": "Nie udało się zaktualizować zaproszenia. Sprawdź dostęp zdalny i spróbuj ponownie.",
-    "remote_invite_help": "Udostępniaj tylko zaufanym osobom. W zgodnym kliencie Moonlight zeskanuj kod QR lub wklej link, wybierz hosta i wpisz PIN wyświetlony na telefonie.",
+    "remote_invite_help": "Udostępniaj tylko zaufanym osobom. W zgodnym kliencie Moonlight zeskanuj kod QR lub wklej link, wybierz hosta i wróć do panelu sterowania hosta. Wpisz tam PIN wyświetlony na telefonie.",
     "remote_invite_pair": "Sparuj i zezwól na dostęp zdalny",
     "remote_invite_recovered": "Zaproszenie jest nadal aktywne. Po zeskanowaniu kodu wybierz hosta w Moonlight. Pierwotny kod QR jest niedostępny. Aby zeskanować nowy kod, anuluj zaproszenie i utwórz nowe.",
     "remote_invite_resume": "Wznów parowanie",

@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "Återkallelsen kunde inte bekräftas. Länken kan fortfarande fungera. Försök igen.",
     "remote_invite_consent": "Efter parkopplingen kan den här enheten ansluta till datorn via internet.",
     "remote_invite_error": "Kunde inte uppdatera inbjudan. Kontrollera fjärråtkomsten och försök igen.",
-    "remote_invite_help": "Dela bara med personer du litar på. Skanna QR-koden eller klistra in länken i en kompatibel Moonlight-klient, välj värden och ange PIN-koden som visas på telefonen.",
+    "remote_invite_help": "Dela bara med personer du litar på. Skanna QR-koden eller klistra in länken i en kompatibel Moonlight-klient, välj värddatorn och gå tillbaka till värddatorns kontrollpanel. Ange där PIN-koden som visas på telefonen.",
     "remote_invite_pair": "Parkoppla och tillåt fjärråtkomst",
     "remote_invite_recovered": "Inbjudan gäller fortfarande. Välj värden i Moonlight om du redan skannat koden. Den ursprungliga QR-koden är inte tillgänglig. Avbryt inbjudan och skapa en ny om du behöver skanna igen.",
     "remote_invite_resume": "Fortsätt parkopplingen",

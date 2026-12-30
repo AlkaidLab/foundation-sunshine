@@ -225,7 +225,7 @@ const openPairing = (mode = 'pin') => {
 const closePairing = async (handover = false) => {
   resumeVersion++
   if (handover) clearInvite(false)
-  else pauseInvite(awaitingApproval.value)
+  else pauseInvite()
   showPairing.value = false
   pinValue.value = ''
   if (qrActive.value || qrLoading.value) await cancelQrCode()

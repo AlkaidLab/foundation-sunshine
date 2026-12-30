@@ -262,7 +262,7 @@ namespace nvhttp {
   reset_pairing_sessions_for_test();
   /// Record a completed pairing without the handshake.
   void
-  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family);
+  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family, invite_consent_t consent = {});
 #endif
 
   /**

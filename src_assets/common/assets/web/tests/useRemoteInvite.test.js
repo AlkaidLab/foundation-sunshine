@@ -146,6 +146,29 @@ test('navigation preserves a live invite and only a matching host snapshot resto
   assert.deepEqual(next.calls, [['/api/remote-connect/invite/cancel', { id: invite.id }]])
 })
 
+test('pausing after PIN acceptance saves the submission before the pending list refreshes', async t => {
+  let submittedId = ''
+  const { flow, remoteConnect } = setup(t, invite, id => id === submittedId)
+  await flow.generate()
+  remoteConnect.value = { ...remoteConnect.value, activeInviteId: invite.id }
+  submittedId = invite.id
+  flow.pause()
+  assert.deepEqual(flow.resume(invite.id), { submitted: true })
+  await flow.clear()
+})
+
+test('an ID-only invitation cannot inherit the previous invitation countdown', async t => {
+  const { flow, pin, remoteConnect } = setup(t)
+  await flow.generate()
+  assert.ok(flow.remaining.value > 0)
+  await flow.clear()
+  const other = 'c'.repeat(64)
+  pin.issuedInvite(other)
+  remoteConnect.value = { ...remoteConnect.value, activeInviteId: other }
+  assert.deepEqual(flow.resume(other), { submitted: false })
+  assert.equal(flow.remaining.value, 0)
+})
+
 test('a submitted PIN resumes at approval, while a different public ID cannot recover the old QR', async t => {
   const inFlight = setup(t, invite, id => id === invite.id)
   await inFlight.flow.generate()
@@ -157,7 +180,7 @@ test('a submitted PIN resumes at approval, while a different public ID cannot re
   next.pin.issuedInvite(invite.id)
   next.remoteConnect.value = { ...next.remoteConnect.value, activeInviteId: invite.id }
   assert.deepEqual(next.flow.resume(invite.id), { submitted: true })
-  next.flow.pause(true)
+  next.flow.pause()
   const other = 'b'.repeat(64)
   next.pin.issuedInvite(other)
   next.remoteConnect.value = { ...next.remoteConnect.value, activeInviteId: other }

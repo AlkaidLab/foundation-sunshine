@@ -37,14 +37,15 @@ export function useRemoteInvite(t, say, pin, wasSubmitted = () => false) {
     tick()
   }
 
-  function pause(submitted = false) {
+  function pause() {
     if (loading.value && !current) {
       pauseOnArrival = true
       return
     }
     if (current?.link && current.expires_at > Date.now() / 1000) {
       forgetPaused()
-      paused = { invite: current, image: image.value, submitted }
+      // The pending list can still contain the request after the host accepts its PIN.
+      paused = { invite: current, image: image.value, submitted: wasSubmitted(current.id) }
       expiryTimer = setTimeout(forgetPaused, current.expires_at * 1000 - Date.now())
       expiryTimer.unref?.()
     }
@@ -74,6 +75,7 @@ export function useRemoteInvite(t, say, pin, wasSubmitted = () => false) {
     generation++
     pauseOnArrival = false
     clearInterval(timer)
+    remaining.value = 0
     image.value = ''
     inviteId.value = ''
     loading.value = false
@@ -153,7 +155,7 @@ export function useRemoteInvite(t, say, pin, wasSubmitted = () => false) {
   // Leaving a view is not an explicit cancellation.
   onScopeDispose(() => {
     disposed = true
-    pause(!!current && wasSubmitted(current.id))
+    pause()
   })
   return { image, inviteId, remaining, loading, generate, clear, copy, pause, resume }
 }

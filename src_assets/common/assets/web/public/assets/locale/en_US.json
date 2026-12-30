@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "Cancellation wasn’t confirmed. The link may still work. Try again.",
     "remote_invite_consent": "Once paired, this device can connect to this PC over the internet.",
     "remote_invite_error": "Couldn’t update the invitation. Check remote access and try again.",
-    "remote_invite_help": "Share only with someone you trust. In a compatible Moonlight client, scan the QR code or paste the link, select the host, then enter the PIN shown on your phone.",
+    "remote_invite_help": "Share only with someone you trust. In a compatible Moonlight client, scan the QR code or paste the link, then select the host. Return to the host’s control panel to enter the PIN shown on your phone.",
     "remote_invite_pair": "Pair and allow remote access",
     "remote_invite_recovered": "The invitation is still active. If you already scanned it, select the host in Moonlight. The original QR code is unavailable. To scan again, cancel the invitation and generate a new one.",
     "remote_invite_resume": "Resume pairing",

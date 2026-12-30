@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "Zrušení se nepodařilo potvrdit. Odkaz může stále fungovat. Zkuste to znovu.",
     "remote_invite_consent": "Po spárování se toto zařízení bude moci připojit k počítači přes internet.",
     "remote_invite_error": "Pozvánku nelze aktualizovat. Zkontrolujte vzdálený přístup a zkuste to znovu.",
-    "remote_invite_help": "Sdílejte jen s lidmi, kterým důvěřujete. V kompatibilním klientu Moonlight naskenujte QR kód nebo vložte odkaz, vyberte hostitele a zadejte PIN z telefonu.",
+    "remote_invite_help": "Sdílejte jen s lidmi, kterým důvěřujete. V kompatibilním klientu Moonlight naskenujte QR kód nebo vložte odkaz, vyberte hostitele a vraťte se do ovládacího panelu hostitele. Tam zadejte PIN z telefonu.",
     "remote_invite_pair": "Spárovat a povolit vzdálený přístup",
     "remote_invite_recovered": "Pozvánka stále platí. Pokud jste už kód načetli, vyberte hostitele v Moonlight. Původní QR kód není dostupný. Pro opětovné načtení zrušte pozvánku a vytvořte novou.",
     "remote_invite_resume": "Pokračovat v párování",

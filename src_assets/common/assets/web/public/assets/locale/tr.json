@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "İptal doğrulanamadı. Bağlantı hâlâ geçerli olabilir. Tekrar deneyin.",
     "remote_invite_consent": "Eşleştirmeden sonra bu cihaz internet üzerinden bu bilgisayara bağlanabilir.",
     "remote_invite_error": "Davet güncellenemedi. Uzaktan erişimi kontrol edip tekrar deneyin.",
-    "remote_invite_help": "Yalnızca güvendiğiniz kişilerle paylaşın. Uyumlu bir Moonlight uygulamasında QR kodunu tarayın veya bağlantıyı yapıştırın, sunucuyu seçin ve telefonda görünen PIN’i girin.",
+    "remote_invite_help": "Yalnızca güvendiğiniz kişilerle paylaşın. Uyumlu bir Moonlight uygulamasında QR kodunu tarayın veya bağlantıyı yapıştırın, sunucuyu seçin ve sunucunun kontrol paneline dönün. Telefonda görünen PIN’i buraya girin.",
     "remote_invite_pair": "Eşleştir ve uzaktan erişime izin ver",
     "remote_invite_recovered": "Davet hâlâ etkin. Kodu taradıysanız Moonlight’ta ana makineyi seçin. İlk QR kodu artık gösterilemiyor. Tekrar taramak için daveti iptal edip yenisini oluşturun.",
     "remote_invite_resume": "Eşleştirmeye devam et",

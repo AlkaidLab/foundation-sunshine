@@ -1613,7 +1613,7 @@
     "remote_invite_cancel_failed": "No se pudo confirmar la cancelación. El enlace podría seguir activo. Inténtalo de nuevo.",
     "remote_invite_consent": "Tras la vinculación, este dispositivo podrá conectarse a este equipo por Internet.",
     "remote_invite_error": "No se pudo actualizar la invitación. Comprueba el acceso remoto e inténtalo de nuevo.",
-    "remote_invite_help": "Comparte solo con personas de confianza. En un cliente Moonlight compatible, escanea el código QR o pega el enlace, selecciona el equipo e introduce el PIN que aparece en el teléfono.",
+    "remote_invite_help": "Comparte solo con personas de confianza. En un cliente Moonlight compatible, escanea el código QR o pega el enlace y selecciona el equipo. Vuelve al panel de control del equipo e introduce el PIN que aparece en el teléfono.",
     "remote_invite_pair": "Vincular y permitir el acceso remoto",
     "remote_invite_recovered": "La invitación sigue activa. Si ya la escaneaste, selecciona el equipo en Moonlight. El código QR original ya no está disponible. Para volver a escanearlo, cancela la invitación y genera otra.",
     "remote_invite_resume": "Reanudar vinculación",
