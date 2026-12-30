@@ -191,9 +191,15 @@ namespace confighttp::clients {
           return;
         }
 
+        const auto invite = inputTree.get<std::string>("approveInvite", "");
+        if (!invite.empty() && (pin_request.id.empty() || !has_local_panel_credential(request))) {
+          outputTree.put("status", false);
+          outputTree.put("error", "Remote pairing requires a local panel and a selected request");
+          return;
+        }
         const bool pin_result = pin_request.id.empty() ?
                                   nvhttp::pin(pin_request.pin, pin_request.name) :
-                                  nvhttp::pin_for_pending_request(pin_request.id, pin_request.pin, pin_request.name);
+                                  nvhttp::pin_for_pending_request(pin_request.id, pin_request.pin, pin_request.name, invite);
         outputTree.put("status", pin_result);
         if (!pin_result && !pin_request.id.empty()) {
           outputTree.put("error", "Pending pairing request not found or PIN rejected");
@@ -640,6 +646,7 @@ namespace confighttp::clients {
         } else if (panel) {
           if (const auto recent = remote_connect::recent_lan_approval(uuid)) {
             client["recentRemoteApproval"] = enrollment_info(recent->request_id, recent->source);
+            if (!recent->pairing_id.empty()) client["recentRemoteApproval"]["pairingId"] = recent->pairing_id;
           }
         }
         const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto &candidate) {

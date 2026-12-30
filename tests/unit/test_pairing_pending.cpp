@@ -269,6 +269,34 @@ namespace test_support {
   extern std::string active_pairing_invite;
 }
 
+TEST_F(PairingPending, CombinedConsentRequiresBothTheSelectedRequestAndItsInvitation) {
+  namespace pending = nvhttp::pairing_pending;
+  const std::string id(64, 'a');
+  std::lock_guard lock { remote_connect::paired_enrollment_mutex() };
+  test_support::active_pairing_invite = id;
+  auto reset = util::fail_guard([] { test_support::active_pairing_invite.clear(); });
+  web::detail::ResponseChannel channel;
+  channel.begin_stream = [](bool) {};
+  channel.send = [](auto, auto, bool, bool) {};
+  channel.closed = [] { return false; };
+  channel.read_ended = [] { return false; };
+  pending::response_t response = std::make_shared<web::Server<web::HTTP>::Response>(web::Request {}, std::move(channel));
+  nvhttp::pair_session_t session;
+  session.client.uniqueID = "invited-phone";
+  remote_connect::connection_source_t source { remote_connect::source_kind_e::overlay, "EasyTier", "100.64.10.7", id };
+  ASSERT_EQ(pending::add(std::move(session), "Phone", source, {}, response), pending::add_result_e::added);
+  const auto snapshot = pending::snapshot();
+  ASSERT_EQ(snapshot.requests.size(), 1u);
+  const auto &request = snapshot.requests.front().id;
+  EXPECT_FALSE(pending::take({}, id));
+  EXPECT_FALSE(pending::take(request, std::string(64, 'b')));
+  auto selected = pending::take(request, id);
+  ASSERT_TRUE(selected);
+  EXPECT_EQ(selected->session.consent.invite_id, id);
+  EXPECT_EQ(selected->session.consent.pairing_id, request);
+  EXPECT_FALSE(pending::take(request, id));
+}
+
 TEST_F(PairingPending, CancellationWaitsForAnAcceptedInviteThenRemovesItsRequest) {
   namespace pending = nvhttp::pairing_pending;
   const std::string id(64, 'a');
@@ -360,6 +388,9 @@ TEST_F(PairingPending, ListsSanitisesAndPinsOneRequest) {
   EXPECT_GT(request["started_at"].get<std::int64_t>(), 0);
   EXPECT_GT(request["expires_at"].get<std::int64_t>(), request["started_at"].get<std::int64_t>());
 
+  // A regular PIN request cannot be promoted by supplying an invitation ID.
+  EXPECT_FALSE(nvhttp::pin_for_pending_request(
+    request["id"].get<std::string>(), "1234", "Living Room", std::string(64, 'a')));
   EXPECT_TRUE(nvhttp::pin_for_pending_request(
     request["id"].get<std::string>(), "1234", "Living Room"));
   expectPairStatus(pair, 200);

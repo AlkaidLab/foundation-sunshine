@@ -12,7 +12,7 @@ test('a new PIN request preserves the active entry, but a lost target requires s
   let generation = 0
   t.mock.method(globalThis, 'fetch', () => new Promise(resolve => { answer = resolve }))
   const poll = async ids => {
-    const requests = ids.map(id => ({ id, device_name: 'Phone', expires_at: Math.floor(Date.now() / 1000) + 300 }))
+    const requests = ids.map(id => ({ id, invite_id: id === 'A' ? 'invite-a' : undefined, device_name: 'Phone', expires_at: Math.floor(Date.now() / 1000) + 300 }))
     answer({ ok: true, json: async () => ({ requests, generation: ++generation }) })
     await new Promise(resolve => setImmediate(resolve))
     await nextTick()
@@ -21,6 +21,7 @@ test('a new PIN request preserves the active entry, but a lost target requires s
   const flow = scope.run(() => usePendingPin(ref(true), ref(''), pin, name))
   await poll(['A'])
   assert.equal(flow.selected.value.id, 'A')
+  assert.equal(flow.selected.value.inviteId, 'invite-a')
   pin.value = '12'
   name.value = 'My phone'
   await poll(['B', 'A'])
@@ -29,6 +30,7 @@ test('a new PIN request preserves the active entry, but a lost target requires s
   assert.equal(name.value, 'My phone')
   flow.choose(flow.requests.value[0])
   assert.equal(flow.selected.value.id, 'B')
+  assert.equal(flow.selected.value.inviteId, undefined)
   assert.equal(pin.value, '')
   pin.value = '34'
   await poll(['A'])

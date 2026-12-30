@@ -89,6 +89,11 @@ namespace nvhttp {
     CLIENTPAIRINGSECRET  ///< Sunshine is in the client pairing secret phase
   };
 
+  struct invite_consent_t {
+    std::string invite_id;
+    std::string pairing_id;
+  };
+
   struct pair_session_t {
     struct {
       std::string uniqueID = {};
@@ -97,6 +102,7 @@ namespace nvhttp {
       client_family::observation_t family_observation = {};
     } client;
 
+    invite_consent_t consent;
     std::unique_ptr<crypto::aes_t> cipher_key = {};
     std::vector<uint8_t> clienthash = {};
 
@@ -236,7 +242,7 @@ namespace nvhttp {
    * request_id is empty.
    */
   bool
-  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name);
+  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name, const std::string &approved_invite = {});
 
   /**
    * @brief Reject one pending request and answer its waiting client.
@@ -300,6 +306,9 @@ namespace nvhttp {
   // Compare against the currently enabled certificate for this pairing.
   bool
   client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256);
+
+  std::string
+  consume_invite_consent(const std::string &uuid, const std::string &invite_id);
 
   /**
    * @brief Merge request evidence into the family record of one paired client.

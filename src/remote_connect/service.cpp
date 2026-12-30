@@ -34,6 +34,7 @@
 #include "src/logging_severity.h"
 #include "src/network.h"
 #include "src/nvhttp.h"
+#include "src/tray/tray_state.h"
 
 namespace remote_connect {
   namespace {
@@ -49,6 +50,30 @@ namespace remote_connect {
     std::atomic_bool enrollment_enabled { false };
     std::atomic<std::shared_ptr<const status_t>> published_status;
     lan_enrollment_t lan_enrollment;
+    // The tray has one notification slot. Its ID protects any newer PIN or unrelated notification.
+    struct approval_notice_t {
+      std::string uuid;
+      lan_bytes_t request_id;
+      std::uint64_t notification_id;
+    };
+    std::optional<approval_notice_t> approval_notice;
+
+    void
+    refresh_approval_notice_locked() {
+      if (!approval_notice) return;
+      const auto pending = pending_lan_approval(approval_notice->uuid);
+      if (pending && pending->request_id == approval_notice->request_id) return;
+      const auto id = approval_notice->notification_id;
+      approval_notice.reset();
+      tray_state::clear_notification_if(id);
+    }
+
+    void
+    clear_approvals_locked(std::optional<std::string_view> uuid = std::nullopt) {
+      lan_enrollment.clear_approvals(uuid);
+      refresh_approval_notice_locked();
+    }
+
     // Under pairing_mutex. Keep the most recent approval across credential delivery,
     // so a late undo cannot revoke another request for the same paired device.
     std::map<std::string, approval_receipt_t, std::less<>> approved_enrollments;
@@ -349,6 +374,7 @@ namespace remote_connect {
       if (active_invite) {
         nvhttp::cancel_pending_invite(active_invite->public_key_hex);
         lan_enrollment.clear_invite_approvals(active_invite->public_key_hex);
+        refresh_approval_notice_locked();
         active_invite.reset();
       }
     }
@@ -592,7 +618,7 @@ namespace remote_connect {
       if (!client_uuid && !withdraw_invite_locked()) {
         return false;
       }
-      lan_enrollment.clear_approvals(client_uuid);
+      clear_approvals_locked(client_uuid);
       auto grants = authorizer->devices();
       if (client_uuid) {
         std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
@@ -762,7 +788,9 @@ namespace remote_connect {
 
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(const lan_client_identity_t &identity, const lan_bytes_t &challenge,
-    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code, std::string *new_approval_id) {
+    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code,
+    std::string *new_approval_id, bool refresh_only) {
+    approval_code.clear();
     if (new_approval_id) new_approval_id->clear();
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
@@ -779,6 +807,8 @@ namespace remote_connect {
     // Pairing mutations and this commit use the same outer lock. Both the
     // mTLS identity and enabled pairing were rechecked above under that lock.
     auto credential = authorizer->device(identity.uuid);
+    // A saved client can outlive a revoked grant. Refresh must not open a new approval.
+    if (refresh_only && !credential) return std::nullopt;
     if (credential && credential->gamestream_certificate_sha256 != identity.certificate_sha256) return std::nullopt;
     const auto method = enrollment_method(identity.source);
     if (method == metrics::method_e::invite && !invite_used) {
@@ -786,11 +816,17 @@ namespace remote_connect {
       metrics::record({ metrics::action_e::invite_used, method });
     }
     const bool first_grant = !credential;
-    // A PIN authenticates GameStream. Only local panel approval grants first remote access.
     if (!credential) {
       const auto request = lan_enrollment.request_approval(*candidate, challenge);
       if (!request) return std::nullopt;
-      if (!request->approved) {
+      // Only a successful PIN handshake with explicit local-panel consent can satisfy this approval.
+      auto pairing_id = !request->approved && method == metrics::method_e::invite ?
+                          nvhttp::consume_invite_consent(identity.uuid, identity.source.invite_id) : std::string {};
+      if (!pairing_id.empty()) {
+        if (!approve_lan_enrollment(identity.uuid, request->request_id)) return std::nullopt;
+        approved_enrollments.at(identity.uuid).pairing_id = std::move(pairing_id);
+      }
+      else if (!request->approved) {
         const auto id = format_lan_hex(request->request_id);
         approval_code = id.substr(0, 8);
         // Repeated proofs use new challenges but retain the original request ID.
@@ -820,7 +856,7 @@ namespace remote_connect {
     if (first_grant) metrics::record({ authorized.success ? metrics::action_e::enrollment_success : metrics::action_e::enrollment_failed, method });
     publish_status_locked();
     if (!authorized.success) return std::nullopt;
-    lan_enrollment.clear_approvals(identity.uuid);
+    clear_approvals_locked(identity.uuid);
     if (!restart_with_current_pairings(start_reason_e::on_demand)) {
       return std::nullopt;
     }
@@ -856,6 +892,16 @@ namespace remote_connect {
     return pending;
   }
 
+  void
+  notify_lan_approval(const std::string &uuid, const lan_bytes_t &request_id, const std::string &title, const std::string &message) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    // The panel may already have acted while the HTTP handler prepared the notification.
+    const auto pending = pending_lan_approval(uuid);
+    if (!pending || pending->request_id != request_id) return;
+    const auto id = tray_state::set_notification(title, message, "locked", "open_remote-approval/" + format_lan_hex(request_id));
+    approval_notice = approval_notice_t { uuid, request_id, id };
+  }
+
   std::optional<approval_receipt_t>
   recent_lan_approval(std::string_view uuid) {
     // Do not block list requests behind a runtime update. A busy host is
@@ -886,6 +932,7 @@ namespace remote_connect {
     if (const auto receipt = recent_lan_approval(uuid)) return receipt->request_id == request_id;
     const auto pending = pending_lan_approval(uuid);
     if (!pending || pending->request_id != request_id || !lan_enrollment.approve(uuid, request_id)) return false;
+    refresh_approval_notice_locked();
     metrics::record({ metrics::action_e::approval_accepted, enrollment_method(pending->identity.source) });
     approved_enrollments[pending->identity.uuid] = { request_id, pending->identity.source, steady_clock::now() + 3min };
     return true;
@@ -899,7 +946,7 @@ namespace remote_connect {
     if (receipt->second.undone) return steady_clock::now() < receipt->second.visible_until;
 
     // Block a polling client from collecting the approval, even if runtime cleanup fails.
-    lan_enrollment.clear_approvals(uuid);
+    clear_approvals_locked(uuid);
     if (active_invite && active_invite->public_key_hex == receipt->second.source.invite_id && !withdraw_invite_locked()) return false;
     const auto method = enrollment_method(receipt->second.source);
     if (!revoke_lan_pairings(uuid)) return false;
@@ -913,7 +960,7 @@ namespace remote_connect {
   pairing_update_e
   set_lan_pairing_enabled(const std::string &client_uuid, bool enabled) {
     std::lock_guard pairing_lock(pairing_mutex);
-    if (!enabled) lan_enrollment.clear_approvals(client_uuid);
+    if (!enabled) clear_approvals_locked(client_uuid);
     const auto save = [&] {
       const bool saved = nvhttp::set_client_enabled(client_uuid, enabled);
       return saved ? pairing_update_e::success : pairing_update_e::update_failed;
@@ -972,7 +1019,7 @@ namespace remote_connect {
     retry_at.reset();
     healthy_since.reset();
     retry_delay = first_retry_delay;
-    lan_enrollment.clear_approvals();
+    clear_approvals_locked();
     approved_enrollments.clear();
     if (!stop_locked()) return false;
     devices_adopted = false;
@@ -1010,7 +1057,7 @@ namespace remote_connect {
   // host finish the same reset without rotating the network a second time.
   static bool
   finish_network_reset(const settings_t &committed) {
-    lan_enrollment.clear_approvals();
+    clear_approvals_locked();
     approved_enrollments.clear();
     // Block enrollment even if the service job has not exited yet.
     replace_settings_locked(std::nullopt);
@@ -1043,7 +1090,7 @@ namespace remote_connect {
   static bool
   stop_for_settings_locked() {
     if (!stop_locked()) return false;
-    lan_enrollment.clear_approvals();
+    clear_approvals_locked();
     restore_pending = false;
     retry_at.reset();
     healthy_since.reset();
@@ -1514,6 +1561,9 @@ namespace remote_connect {
       return;
     }
     const auto now = clock();
+    // Expire unattended approvals even when no panel is polling the client list.
+    lan_enrollment.expire(now);
+    refresh_approval_notice_locked();
     // An already open undo dialog only needs the request ID and invitation ID.
     for (auto it = approved_enrollments.begin(); it != approved_enrollments.end();) {
       auto &receipt = it->second;

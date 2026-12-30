@@ -301,6 +301,10 @@ const embeddedId = ref(idFromPath(window.location.pathname))
 // The control panel keeps ONE frame for the pages of the Web (a new frame per address was a new document: html, scripts, mount, first paint, 136 to 151 ms on the real host). It tells the frame the page by a message and the frame
 // swaps the view; the address is replaced (never pushed: Back is the panel's) so that a reload of the frame lands on the same page. At idle the chunks of the other framed pages are loaded, so the swap finds them in memory.
 const FRAMED_IDS = ['pin', 'remote-connect', 'apps', 'config', 'downloads', 'password']
+const showFramePage = (id, path) => {
+  try { history.replaceState(history.state, '', path) } catch { /* the frame can still swap its view */ }
+  embeddedId.value = id
+}
 if (embedded) {
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.data?.type !== 'foundation-frame-go' || typeof event.data.path !== 'string') return
@@ -308,8 +312,7 @@ if (embedded) {
     if (!path.startsWith('/') || path.startsWith('//')) return
     const id = idFromPath(path.split(/[?#]/, 1)[0])
     if (!FRAMED_IDS.includes(id)) return
-    try { history.replaceState(history.state, '', path) } catch { /* a frame that cannot rewrite its address keeps it */ }
-    embeddedId.value = id
+    showFramePage(id, path)
   })
   onMounted(() => window.parent.postMessage({ type: 'foundation-frame-go-ready' }, '*'))
   // Back in the title row of the page itself (MPage's arrow): the page injects this as its scene; the panel says when Back applies and gets the press (utils/framedBack.js)
@@ -398,6 +401,13 @@ const jumps = createJumpHistory({
 jumps.attach(nav.entries)
 const jumpNav = { ...nav, go: (id, params, opts) => jumps.jump(() => nav.go(id, params, opts)) }
 const jumpConfig = (params) => jumps.jump(() => openConfig(params))
+const openRemotePage = () => {
+  if (!embedded) return jumpNav.go('remote-connect')
+  const path = PAGES['remote-connect'].path
+  showFramePage('remote-connect', path)
+  // The panel owns the sidebar and Back. A view swap has no document load to report its path.
+  window.parent.postMessage({ type: 'path-update', path }, '*')
+}
 const { variant } = useBackVariant()
 const backButton = computed(() => showsButton(variant.value))
 const backChip = computed(() => showsChip(variant.value) && jumps.canBack.value)
@@ -410,7 +420,7 @@ const backPage = computed(() => {
 })
 // the playback devices of the host: the audio row shows the chosen device by its name, the setting holds an id (another system answers `unsupported`)
 const audioDevices = useAudioDevices('windows')
-provide('webShell', { hideList, nav: jumpNav, openConfig: jumpConfig, audio: audioDevices.render, refreshAudio: audioDevices.refresh, pending, showMenu, openSetting: (key) => { const entry = settingsList.searchItems.value.find((e) => e.keyName === key); if (entry) onNavigate(entry) }, askLogout: () => { logoutAsk.value = true } })
+provide('webShell', { hideList, nav: jumpNav, openConfig: jumpConfig, openRemotePage, audio: audioDevices.render, refreshAudio: audioDevices.refresh, pending, showMenu, openSetting: (key) => { const entry = settingsList.searchItems.value.find((e) => e.keyName === key); if (entry) onNavigate(entry) }, askLogout: () => { logoutAsk.value = true } })
 
 // Second lines of the list rows from live host data
 const live = useShellLive()

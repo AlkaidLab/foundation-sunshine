@@ -1588,6 +1588,7 @@ set(REMOTE_CONNECT_TEST_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_service.cpp)
 add_executable(remote_connect_unit_tests
         ${REMOTE_CONNECT_TEST_SOURCES}
+        ${CMAKE_SOURCE_DIR}/src/tray/tray_state.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/connector_status.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/core_config.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/peer_url.cpp

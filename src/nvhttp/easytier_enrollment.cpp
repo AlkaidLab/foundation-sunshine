@@ -11,7 +11,6 @@
 #include "src/config.h"
 #include "src/remote_connect/lan_access.h"
 #include "src/remote_connect/enrollment_json.h"
-#include "src/tray/tray_state.h"
 
 namespace nvhttp::easytier_enrollment {
   namespace {
@@ -139,8 +138,9 @@ namespace nvhttp::easytier_enrollment {
 
     std::string approval_code;
     std::string new_approval_id;
+    const bool refresh_only = request->header.count("X-EasyTier-Refresh-Only") != 0;
     const auto result = remote_connect::complete_lan_enrollment(
-      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id);
+      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id, refresh_only);
     if (!new_approval_id.empty()) {
       const auto clients = nvhttp::get_all_clients();
       std::string name;
@@ -151,10 +151,12 @@ namespace nvhttp::easytier_enrollment {
         }
       }
       const auto &locale = config::sunshine.locale;
-      const std::string title = locale == "zh" ? "允许此设备异地直连" : locale == "zh_TW" ? "允許此裝置遠端直連" : "Allow remote direct connections";
-      const std::string message = locale == "zh" ? "点击核对设备并完成一次性确认。" : locale == "zh_TW" ? "點擊核對裝置並完成一次性確認。" : "Click to verify the device and approve it once.";
+      const std::string title = locale == "zh" ? "远程连接申请待确认" : locale == "zh_TW" ? "遠端連線申請待確認" : "Remote connection request pending";
+      const std::string message = locale == "zh" ? "点击核对设备和 Moonlight 上的确认码，再决定是否允许远程连接。" :
+                                  locale == "zh_TW" ? "點擊核對裝置和 Moonlight 上的確認碼，再決定是否允許遠端連線。" :
+                                                      "Click to check the device and the code shown in Moonlight before allowing remote access.";
       const auto heading = name.empty() ? title : title + " · " + name;
-      tray_state::set_notification(heading, message, "locked", "open_remote-approval/" + new_approval_id);
+      remote_connect::notify_lan_approval(identity->uuid, *challenge_bytes, heading, message);
     }
     if (!approval_code.empty()) {
       auto headers = response_headers;

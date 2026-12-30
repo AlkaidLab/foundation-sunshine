@@ -882,8 +882,11 @@ test('the PIN form never posts without a confirmed request ID', async t => {
   })
   const form = usePin()
   assert.equal(await form.pairClient('1234', 'TV', 'request-id'), true)
+  assert.equal(await form.pairClient('1234', 'TV', 'remote-id', 'invite-id'), true)
+  assert.equal(await form.pairClient('1234', 'TV', undefined, 'invite-id'), false)
   assert.equal(await form.pairClient('1234', 'TV'), false)
   assert.deepEqual(sent, [
     ['/api/pin', { pin: '1234', name: 'TV', id: 'request-id' }],
+    ['/api/pin', { pin: '1234', name: 'TV', id: 'remote-id', approveInvite: 'invite-id' }],
   ])
 })

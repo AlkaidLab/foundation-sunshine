@@ -30,19 +30,19 @@ export function usePendingPin(active, inviteId, pin, name) {
 
     const controller = new AbortController()
     // The shared poller keeps only standard GameStream display fields.
-    let sources = new Map()
+    let details = new Map()
     const pending = createPairingPending({
       hostApi: {
         async getJson(path) {
           const data = await apiJson(path, { signal: controller.signal })
           const requests = requestsForInvite(data.requests, invitation)
-          sources = new Map(requests.map(row => [row.id, row.source]))
+          details = new Map(requests.map(row => [row.id, { source: row.source, inviteId: row.invite_id }]))
           return { ...data, requests }
         },
       },
     })
     const unwatch = watch(pending.requests, (list) => {
-      requests.value = list.map(row => ({ ...row, source: sources.get(row.id) }))
+      requests.value = list.map(row => ({ ...row, ...details.get(row.id) }))
       choose(pinTarget(requests.value, selectedId.value, picking))
     })
     pending.start()

@@ -83,7 +83,8 @@ namespace remote_connect {
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(
     const lan_client_identity_t &identity, const lan_bytes_t &challenge,
-    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code, std::string *new_approval_id = nullptr);
+    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code,
+    std::string *new_approval_id = nullptr, bool refresh_only = false);
 
   // Short-lived panel recovery information. Never written to the device record.
   struct approval_receipt_t {
@@ -91,11 +92,14 @@ namespace remote_connect {
     connection_source_t source;
     std::chrono::steady_clock::time_point visible_until;
     bool undone = false;
+    std::string pairing_id;
   };
   std::optional<approval_receipt_t>
   recent_lan_approval(std::string_view uuid);
   std::optional<lan_approval_t>
   pending_lan_approval(std::string_view uuid);
+  void
+  notify_lan_approval(const std::string &uuid, const lan_bytes_t &request_id, const std::string &title, const std::string &message);
   bool
   approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id);
   // Undo only this panel approval, before or after credential delivery.
