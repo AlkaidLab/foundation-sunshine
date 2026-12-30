@@ -483,11 +483,6 @@ namespace confighttp::assets {
 
   void
   register_routes(https_server_t &server) {
-#ifdef _WIN32
-    if (const auto error = remove_legacy_previews(platf::appdata())) {
-      BOOST_LOG(warning) << "Could not clean up legacy poster previews: " << error.message();
-    }
-#endif
     server.resource["^/$"]["GET"] = getIndexPage;
     server.resource["^/pin/?$"]["GET"] = getPinPage;
     server.resource["^/remote-connect/?$"]["GET"] = getRemoteConnectPage;

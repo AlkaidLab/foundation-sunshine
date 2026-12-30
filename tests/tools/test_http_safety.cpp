@@ -387,25 +387,6 @@ TEST_F(HttpSafety, AllowsFlatAssetsAndNestedCovers) {
   EXPECT_FALSE(resolve(""));
 }
 
-#ifdef _WIN32
-TEST_F(HttpSafety, LegacyPosterCacheIsPrivateAndOnlyGeneratedFilesAreRemoved) {
-  const auto cache = directory / "covers/cache/poster";
-  fs::create_directories(cache);
-  for (const auto *name : { "123-preview.png", "456-preview.jpg", "789-full.png", "mine.png" }) {
-    std::ofstream(cache / name) << "image";
-  }
-  EXPECT_FALSE(resolve("cache/poster/123-preview.png"));
-  EXPECT_FALSE(resolve("./CACHE/Poster/456-preview.jpg"));
-  EXPECT_FALSE(confighttp::assets::remove_legacy_previews(directory));
-  EXPECT_FALSE(fs::exists(cache / "123-preview.png"));
-  EXPECT_FALSE(fs::exists(cache / "456-preview.jpg"));
-  EXPECT_FALSE(fs::exists(cache / "789-full.png"));
-  EXPECT_TRUE(fs::exists(cache / "mine.png"));
-  EXPECT_TRUE(resolve("sub/image.png"));
-  EXPECT_FALSE(confighttp::assets::remove_legacy_previews(directory));
-}
-#endif
-
 TEST_F(HttpSafety, RejectsTraversalRootedPathsAndAlternateStreams) {
   EXPECT_FALSE(resolve("../covers-sibling/private.png"));
   EXPECT_FALSE(resolve(directory / "covers-sibling/private.png"));
