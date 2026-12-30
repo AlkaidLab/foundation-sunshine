@@ -1542,7 +1542,7 @@ namespace {
 TEST(TelemetryUserReport, AReportIsOnDiskWhenTheAnswerIsGivenEvenWhileAnotherThreadKeepsFlushing) {
   harness_t h;
   h.consent = { false, true };
-  const json report = json::array({ json { { "kind", "error" }, { "name", "user_report" }, { "props", json { { "category", "bug" }, { "component", "panel" }, { "message", "kept" } } } } });
+  json report = json::array({ json { { "kind", "error" }, { "name", "user_report" }, { "props", json { { "category", "bug" }, { "component", "panel" } } } } });
   // a guard, so that a failed assertion leaves through here as well: the thread is stopped and joined before the harness it uses goes away (a joinable thread that is destroyed ends the program)
   struct flusher_t {
     std::atomic<bool> stop { false };
@@ -1555,10 +1555,24 @@ TEST(TelemetryUserReport, AReportIsOnDiskWhenTheAnswerIsGivenEvenWhileAnotherThr
       if (thread.joinable()) thread.join();
     }
   } flusher { *h.svc };
+  std::set<fs::path> seen;
   for (std::size_t i = 1; i <= 40; ++i) {
+    const auto message = "report " + std::to_string(i);
+    report[0]["props"]["message"] = message;
     ASSERT_EQ(h.svc->ingest("web", "1", report), 1u);
-    // the process could end right here: the report must already be in the queue directory, not only in a buffer that another thread holds
-    EXPECT_GE(queue_files(h.dir.path), i) << "report " << i << " is not on disk when the page was told it was accepted";
+    // Older reports can be evicted and the flusher can add unrelated batches.
+    // Check this report on disk immediately, before any further submission.
+    bool found = false;
+    for (const auto &file : fs::directory_iterator(h.dir.path / "queue")) {
+      const auto &path = file.path();
+      if (path.extension() != ".json" || disk_queue_t::delivery_of_name(path) != delivery_e::feedback || !seen.insert(path).second) continue;
+      const auto batch = json::parse(std::ifstream(path));
+      const auto &event = batch.at("events").at(0);
+      ASSERT_EQ(event.at("name"), "user_report");
+      ASSERT_EQ(event.at("props").at("message"), message);
+      found = true;
+    }
+    ASSERT_TRUE(found) << message << " is not on disk when the page was told it was accepted";
   }
 }
 

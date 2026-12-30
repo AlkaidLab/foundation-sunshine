@@ -163,7 +163,19 @@ The response keeps the existing shape: {"status": true|false} plus an
 error string when the request is rejected. A missing or expired id yields
 status=false; it does not change the HTTP status of the legacy endpoint.
 
-POST /api/pin remains unchanged and accepts the same optional id.
+POST /api/pin accepts the same optional id. A local panel can explicitly
+combine pairing and remote access by submitting both the selected request's
+`id` and its `invite_id` as `approveInvite`. Only offer this action with a
+button that clearly states both permissions. A mismatched invitation leaves
+the request pending. The consent applies only after successful pairing and
+proof by that device through the same live invitation. Omitting the field
+keeps the separate remote approval flow. For combined approval, the local
+panel can match `recentRemoteApproval.pairingId` to the selected PIN request.
+Use the receipt’s device UUID and approval request ID for undo.
+
+When refreshing an existing remote grant on the LAN, Moonlight can send
+`X-EasyTier-Refresh-Only: 1` on the enrollment completion request. A missing
+grant then fails without creating a new approval or notifying the host.
 
 ## Limits and failure behaviour
 

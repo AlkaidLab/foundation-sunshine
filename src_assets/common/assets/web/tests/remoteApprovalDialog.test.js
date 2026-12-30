@@ -4,6 +4,64 @@ import { readFileSync } from 'node:fs'
 import { startHarness } from './helpers/editorHarness.js'
 import { click, findAll, isDisabled, textOf } from './helpers/fakeDom.js'
 
+test('only an invited PIN offers remote consent and its own receipt opens undo', async t => {
+  const messages = JSON.parse(readFileSync(new URL('../public/assets/locale/zh.json', import.meta.url), 'utf8'))
+  const original = globalThis.location
+  globalThis.location = new URL('https://localhost/pin#pairing')
+  const harness = await startHarness()
+  let page
+  t.after(async () => {
+    page?.unmount()
+    await harness.close()
+    globalThis.location = original
+  })
+  const posts = []
+  const invitation = 'a'.repeat(64)
+  let invited = false
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.startsWith('/api/pairing/pending')) {
+      if (url.includes('since=')) return new Promise(() => {})
+      const source = invited ? { kind: 'overlay', invited: true } : { kind: 'lan' }
+      return Response.json({ generation: 1, requests: [{
+        id: 'target', device_name: 'Phone', expires_at: Math.floor(Date.now() / 1000) + 300,
+        source, invite_id: invited ? invitation : undefined,
+      }] })
+    }
+    if (url === '/api/clients/list') {
+      const receipt = (pairingId, uuid) => ({
+        uuid, name: 'Phone', recentRemoteApproval: { pairingId, inviteId: invitation,
+          requestId: uuid.repeat(64), code: uuid.repeat(8), source: { kind: 'overlay', invited: true } },
+      })
+      return Response.json({ status: true, remoteConnect: { enabled: true, running: true, canApproveEnrollment: true },
+        named_certs: posts.length ? [receipt('other', 'b'), receipt('target', 'c')] : [] })
+    }
+    if (options?.method === 'POST') posts.push([url, JSON.parse(options.body)])
+    return Response.json({ status: true, profiles: [] })
+  })
+  const { default: Pin } = await harness.load('/views/Pin.vue')
+  page = await harness.mount(Pin, {}, {}, { messages })
+  assert.equal(page.buttons('配对并允许远程连接').length, 0)
+  assert.doesNotMatch(page.text(), /通过互联网连接本机/)
+  page.unmount()
+  invited = true
+  page = await harness.mount(Pin, {}, {}, { messages })
+  assert.match(page.text(), /通过互联网连接本机/)
+  for (const digit of '1234') {
+    const key = findAll(page.root, el => el.tagName === 'button' && textOf(el) === digit)[0]
+    click(key)
+    await page.settle(1)
+  }
+  assert.deepEqual(posts, [])
+  await page.press(page.button('配对并允许远程连接'))
+  assert.deepEqual(posts, [['/api/pin', { pin: '1234', id: 'target', name: 'Phone', approveInvite: invitation }]])
+  const dialog = findAll(page.root, el => el.tagName === 'dialog' && el.open)[0]
+  assert.match(textOf(dialog), /撤销授权/)
+  assert.doesNotMatch(textOf(dialog), /cccccccc|bbbbbbbb/)
+  await page.settle(36)
+  await page.press(findAll(dialog, el => el.tagName === 'button' && textOf(el).includes('撤销授权'))[0])
+  assert.deepEqual(posts[1], ['/api/clients/undo-remote-enrollment', { uuid: 'c', request_id: 'c'.repeat(64) }])
+})
+
 test('the panel can undo the exact approval after the list refreshes, including after a failed undo', async () => {
   const messages = JSON.parse(readFileSync(new URL('../public/assets/locale/zh.json', import.meta.url), 'utf8'))
   const requestId = '1234abcd'.repeat(8)
@@ -126,6 +184,52 @@ test('lost approval reply opens undo, and revisiting Clients recovers both opera
     ['/api/clients/approve-remote-enrollment', { uuid: 'tablet', request_id: requestId }],
     ['/api/remote-connect/invite/cancel', { id: invitation }],
   ])
+})
+
+test('a stale approval notification can be dismissed without replaying it on refresh or changing a device', async t => {
+  const messages = JSON.parse(readFileSync(new URL('../public/assets/locale/zh.json', import.meta.url), 'utf8'))
+  const originalLocation = globalThis.location
+  const originalHistory = globalThis.history
+  globalThis.location = new URL('https://localhost/pin?remoteApproval=' + 'd'.repeat(64) + '&keep=1#clients')
+  const state = { page: 'pin' }
+  globalThis.history = {
+    state,
+    replaceState(saved, _, path) {
+      assert.equal(saved, state)
+      globalThis.location = new URL(path, globalThis.location)
+    },
+  }
+  const harness = await startHarness()
+  let page
+  t.after(async () => {
+    page?.unmount()
+    await harness.close()
+    globalThis.location = originalLocation
+    globalThis.history = originalHistory
+  })
+  const posts = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options?.method === 'POST') posts.push(url)
+    if (url === '/api/clients/list') return Response.json({
+      status: true, named_certs: [{ uuid: 'phone', name: 'Phone' }],
+      remoteConnect: { enabled: true, canApproveEnrollment: true, runtimeStateKnown: true },
+    })
+    return Response.json({})
+  })
+  const { default: Pin } = await harness.load('/views/Pin.vue')
+  page = await harness.mount(Pin, {}, {}, { messages })
+  const warning = messages.connections.remote_enrollment_unavailable
+  const banner = findAll(page.root, el => el.attrs.role === 'alert' && textOf(el).includes(warning))[0]
+  assert.ok(banner)
+  const close = findAll(banner, el => el.tagName === 'button' && el.attrs['aria-label'] === messages._common.close)[0]
+  assert.ok(close)
+  await page.press(close)
+  assert.ok(!page.text().includes(warning))
+  assert.equal(globalThis.location.href, 'https://localhost/pin?keep=1#clients')
+  page.unmount()
+  page = await harness.mount(Pin, {}, {}, { messages })
+  assert.ok(!page.text().includes(warning))
+  assert.deepEqual(posts, [])
 })
 
 test('leaving the pairing page while it loads does not start a background poll', async t => {

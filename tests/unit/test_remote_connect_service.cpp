@@ -37,6 +37,7 @@
 #include "src/remote_connect/peer_url.h"
 #include "src/remote_connect/service.h"
 #include "src/remote_connect/settings.h"
+#include "src/tray/tray_state.h"
 #include <nlohmann/json.hpp>
 
 #include "test_temp_paths.h"
@@ -51,6 +52,13 @@ namespace nvhttp {
   std::map<std::string, remote_connect::lan_bytes_t> paired_certificates;
   std::set<std::string> disabled_clients;
   bool save_pairing_allowed = true;
+  std::string consent_for_phone;
+
+  std::string consume_invite_consent(const std::string &uuid, const std::string &invite_id) {
+    if (uuid != "phone" || invite_id.empty() || consent_for_phone != invite_id) return {};
+    consent_for_phone.clear();
+    return "phone-pairing";
+  }
 
   bool is_client_enabled(const std::string &uuid) {
     return paired_certificates.contains(uuid) && !disabled_clients.contains(uuid);
@@ -789,7 +797,7 @@ TEST(RemoteConnectService, ConflictingStartupSwitchRejectsWritesInBothDirections
   }
 }
 
-enum class enrollment_case_e { host_confirmation, existing_grant, invitation, undo_before_delivery, undo_after_delivery };
+enum class enrollment_case_e { host_confirmation, existing_grant, invitation, combined_pin, undo_before_delivery, undo_after_delivery, expire_notice, cancel_invite };
 class RemoteConnectLanEnrollment: public testing::TestWithParam<enrollment_case_e> {};
 
 TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheDevice) {
@@ -809,7 +817,8 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   identity.certificate_sha256.fill(0x43);
   const bool undo_before = GetParam() == enrollment_case_e::undo_before_delivery;
   const bool undo_after = GetParam() == enrollment_case_e::undo_after_delivery;
-  const bool invited = GetParam() == enrollment_case_e::invitation || undo_after;
+  const bool combined = GetParam() == enrollment_case_e::combined_pin;
+  const bool invited = GetParam() == enrollment_case_e::invitation || combined || undo_after || GetParam() == enrollment_case_e::cancel_invite;
   const auto invite = invited ? issue_pairing_invite() : std::nullopt;
   ASSERT_EQ(invite.has_value(), invited);
   identity.source = { source_kind_e::lan, {}, "192.168.5.7", {} };
@@ -830,7 +839,8 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   ASSERT_EQ(length, public_key.size());
   std::string approval_code;
   std::string new_approval_id;
-  const auto enroll = [&](const lan_challenge_t &current, std::optional<lan_enrollment_result_t> &result) {
+  bool grant_revoked = false;
+  const auto enroll = [&](const lan_challenge_t &current, std::optional<lan_enrollment_result_t> &result, bool refresh_only = false) {
     key_t host(EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, current.host_ephemeral_public_key.data(), 32), EVP_PKEY_free);
     ctx_t derive(EVP_PKEY_CTX_new(client.get(), nullptr), EVP_PKEY_CTX_free);
     ASSERT_TRUE(host);
@@ -850,11 +860,20 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     ASSERT_NE(HMAC(EVP_sha256(), shared.data(), static_cast<int>(shared.size()), transcript.data(), transcript.size(), proof.data(), &produced), nullptr);
     ASSERT_EQ(produced, proof.size());
     approval_code.clear();
-    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code, &new_approval_id);
+    result = complete_lan_enrollment(identity, current.challenge, public_key, proof, approval_code, &new_approval_id, refresh_only, &grant_revoked);
   };
   std::optional<lan_enrollment_result_t> result;
-  enroll(*challenge, result);
-  if (!existing_grant) {
+  nvhttp::consent_for_phone = combined ? identity.source.invite_id : "";
+  enroll(*challenge, result, existing_grant);
+  EXPECT_FALSE(grant_revoked);
+  if (combined) {
+    EXPECT_TRUE(nvhttp::consent_for_phone.empty());
+    EXPECT_EQ(counts[action::approval_requested], 0);
+    EXPECT_EQ(counts[action::approval_accepted], 1);
+    const auto receipt = recent_lan_approval(identity.uuid);
+    ASSERT_TRUE(receipt);
+    EXPECT_EQ(receipt->pairing_id, "phone-pairing");
+  } else if (!existing_grant) {
     ASSERT_FALSE(result);
     EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
     const auto pending = pending_lan_approval(identity.uuid);
@@ -862,6 +881,29 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     EXPECT_EQ(pending->identity.source, identity.source);
     EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
     EXPECT_EQ(new_approval_id, format_lan_hex(pending->request_id));
+    tray_state::set_streaming("Game");
+    notify_lan_approval(identity.uuid, pending->request_id, "Approval", "Review");
+    const auto notice = tray_state::get().notification;
+    ASSERT_TRUE(notice.active);
+    EXPECT_EQ(notice.action, "open_remote-approval/" + new_approval_id);
+    EXPECT_EQ(tray_state::to_json().at("status"), "notification");
+    if (GetParam() == enrollment_case_e::expire_notice || GetParam() == enrollment_case_e::cancel_invite) {
+      const auto now = std::chrono::steady_clock::now();
+      check_runtime_at(now + 1min);
+      EXPECT_EQ(tray_state::get().notification.id, notice.id);
+      if (invite) {
+        ASSERT_TRUE(cancel_pairing_invite(invite->config.client_public_key));
+      } else {
+        check_runtime_at(now + 3min);
+      }
+      EXPECT_FALSE(pending_lan_approval(identity.uuid));
+      EXPECT_EQ(tray_state::to_json().at("status"), "streaming");
+      // A delayed HTTP handler must not publish the stale action again.
+      notify_lan_approval(identity.uuid, pending->request_id, "Approval", "Review");
+      EXPECT_FALSE(tray_state::get().notification.active);
+      tray_state::set_idle();
+      return;
+    }
     const auto retry_challenge = issue_lan_challenge(identity);
     ASSERT_TRUE(retry_challenge);
     enroll(*retry_challenge, result);
@@ -871,6 +913,8 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     // Neither an unrelated device nor a stale confirmation can approve this request.
     EXPECT_FALSE(approve_lan_enrollment("tablet", pending->request_id));
     EXPECT_FALSE(approve_lan_enrollment(identity.uuid, retry_challenge->challenge));
+    EXPECT_EQ(tray_state::get().notification.id, notice.id);
+    if (undo_before) tray_state::set_pairing_required("Other device");
     EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
     if (invite) {
       EXPECT_EQ(start_keys().back(), std::vector<std::string> { invite->config.client_public_key });
@@ -882,6 +926,13 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
       EXPECT_FALSE(allows_stream(invite->config.host_virtual_ipv4, identity.source.address, identity.uuid));
     }
     ASSERT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
+    if (undo_before) {
+      EXPECT_EQ(tray_state::get().notification.action, "open_pin");
+      tray_state::clear_pairing_required();
+    }
+    EXPECT_FALSE(tray_state::get().notification.active);
+    EXPECT_EQ(tray_state::to_json().at("status"), "streaming");
+    tray_state::set_idle();
     // Approval alone is not a device grant. The client still has to complete enrollment.
     if (invite) {
       EXPECT_FALSE(allows_stream(invite->config.host_virtual_ipv4, identity.source.address, identity.uuid));
@@ -940,6 +991,17 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
       EXPECT_FALSE(recent_lan_approval(identity.uuid));
       EXPECT_FALSE(approve_lan_enrollment(identity.uuid, pending->request_id));
       identity.source = { source_kind_e::lan, {}, "192.168.5.7", {} };
+      const auto refresh = issue_lan_challenge(identity);
+      ASSERT_TRUE(refresh);
+      enroll(*refresh, result, true);
+      EXPECT_FALSE(result);
+      EXPECT_TRUE(grant_revoked);
+      enroll(*refresh, result, true);
+      EXPECT_FALSE(result);
+      EXPECT_FALSE(grant_revoked);
+      EXPECT_TRUE(approval_code.empty());
+      EXPECT_TRUE(new_approval_id.empty());
+      EXPECT_FALSE(pending_lan_approval(identity.uuid));
       const auto next = issue_lan_challenge(identity);
       ASSERT_TRUE(next);
       enroll(*next, result);
@@ -1033,8 +1095,12 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
 
 INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment,
   testing::Values(enrollment_case_e::host_confirmation, enrollment_case_e::existing_grant, enrollment_case_e::invitation,
-                  enrollment_case_e::undo_before_delivery, enrollment_case_e::undo_after_delivery),
+                  enrollment_case_e::undo_before_delivery, enrollment_case_e::undo_after_delivery,
+                  enrollment_case_e::expire_notice, enrollment_case_e::cancel_invite, enrollment_case_e::combined_pin),
   [](const auto &info) {
+    if (info.param == enrollment_case_e::combined_pin) return "ExplicitPinConsent";
+    if (info.param == enrollment_case_e::expire_notice) return "UnattendedApprovalExpires";
+    if (info.param == enrollment_case_e::cancel_invite) return "CancelledInviteClearsNotice";
     if (info.param == enrollment_case_e::undo_before_delivery) return "UndoBeforeDelivery";
     if (info.param == enrollment_case_e::undo_after_delivery) return "UndoAfterDelivery";
     if (info.param == enrollment_case_e::invitation) return "RemoteInvitation";

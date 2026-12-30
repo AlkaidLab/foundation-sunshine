@@ -6,7 +6,7 @@
         <MButton class="remote-help-action" variant="text" icon="verified_user" @click="securityOpen = true">{{ $t('connections.remote_security_title') }}</MButton>
         <MButton class="remote-help-action" variant="text" icon="handshake" :title="relay.title" aria-haspopup="dialog" @click="relayOpen = true">{{ relay.button }}</MButton>
       </div>
-      <RemoteInviteNotice :pin="pin" />
+      <RemoteInviteNotice v-if="!pairSheet?.showPairing" :pin="pin" @resume="pairSheet.resumePairing()" />
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-if="remoteConnectMessage" :tone="remoteConnectMessageTone">{{ remoteConnectMessage }}</MBanner>
       <MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }} <MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton></MBanner>
@@ -66,13 +66,21 @@
         <template #action><MChip v-if="remoteServiceStatus" :tone="remoteServiceStatus.tone" :icon="remoteServiceStatus.icon" role="status">{{ $t(remoteServiceStatus.key) }}</MChip></template>
         <MGroup><MSwitchItem :model-value="remoteConnect.enabled" :title="$t('connections.remote_access_enable')" :info="$t(remoteSwitchInfo)" :disabled="remoteSwitchDisabled" @update:model-value="setRemoteConnectEnabled" /></MGroup>
       </MSection>
-      <MSection :title="`④ ${$t('connections.title')}`">
+      <MSection :title="`④ ${$t('connections.remote_step_invite')}`">
+        <MGroup>
+          <MItem action :disabled="!pairSheet?.canInvite || remoteConnectSaving" icon="hub" :title="$t('connections.remote_invite')" :text="$t('connections.remote_step_invite_hint')" @click="pairSheet.openPairing('remote')"><template #trail><MIcon name="chevron_right" /></template></MItem>
+        </MGroup>
+      </MSection>
+      <MSection :title="`⑤ ${$t('connections.remote_step_pair')}`">
+        <RemoteApprovalCard v-for="client in pendingApprovals" :key="client.remoteEnrollment.requestId" :client="client" @review="reviewApproval" />
         <MGroup class="pin-net">
-          <MItem v-if="remoteConnect.canApproveEnrollment && remoteConnect.enabled && remoteConnect.running && !remoteConnect.applyPending" href="/pin#pairing-remote" icon="qr_code_2" :title="$t('connections.remote_invite')" :text="$t('pin.qr_generate')"><template #trail><MIcon name="chevron_right" /></template></MItem>
+          <MItem action icon="dialpad" :title="$t('connections.add')" :text="$t('connections.remote_step_pair_hint')" @click="pairSheet.openPairing('pin')"><template #trail><MIcon name="chevron_right" /></template></MItem>
           <MItem href="/pin" icon="devices" :title="$t('navbar.clients')" :text="$t('connections.manage_clients')"><template #trail><MIcon name="chevron_right" /></template></MItem>
         </MGroup>
       </MSection>
     </MPage>
+    <PairingSheet ref="pairSheet" guided :pin="pin" @notice="showNotice" @paired="refreshClients" @approve="reviewApproval" @granted="reviewApproval" />
+    <MSnackbar v-model="noticeOpen" :message="notice" />
     <MDialog v-model="helpOpen" class="remote-help-dialog" :title="$t('connections.remote_help_title')" icon="help" tone="info">
       <ol class="remote-help-steps">
         <li v-for="(step, index) in helpSteps" :key="index"><span class="remote-help-step-number">{{ index + 1 }}</span><span>{{ step }}</span></li>
@@ -139,7 +147,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MBanner, MButton, MChip, MDialog, MEmpty, MField, MFooter, MGroup, MIcon, MItem, MPage, MSection, MSheet, MSwitchItem, remoteTexts } from 'foundation-ui/vue'
+import { MBanner, MButton, MChip, MDialog, MEmpty, MField, MFooter, MGroup, MIcon, MItem, MPage, MSection, MSheet, MSnackbar, MSwitchItem, remoteTexts } from 'foundation-ui/vue'
+import PairingSheet from '../components/PairingSheet.vue'
+import RemoteApprovalCard from '../components/RemoteApprovalCard.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import { usePin } from '../composables/usePin.js'
 import RemoteInviteNotice from '../components/RemoteInviteNotice.vue'
@@ -188,6 +198,22 @@ const remoteServiceStatus = computed(() => {
 })
 const pin = usePin(t)
 const { clientsAt, loading, listError, remoteConnect, remoteConnectLoaded, remoteConnectSaving, remoteConnectMessage, remoteConnectMessageTone, refreshClients } = pin
+const pairSheet = ref(null)
+const notice = ref('')
+const noticeOpen = ref(false)
+function showNotice(message) {
+  notice.value = message
+  noticeOpen.value = true
+}
+const pendingApprovals = computed(() => remoteConnect.value.canApproveEnrollment
+  ? pin.clients.value.filter(client => client.remoteEnrollment) : [])
+async function reviewApproval(client) {
+  const id = client.remoteEnrollment?.requestId || client.recentRemoteApproval?.requestId
+  if (!remoteConnect.value.canApproveEnrollment || !/^[a-f0-9]{64}$/.test(id)) return
+  // Hand off the temporary tunnel to the existing short-code confirmation and undo dialog.
+  if (pairSheet.value?.showPairing) await pairSheet.value.closePairing(true)
+  window.location.assign('/pin?remoteApproval=' + id)
+}
 const draft = useRemotePeerDraft(pin, t, () => {})
 const {
   remoteSwitchDisabled, remoteSwitchInfo, setRemoteConnectEnabled, startConfirm, confirmStart,

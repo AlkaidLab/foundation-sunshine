@@ -89,6 +89,8 @@ namespace remote_connect {
     clear_invite_approvals(std::string_view invite_id);
     void
     clear_approvals(std::optional<std::string_view> uuid = std::nullopt);
+    void
+    expire(clock_t::time_point now);
 
   private:
     struct approval_entry_t {

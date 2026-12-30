@@ -87,6 +87,11 @@ namespace remote_connect {
     return static_cast<std::uint8_t>(value + 2);
   }
 
+  void lan_enrollment_t::expire(clock_t::time_point now) {
+    std::lock_guard lock(mutex_);
+    prune_locked(now);
+  }
+
   void lan_enrollment_t::prune_locked(clock_t::time_point now) {
     for (auto it = pending_.begin(); it != pending_.end();) {
       if (it->second->expires_at <= now) it = pending_.erase(it);

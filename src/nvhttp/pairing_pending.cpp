@@ -476,7 +476,7 @@ namespace nvhttp::pairing_pending {
   }
 
   std::optional<taken_t>
-  take(const std::string &request_id) {
+  take(const std::string &request_id, const std::string &approved_invite) {
     std::lock_guard lock { mutex };
     purge_expired_locked(std::chrono::steady_clock::now());
 
@@ -494,12 +494,14 @@ namespace nvhttp::pairing_pending {
       }
     }
 
-    if (selected == entries.end()) {
+    if (selected == entries.end() || (!approved_invite.empty() &&
+        (request_id.empty() || selected->second.source.invite_id != approved_invite))) {
       return std::nullopt;
     }
 
     taken_t result;
     result.session = std::move(selected->second.session);
+    if (!approved_invite.empty()) result.session.consent = { approved_invite, selected->first };
     result.request_id = selected->first;
     result.device_name = std::move(selected->second.device_name);
     result.response = std::move(selected->second.response);

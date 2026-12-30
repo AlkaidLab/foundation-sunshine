@@ -110,6 +110,7 @@ namespace nvhttp {
       bool enabled { true };
       client_family::record_t family;
       std::int64_t last_session_ended { 0 };
+      invite_consent_t consent;  // Single use, never serialized.
       // The pairing owns the authorization. Existing sessions only hold weak references.
       std::shared_ptr<const client_session::authorization_t> session_authorization;
     };
@@ -307,13 +308,14 @@ namespace nvhttp {
     }
 
     void
-    add_authorized_client(const std::string &name, std::string &&cert, client_family::record_t family) {
+    add_authorized_client(const std::string &name, std::string &&cert, client_family::record_t family, invite_consent_t consent = {}) {
       std::lock_guard mutation_lock { client_mutation_mutex };
       named_cert_t named_cert;
       named_cert.name = name;
       named_cert.cert = std::move(cert);
       named_cert.uuid = uuid_util::uuid_t::generate().string();
       named_cert.family = std::move(family);
+      named_cert.consent = std::move(consent);
       {
         std::unique_lock<std::shared_mutex> ul(client_state_mutex);
         // A client that pairs again with the certificate it already has is the same device: it keeps its entry and its UUID
@@ -325,6 +327,7 @@ namespace nvhttp {
         if (same_cert != client_root.named_devices.end()) {
           BOOST_LOG(info) << "Client paired again with its certificate; keeping its entry [client="sv << masked_client_id(same_cert->uuid) << ']';
           same_cert->name = named_cert.name;
+          same_cert->consent = std::move(named_cert.consent);
           if (named_cert.family.family != client_family::family_e::unknown) {
             same_cert->family = std::move(named_cert.family);
           }
@@ -606,7 +609,8 @@ namespace nvhttp {
 
       std::unique_lock lock { client_state_mutex };
       for (auto &previous : client_root.named_devices) {
-        if (!previous.session_authorization) continue;
+        // A newly paired client may still be registering before its first session.
+        if (!previous.enabled || (!previous.session_authorization && previous.consent.invite_id.empty())) continue;
         const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
           return loaded.enabled && loaded.uuid == previous.uuid &&
                  (loaded.cert == previous.cert ||
@@ -614,6 +618,7 @@ namespace nvhttp {
         });
         if (match != client.named_devices.end()) {
           match->session_authorization = std::move(previous.session_authorization);
+          match->consent = std::move(previous.consent);
         }
       }
       http::unique_id = std::move(*unique_id_p);
@@ -902,7 +907,7 @@ namespace nvhttp {
 
       client.family_observation.now = client_family::unix_now();
       auto family = client_family::merge({}, client.family_observation);
-      add_authorized_client(client.name, std::move(client.cert), std::move(family));
+      add_authorized_client(client.name, std::move(client.cert), std::move(family), std::move(sess.consent));
     }
     else {
       tree.put("root.paired", 0);
@@ -922,7 +927,7 @@ namespace nvhttp {
   }
 
   bool
-  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name) {
+  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name, const std::string &approved_invite) {
     if (pin.size() != 4) {
       BOOST_LOG(warning) << "Cannot apply PIN: expected 4 digits, got " << pin.size();
       return false;
@@ -933,7 +938,7 @@ namespace nvhttp {
     }
 
     std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
-    auto pending = pairing_pending::take(request_id);
+    auto pending = pairing_pending::take(request_id, approved_invite);
     if (!pending) {
       BOOST_LOG(warning) << "Cannot apply PIN because the pending pairing session is no longer available";
       return false;
@@ -1003,8 +1008,8 @@ namespace nvhttp {
   }
 
   void
-  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family) {
-    add_authorized_client(name, std::move(cert), std::move(family));
+  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family, invite_consent_t consent) {
+    add_authorized_client(name, std::move(cert), std::move(family), std::move(consent));
   }
 #endif
 
@@ -1158,6 +1163,18 @@ namespace nvhttp {
     return false;
   }
 
+  std::string
+  consume_invite_consent(const std::string &uuid, const std::string &invite_id) {
+    if (invite_id.empty()) return {};
+    std::unique_lock lock { client_state_mutex };
+    for (auto &client : client_root.named_devices) {
+      if (client.uuid == uuid && client.enabled && client.consent.invite_id == invite_id) {
+        return std::exchange(client.consent, {}).pairing_id;
+      }
+    }
+    return {};
+  }
+
   bool
   set_client_enabled(const std::string &uuid, bool enabled) {
     std::lock_guard mutation_lock { client_mutation_mutex };
@@ -1180,6 +1197,7 @@ namespace nvhttp {
     }
     if (!enabled) {
       found->session_authorization.reset();
+      found->consent = {};
     }
     return true;
   }

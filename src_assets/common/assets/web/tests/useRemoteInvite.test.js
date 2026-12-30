@@ -129,18 +129,66 @@ test('an old cancellation result cannot clear or mark a replacement invitation a
   assert.equal(pin.inviteCancelFailed.value, false)
 })
 
-test('navigation cancels an unused invite but preserves the one handing over to an approved phone', async t => {
+test('navigation preserves a live invite and only a matching host snapshot restores its QR', async t => {
   const unused = setup(t)
   await unused.flow.generate()
+  const image = unused.flow.image.value
   unused.scope.stop()
-  assert.deepEqual(unused.calls.at(-1), ['/api/remote-connect/invite/cancel', { id: invite.id }])
+  assert.equal(unused.calls.length, 1)
+  const next = setup(t)
+  next.pin.issuedInvite(invite.id)
+  assert.equal(next.flow.resume(invite.id), null)
+  next.remoteConnect.value = { ...next.remoteConnect.value, activeInviteId: invite.id }
+  assert.deepEqual(next.flow.resume(invite.id), { submitted: false })
+  assert.equal(next.flow.image.value, image)
+  assert.equal(next.calls.length, 0)
+  await next.flow.clear()
+  assert.deepEqual(next.calls, [['/api/remote-connect/invite/cancel', { id: invite.id }]])
+})
 
+test('pausing after PIN acceptance saves the submission before the pending list refreshes', async t => {
+  let submittedId = ''
+  const { flow, remoteConnect } = setup(t, invite, id => id === submittedId)
+  await flow.generate()
+  remoteConnect.value = { ...remoteConnect.value, activeInviteId: invite.id }
+  submittedId = invite.id
+  flow.pause()
+  assert.deepEqual(flow.resume(invite.id), { submitted: true })
+  await flow.clear()
+})
+
+test('an ID-only invitation cannot inherit the previous invitation countdown', async t => {
+  const { flow, pin, remoteConnect } = setup(t)
+  await flow.generate()
+  assert.ok(flow.remaining.value > 0)
+  await flow.clear()
+  const other = 'c'.repeat(64)
+  pin.issuedInvite(other)
+  remoteConnect.value = { ...remoteConnect.value, activeInviteId: other }
+  assert.deepEqual(flow.resume(other), { submitted: false })
+  assert.equal(flow.remaining.value, 0)
+})
+
+test('a submitted PIN resumes at approval, while a different public ID cannot recover the old QR', async t => {
   const inFlight = setup(t, invite, id => id === invite.id)
   await inFlight.flow.generate()
   inFlight.scope.stop()
   assert.equal(inFlight.flow.image.value, '')
   assert.equal(inFlight.pin.activeInviteId.value, invite.id)
   assert.equal(inFlight.calls.length, 1)
+  const next = setup(t)
+  next.pin.issuedInvite(invite.id)
+  next.remoteConnect.value = { ...next.remoteConnect.value, activeInviteId: invite.id }
+  assert.deepEqual(next.flow.resume(invite.id), { submitted: true })
+  next.flow.pause()
+  const other = 'b'.repeat(64)
+  next.pin.issuedInvite(other)
+  next.remoteConnect.value = { ...next.remoteConnect.value, activeInviteId: other }
+  assert.equal(next.flow.resume(invite.id), null)
+  assert.deepEqual(next.flow.resume(other), { submitted: false })
+  assert.equal(next.flow.image.value, '')
+  assert.equal(next.flow.inviteId.value, other)
+  assert.equal(next.calls.length, 0)
 })
 
 test('a lost issuance response recovers only the host cancellation handle without generating a second QR', async t => {
@@ -163,6 +211,20 @@ test('a lost issuance response recovers only the host cancellation handle withou
   assert.equal(flow.inviteId.value, '')
   assert.equal(pin.activeInviteId.value, invite.id)
   assert.deepEqual(calls, ['/api/remote-connect/invite', '/api/clients/list'])
+})
+
+test('Back during generation retains the result without reopening or issuing another invitation', async t => {
+  const { flow, calls, remoteConnect } = setup(t)
+  const pending = flow.generate()
+  flow.pause()
+  await pending
+  assert.equal(flow.image.value, '')
+  assert.equal(flow.loading.value, false)
+  remoteConnect.value = { ...remoteConnect.value, activeInviteId: invite.id }
+  assert.deepEqual(flow.resume(invite.id), { submitted: false })
+  assert.match(flow.image.value, /^data:image\/png/)
+  assert.deepEqual(calls, [['/api/remote-connect/invite', {}]])
+  await flow.clear()
 })
 
 test('a late response cannot reopen a cancelled invitation', async t => {

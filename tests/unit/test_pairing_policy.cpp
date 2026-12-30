@@ -139,6 +139,17 @@ TEST_F(PairingPolicy, PairingAgainKeepsAnExistingClientDisabled) {
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
 }
 
+TEST_F(PairingPolicy, UnpairKeepsAnotherClientsUnusedInviteConsentWithoutAnActiveSession) {
+  nvhttp::add_paired_client_for_test("First", first.x509, {}, { "invite-a", "pending-pin-a" });
+  ASSERT_EQ(nvhttp::unpair_client("second"), 1);
+  const auto saved = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).dump();
+  EXPECT_EQ(saved.find("pending-pin-a"), std::string::npos);
+  EXPECT_TRUE(nvhttp::consume_invite_consent("first", "another-invite").empty());
+  EXPECT_EQ(nvhttp::consume_invite_consent("first", "invite-a"), "pending-pin-a");
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(nvhttp::consume_invite_consent("first", "invite-a").empty());
+}
+
 TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
   const auto first_session = nvhttp::pairing::session_authorization("first");
   const auto second_session = nvhttp::pairing::session_authorization("second");
@@ -192,6 +203,8 @@ TEST_F(PairingPolicy, ReloadExpiresRemovedAndDisabledClients) {
 }
 
 TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
+  nvhttp::add_paired_client_for_test("First", first.x509, {}, { "invite-a", "pending-pin-a" });
+  nvhttp::add_paired_client_for_test("Second", second.x509, {}, { "invite-b", "pending-pin-b" });
   const auto old_cert = crypto::x509(first.x509);
   const auto old_session = nvhttp::pairing::session_authorization(old_cert.get());
   const auto unaffected_session = nvhttp::pairing::session_authorization("second");
@@ -207,6 +220,8 @@ TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
   nvhttp::pairing::load_state();
 
   EXPECT_TRUE(old_session.expired());
+  EXPECT_TRUE(nvhttp::consume_invite_consent("first", "invite-a").empty());
+  EXPECT_EQ(nvhttp::consume_invite_consent("second", "invite-b"), "pending-pin-b");
   EXPECT_TRUE(nvhttp::pairing::session_authorization(old_cert.get()).expired());
   EXPECT_FALSE(unaffected_session.expired());
   const auto new_cert = crypto::x509(replacement.x509);

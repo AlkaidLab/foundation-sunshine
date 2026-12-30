@@ -57,7 +57,7 @@ namespace nvhttp::pairing_pending {
 
   /// Take the request by opaque id, or the oldest when id is empty.
   std::optional<taken_t>
-  take(const std::string &request_id);
+  take(const std::string &request_id, const std::string &approved_invite = {});
 
   /// Reject by opaque id and answer the waiting client with 403.
   bool

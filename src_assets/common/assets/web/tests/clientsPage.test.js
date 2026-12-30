@@ -19,7 +19,7 @@ test('paired rows keep their pairing actions; remote access has a separate switc
   assert.equal((cards.match(/<MPromo/g) || []).length, 3, 'PIN, QR, and remote connection are peer entry cards')
   assert.match(page, /<template #trail><MButton v-if="remoteConnect\.canApproveEnrollment"[^>]*@click="requestRemoteApproval\(client\)"/, 'remote enrollment is approved only where the host accepts it')
   assert.match(page, /<MFooter v-if="!remoteConnect\.canApproveEnrollment">\{\{ \$t\('connections\.remote_enrollment_panel_only'\) \}\}<\/MFooter>/, 'a remote Web UI is told where to approve')
-  assert.match(cards, /connections\.remote_access_title[\s\S]*remoteConnectSummary[\s\S]*openRemotePage/)
+  assert.match(cards, /connections\.remote_stream_cta[\s\S]*remoteConnectSummary[\s\S]*openRemotePage/)
   assert.doesNotMatch(page, /<MSection v-if="remoteConnectLoaded"/, 'host settings live behind the remote connection card')
 
   const pairedList = page.slice(page.indexOf(`<MSection :title="$t('connections.paired')"`), page.indexOf('<MGroup class="pin-net">'))
@@ -49,7 +49,9 @@ test('remote connection is a separate stream page directly after client pairing'
   const shell = read('views/WebShell.vue')
   assert.match(shell, /pin: \{ rail: 'stream', path: '\/pin'[\s\S]*?\n\s*'remote-connect': \{ rail: 'stream', path: '\/remote-connect'/)
   assert.match(shell, /'remote-connect': lazy\(\(\) => import\('\.\/RemoteConnect\.vue'\)\)/)
-  assert.match(page, /const openRemotePage = \(\) => window\.location\.assign\('\/remote-connect'\)/)
+  assert.match(page, /const openRemotePage = webShell\?\.openRemotePage \?\?/)
+  assert.match(shell, /if \(!embedded\) return jumpNav\.go\('remote-connect'\)/)
+  assert.match(shell, /showFramePage\('remote-connect', path\)[\s\S]*?window\.parent\.postMessage\(\{ type: 'path-update', path \}/)
   assert.match(remote, /<MPage :title="\$t\('connections\.remote_access_title'\)"/)
   const helpActions = remote.split('<div class="remote-help-actions">')[1].split('</div>')[0]
   assert.match(helpActions, /@click="helpOpen = true"[\s\S]*@click="securityOpen = true"[\s\S]*@click="relayOpen = true"/)
@@ -77,15 +79,39 @@ test('remote connection is a separate stream page directly after client pairing'
   assert.doesNotMatch(page, /remote_access_state_unknown/)
   assert.match(remote, /href="\/pin"[\s\S]*chevron_right/)
   assert.doesNotMatch(remote.slice(remote.indexOf('① '), remote.indexOf('② ')), /remote_custom_catalogue_limit/)
-  assert.match(remote, /① \$\{\$t\('connections\.remote_custom_add_nodes'\)\}[\s\S]*② \$\{\$t\('connections\.remote_custom_bound_title'\)\}[\s\S]*③ \$\{\$t\('connections\.remote_access_title'\)\}[\s\S]*④ \$\{\$t\('connections\.title'\)\}/)
+  assert.deepEqual([...remote.matchAll(/<MSection :title=".[①②③④⑤] \$\{\$t\('connections\.(\w+)'\)/g)].map(match => match[1]),
+    ['remote_custom_add_nodes', 'remote_custom_bound_title', 'remote_access_title', 'remote_step_invite', 'remote_step_pair'])
   assert.match(remote, /③ \$\{\$t\('connections\.remote_access_title'\)\}[\s\S]*<MSwitchItem[\s\S]*@update:model-value="setRemoteConnectEnabled"/)
-  assert.match(remote, /④ \$\{\$t\('connections\.title'\)\}[\s\S]*href="\/pin"/)
+  assert.match(remote, /④ [\s\S]*pairSheet\.openPairing\('remote'\)[\s\S]*⑤ [\s\S]*pairSheet\.openPairing\('pin'\)/)
   assert.doesNotMatch(remote, /pane_reload|icon="refresh"/, 'remote status has no manual reload button')
   assert.doesNotMatch(remote, /remote_status_process_running|remote-connect-status/)
   assert.match(remote, /setInterval[\s\S]*remoteConnect\.value\.applyPending/)
   assert.doesNotMatch(remote, /remote_access_restart_hint/)
   assert.doesNotMatch(remote, /runtimeAvailable[^\n]*:disabled/, 'runtime state does not lock a stopped service from being enabled')
   assert.equal(locales.zh.navbar.clients, '客户端配对')
+})
+
+test('QR generation requires a click and the guided sheet advances on an invited request', () => {
+  const sheet = read('components/PairingSheet.vue')
+  assert.match(page, /<PairingSheet ref="pairSheet"/)
+  assert.match(read('views/RemoteConnect.vue'), /<PairingSheet ref="pairSheet" guided/)
+  assert.match(sheet, /@click="generateQrCode"/)
+  assert.match(sheet, /@click="generateInvite">\{\{ \$t\('pin\.qr_generate_remote'\)/)
+  assert.match(sheet, /remotePairing\.value \? 'pin\.qr_remote' : 'pin\.qr_pairing'/)
+  assert.doesNotMatch(sheet.slice(sheet.indexOf('const openPairing ='), sheet.indexOf('const closePairing =')), /generateQrCode|generateInvite/)
+  assert.match(sheet, /<MSeg v-if="!guidedInvite && !reviewing && !awaitingApproval"/)
+  assert.match(sheet, /const showPinForm = computed\(\(\) => !reviewing\.value/)
+  assert.match(sheet, /const showQrPanel = computed\(\(\) => !reviewing\.value/)
+  assert.match(sheet, /<RemoteApprovalCard v-for="client in inviteApprovals"/)
+  assert.match(read('components/RemoteApprovalCard.vue'), /<MButton variant="filled"[\s\S]*\$emit\('review', client\)/)
+  assert.match(sheet, /usePendingPin\(pinActive, inviteId,/)
+  assert.match(sheet, /guidedInvite\.value && inviteId\.value && requests\.length\) pairMode\.value = 'pin'/)
+  for (const [code, messages] of Object.entries(locales)) {
+    assert.ok(messages.pin.qr_remote && messages.pin.qr_generate_remote, code)
+    assert.notEqual(messages.pin.qr_pairing, messages.pin.qr_remote, code)
+    assert.notEqual(messages.pin.qr_generate, messages.pin.qr_generate_remote, code)
+    assert.equal(messages.connections.remote_help_steps.split('\n').length, 5, code)
+  }
 })
 
 test('both relay partnership buttons open the same notice independently of node configuration', () => {
