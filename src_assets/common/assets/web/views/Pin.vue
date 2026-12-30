@@ -92,7 +92,7 @@
       </MSection>
     </MPage>
 
-    <PairingSheet ref="pairSheet" :pin="pin" :blocked="!!confirmAction"
+    <PairingSheet ref="pairSheet" :pin="pin" :blocked="!!confirmAction" @setup="openRemoteSetup"
       @approve="requestRemoteApproval" @granted="showRecentApproval" @notice="say" @paired="refreshClients" />
 
     <MSheet :model-value="remoteManagementOpen" :title="$t('connections.remote_access_title')" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closeRemoteManagement()">
@@ -382,6 +382,10 @@ const remoteConnectSummary = computed(() => {
   return remoteConnectStatus.value ? remoteConnectStatus.value + ' · ' + nodes : nodes
 })
 const openRemotePage = webShell?.openRemotePage ?? (() => window.location.assign('/remote-connect'))
+function openRemoteSetup(step) {
+  if (webShell?.pending) webShell.pending.value = { remoteSetupStep: step }
+  openRemotePage()
+}
 // 30 clients are not one column: grouped by the kind of device, filtered by kind and by name
 const kind = ref('all')
 const query = ref('')
@@ -636,7 +640,7 @@ onMounted(async () => {
   await loadColorProfiles()
   if (disposed) return
   if (!approvalRequestId && !showPairing.value) {
-    if (window.location.hash === '#pairing-remote' && pairSheet.value?.canInvite) {
+    if (window.location.hash === '#pairing-remote') {
       openPairing('remote')
     }
     else if (window.location.hash === '#pairing-qr') openPairing('qr')

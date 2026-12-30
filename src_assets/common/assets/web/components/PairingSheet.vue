@@ -1,11 +1,33 @@
 <template>
-  <MSheet class="pin-pair-sheet" :persistent="pairingBusy" :model-value="showPairing" :title="sheetTitle" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closePairing()">
+  <MSheet class="pin-pair-sheet" :persistent="pairingBusy" :model-value="showPairing" :title="sheetTitle" side="end" :close-label="$t('_common.close')" @update:model-value="(open) => !open && closePairing()" @close="finishSetupNavigation">
     <div ref="pairForm" class="pin-pair" @keydown.capture="navigatePin">
       <Teleport v-if="pairHeader" :to="pairHeader"><MIcon class="pin-pair__icon" :name="reviewing ? 'verified_user' : guidedInvite ? 'hub' : 'person_add'" /></Teleport>
       <MSeg v-if="!guidedInvite && !reviewing && !awaitingApproval" block :disabled="pairingBusy || inviteLoading || qrLoading" :model-value="pairMode" :label="$t('connections.pair_method')" :options="pairOptions" @update:model-value="setPairMode" />
 
       <RemoteInviteNotice v-if="showPairing && remotePairing && !inviteId" :pin="pin" @resume="resumePairing" />
-      <div v-if="showQrPanel" id="pair-qr-panel" class="pin-pair__qr">
+      <div v-if="showQrPanel && remotePairing && !inviteId && prerequisite" class="pin-pair__qr pin-pair__setup">
+        <div class="pin-pair__preview pin-pair__network" aria-hidden="true">
+          <div class="pin-pair__diagram">
+            <svg viewBox="0 0 200 140" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 6" stroke-linecap="round">
+              <path d="M34 112V56Q34 36 54 36H146Q166 36 166 56V112" />
+            </svg>
+            <span class="pin-pair__node"><MIcon :name="setupStep?.symbol || 'info'" /></span>
+            <span class="pin-pair__host"><MIcon name="desktop_windows" /></span>
+            <span class="pin-pair__phone"><MIcon name="mobile" /></span>
+          </div>
+        </div>
+        <div class="pin-pair__details">
+          <MChip class="pin-pair__scope" tone="tertiary" icon="hub">{{ qrLabel }}</MChip>
+          <h3>{{ t('connections.' + (setupStep?.title || 'remote_access_title')) }}</h3>
+          <p class="pin-pair__guide" role="status">{{ t('connections.' + prerequisite.reason) }}</p>
+          <MButton v-if="setupStep" variant="outlined" :icon="setupStep.icon" @click="goToSetup">
+            {{ t('connections.' + prerequisite.action) }}
+          </MButton>
+          <MButton v-else-if="prerequisite.retry"
+            variant="outlined" icon="refresh" :loading="pin.loading.value" @click="pin.refreshClients()">{{ t('shell.pane_reload') }}</MButton>
+        </div>
+      </div>
+      <div v-else-if="showQrPanel" id="pair-qr-panel" class="pin-pair__qr">
         <div class="pin-pair__preview">
           <img v-if="pairingImage" :src="pairingImage" class="pair-qr-image" :alt="qrLabel" data-redact="pin" />
           <MIcon v-else name="qr_code_scanner" />
@@ -23,9 +45,9 @@
           <p v-if="!remotePairing && qrError" class="pin-pair__error" role="alert">{{ qrError }}</p>
           <div class="pin-pair__actions">
             <MButton v-if="!remotePairing" variant="outlined" :icon="qrActive ? 'refresh' : 'qr_code_2'" :loading="qrLoading" :disabled="qrLoading" @click="generateQrCode">{{ $t(qrActive ? 'pin.qr_refresh' : 'pin.qr_generate') }}</MButton>
-            <MButton v-else-if="!inviteImage" variant="outlined" icon="qr_code_2" :loading="inviteLoading" :disabled="!canInvite || cancellingInvite || !!activeInviteId" @click="generateInvite">{{ $t('pin.qr_generate_remote') }}</MButton>
+            <MButton v-else-if="!inviteImage" variant="outlined" icon="qr_code_2" :loading="inviteLoading" :disabled="cancellingInvite || !!activeInviteId" @click="generateInvite">{{ $t('pin.qr_generate_remote') }}</MButton>
             <template v-else>
-              <MButton icon="content_copy" @click="copyInvite">{{ $t('shell.copy_link') }}</MButton>
+              <MButton variant="outlined" icon="content_copy" @click="copyInvite">{{ $t('shell.copy_link') }}</MButton>
               <MButton variant="outlined" :disabled="pairingBusy" @click="clearInvite()">{{ $t('connections.remote_invite_cancel') }}</MButton>
             </template>
           </div>
@@ -80,14 +102,14 @@ import { usePendingPin } from '../composables/usePendingPin.js'
 import { useRemoteInvite } from '../composables/useRemoteInvite.js'
 import { useQrPair } from '../composables/useQrPair.js'
 import { navigatePin, watchPairingPad } from '../utils/pinNavigation.js'
-import { PIN_LENGTH, approvalsForInvite, canSubmitPairing, pairingSource } from '../utils/pairing.js'
+import { PIN_LENGTH, approvalsForInvite, canSubmitPairing, invitePrerequisite, pairingSource } from '../utils/pairing.js'
 
 const props = defineProps({
   pin: { type: Object, required: true },
   guided: Boolean,
   blocked: Boolean,
 })
-const emit = defineEmits(['approve', 'granted', 'notice', 'paired'])
+const emit = defineEmits(['approve', 'granted', 'notice', 'paired', 'setup'])
 const { t } = useI18n()
 const { pin } = props
 const { clients, remoteConnectLoaded, remoteConnect, activeInviteId, clientError, pairingDeviceName, cancellingInvite, pairClient } = pin
@@ -112,8 +134,36 @@ watch(pairForm, (form, _, cleanup) => {
 const { qrDataUrl, qrPin, qrRemaining, qrLoading, qrError, qrPaired, qrActive, generateQrCode, cancelQrCode } = useQrPair()
 
 // ---- Pairing ----
-const canInvite = computed(() => remoteConnectLoaded.value && remoteConnect.value.canApproveEnrollment &&
-  remoteConnect.value.enabled && remoteConnect.value.running && !remoteConnect.value.applyPending)
+const setupSteps = {
+  1: { title: 'remote_status_not_configured', symbol: 'dns', icon: 'add' },
+  2: { title: 'remote_custom_unbound', symbol: 'link_off', icon: 'link' },
+  3: { title: 'remote_service_off', symbol: 'power_settings_new', icon: 'settings' },
+}
+const prerequisite = computed(() => invitePrerequisite(remoteConnect.value, remoteConnectLoaded.value))
+const setupStep = computed(() => setupSteps[prerequisite.value?.step])
+watch(() => showPairing.value && remotePairing.value && !inviteId.value && prerequisite.value?.retry, (retry, _, cleanup) => {
+  if (!retry) return
+  const timer = setInterval(() => {
+    if (!document.hidden && !pin.loading.value && !pin.remoteConnectSaving.value) void pin.refreshClients()
+  }, 4000)
+  cleanup(() => clearInterval(timer))
+})
+let setupAfterClose = null
+function goToSetup() {
+  const step = prerequisite.value?.step
+  if (!step || setupAfterClose) return
+  setupAfterClose = step
+  // MSheet normally pops its entry after closing. In Panel that delayed Back
+  // can undo the next navigation, so consume the sheet entry while it owns it.
+  if (window.history?.state?.sheetOpen) window.history.back()
+  else void closePairing()
+}
+function finishSetupNavigation() {
+  if (!setupAfterClose || showPairing.value) return
+  const step = setupAfterClose
+  setupAfterClose = null
+  emit('setup', step)
+}
 const submittedInvite = ref('')
 const { inviteId, image: inviteImage, remaining: inviteSeconds, loading: inviteLoading, generate: generateInvite,
   clear: clearInvite, copy: copyInvite, pause: pauseInvite, resume: resumeInvite } = useRemoteInvite(t, say, pin, id =>
@@ -129,7 +179,7 @@ const pairOptions = computed(() => {
     { value: 'qr', label: t('pin.qr_pairing'), icon: 'qr_code_2', disabled },
   ]
   if (!props.guided) {
-    modes.push({ value: 'remote', label: t('pin.qr_remote'), icon: 'hub', disabled: !canInvite.value && !remotePairing.value })
+    modes.push({ value: 'remote', label: t('pin.qr_remote'), icon: 'hub' })
   }
   return modes
 })
@@ -298,5 +348,5 @@ onScopeDispose(() => {
   document.removeEventListener('visibilitychange', reconcile)
   retainFrame(false)
 })
-defineExpose({ openPairing, closePairing, resumePairing, showPairing, inviteId, pairingBusy, canInvite })
+defineExpose({ openPairing, closePairing, resumePairing, showPairing, inviteId, pairingBusy })
 </script>

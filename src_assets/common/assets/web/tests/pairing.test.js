@@ -1,7 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { navigatePin, nextPinKey, pairingPadAction } from '../utils/pinNavigation.js'
-import { approvalsForInvite, pairingSource, brightnessErrors, canSaveDevice, canSubmitPairing, clientState, pinTarget, requestsForInvite } from '../utils/pairing.js'
+import { approvalsForInvite, pairingSource, brightnessErrors, canSaveDevice, canSubmitPairing, clientState, invitePrerequisite, pinTarget, requestsForInvite } from '../utils/pairing.js'
+
+test('remote invitation guidance follows saved nodes, bindings and the service state', () => {
+  const state = { canApproveEnrollment: true, credentialsConfigured: true, runtimeStateKnown: true, enabled: false }
+  assert.equal(invitePrerequisite(state, false).reason, 'remote_access_unavailable')
+  assert.equal(invitePrerequisite(state, true).step, 1)
+  state.savedPeers = ['node']
+  assert.equal(invitePrerequisite(state, true).step, 2)
+  state.customPeers = ['node']
+  assert.equal(invitePrerequisite(state, true).step, 3)
+  assert.equal(invitePrerequisite({ ...state, enabledOverridden: true }, true).reason, 'remote_access_switch_override')
+  state.enabled = true
+  assert.equal(invitePrerequisite(state, true).reason, 'remote_access_starting')
+  state.running = true
+  assert.equal(invitePrerequisite(state, true), null)
+  assert.equal(invitePrerequisite({ ...state, customPeers: [], peerOverridden: true }, true), null)
+  assert.equal(invitePrerequisite({ ...state, applyPending: true }, true).reason, 'remote_service_applying')
+  assert.equal(invitePrerequisite({ ...state, canApproveEnrollment: false }, true).reason, 'remote_invite_panel_only')
+})
 
 const fields = [{ key: 'peak', min: 1, max: 10000 }, { key: 'min', min: 0, max: 100 }]
 
