@@ -6,10 +6,11 @@
 
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 #include "src/config.h"
 #include "src/remote_connect/lan_access.h"
-#include "src/remote_connect/service.h"
+#include "src/remote_connect/enrollment_json.h"
 #include "src/tray/tray_state.h"
 
 namespace nvhttp::easytier_enrollment {
@@ -30,16 +31,18 @@ namespace nvhttp::easytier_enrollment {
 
     std::optional<remote_connect::lan_client_identity_t>
     lan_identity(const req_https_t &request) {
-      if (!request || !remote_connect::lan_access::allowed(request->local_endpoint().address(), request->remote_endpoint().address())) {
-        return std::nullopt;
-      }
+      if (!request) return std::nullopt;
+      auto source = remote_connect::lan_access::classify(request->local_endpoint().address(),
+        request->remote_endpoint().address(), remote_connect::tunnel_scope());
+      if (source.kind == remote_connect::source_kind_e::unknown) return std::nullopt;
+      source.invite_id = remote_connect::pairing_invite_id(source);
 
       const auto uuid = get_client_cert_uuid_from_request(request);
       const auto digest = remote_connect::parse_lan_hex(request->certificate_sha256);
       if (uuid.empty() || !digest || !client_certificate_matches(uuid, *digest)) {
         return std::nullopt;
       }
-      return remote_connect::lan_client_identity_t { uuid, *digest };
+      return remote_connect::lan_client_identity_t { uuid, *digest, std::move(source) };
     }
 
     std::optional<json>
@@ -164,18 +167,6 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
-    const auto &peers = result->discovery_peers;
-    json response_body {
-      { "version", 1 },
-      { "network_name", result->network_name },
-      { "host_public_key", result->host_public_key },
-      { "client_public_key", result->client_public_key },
-      { "client_private_key", result->client_private_key },
-      { "host_virtual_ipv4", result->host_virtual_ipv4 },
-      { "client_virtual_ipv4", result->client_virtual_ipv4 },
-      { "discovery_peers", peers },
-      { "http_port", result->http_port },
-    };
-    write_json(response, StatusCode::ok, response_body);
+    write_json(response, StatusCode::ok, remote_connect::enrollment_json(*result));
   }
 }  // namespace nvhttp::easytier_enrollment

@@ -6,6 +6,7 @@
         <MButton class="remote-help-action" variant="text" icon="verified_user" @click="securityOpen = true">{{ $t('connections.remote_security_title') }}</MButton>
         <MButton class="remote-help-action" variant="text" icon="handshake" :title="relay.title" aria-haspopup="dialog" @click="relayOpen = true">{{ relay.button }}</MButton>
       </div>
+      <RemoteInviteNotice :pin="pin" />
       <MBanner v-if="listError" tone="error" icon="error">{{ listError }}</MBanner>
       <MBanner v-if="remoteConnectMessage" :tone="remoteConnectMessageTone">{{ remoteConnectMessage }}</MBanner>
       <MBanner v-if="nodeDraftConflict" tone="warn">{{ $t('connections.remote_custom_conflict') }} <MButton variant="text" :disabled="remoteConnectSaving" @click="discardNodeDraft">{{ $t('connections.remote_custom_discard') }}</MButton></MBanner>
@@ -66,7 +67,10 @@
         <MGroup><MSwitchItem :model-value="remoteConnect.enabled" :title="$t('connections.remote_access_enable')" :info="$t(remoteSwitchInfo)" :disabled="remoteSwitchDisabled" @update:model-value="setRemoteConnectEnabled" /></MGroup>
       </MSection>
       <MSection :title="`④ ${$t('connections.title')}`">
-        <MGroup class="pin-net"><MItem href="/pin" icon="devices" :title="$t('navbar.clients')" :text="$t('connections.manage_clients')"><template #trail><MIcon name="chevron_right" /></template></MItem></MGroup>
+        <MGroup class="pin-net">
+          <MItem v-if="remoteConnect.canApproveEnrollment && remoteConnect.enabled && remoteConnect.running && !remoteConnect.applyPending" href="/pin#pairing-remote" icon="qr_code_2" :title="$t('connections.remote_invite')" :text="$t('pin.qr_generate')"><template #trail><MIcon name="chevron_right" /></template></MItem>
+          <MItem href="/pin" icon="devices" :title="$t('navbar.clients')" :text="$t('connections.manage_clients')"><template #trail><MIcon name="chevron_right" /></template></MItem>
+        </MGroup>
       </MSection>
     </MPage>
     <MDialog v-model="helpOpen" class="remote-help-dialog" :title="$t('connections.remote_help_title')" icon="help" tone="info">
@@ -138,11 +142,12 @@ import { useI18n } from 'vue-i18n'
 import { MBanner, MButton, MChip, MDialog, MEmpty, MField, MFooter, MGroup, MIcon, MItem, MPage, MSection, MSheet, MSwitchItem, remoteTexts } from 'foundation-ui/vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import { usePin } from '../composables/usePin.js'
+import RemoteInviteNotice from '../components/RemoteInviteNotice.vue'
 import { MAX_SAVED_NODES, useRemotePeerDraft } from '../composables/useRemotePeerDraft.js'
 import { useRemotePeerStatus } from '../composables/useRemotePeerStatus.js'
 import { maskEasyTierPeer } from '../utils/easyTierPeer.js'
 
-const { t, locale } = useI18n()
+const { t, locale } = useI18n({ useScope: 'global' })
 const relay = computed(() => remoteTexts(locale.value).relay)
 const helpOpen = ref(false)
 const relayOpen = ref(false)
@@ -199,12 +204,12 @@ const {
 const { peerStatuses, peerFailure, peerFailureKey, queryFailure, startupPeer, visible } = useRemotePeerStatus(pin, boundPeersDraft)
 
 // Only the client list can tell us when the host has finished applying a change.
-watch(() => visible.value && remoteConnect.value.applyPending, (pending, _, onCleanup) => {
+watch(() => visible.value && (remoteConnect.value.applyPending || !!pin.activeInviteId.value), (pending, _, onCleanup) => {
   if (!pending) {
     return
   }
   const statusTimer = setInterval(() => {
-    if (remoteConnect.value.applyPending && !loading.value && !remoteConnectSaving.value && !document.hidden) {
+    if ((remoteConnect.value.applyPending || pin.activeInviteId.value) && !loading.value && !remoteConnectSaving.value && !document.hidden) {
       void refreshClients()
     }
   }, 4000)

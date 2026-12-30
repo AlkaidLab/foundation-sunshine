@@ -115,6 +115,7 @@ test('remote access status and client permissions load from the same authenticat
   assert.equal(await pin.refreshClients(), true)
   assert.deepEqual(pin.remoteConnect.value, {
     canApproveEnrollment: false,
+    activeInviteId: undefined,
     enabled: true,
     running: true,
     applyPending: false,
@@ -270,6 +271,7 @@ test('a client-list refresh loads all three saved peer addresses', async (t) => 
     named_certs: [],
     remoteConnect: {
       canApproveEnrollment: true,
+      activeInviteId: '',
       enabled: false,
       running: false,
       runtimeStateKnown: true,
@@ -283,6 +285,7 @@ test('a client-list refresh loads all three saved peer addresses', async (t) => 
   const pin = usePin((key) => key)
   await pin.refreshClients()
   assert.equal(pin.remoteConnect.value.canApproveEnrollment, true)
+  assert.equal(pin.remoteConnect.value.activeInviteId, '')
   assert.deepEqual(pin.remoteConnect.value.savedPeers, ['udp://node-one.example:11010', 'tcp://node-two.example:11010', 'udp://node-three.example:11010', 'udp://saved-four.example:11010'])
   assert.deepEqual(pin.remoteConnect.value.customPeers, ['udp://node-one.example:11010', 'tcp://node-two.example:11010', 'udp://node-three.example:11010'])
 })
@@ -541,7 +544,7 @@ test('saving display settings never serializes authorization or streaming status
     const pin = usePin()
     pin.config.value = { clients: JSON.stringify([{ uuid: 'client-2', hdrProfile: 'other.icc', remoteAccess: { enabled: false } }]) }
     pin.clients.value = [{ uuid: 'client-1', name: 'Device', enabled: false, streaming: false, hdrProfile: 'display.icc',
-      remoteEnrollment: { requestId: 'request-1' }, remoteAccess: { enabled: true, pending: true } }]
+      remoteEnrollment: { requestId: 'request-1' }, recentRemoteApproval: { requestId: 'old' }, remoteAccess: { enabled: true, pending: true } }]
     assert.equal(await pin.saveClient('client-1'), true)
     assert.deepEqual(stored, [
       { uuid: 'client-2', hdrProfile: 'other.icc' },
@@ -768,6 +771,76 @@ test('a rejected remote approval refreshes the list without approving its replac
     assert.equal(await pin.approveRemoteEnrollment('phone', 'expired'), false)
     assert.deepEqual(calls, ['/api/clients/approve-remote-enrollment', '/api/clients/list'])
     assert.equal(pin.clients.value[0].remoteEnrollment.requestId, 'replacement')
+  } finally { globalThis.fetch = originalFetch }
+})
+
+test('a truncated approval response checks the matching receipt without another POST', async t => {
+  const pin = usePin()
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    if (url.endsWith('/approve-remote-enrollment')) return new Response('{')
+    return jsonResponse({
+      status: true, remoteConnect: { enabled: true, canApproveEnrollment: true },
+      named_certs: [{ uuid: 'phone', recentRemoteApproval: { requestId: 'one' } }],
+    })
+  })
+  assert.equal(await pin.approveRemoteEnrollment('phone', 'one'), true)
+  assert.deepEqual(calls, ['/api/clients/approve-remote-enrollment', '/api/clients/list'])
+})
+
+test('a busy host can confirm an earlier approval after the first recovery read', async t => {
+  const pin = usePin()
+  let posts = 0, reads = 0
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === '/api/clients/approve-remote-enrollment') {
+      posts++
+      throw new Error('lost response')
+    }
+    const busy = ++reads === 1
+    return jsonResponse({
+      status: true,
+      remoteConnect: { enabled: true, canApproveEnrollment: true, runtimeStateKnown: !busy, applyPending: busy },
+      named_certs: [{ uuid: 'phone', recentRemoteApproval: busy ? undefined : { requestId: 'one' } }],
+    })
+  })
+  assert.equal(await pin.approveRemoteEnrollment('phone', 'one'), true)
+  assert.equal(posts, 1)
+  assert.equal(reads, 2)
+})
+
+test('an ambiguous approval cannot infer success from another receipt or an existing grant', async t => {
+  const pin = usePin()
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/approve-remote-enrollment')) throw new Error('reply lost')
+    return jsonResponse({
+      status: true, remoteConnect: { enabled: true, canApproveEnrollment: true },
+      named_certs: [
+        { uuid: 'phone', remoteAccess: { enabled: true }, recentRemoteApproval: { requestId: 'different' } },
+        { uuid: 'tablet', recentRemoteApproval: { requestId: 'first' } },
+      ],
+    })
+  })
+  assert.equal(await pin.approveRemoteEnrollment('phone', 'first'), null)
+})
+
+test('undo posts only the original approval and fails closed on errors', async () => {
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/clients/list') return jsonResponse({ status: true, named_certs: [] })
+    calls.push([url, options.method, JSON.parse(options.body)])
+    if (calls.length === 3) throw new Error('offline')
+    return jsonResponse({ status: calls.length === 1 })
+  }
+  try {
+    const pin = usePin()
+    assert.equal(await pin.undoRemoteEnrollment('phone', 'first'), true)
+    assert.equal(await pin.undoRemoteEnrollment('phone', 'stale'), false)
+    assert.equal(await pin.undoRemoteEnrollment('phone', 'offline'), false)
+    assert.deepEqual(calls, ['first', 'stale', 'offline'].map(request_id => [
+      '/api/clients/undo-remote-enrollment', 'POST', { uuid: 'phone', request_id },
+    ]))
   } finally { globalThis.fetch = originalFetch }
 })
 

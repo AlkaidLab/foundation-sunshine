@@ -149,7 +149,10 @@ html[data-bs-theme] {
 .pin-pair__hint { margin: 0; text-align: center; font: var(--m-body-medium); color: var(--md-sys-color-on-surface-variant); }
 .pin-pair__name { width: 100%; }
 .pin-pair__requests { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
-.pin-pair__requests .m-btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+.pin-pair__requests .m-btn, .pin-targets .m-btn, .pin-pair__qr .pin-approval {
+  max-width: 100%; min-width: 0; height: auto; min-height: var(--m-btn-h); padding-block: 8px; overflow-wrap: anywhere; white-space: normal;
+}
+.pin-approval bdi { display: block; }
 .pin-pair__error { margin: 0; text-align: center; font: var(--m-body-medium); color: var(--md-sys-color-error); }
 .pin-pair__qrpin { margin: 0; } .pin-pair__qrpin b { font: var(--m-title-large-emphasized); letter-spacing: .2em; margin-left: 8px; }
 .pair-qr-image { width: 240px; max-width: 100%; height: auto; padding: 8px; border-radius: 20px; background: #fff; }
@@ -353,6 +356,9 @@ html[data-bs-theme] {
 .pin-row--stopped .m-item__title { color: var(--md-sys-color-on-surface-variant); }
 .pin-group--stopped .pin-group__title { color: var(--md-sys-color-error); }
 .pin-device__stopped { margin-bottom: 4px; }
+.pin-confirm__actions { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; width: 100%; }
+.pin-confirm__actions .m-btn { min-height: 48px; height: auto; padding: 10px 12px; white-space: normal; overflow-wrap: anywhere; }
+.pin-confirm__actions .pin-confirm__undo { color: var(--md-sys-color-error); box-shadow: inset 0 0 0 1px currentColor; }
 .pin-confirm__how { display: flex; gap: 10px; align-items: flex-start; margin: 12px 0 0; font: var(--m-body-medium); color: var(--md-sys-color-on-surface-variant); } .pin-confirm__how .m-icon { flex: none; font-size: 20px; }
 /* the danger zone of the device sheet: a labelled list, red icon and title */
 .pin-danger { display: flex; flex-direction: column; gap: 8px; }

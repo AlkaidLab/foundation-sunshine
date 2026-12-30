@@ -98,6 +98,17 @@ TEST(RemoteConnectCoreConfig, ACredentialHoldsThePublicKeyAndNothingElseThatGran
   EXPECT_EQ(entry.at("expiry_unix").get<std::int64_t>(), 4102444800);
 }
 
+TEST(RemoteConnectCoreConfig, InvitationHasIndependentExpiryAndCannotReplaceADevice) {
+  const invitation_t invite { key_b, 1300 };
+  const auto file = render_credentials({ key_a }, 1000, invite);
+  ASSERT_TRUE(file);
+  const auto doc = nlohmann::json::parse(*file);
+  EXPECT_EQ(doc.at(key_b).at("expiry_unix"), 1300);
+  EXPECT_EQ(doc.at(key_a).at("expiry_unix"), 4102444800);
+  EXPECT_FALSE(render_credentials({ key_a }, 1300, invite));
+  EXPECT_FALSE(render_credentials({ key_b }, 1000, invite));
+}
+
 TEST(RemoteConnectCoreConfig, EveryDeviceKeyHasItsOwnEntry) {
   const auto file = render_credentials({ key_b, key_a }, 0);
 

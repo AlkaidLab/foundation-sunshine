@@ -2,6 +2,24 @@
 
 export const PIN_LENGTH = 4
 
+// A provider is a host-supplied display name. Never infer it from an IP or a device name.
+export function pairingSource(source, t) {
+  const overlay = source?.kind === 'overlay'
+  const label = overlay ? (source.invited ? t('connections.pin_source_invite') : t('connections.pin_source_overlay'))
+    : source?.kind === 'lan' ? t('connections.pin_source_lan') : t('connections.pin_source_unknown')
+  const ip = source?.ip && (overlay ? t('connections.pin_source_virtual_ip') + ' ' + source.ip : source.ip)
+  return [label, overlay && source.provider, ip].filter(Boolean).join(' · ')
+}
+
+export function approvalsForInvite(clients, inviteId) {
+  return inviteId ? clients.filter(client => client.remoteEnrollment?.inviteId === inviteId) : []
+}
+
+// The invitation key is supplied by the host, never inferred from names.
+export function requestsForInvite(list, inviteId) {
+  return inviteId ? list.filter(request => request.invite_id === inviteId) : list
+}
+
 export function pinTarget(list, selectedId, picking = false) {
   if (picking) return null
   if (selectedId) return list.find(request => request.id === selectedId) || null

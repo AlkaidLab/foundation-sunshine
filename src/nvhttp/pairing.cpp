@@ -33,6 +33,7 @@
 #include "src/file_handler.h"
 #include "src/globals.h"
 #include "src/httpcommon.h"
+#include "src/remote_connect/service.h"
 #include "src/logging.h"
 #include "src/network.h"
 #include "src/tray/system_tray.h"
@@ -111,7 +112,6 @@ namespace nvhttp {
       std::int64_t last_session_ended { 0 };
       // The pairing owns the authorization. Existing sessions only hold weak references.
       std::shared_ptr<const client_session::authorization_t> session_authorization;
-      std::chrono::steady_clock::time_point fresh_pairing_until {};
     };
 
     struct client_t {
@@ -322,19 +322,14 @@ namespace nvhttp {
         const auto same_cert = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(), [&](const auto &existing) {
           return existing.cert == named_cert.cert;
         });
-        const auto fresh_pairing_until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
         if (same_cert != client_root.named_devices.end()) {
           BOOST_LOG(info) << "Client paired again with its certificate; keeping its entry [client="sv << masked_client_id(same_cert->uuid) << ']';
           same_cert->name = named_cert.name;
-          if (same_cert->enabled) {
-            same_cert->fresh_pairing_until = fresh_pairing_until;
-          }
           if (named_cert.family.family != client_family::family_e::unknown) {
             same_cert->family = std::move(named_cert.family);
           }
         }
         else {
-          named_cert.fresh_pairing_until = fresh_pairing_until;
           client_root.named_devices.emplace_back(std::move(named_cert));
         }
       }
@@ -370,6 +365,16 @@ namespace nvhttp {
 
       auto uniqID { get_arg(args, "uniqueid") };
 
+      // A tunnel address can fall inside the LAN ranges. Never spend a
+      // local QR code's preset PIN on a remote pairing request.
+      const auto tunnel = remote_connect::tunnel_scope();
+      const bool through_tunnel = tunnel && net::normalize_address(request->local_endpoint().address()) == tunnel->host;
+      remote_connect::connection_source_t source;
+      if (get_arg(args, "phrase", "") == "getservercert") {
+        source = remote_connect::lan_access::classify(request->local_endpoint().address(), request->remote_endpoint().address(), tunnel);
+        source.invite_id = remote_connect::pairing_invite_id(source);
+      }
+
       std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
       expire_handshake_locked(uniqID);
 
@@ -388,7 +393,7 @@ namespace nvhttp {
           sess.client.uniqueID = uniqID;
           sess.peer_address = client_ip;
           sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
-          const auto pending = pairing_pending::match(sess, client_ip);
+          const auto pending = pairing_pending::match(sess, source);
           if (pending.conflict || map_id_sess.contains(uniqID)) {
             BOOST_LOG(warning) << "Rejecting duplicate pairing request with the same uniqueid";
             tree.put("root.<xmlattr>.status_code", 409);
@@ -441,7 +446,7 @@ namespace nvhttp {
           else {
             auto remote_addr = request->remote_endpoint().address();
             auto nettype = net::from_address(remote_addr.to_string());
-            auto preset = !retry && (nettype == net::net_e::PC || nettype == net::net_e::LAN) ? consume_preset_pin() : std::string {};
+            auto preset = !retry && !through_tunnel && (nettype == net::net_e::PC || nettype == net::net_e::LAN) ? consume_preset_pin() : std::string {};
             if (!preset.empty()) {
               last_pair_name = pair_name;
               BOOST_LOG(info) << "Using preset PIN for QR code pairing with device_bytes="
@@ -461,7 +466,7 @@ namespace nvhttp {
               const auto add_result = pairing_pending::add(
                 std::move(waiting.mapped()),
                 pair_name,
-                client_ip,
+                std::move(source),
                 pending.retry_id,
                 pending_response);
               if (add_result == pairing_pending::add_result_e::added) {
@@ -601,7 +606,7 @@ namespace nvhttp {
 
       std::unique_lock lock { client_state_mutex };
       for (auto &previous : client_root.named_devices) {
-        if (!previous.session_authorization && previous.fresh_pairing_until == std::chrono::steady_clock::time_point {}) continue;
+        if (!previous.session_authorization) continue;
         const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
           return loaded.enabled && loaded.uuid == previous.uuid &&
                  (loaded.cert == previous.cert ||
@@ -609,9 +614,6 @@ namespace nvhttp {
         });
         if (match != client.named_devices.end()) {
           match->session_authorization = std::move(previous.session_authorization);
-          if (previous.enabled) {
-            match->fresh_pairing_until = previous.fresh_pairing_until;
-          }
         }
       }
       http::unique_id = std::move(*unique_id_p);
@@ -1157,26 +1159,6 @@ namespace nvhttp {
   }
 
   bool
-  consume_recent_pairing(const std::string &uuid) {
-    std::unique_lock lock { client_state_mutex };
-    const auto client = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(),
-      [&](const auto &entry) { return entry.uuid == uuid && entry.enabled; });
-    if (client == client_root.named_devices.end() || client->fresh_pairing_until <= std::chrono::steady_clock::now()) return false;
-    client->fresh_pairing_until = {};
-    return true;
-  }
-
-  void
-  invalidate_recent_pairings(std::optional<std::string_view> uuid) {
-    std::unique_lock lock { client_state_mutex };
-    for (auto &client : client_root.named_devices) {
-      if (!uuid || client.uuid == *uuid) {
-        client.fresh_pairing_until = {};
-      }
-    }
-  }
-
-  bool
   set_client_enabled(const std::string &uuid, bool enabled) {
     std::lock_guard mutation_lock { client_mutation_mutex };
     std::unique_lock lock { client_state_mutex };
@@ -1198,7 +1180,6 @@ namespace nvhttp {
     }
     if (!enabled) {
       found->session_authorization.reset();
-      found->fresh_pairing_until = {};
     }
     return true;
   }

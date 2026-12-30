@@ -58,6 +58,7 @@ extern "C" {
 #include "client_fingerprint.h"
 #include "config.h"
 #include "crash/crash.h"
+#include "crash/crash_context.h"
 #include "display_device/display_device.h"
 #include "display_device/session.h"
 #include "ds5/control_extension.h"
@@ -4685,6 +4686,10 @@ namespace stream {
       }
 
       // Update connection details.
+      if (type == socket_e::video && net::normalize_address(recv_peer.address()) != net::normalize_address(peer.address())) {
+        // A validated cross-IP video endpoint need not use the RTSP route.
+        telemetry::video_peer_changed(session->launch_session_id);
+      }
       peer = recv_peer;
       validated = true;
       return 0;
@@ -5112,6 +5117,7 @@ namespace stream {
 
         // If this is the last non-control-only session, invoke the platform callbacks
         if (unregister_video_session() == 0) {
+          crash::context::notify_last_video_stream_ended();
           launch_splash::end();  // the stream ended: a splash that is still up goes with it
           bool restore_display_state { true };
           if (proc::proc.running()) {
@@ -5359,10 +5365,11 @@ namespace stream {
         session.highly_suspected_unknown_client);
 
       // Usage statistics: the dimensions of the stream (allow-listed values only; no names), and the sums of its quality from here on.
-      if (!session.control_only) {
+      if (!session.control_only && (telemetry::usage_enabled() || telemetry::errors_enabled())) {
         try {
           telemetry::stream_info_t info;
           info.session_id = session.launch_session_id;
+          info.network_path = session.config.network_path;
           info.client_uuid = session.client_cert_uuid;
           if (const auto paired = nvhttp::find_paired_client(session.client_cert_uuid)) {
             info.client_family = std::string(client_family::to_string(paired->family.family));

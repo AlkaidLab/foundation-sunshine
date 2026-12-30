@@ -7,10 +7,10 @@ src/confighttp/pairing.cpp.
 
 Pairing is rare, but when a device is waiting for its PIN the host UI must
 come forward immediately. The host already keeps the pairing session and its
-PIN state in src/nvhttp/pairing.cpp; this API exposes only the fact that a
-request is waiting, with enough information to show a device name and a
-deadline. It never exposes the client certificate, the client-supplied
-uniqueid, or the source address.
+PIN state in src/nvhttp/pairing.cpp. The API returns the device name,
+connection source and deadline. Only the authenticated local panel receives
+the peer address and invitation ID. The client certificate and client-supplied
+uniqueid are never returned.
 
 The endpoint is a long poll by default. A panel can wait on one request and
 react within a second without a short polling interval.
@@ -48,6 +48,7 @@ Response:
         {
           "id": "6f1c9e44-4f4f-4f5e-9a4c-0f7f8e1d2a3b",
           "device_name": "Living Room",
+          "source": { "kind": "overlay", "provider": "EasyTier", "invited": true },
           "started_at": 1793750000,
           "expires_at": 1793750300
         }
@@ -69,6 +70,30 @@ Fields:
   with C0/C1 controls and bidi controls removed, whitespace collapsed, at most
   64 bytes, and "Unknown device" when the result is empty. Render it as text;
   do not inject it as HTML.
+- `source.kind` is `lan` for a verified physical LAN, `overlay` for the
+  running provider's verified virtual network, or `unknown` when the host
+  cannot verify the interface. The host checks the socket endpoints and
+  local interfaces. A client cannot supply this label.
+- An overlay includes a provider name and an `invited` flag. Render the
+  provider as text and allow new names. A matching invitation identifies
+  the connection path only. Confirm the device using its PIN or approval code.
+- Only a local panel credential enables `source.ip` (the normalized peer
+  address, virtual on an overlay) and the optional top-level `invite_id`.
+  Pending `remoteEnrollment` objects on `/api/clients/list` use the same
+  source fields and spell the invitation ID `inviteId`.
+- The local panel can also recover `remoteConnect.activeInviteId` and a
+  device's `recentRemoteApproval` from `/api/clients/list`. The invitation
+  ID allows a targeted cancellation retry without storing the QR or secret.
+  Absence of the field during an unknown runtime state does not confirm
+  cancellation. An empty ID from a known state clears the retry handle.
+- A receipt is available for up to three minutes after approval while the
+  request is still approved or its grant exists. Match both the device UUID
+  and the full request ID. An identical approval retry returns success
+  without repeating the grant. A different request cannot use this receipt.
+  Receipt recovery is in-memory only and does not extend credential validity.
+  A successful undo retains a separate acknowledgement for up to three
+  minutes. Retrying that exact undo does not modify the device again. A
+  new approval request for the device invalidates the old acknowledgement.
 - started_at, expires_at: Unix time in seconds. The default lifetime is
   the existing five-minute pending-PIN session timeout.
 
@@ -152,7 +177,7 @@ POST /api/pin remains unchanged and accepts the same optional id.
   60-second window.
 - A second getservercert with the same client uniqueid receives 409 while
   the first request is waiting. After a plain HTTP peer closes its sending
-  side, a retry with the same certificate and normalized peer address
+  side, a retry with the same certificate and observed connection source
   may replace that request. A fresh UID can replace a single matching
   half-closed request. When multiple candidates match, no request is
   selected by guesswork. A retry reuses the slot and gets a fresh request ID.

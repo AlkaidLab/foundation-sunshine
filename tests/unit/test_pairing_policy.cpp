@@ -130,30 +130,13 @@ TEST_F(PairingPolicy, FailedUnpairPersistencePutsTheClientBackAndReportsFailure)
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
 }
 
-TEST_F(PairingPolicy, FailedUnpairDoesNotRestoreRevokedEnrollmentPermission) {
+TEST_F(PairingPolicy, PairingAgainKeepsAnExistingClientDisabled) {
+  ASSERT_TRUE(nvhttp::set_client_enabled("first", false));
   nvhttp::add_paired_client_for_test("First", first.x509, {});
-  nvhttp::add_paired_client_for_test("Second", second.x509, {});
-  nvhttp::invalidate_recent_pairings("first");
-  ASSERT_TRUE(std::filesystem::create_directory(directory / "state.json.tmp"));
-  ASSERT_EQ(nvhttp::unpair_client("first"), -1);
-  ASSERT_TRUE(nvhttp::is_client_enabled("first"));
-  EXPECT_FALSE(nvhttp::consume_recent_pairing("first"));
-  EXPECT_TRUE(nvhttp::consume_recent_pairing("second"));
-
-  nvhttp::add_paired_client_for_test("First", first.x509, {});
-  EXPECT_TRUE(nvhttp::consume_recent_pairing("first"));
-  EXPECT_FALSE(nvhttp::consume_recent_pairing("first"));
-}
-
-TEST_F(PairingPolicy, InvalidatingAllEnrollmentPermissionsPreservesPairings) {
-  nvhttp::add_paired_client_for_test("First", first.x509, {});
-  nvhttp::add_paired_client_for_test("Second", second.x509, {});
-  nvhttp::invalidate_recent_pairings(std::nullopt);
   nvhttp::pairing::load_state();
-  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_FALSE(nvhttp::is_client_enabled("first"));
   EXPECT_TRUE(nvhttp::is_client_enabled("second"));
-  EXPECT_FALSE(nvhttp::consume_recent_pairing("first"));
-  EXPECT_FALSE(nvhttp::consume_recent_pairing("second"));
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
 }
 
 TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
@@ -228,6 +211,59 @@ TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
   EXPECT_FALSE(unaffected_session.expired());
   const auto new_cert = crypto::x509(replacement.x509);
   EXPECT_FALSE(nvhttp::pairing::session_authorization(new_cert.get()).expired());
+}
+
+TEST(PairedRoutes, OnlyDiscoveryPairingAndEnrollmentPrecedeRemoteApproval) {
+  using server_t = web::Server<web::PairedHTTPS>;
+  server_t server;
+  int calls = 0;
+  const auto handler = [&](auto response, auto) {
+    ++calls;
+    response->write("handler reached");
+  };
+  for (const auto *path : { "/serverinfo", "/pair", "/api/v1/usb-forwarding", "/applist", "/cancel" }) {
+    server.resource[std::string("^") + path + "$"]["GET"] = handler;
+  }
+  for (const auto *path : { "/api/v1/easytier-enrollment/challenge", "/api/v1/easytier-enrollment/complete",
+                            "/ai/completions", "/pair", "/future-feature" }) {
+    server.resource[std::string("^") + path + "$"]["POST"] = handler;
+  }
+  bool approved = false;
+  nvhttp::protect_remote_routes(server, [&](const auto &req) { return approved && req->client_uuid == "phone"; });
+  const auto request = [&](const std::string &method, const std::string &path) {
+    auto req = std::make_shared<web::Request>();
+    req->method = method;
+    req->path = path;
+    req->client_uuid = "phone";
+    std::string reply;
+    web::detail::ResponseChannel channel;
+    channel.send = [&](std::string bytes, auto, bool, bool) { reply += bytes; };
+    server.resource.at("^" + path + "$").at(method)(std::make_shared<server_t::Response>(*req, std::move(channel)), req);
+    return reply;
+  };
+  request("GET", "/serverinfo");
+  request("GET", "/pair");
+  request("POST", "/api/v1/easytier-enrollment/challenge");
+  request("POST", "/api/v1/easytier-enrollment/complete");
+  ASSERT_EQ(calls, 4);
+  for (const bool granted : { false, true, false }) {
+    approved = granted;
+    const auto before = calls;
+    const auto ai = request("POST", "/ai/completions");
+    const auto usb = request("GET", "/api/v1/usb-forwarding");
+    EXPECT_EQ(calls, before + (granted ? 2 : 0));
+    if (!granted) {
+      EXPECT_TRUE(ai.starts_with("HTTP/1.1 403"));
+      EXPECT_TRUE(usb.starts_with("HTTP/1.1 403"));
+      EXPECT_EQ(usb.find("token"), std::string::npos);
+    }
+  }
+  EXPECT_TRUE(request("GET", "/applist").starts_with("HTTP/1.1 403"));
+  EXPECT_TRUE(request("POST", "/pair").starts_with("HTTP/1.1 403"));
+  EXPECT_TRUE(request("POST", "/future-feature").starts_with("HTTP/1.1 403"));
+  const auto cancel = request("GET", "/cancel");
+  EXPECT_NE(cancel.find(R"(status_code="403")"), std::string::npos);
+  EXPECT_NE(cancel.find("<cancel>0</cancel>"), std::string::npos);
 }
 
 TEST_F(PairingPolicy, PausedTlsPeerGetsForbiddenAndRemovedPeerGetsUnauthorized) {

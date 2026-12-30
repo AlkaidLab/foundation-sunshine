@@ -37,7 +37,7 @@ namespace nvhttp::pairing_pending {
   add(
     pair_session_t session,
     std::string_view device_name,
-    const std::string &source_address,
+    remote_connect::connection_source_t source,
     const std::string &retry_id,
     response_t &response);
 
@@ -48,7 +48,7 @@ namespace nvhttp::pairing_pending {
 
   /// Identify a possible retry without withdrawing the original request.
   pending_match_t
-  match(const pair_session_t &session, const std::string &source_address);
+  match(const pair_session_t &session, const remote_connect::connection_source_t &source);
 
   /// Remove by client uniqueid. The waiting client receives a 400 if it is
   /// still pending.

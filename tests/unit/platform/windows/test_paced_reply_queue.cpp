@@ -134,7 +134,7 @@ TEST(PacedReplyQueue, ADataNotificationDoesNotTouchIsochronousReplies) {
   queue.schedule_iso(queue_t::lane::iso_out, 1, 40, { 7 });
   queue.notify_interrupt_data(queue_t::lane::interrupt_in);
   queue.notify_interrupt_data(queue_t::lane::iso_out);
-  EXPECT_FALSE(rec.wait_for(1, 20ms));
+  // Check the recorded send time. The waiting thread can wake after the entire 40 ms slot.
   ASSERT_TRUE(rec.wait_for(1, 500ms));
   EXPECT_GE(rec.at(0) - start, 38ms);  // 40 packets of one millisecond
 }

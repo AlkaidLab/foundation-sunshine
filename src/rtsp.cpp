@@ -45,6 +45,9 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "remote_connect/observations.h"
+#include "remote_connect/service.h"
+#include "telemetry/telemetry.h"
 #include "nvhttp.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
@@ -2431,6 +2434,29 @@ namespace rtsp_stream {
     if (session.privacy_lease && !session.privacy_lease->load()) {
       respond(sock, session, &option, 503, "Privacy screen unavailable", req->sequenceNumber, {});
       return;
+    }
+    if (!session.control_only && telemetry::usage_enabled()) {
+      // Avoid waiting for a core restart or holding the app resume lock during adapter discovery.
+      try {
+        const auto peer = sock.remote_endpoint().address();
+        const auto local = sock.local_endpoint().address();
+#ifdef _WIN32
+        if (session.direct_usb_video) {
+          config.network_path = telemetry::remote::path_e::usb;
+        } else
+#endif
+        {
+          std::unique_lock lock(remote_connect::paired_enrollment_mutex(), std::try_to_lock);
+          if (lock) {
+            const auto tunnel = remote_connect::tunnel_scope();
+            lock.unlock();
+            const auto source = remote_connect::lan_access::classify(local, peer, tunnel);
+            config.network_path = remote_connect::stream_path(source, net::from_address(peer.to_string()) == net::WAN);
+          }
+        }
+      } catch (...) {
+        // Leave the path unknown. Statistics must not reject a session.
+      }
     }
     std::string announce_payload { payload };
     // Allocate without starting any threads. A rejected resume must never

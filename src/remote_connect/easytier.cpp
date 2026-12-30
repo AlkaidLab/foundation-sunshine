@@ -574,6 +574,7 @@ namespace remote_connect::easytier {
     handle_t credential_reload_event {nullptr, CloseHandle};
     handle_t credential_applied_event {nullptr, CloseHandle};
     std::uint16_t rpc_port = 0;
+    std::string device_name;
     std::chrono::steady_clock::time_point observed_since;
     bool exit_logged = false;
     bool rollback_pending = false;
@@ -611,6 +612,16 @@ namespace remote_connect::easytier {
     }
 #endif
     return 0;
+  }
+
+  std::string
+  runtime_t::device_name() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return state_->device_name;
+    }
+#endif
+    return {};
   }
 
   process_state_e
@@ -674,8 +685,7 @@ namespace remote_connect::easytier {
     if (running(error)) return true;
     error.clear();
     const auto executable = find_core();
-    const auto device_name = state_->service_job.empty() ? std::string {} :
-                             "Sunshine-ET-" + core_config::key_hex(host_key.public_key).substr(0, 16);
+    const auto device_name = "Sunshine-ET-" + core_config::key_hex(host_key.public_key).substr(0, 16);
     const auto event_name = credential_reload_event_name(state_->service_job);
     const auto applied_name = event_name + L"-applied";
     const auto configuration = render_runtime_config(enrollment, host_key, authorized_client_keys, hostname, device_name, event_name);
@@ -722,6 +732,7 @@ namespace remote_connect::easytier {
           state_->verified_files = std::move(verified);
           state_->credential_reload_event = std::move(reload);
           state_->credential_applied_event = std::move(applied);
+          state_->device_name = device_name;
           state_->observed_since = std::chrono::steady_clock::now();
           state_->exit_logged = false;
           BOOST_LOG(info) << "Continuing with the service's EasyTier core (PID " << GetProcessId(state_->process.get()) << ')';
@@ -815,6 +826,7 @@ namespace remote_connect::easytier {
     state_->process.reset(child.process);
     state_->job = std::move(job);
     state_->rpc_port = *rpc_port;
+    state_->device_name = device_name;
     state_->verified_files = std::move(verified_files);
     state_->credential_reload_event = std::move(reload_event);
     state_->credential_applied_event = std::move(applied_event);
@@ -838,8 +850,10 @@ namespace remote_connect::easytier {
   }
 
   bool
-  runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error) {
+  runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error,
+                                    const std::optional<core_config::invitation_t> &invite) {
 #ifndef _WIN32
+    (void) invite;
     (void) authorized_client_keys;
     error = installation_required_error;
     return false;
@@ -859,7 +873,7 @@ namespace remote_connect::easytier {
       return false;
     }
     const auto credentials = core_config::render_credentials(
-      authorized_client_keys, static_cast<std::int64_t>(std::time(nullptr)));
+      authorized_client_keys, static_cast<std::int64_t>(std::time(nullptr)), invite);
     if (!credentials) {
       error = "Unable to render the authorized EasyTier credentials";
       return false;
@@ -920,6 +934,7 @@ namespace remote_connect::easytier {
     state_->credential_reload_event.reset();
     state_->credential_applied_event.reset();
     state_->rollback_pending = false;
+    state_->device_name.clear();
 #endif
     return true;
   }
@@ -936,6 +951,7 @@ namespace remote_connect::easytier {
     state_->verified_files.reset();
     state_->credential_reload_event.reset();
     state_->credential_applied_event.reset();
+    state_->device_name.clear();
 #endif
   }
 

@@ -895,12 +895,60 @@ namespace nvhttp {
     need_to_restore_display_state = false;
   }
 
+  static bool
+  remote_access_allowed(const req_https_t &request) {
+    return remote_connect::allows_stream(net::addr_to_normalized_string(request->local_endpoint().address()),
+                                         net::addr_to_normalized_string(request->remote_endpoint().address()),
+                                         get_client_cert_uuid_from_request(request));
+  }
+
+  static void
+  deny_remote_access(const resp_https_t &response, std::string_view path) {
+    static const std::map<std::string_view, const char *> xml_results {
+      { "/launch", "root.gamesession" }, { "/resume", "root.resume" }, { "/cancel", "root.cancel" },
+      { "/pcsleep", "root.pcsleep" }, { "/supercmd", "root.supercmd" }, { "/bitrate", "root.bitrate" },
+      { "/stream/settings", "root.success" },
+    };
+    constexpr auto message = "Remote access requires device authorization";
+    response->close_connection_after_response = true;
+    if (const auto result = xml_results.find(path); result != xml_results.end()) {
+      pt::ptree tree;
+      tree.put(result->second, 0);
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", message);
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
+    } else {
+      const nlohmann::json error {{"success", false}, {"status_code", 403}, {"status_message", message}};
+      response->write(web::StatusCode::forbidden, error.dump(), web::CaseInsensitiveMultimap {{"Content-Type", "application/json"}});
+    }
+  }
+
+  void
+  protect_remote_routes(https_server_t &server, const std::function<bool(const req_https_t &)> &allowed) {
+    // Only discovery, pairing and enrollment may precede a grant. Check each request, including on keep-alive.
+    for (auto &[pattern, methods] : server.resource) {
+      for (auto &[method, handler] : methods) {
+        if (method == "GET" && (pattern.str == "^/serverinfo$" || pattern.str == "^/pair$")) continue;
+        if (method == "POST" && (pattern.str == "^/api/v1/easytier-enrollment/challenge$" ||
+                                  pattern.str == "^/api/v1/easytier-enrollment/complete$")) continue;
+        handler = [allowed, next = std::move(handler)](resp_https_t response, req_https_t request) {
+          if (!allowed(request)) return deny_remote_access(response, request->path);
+          next(std::move(response), std::move(request));
+        };
+      }
+    }
+  }
+
   void
   launch(bool &host_audio, resp_https_t response, req_https_t request) {
     std::lock_guard start_lock { stream_start_mutex };
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
+    // A grant can be revoked while this request waits for stream_start_mutex.
+    if (!remote_access_allowed(request)) return deny_remote_access(response, request->path);
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -936,12 +984,7 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
-
-    // If the system is in Away Mode, exit it now since we're resuming a session
-    if (platf::is_away_mode_active()) {
-      BOOST_LOG(info) << "Exiting Away Mode due to incoming resume request"sv;
-      platf::exit_away_mode();
-    }
+    if (!remote_access_allowed(request)) return deny_remote_access(response, request->path);
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -960,6 +1003,12 @@ namespace nvhttp {
         display_device::session_t::get().restore_state();
       }
     });
+
+    // If the system is in Away Mode, exit it now since we're resuming a session
+    if (platf::is_away_mode_active()) {
+      BOOST_LOG(info) << "Exiting Away Mode due to incoming resume request"sv;
+      platf::exit_away_mode();
+    }
 
     if (!startup::await_stream_ready()) {
       tree.put("root.<xmlattr>.status_code", 503);
@@ -1358,7 +1407,11 @@ namespace nvhttp {
         tunnel_config.verify_client_cert = [](X509 *cert) {
           return pairing::verify_client_certificate(cert, false) == nullptr;
         };
-        tunnel_config.authorization_for_cert = pairing::session_authorization;
+        tunnel_config.authorization_for_cert = [](X509 *cert, const auto &local, const auto &peer) -> client_session::authorization_ref_t {
+          const auto uuid = pairing::client_uuid_for_cert(cert);
+          if (uuid.empty() || !remote_connect::allows_stream(net::addr_to_normalized_string(local), net::addr_to_normalized_string(peer), uuid)) return {};
+          return pairing::session_authorization(std::string_view { uuid });
+        };
         // Optional USB forwarding must never claim a core TCP listener first.
         const auto tunnel_port = tunnel_config.port;
         const bool reserved_port = tunnel_port == port_http || tunnel_port == port_https ||
@@ -1505,6 +1558,7 @@ namespace nvhttp {
     auto accept_and_run_https = [&](nvhttp::https_server_t *server) {
       try {
         BOOST_LOG(info) << "Starting nvhttps server on port ["sv << server->config.port << "]";
+        protect_remote_routes(*server, remote_access_allowed);
         server->start();
       }
       catch (boost::system::system_error &err) {

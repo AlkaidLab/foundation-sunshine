@@ -33,6 +33,7 @@
 #include "src/remote_connect/device_record_store.h"
 #include "src/remote_connect/easytier.h"
 #include "src/remote_connect/host_key.h"
+#include "src/remote_connect/observations.h"
 #include "src/remote_connect/peer_url.h"
 #include "src/remote_connect/service.h"
 #include "src/remote_connect/settings.h"
@@ -46,9 +47,9 @@ boost::log::sources::severity_logger<int> error;
 boost::log::sources::severity_logger<int> info;
 
 namespace nvhttp {
+  void cancel_pending_invite(std::string_view) {}
   std::map<std::string, remote_connect::lan_bytes_t> paired_certificates;
   std::set<std::string> disabled_clients;
-  std::set<std::string> recently_paired_clients;
   bool save_pairing_allowed = true;
 
   bool is_client_enabled(const std::string &uuid) {
@@ -57,19 +58,6 @@ namespace nvhttp {
 
   bool client_certificate_matches(const std::string &uuid, const remote_connect::lan_bytes_t &sha256) {
     return is_client_enabled(uuid) && paired_certificates.at(uuid) == sha256;
-  }
-
-  bool consume_recent_pairing(const std::string &uuid) {
-    return is_client_enabled(uuid) && recently_paired_clients.erase(uuid) != 0;
-  }
-
-  void invalidate_recent_pairings(std::optional<std::string_view> uuid) {
-    if (uuid) {
-      recently_paired_clients.erase(std::string(*uuid));
-    }
-    else {
-      recently_paired_clients.clear();
-    }
   }
 
   bool set_client_enabled(const std::string &uuid, bool enabled) {
@@ -251,7 +239,6 @@ namespace {
       {"tablet", device("tablet", 0x22, 0x65).gamestream_certificate_sha256},
     };
     nvhttp::disabled_clients.clear();
-    nvhttp::recently_paired_clients.clear();
     nvhttp::save_pairing_allowed = true;
     runtime_available = true;
     runtime_query_fails = false;
@@ -386,6 +373,11 @@ namespace remote_connect::easytier {
     return state_->running ? 123u : 0u;
   }
 
+  std::string
+  runtime_t::device_name() const {
+    return state_->running ? std::string { "Sunshine-ET-test" } : std::string {};
+  }
+
   process_state_e
   runtime_t::process_state(std::string &error) {
     if (runtime_query_fails && state_->running) {
@@ -431,7 +423,8 @@ namespace remote_connect::easytier {
   }
 
   bool
-  runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error) {
+  runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error,
+                                    const std::optional<core_config::invitation_t> &invite) {
     if (refresh_wait) {
       refresh_wait->wait();
     }
@@ -446,6 +439,9 @@ namespace remote_connect::easytier {
     }
     std::lock_guard lock(start_keys_mutex);
     start_keys_history.push_back(authorized_client_keys);
+    if (invite) {
+      start_keys_history.back().push_back(invite->public_key_hex);
+    }
     return true;
   }
 
@@ -518,6 +514,202 @@ TEST(RemoteConnectService, CannotEnableWithoutCustomDiscoveryPeer) {
   EXPECT_FALSE(remote_connect::status().enabled);
   EXPECT_FALSE(remote_connect::status().running);
   EXPECT_EQ(runtime_start_calls.load(), 0);
+}
+
+namespace {
+  using action = telemetry::remote::action_e;
+
+  class metric_counts_t {
+  public:
+    metric_counts_t() {
+      counts.fill(0);
+      previous = telemetry::remote::observer.exchange(+[](const telemetry::remote::observation_t &event) noexcept {
+        ++counts[static_cast<std::size_t>(event.action)];
+      });
+    }
+    ~metric_counts_t() { telemetry::remote::observer.store(previous); }
+    int operator[](action key) const { return counts[static_cast<std::size_t>(key)]; }
+
+  private:
+    telemetry::remote::observer_t previous;
+    static inline std::array<int, static_cast<std::size_t>(action::credential_refresh) + 1> counts {};
+  };
+}
+
+TEST(RemoteConnectService, InvitationsRotateExpireAndNeverBecomeDeviceGrants) {
+  const metric_counts_t counts;
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  EXPECT_FALSE(remote_connect::issue_pairing_invite());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto permanent = start_keys().back();
+  const auto first = remote_connect::issue_pairing_invite();
+  ASSERT_TRUE(first);
+  EXPECT_NE(first->config.client_virtual_ipv4, first->config.host_virtual_ipv4);
+  connection_source_t source { source_kind_e::overlay, "EasyTier", first->config.client_virtual_ipv4, {} };
+  EXPECT_EQ(pairing_invite_id(source), first->config.client_public_key);
+  source.provider = "Other";
+  EXPECT_TRUE(pairing_invite_id(source).empty());
+  source.kind = source_kind_e::lan;
+  source.provider.clear();
+  EXPECT_TRUE(pairing_invite_id(source).empty());
+  EXPECT_EQ(start_keys().back().size(), permanent.size() + 1);
+  const auto next = remote_connect::issue_pairing_invite();
+  ASSERT_TRUE(next);
+  ASSERT_NE(first->config.client_public_key, next->config.client_public_key);
+  EXPECT_EQ(remote_connect::status().active_invite_id, next->config.client_public_key);
+  EXPECT_TRUE(remote_connect::cancel_pairing_invite(first->config.client_public_key));
+  auto keys = permanent;
+  keys.push_back(next->config.client_public_key);
+  EXPECT_EQ(start_keys().back(), keys);
+  check_runtime_at(std::chrono::steady_clock::now() + std::chrono::minutes(6));
+  EXPECT_EQ(start_keys().back(), permanent);
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  const auto last = remote_connect::issue_pairing_invite();
+  ASSERT_TRUE(last);
+  EXPECT_TRUE(remote_connect::cancel_pairing_invite(last->config.client_public_key));
+  EXPECT_TRUE(remote_connect::cancel_pairing_invite(last->config.client_public_key));
+  EXPECT_EQ(counts[action::invite_created], 3);
+  EXPECT_EQ(counts[action::invite_replaced], 1);
+  EXPECT_EQ(counts[action::invite_cancelled], 1);
+  EXPECT_EQ(counts[action::invite_expired], 1);
+  EXPECT_EQ(counts[action::config], 1);
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  EXPECT_EQ(start_keys().back(), permanent);
+}
+
+TEST(RemoteConnectService, FailedRotationKeepsTheOldIdUntilWithdrawalIsConfirmed) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto permanent = start_keys().back();
+  const auto first = issue_pairing_invite();
+  ASSERT_TRUE(first);
+  const auto &id = first->config.client_public_key;
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(issue_pairing_invite());
+  EXPECT_EQ(remote_connect::status().active_invite_id, id);
+  EXPECT_TRUE(pairing_invite_id({ source_kind_e::overlay, "EasyTier", first->config.client_virtual_ipv4, {} }).empty());
+  EXPECT_FALSE(cancel_pairing_invite(id));
+  runtime_refresh_allowed = true;
+  runtime_stop_allowed = true;
+  EXPECT_TRUE(cancel_pairing_invite(id));
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  EXPECT_EQ(start_keys().back(), permanent);
+}
+
+TEST(RemoteConnectService, RotationCannotIssueAnInviteAfterStoppingTheCore) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_TRUE(issue_pairing_invite());
+  runtime_refresh_allowed = false;
+  EXPECT_FALSE(issue_pairing_invite());
+  EXPECT_FALSE(tunnel_scope());
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  runtime_refresh_allowed = true;
+}
+
+TEST(RemoteConnectService, UnconfirmedWithdrawalKeepsOnlyTheIdForRetry) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto invite = remote_connect::issue_pairing_invite();
+  ASSERT_TRUE(invite);
+  const auto &id = invite->config.client_public_key;
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(remote_connect::cancel_pairing_invite(id));
+  EXPECT_EQ(remote_connect::status().active_invite_id, id);
+  EXPECT_TRUE(pairing_invite_id({ source_kind_e::overlay, "EasyTier", invite->config.client_virtual_ipv4, {} }).empty());
+  runtime_stop_allowed = true;
+  runtime_refresh_allowed = true;
+  EXPECT_TRUE(remote_connect::cancel_pairing_invite(id));
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  EXPECT_TRUE(remote_connect::cancel_pairing_invite(id));
+}
+
+TEST(RemoteConnectService, PermissionRefreshKeepsUnconfirmedInviteWithdrawalRetryable) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto invite = issue_pairing_invite();
+  ASSERT_TRUE(invite);
+  const auto &id = invite->config.client_public_key;
+  runtime_refresh_allowed = false;
+  runtime_stop_allowed = false;
+  EXPECT_FALSE(cancel_pairing_invite(id));
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::close_failed);
+  EXPECT_EQ(remote_connect::status().active_invite_id, id);
+  EXPECT_FALSE(cancel_pairing_invite(id));
+  runtime_refresh_allowed = true;
+  runtime_stop_allowed = true;
+  EXPECT_EQ(set_lan_pairing_enabled("phone", false), pairing_update_e::success);
+  EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+  EXPECT_TRUE(start_keys().back().empty());
+}
+
+TEST(RemoteConnectService, FailedInviteWithdrawalClosesTheOldCore) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto permanent = start_keys().back();
+  const auto invite = remote_connect::issue_pairing_invite();
+  ASSERT_TRUE(invite);
+  runtime_refresh_allowed = false;
+  EXPECT_TRUE(remote_connect::cancel_pairing_invite(invite->config.client_public_key));
+  EXPECT_FALSE(remote_connect::tunnel_scope());
+  runtime_refresh_allowed = true;
+  const auto now = std::chrono::steady_clock::now();
+  check_runtime_at(now);
+  check_runtime_at(now + std::chrono::seconds(3));
+  ASSERT_TRUE(remote_connect::tunnel_scope());
+  EXPECT_EQ(start_keys().back(), permanent);
+}
+
+TEST(RemoteConnectService, StreamRequiresAnEnabledGrantOnlyOnTheManagedTunnel) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  const auto phone = device("phone", 0x11, 0x43);
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto invite = issue_pairing_invite();
+  ASSERT_TRUE(invite);
+  const auto &host = invite->config.host_virtual_ipv4;
+  const auto &guest = invite->config.client_virtual_ipv4;
+  const auto paired = host.substr(0, host.rfind('.') + 1) + std::to_string(lan_client_octet(phone.gamestream_certificate_sha256));
+  ASSERT_TRUE(nvhttp::is_client_enabled("tablet"));
+  EXPECT_TRUE(allows_stream("192.168.5.1", "192.168.5.2", "tablet"));
+  EXPECT_FALSE(allows_stream(host, guest, "tablet"));
+  EXPECT_FALSE(allows_stream(host, paired, "tablet"));
+  EXPECT_FALSE(allows_stream(host, paired, ""));
+  EXPECT_FALSE(allows_stream(host, guest, "phone"));
+  EXPECT_TRUE(allows_stream(host, paired, "phone"));
+  ASSERT_TRUE(cancel_pairing_invite(invite->config.client_public_key));
+  EXPECT_FALSE(allows_stream(host, guest, "tablet"));
+  EXPECT_TRUE(allows_stream(host, paired, "phone"));
+  runtime_query_fails = true;
+  EXPECT_FALSE(allows_stream(host, paired, "phone"));
+  runtime_query_fails = false;
+  ASSERT_EQ(set_device_enabled("phone", false), settings_result_e::applied);
+  EXPECT_FALSE(allows_stream(host, paired, "phone"));
+  EXPECT_TRUE(allows_stream("192.168.5.1", "192.168.5.2", "phone"));
+  ASSERT_EQ(set_device_enabled("phone", true), settings_result_e::applied);
+  EXPECT_TRUE(allows_stream(host, paired, "phone"));
+  nvhttp::paired_certificates.at("phone").fill(0x38);
+  EXPECT_FALSE(allows_stream(host, paired, "phone"));
+}
+
+TEST(RemoteConnectService, TunnelScopeTracksTheRunningCore) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  EXPECT_FALSE(remote_connect::tunnel_scope().has_value());
+
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  const auto scope = remote_connect::tunnel_scope();
+  ASSERT_TRUE(scope.has_value());
+  const auto settings = load_settings(false);
+  ASSERT_TRUE(settings);
+  EXPECT_EQ(scope->host.to_string(), settings->virtual_ip);
+  EXPECT_EQ(scope->adapter_name, "Sunshine-ET-test");
+  EXPECT_EQ(scope->provider, "EasyTier");
+
+  ASSERT_TRUE(remote_connect::stop());
+  EXPECT_FALSE(remote_connect::tunnel_scope().has_value());
 }
 
 TEST(RemoteConnectService, StartupPeerAllowsReenablingWithoutSavingTheTemporaryAddress) {
@@ -597,10 +789,11 @@ TEST(RemoteConnectService, ConflictingStartupSwitchRejectsWritesInBothDirections
   }
 }
 
-enum class enrollment_case_e { recent_pin, host_confirmation, existing_grant };
+enum class enrollment_case_e { host_confirmation, existing_grant, invitation, undo_before_delivery, undo_after_delivery };
 class RemoteConnectLanEnrollment: public testing::TestWithParam<enrollment_case_e> {};
 
 TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheDevice) {
+  const metric_counts_t counts;
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   auto fixture = *load_settings(false);
   fixture.custom_backup_peers = { "tcp://backup-one.example:11010", "udp://backup-two.example:11010" };
@@ -614,9 +807,14 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   ASSERT_GT(runtime_start_calls.load(), 0);
   lan_client_identity_t identity {"phone", {}};
   identity.certificate_sha256.fill(0x43);
-  const bool just_paired = GetParam() == enrollment_case_e::recent_pin;
-  if (just_paired) {
-    nvhttp::recently_paired_clients.insert(identity.uuid);
+  const bool undo_before = GetParam() == enrollment_case_e::undo_before_delivery;
+  const bool undo_after = GetParam() == enrollment_case_e::undo_after_delivery;
+  const bool invited = GetParam() == enrollment_case_e::invitation || undo_after;
+  const auto invite = invited ? issue_pairing_invite() : std::nullopt;
+  ASSERT_EQ(invite.has_value(), invited);
+  identity.source = { source_kind_e::lan, {}, "192.168.5.7", {} };
+  if (invited) {
+    identity.source = { source_kind_e::overlay, "EasyTier", invite->config.client_virtual_ipv4, invite->config.client_public_key };
   }
   const auto challenge = issue_lan_challenge(identity);
   ASSERT_TRUE(challenge);
@@ -656,11 +854,12 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   };
   std::optional<lan_enrollment_result_t> result;
   enroll(*challenge, result);
-  if (GetParam() == enrollment_case_e::host_confirmation) {
+  if (!existing_grant) {
     ASSERT_FALSE(result);
     EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
     const auto pending = pending_lan_approval(identity.uuid);
     ASSERT_TRUE(pending);
+    EXPECT_EQ(pending->identity.source, identity.source);
     EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
     EXPECT_EQ(new_approval_id, format_lan_hex(pending->request_id));
     const auto retry_challenge = issue_lan_challenge(identity);
@@ -669,14 +868,90 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     EXPECT_FALSE(result);
     EXPECT_TRUE(new_approval_id.empty());
     EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
+    // Neither an unrelated device nor a stale confirmation can approve this request.
+    EXPECT_FALSE(approve_lan_enrollment("tablet", pending->request_id));
+    EXPECT_FALSE(approve_lan_enrollment(identity.uuid, retry_challenge->challenge));
+    EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+    if (invite) {
+      EXPECT_EQ(start_keys().back(), std::vector<std::string> { invite->config.client_public_key });
+    } else {
+      EXPECT_TRUE(start_keys().back().empty());
+    }
+    EXPECT_FALSE(recent_lan_approval(identity.uuid));
+    if (invite) {
+      EXPECT_FALSE(allows_stream(invite->config.host_virtual_ipv4, identity.source.address, identity.uuid));
+    }
     ASSERT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
+    // Approval alone is not a device grant. The client still has to complete enrollment.
+    if (invite) {
+      EXPECT_FALSE(allows_stream(invite->config.host_virtual_ipv4, identity.source.address, identity.uuid));
+    }
+    const auto receipt = recent_lan_approval(identity.uuid);
+    ASSERT_TRUE(receipt);
+    EXPECT_EQ(receipt->source, identity.source);
+    EXPECT_EQ(receipt->request_id, pending->request_id);
+    EXPECT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
+    EXPECT_FALSE(approve_lan_enrollment(identity.uuid, retry_challenge->challenge));
+    EXPECT_EQ(counts[action::approval_requested], 1);
+    EXPECT_EQ(counts[action::approval_accepted], 1);
+    EXPECT_EQ(counts[action::invite_used], invite ? 1 : 0);
+    EXPECT_FALSE(recent_lan_approval("tablet"));
+    EXPECT_FALSE(undo_lan_enrollment("tablet", pending->request_id));
+    EXPECT_FALSE(undo_lan_enrollment(identity.uuid, retry_challenge->challenge));
+    if (undo_before) {
+      ASSERT_TRUE(undo_lan_enrollment(identity.uuid, pending->request_id));
+      EXPECT_TRUE(undo_lan_enrollment(identity.uuid, pending->request_id));
+      EXPECT_EQ(counts[action::approval_undone], 1);
+      EXPECT_FALSE(recent_lan_approval(identity.uuid));
+      EXPECT_FALSE(approve_lan_enrollment(identity.uuid, pending->request_id));
+      const auto next = issue_lan_challenge(identity);
+      ASSERT_TRUE(next);
+      enroll(*next, result);
+      ASSERT_FALSE(result);
+      EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+      const auto replacement = pending_lan_approval(identity.uuid);
+      ASSERT_TRUE(replacement);
+      ASSERT_NE(replacement->request_id, pending->request_id);
+      ASSERT_TRUE(approve_lan_enrollment(identity.uuid, replacement->request_id));
+      EXPECT_FALSE(approve_lan_enrollment(identity.uuid, pending->request_id));
+      EXPECT_FALSE(undo_lan_enrollment(identity.uuid, pending->request_id));
+    }
     const auto approved_challenge = issue_lan_challenge(identity);
     ASSERT_TRUE(approved_challenge);
     enroll(*approved_challenge, result);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(allows_stream(result->host_virtual_ipv4, result->client_virtual_ipv4, identity.uuid));
+    if (invite) {
+      EXPECT_FALSE(allows_stream(result->host_virtual_ipv4, identity.source.address, identity.uuid));
+    }
+    if (undo_after) {
+      ASSERT_TRUE(recent_lan_approval(identity.uuid));
+      EXPECT_TRUE(approve_lan_enrollment(identity.uuid, pending->request_id));
+      ASSERT_EQ(device_record_store::load(device_record_path()).record.active.size(), 1u);
+      ASSERT_TRUE(undo_lan_enrollment(identity.uuid, pending->request_id));
+      EXPECT_FALSE(allows_stream(result->host_virtual_ipv4, result->client_virtual_ipv4, identity.uuid));
+      const auto revision = device_record_store::load(device_record_path()).record.revision;
+      EXPECT_TRUE(undo_lan_enrollment(identity.uuid, pending->request_id));
+      EXPECT_EQ(counts[action::approval_undone], 1);
+      EXPECT_EQ(device_record_store::load(device_record_path()).record.revision, revision);
+      EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+      EXPECT_TRUE(start_keys().back().empty());
+      EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+      EXPECT_FALSE(recent_lan_approval(identity.uuid));
+      EXPECT_FALSE(approve_lan_enrollment(identity.uuid, pending->request_id));
+      identity.source = { source_kind_e::lan, {}, "192.168.5.7", {} };
+      const auto next = issue_lan_challenge(identity);
+      ASSERT_TRUE(next);
+      enroll(*next, result);
+      EXPECT_FALSE(result);
+      EXPECT_TRUE(pending_lan_approval(identity.uuid));
+      return;
+    }
   }
   ASSERT_TRUE(result);
   EXPECT_TRUE(approval_code.empty());
   EXPECT_TRUE(new_approval_id.empty());
+  EXPECT_EQ(counts[action::enrollment_success], existing_grant ? 0 : 1);
   EXPECT_FALSE(pending_lan_approval(identity.uuid));
   const auto active_host_key = started_host_key();
   ASSERT_TRUE(active_host_key);
@@ -699,6 +974,14 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   ASSERT_TRUE(enrolled_public_key);
   EXPECT_EQ(stored.record.active.at(identity.uuid).easytier_public_key, *enrolled_public_key);
   EXPECT_EQ(runtime_start_calls.load(), 1);
+  if (invite) {
+    EXPECT_NE(result->client_public_key, invite->config.client_public_key);
+    const std::vector<std::string> handover { result->client_public_key, invite->config.client_public_key };
+    EXPECT_EQ(start_keys().back(), handover);
+    check_runtime_at(std::chrono::steady_clock::now() + std::chrono::seconds(16));
+    EXPECT_TRUE(remote_connect::status().active_invite_id.empty());
+    identity.source = { source_kind_e::lan, {}, "192.168.5.7", {} };
+  }
   EXPECT_EQ(start_keys().back(), std::vector<std::string> { result->client_public_key });
   const auto enrolled_private_key = parse_lan_hex(result->client_private_key);
   ASSERT_TRUE(enrolled_private_key);
@@ -733,9 +1016,6 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   EXPECT_FALSE(std::filesystem::exists(host_key_path()));
   EXPECT_EQ(runtime_start_calls.load(), previous_starts);
   ASSERT_TRUE(host_key::store(host_key_path(), *saved_key));
-  // Re-pairing with the same certificate leaves a fresh permission even
-  // though the existing credential did not need it.
-  nvhttp::recently_paired_clients = { identity.uuid, "tablet" };
   ASSERT_TRUE(revoke_lan_pairing(identity.uuid));
   EXPECT_EQ(runtime_start_calls.load(), previous_starts);
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
@@ -749,13 +1029,15 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
   EXPECT_TRUE(pending_lan_approval(identity.uuid));
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
   EXPECT_TRUE(start_keys().back().empty());
-  EXPECT_TRUE(nvhttp::consume_recent_pairing("tablet"));
 }
 
 INSTANTIATE_TEST_SUITE_P(Authorization, RemoteConnectLanEnrollment,
-  testing::Values(enrollment_case_e::recent_pin, enrollment_case_e::host_confirmation, enrollment_case_e::existing_grant),
+  testing::Values(enrollment_case_e::host_confirmation, enrollment_case_e::existing_grant, enrollment_case_e::invitation,
+                  enrollment_case_e::undo_before_delivery, enrollment_case_e::undo_after_delivery),
   [](const auto &info) {
-    if (info.param == enrollment_case_e::recent_pin) return "RecentPin";
+    if (info.param == enrollment_case_e::undo_before_delivery) return "UndoBeforeDelivery";
+    if (info.param == enrollment_case_e::undo_after_delivery) return "UndoAfterDelivery";
+    if (info.param == enrollment_case_e::invitation) return "RemoteInvitation";
     if (info.param == enrollment_case_e::existing_grant) return "ExistingPublicKeyOnly";
     return "HostConfirmation";
   });
@@ -1249,9 +1531,7 @@ TEST(RemoteConnectService, ResetNetworkRotatesCredentialsAndRevokesDevices) {
   ASSERT_EQ(last_started_network_name, "remote-network");
   ASSERT_EQ(start_keys().back().size(), 1U);
 
-  nvhttp::recently_paired_clients = { "phone", "tablet" };
   ASSERT_EQ(reset_network(), settings_result_e::applied);
-  EXPECT_TRUE(nvhttp::recently_paired_clients.empty());
 
   EXPECT_NE(last_started_network_name, "remote-network");
   EXPECT_TRUE(valid_generated_network_name(last_started_network_name));
@@ -1786,9 +2066,7 @@ TEST(RemoteConnectService, RevokeAllRestartsOnlyAfterEveryGrantIsRemoved) {
   })));
   ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
   runtime_refresh_allowed = false;
-  nvhttp::recently_paired_clients = { "phone", "tablet" };
   ASSERT_TRUE(revoke_all_lan_pairings());
-  EXPECT_TRUE(nvhttp::recently_paired_clients.empty());
   EXPECT_EQ(runtime_start_attempts, 2);
   EXPECT_TRUE(start_keys().back().empty());
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
@@ -1884,6 +2162,7 @@ TEST(RemoteConnectService, PairingUpdateUsesHotRefreshWithoutRestartingTheCore) 
 }
 
 TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) {
+  const metric_counts_t counts;
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({phone})));
@@ -1900,6 +2179,9 @@ TEST(RemoteConnectService, UnchangedPermissionRestoresCoreThatExitsAfterLaunch) 
   EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
   EXPECT_EQ(runtime_start_calls.load(), 2);
 
+  EXPECT_EQ(counts[action::core_start], 1);
+  EXPECT_EQ(counts[action::core_exit], 1);
+  EXPECT_EQ(counts[action::core_recovery], 2);
   ASSERT_TRUE(remote_connect::stop());
   EXPECT_EQ(set_lan_pairing_enabled("phone", true), pairing_update_e::success);
   EXPECT_EQ(runtime_start_calls.load(), 2);
@@ -1927,6 +2209,7 @@ TEST(RemoteConnectService, SupervisorRestoresCoreWithoutDuplicatingItOnStartupRe
 }
 
 TEST(RemoteConnectService, SupervisorBacksOffAndReloadsPairingsBeforeRecovery) {
+  const metric_counts_t counts;
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   const auto phone = device("phone", 0x11, 0x43);
   const auto tablet = device("tablet", 0x22, 0x65);
@@ -1946,6 +2229,9 @@ TEST(RemoteConnectService, SupervisorBacksOffAndReloadsPairingsBeforeRecovery) {
   EXPECT_EQ(runtime_start_attempts, 2);
   check_runtime_at(now + 9s);
   ASSERT_EQ(runtime_start_attempts, 3);
+  EXPECT_EQ(counts[action::core_exit], 1);
+  EXPECT_EQ(counts[action::core_recovery], 2);
+  EXPECT_EQ(counts[action::core_start], 1);
   ASSERT_EQ(start_keys().size(), 2u);
   EXPECT_EQ(start_keys().back(), std::vector<std::string> {std::string(64, '2')});
 }

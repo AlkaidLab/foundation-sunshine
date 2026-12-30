@@ -1,9 +1,11 @@
 import { computed, ref, watch } from 'vue'
 import { createPairingPending } from 'foundation-ui/vue'
-import { pinTarget } from '../utils/pairing.js'
+import { pinTarget, requestsForInvite } from '../utils/pairing.js'
 import { apiJson } from '../utils/apiFetch.js'
 
-export function usePendingPin(active, pin, name) {
+// An invitation can coexist with unrelated LAN requests. Only the host knows
+// which waiting socket arrived through its temporary address.
+export function usePendingPin(active, inviteId, pin, name) {
   const requests = ref([])
   const selectedId = ref('')
   const selected = computed(() => requests.value.find(r => r.id === selectedId.value))
@@ -18,7 +20,7 @@ export function usePendingPin(active, pin, name) {
     selectedId.value = request?.id || ''
   }
 
-  watch(active, (open, _, cleanup) => {
+  watch([active, inviteId], ([open, invitation], _, cleanup) => {
     requests.value = []
     picking = false
     selectedId.value = ''
@@ -27,14 +29,21 @@ export function usePendingPin(active, pin, name) {
     if (!open) return
 
     const controller = new AbortController()
+    // The shared poller keeps only standard GameStream display fields.
+    let sources = new Map()
     const pending = createPairingPending({
       hostApi: {
-        getJson: path => apiJson(path, { signal: controller.signal }),
+        async getJson(path) {
+          const data = await apiJson(path, { signal: controller.signal })
+          const requests = requestsForInvite(data.requests, invitation)
+          sources = new Map(requests.map(row => [row.id, row.source]))
+          return { ...data, requests }
+        },
       },
     })
     const unwatch = watch(pending.requests, (list) => {
-      requests.value = list
-      choose(pinTarget(list, selectedId.value, picking))
+      requests.value = list.map(row => ({ ...row, source: sources.get(row.id) }))
+      choose(pinTarget(requests.value, selectedId.value, picking))
     })
     pending.start()
     cleanup(() => {

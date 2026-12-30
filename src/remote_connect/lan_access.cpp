@@ -90,7 +90,7 @@ namespace remote_connect::lan_access {
           std::memcpy(bytes.data(), &v4->sin_addr, bytes.size());
           out.push_back({ ip::address_v4(bytes), entry->OnLinkPrefixLength,
                           adapter->OperStatus == IfOperStatusUp && row_ok && row.OperStatus == IfOperStatusUp && entry->DadState == IpDadStatePreferred,
-                          physical, excluded });
+                          physical, excluded, name.value_or("") });
         }
       }
       return out;
@@ -114,11 +114,12 @@ namespace remote_connect::lan_access {
 
   bool
   allowed_for_interfaces(const ip::address &local, const ip::address &remote,
-                         const std::vector<interface_address_t> &interfaces) noexcept {
+                         const std::vector<interface_address_t> &interfaces,
+                         const std::optional<tunnel_scope_t> &tunnel) noexcept {
     try {
       const auto own = as_v4(local);
       const auto peer = as_v4(remote);
-      if (!own || !peer || !private_v4(*own) || !private_v4(*peer) || *own == *peer) return false;
+      if (!own || !peer || *own == *peer) return false;
 
       const interface_address_t *match = nullptr;
       for (const auto &entry : interfaces) {
@@ -126,7 +127,23 @@ namespace remote_connect::lan_access {
         if (match) return false;
         match = &entry;
       }
-      if (!match || !match->up || !match->physical || match->excluded || match->prefix_length == 0 || match->prefix_length > 30) return false;
+      if (!match || !match->up) return false;
+
+      if (tunnel && match->address == tunnel->host) {
+        // A virtual/unknown adapter alone is never evidence of our tunnel.
+        if (match->physical || match->prefix_length != 24 || tunnel->adapter_name.empty() ||
+            match->adapter_name != tunnel->adapter_name) {
+          return false;
+        }
+      }
+      else {
+        if (match->excluded || !match->physical) {
+          return false;
+        }
+        if (!private_v4(*own) || !private_v4(*peer)) return false;
+      }
+
+      if (match->prefix_length == 0 || match->prefix_length > 30) return false;
 
       const std::uint32_t mask = UINT32_MAX << (32 - match->prefix_length);
       const auto own_value = own->to_uint();
@@ -141,20 +158,32 @@ namespace remote_connect::lan_access {
     }
   }
 
-  bool
-  allowed(const ip::address &local, const ip::address &remote) noexcept {
+  connection_source_t
+  classify(const ip::address &local, const ip::address &remote, const std::optional<tunnel_scope_t> &tunnel,
+           const std::vector<interface_address_t> &interfaces) {
+    connection_source_t source;
+    const auto peer = as_v4(remote);
+    source.address = peer ? peer->to_string() : remote.to_string();
+    if (!allowed_for_interfaces(local, remote, interfaces, tunnel)) return source;
+    if (tunnel && as_v4(local) == tunnel->host) {
+      source.kind = source_kind_e::overlay;
+      source.provider = tunnel->provider;
+    } else {
+      source.kind = source_kind_e::lan;
+    }
+    return source;
+  }
+
+  connection_source_t
+  classify(const ip::address &local, const ip::address &remote, const std::optional<tunnel_scope_t> &tunnel) {
 #ifdef _WIN32
     try {
-      const auto interfaces = interface_addresses();
-      return interfaces && allowed_for_interfaces(local, remote, *interfaces);
+      if (const auto interfaces = interface_addresses()) return classify(local, remote, tunnel, *interfaces);
     }
     catch (...) {
-      return false;
+      // Keep ordinary pairing available, but never authorize an unverified interface.
     }
-#else
-    (void) local;
-    (void) remote;
-    return false;
 #endif
+    return classify(local, remote, tunnel, {});
   }
 }  // namespace remote_connect::lan_access

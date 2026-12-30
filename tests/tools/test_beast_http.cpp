@@ -506,6 +506,27 @@ TEST_F(BeastHttp, ClientCallsTheSocketHookBeforeConnectingAndSurvivesAHookThatTh
   EXPECT_EQ(client.request("POST", "/echo", "again")->content.string(), "again");
 }
 
+TEST_F(BeastHttp, RevokedWritePermissionStopsThePostAfterConnecting) {
+  encrypted = secure_server();
+  std::atomic_int calls { 0 };
+  encrypted->resource["^/echo$"]["POST"] = [&](auto response, auto) {
+    ++calls;
+    response->write("sent");
+  };
+  web::Client<web::HTTPS> client("localhost:" + std::to_string(start(*encrypted)), true, "", "", (directory / "cert.pem").string());
+  std::mutex gate;
+  bool allowed = true;
+  client.config.on_socket_open = [&](int, std::uintptr_t) { allowed = false; };
+  client.config.acquire_write_permission = [&] { return allowed ? std::unique_lock { gate } : std::unique_lock<std::mutex> {}; };
+  EXPECT_THROW(client.request("POST", "/echo", "old"), boost::system::system_error);
+  EXPECT_FALSE(allowed);
+  EXPECT_EQ(calls, 0);
+  client.config.on_socket_open = {};
+  allowed = true;
+  EXPECT_EQ(client.request("POST", "/echo", "new")->content.string(), "sent");
+  EXPECT_EQ(calls, 1);
+}
+
 TEST_F(BeastHttp, ClientVerifiesTlsHostnameAndUsesExplicitTrustAnchors) {
   encrypted = secure_server();
   encrypted->resource["^/echo$"]["POST"] = [](auto response, auto) { response->write("secure"); };

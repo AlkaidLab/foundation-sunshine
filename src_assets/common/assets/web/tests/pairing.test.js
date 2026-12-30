@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { navigatePin, nextPinKey, pairingPadAction } from '../utils/pinNavigation.js'
-import { brightnessErrors, canSaveDevice, canSubmitPairing, clientState, pinTarget } from '../utils/pairing.js'
+import { approvalsForInvite, pairingSource, brightnessErrors, canSaveDevice, canSubmitPairing, clientState, pinTarget, requestsForInvite } from '../utils/pairing.js'
 
 const fields = [{ key: 'peak', min: 1, max: 10000 }, { key: 'min', min: 0, max: 100 }]
 
@@ -35,17 +35,37 @@ test('device settings can be saved with a name and valid fields', () => {
   assert.equal(canSaveDevice(null, fields), false)
 })
 
-test('multiple requests require a live choice even when both names are identical', () => {
-  const first = { id: 'first', device_name: 'TV' }
-  const second = { id: 'second', device_name: 'TV' }
-  assert.equal(pinTarget([], ''), null)
-  assert.equal(pinTarget([first], ''), first)
-  assert.equal(pinTarget([first, second], ''), null)
-  assert.equal(pinTarget([first, second], second.id), second)
-  assert.equal(pinTarget([first, second], 'expired'), null)
-  assert.equal(pinTarget([first], second.id), null)
-  assert.equal(pinTarget([first], '', true), null)
-  assert.equal(pinTarget([second, first], first.id), first)
+test('connection details distinguish a LAN, a remote provider and an invitation without guessing', () => {
+  const t = key => key.split('pin_source_')[1]
+  const ip = '192.168.5.7'
+  assert.equal(pairingSource({ kind: 'lan', ip }, t), 'lan · ' + ip)
+  assert.equal(pairingSource({ kind: 'overlay', provider: 'EasyTier', invited: true, ip }, t), 'invite · EasyTier · virtual_ip ' + ip)
+  assert.equal(pairingSource({ kind: 'overlay', provider: 'Another' }, t), 'overlay · Another')
+  assert.equal(pairingSource({ kind: 'other', provider: 'EasyTier', ip }, t), 'unknown · ' + ip)
+  assert.equal(pairingSource(undefined, t), 'unknown')
+})
+
+test('an invitation only lists approvals for its own ID, even for identical names and IPs', () => {
+  const clients = [undefined, 'old', 'current'].map(inviteId => ({
+    name: 'Phone', remoteEnrollment: { inviteId, source: { ip: '192.168.5.7' } },
+  }))
+  assert.deepEqual(approvalsForInvite(clients, 'current'), [clients[2]])
+  assert.deepEqual(approvalsForInvite(clients, ''), [])
+})
+
+test('identical device names do not select another request or another invitation', () => {
+  const lan = { id: 'first', device_name: 'TV' }
+  const remote = { id: 'second', device_name: 'TV', invite_id: 'current' }
+  const stale = { id: 'stale', device_name: 'TV', invite_id: 'old' }
+  const list = [lan, stale, remote]
+  assert.equal(pinTarget(list, ''), null)
+  assert.equal(pinTarget(list, remote.id), remote)
+  assert.equal(pinTarget(requestsForInvite(list, 'current'), ''), remote)
+  assert.equal(pinTarget(requestsForInvite(list, 'new'), ''), null)
+  assert.equal(pinTarget([lan, stale], remote.id), null)
+  assert.equal(pinTarget([lan], remote.id), null)
+  assert.equal(pinTarget([lan], '', true), null)
+  assert.equal(pinTarget([lan, remote], lan.id), lan)
 })
 
 test('directional PIN navigation skips disabled delete and the empty keypad cell', () => {

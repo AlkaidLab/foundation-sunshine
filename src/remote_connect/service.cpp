@@ -3,6 +3,7 @@
 #include "device_record_store.h"
 #include "easytier.h"
 #include "host_key.h"
+#include "observations.h"
 #include "peer_name.h"
 #include "peer_url.h"
 #include "protected_file.h"
@@ -15,6 +16,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -38,6 +40,7 @@ namespace remote_connect {
     using namespace std::chrono_literals;
     using steady_clock = std::chrono::steady_clock;
     constexpr auto first_retry_delay = 2s;
+    constexpr auto tunnel_provider = "EasyTier";
 
     // Serialize runtime ownership, settings and authorization transactions.
     // The authorizer calls its effects synchronously under this same outer lock.
@@ -46,10 +49,18 @@ namespace remote_connect {
     std::atomic_bool enrollment_enabled { false };
     std::atomic<std::shared_ptr<const status_t>> published_status;
     lan_enrollment_t lan_enrollment;
+    // Under pairing_mutex. Keep the most recent approval across credential delivery,
+    // so a late undo cannot revoke another request for the same paired device.
+    std::map<std::string, approval_receipt_t, std::less<>> approved_enrollments;
     easytier::runtime_t runtime;
     std::uint64_t core_generation = 0;  // Guarded by pairing_mutex across starts and adoptions.
     std::string last_error;
     std::optional<host_key::public_key_t> running_host_key;
+    // Only the public half is retained. Never add an invitation to the device record.
+    std::optional<core_config::invitation_t> active_invite;
+    bool invite_used = false;  // Once per invitation, not once per polling proof.
+    steady_clock::time_point invite_deadline;
+    std::string invite_address;
     std::optional<settings_t> settings;
     settings_t disk_settings;
     // Guarded by pairing_mutex. Only uncommitted, generated identity fields are set.
@@ -297,7 +308,7 @@ namespace remote_connect {
     }
 
     bool
-    start_locked(const std::vector<std::string> &authorized_client_keys) {
+    launch_locked(const std::vector<std::string> &authorized_client_keys) {
       if (!runtime.available()) {
         last_error = easytier::installation_required_error;
         return false;
@@ -325,8 +336,27 @@ namespace remote_connect {
     }
 
     bool
+    refresh_keys_locked(const std::vector<std::string> &keys, std::string &error,
+                        const std::optional<core_config::invitation_t> &invite = std::nullopt) {
+      const auto start = steady_clock::now();
+      const auto refreshed = runtime.update_authorized_keys(keys, error, invite);
+      metrics::operation(metrics::action_e::credential_refresh, refreshed, start);
+      return refreshed;
+    }
+
+    void
+    forget_invite_locked() {
+      if (active_invite) {
+        nvhttp::cancel_pending_invite(active_invite->public_key_hex);
+        lan_enrollment.clear_invite_approvals(active_invite->public_key_hex);
+        active_invite.reset();
+      }
+    }
+
+    bool
     stop_locked() {
       if (runtime.stop()) {
+        forget_invite_locked();
         running_host_key.reset();
         last_error.clear();
         stop_pending = false;
@@ -365,6 +395,12 @@ namespace remote_connect {
       return easytier::state_directory() / "remote-devices.json";
     }
 
+    bool
+    device_permitted(const credential_transaction::device_t &device) {
+      if (!nvhttp::client_certificate_matches(device.id, device.gamestream_certificate_sha256)) return false;
+      return !settings || std::find(settings->disabled_clients.begin(), settings->disabled_clients.end(), device.id) == settings->disabled_clients.end();
+    }
+
     // These effects run inside the authorizer. Do not re-enter it here.
     device_authorization_effects_t
     authorization_effects() {
@@ -378,7 +414,17 @@ namespace remote_connect {
         if (!runtime.running(state_error)) {
           if (state_error.empty()) return true;
         }
-        if (state_error.empty() && runtime.update_authorized_keys(keys, state_error)) {
+        const bool withdrawing_invite = active_invite &&
+          (steady_clock::now() >= invite_deadline || std::time(nullptr) >= active_invite->expiry_unix);
+        if (withdrawing_invite) {
+          if (!invite_used && invite_deadline != steady_clock::time_point::min()) {
+            metrics::record({ metrics::action_e::invite_expired, metrics::method_e::invite });
+          }
+          // Exclude the key now, but keep its ID for retry until the reload or stop is confirmed.
+          invite_deadline = steady_clock::time_point::min();
+        }
+        if (state_error.empty() && refresh_keys_locked(keys, state_error, withdrawing_invite ? std::nullopt : active_invite)) {
+          if (withdrawing_invite) forget_invite_locked();
           return true;
         }
         if (!state_error.empty()) {
@@ -389,10 +435,7 @@ namespace remote_connect {
         restore_pending = enabled();
         return stop_locked();
       };
-      effects.permits = [](const credential_transaction::device_t &device) {
-        if (!nvhttp::client_certificate_matches(device.id, device.gamestream_certificate_sha256)) return false;
-        return !settings || std::find(settings->disabled_clients.begin(), settings->disabled_clients.end(), device.id) == settings->disabled_clients.end();
-      };
+      effects.permits = device_permitted;
       effects.next_transaction_id = []() -> std::optional<credential_transaction::transaction_id_t> {
         credential_transaction::transaction_id_t id {};
         // A zero id is what reduce() treats as "no transaction".
@@ -406,6 +449,23 @@ namespace remote_connect {
     }
 
     std::unique_ptr<device_authorizer_t> authorizer = std::make_unique<device_authorizer_t>(authorization_effects());
+
+    bool
+    withdraw_invite_locked() {
+      if (!active_invite) {
+        return true;
+      }
+      const auto keys = authorizer->authorized_keys();
+      std::string error;
+      if (keys && refresh_keys_locked(*keys, error)) {
+        forget_invite_locked();
+        return true;
+      }
+      // An unacknowledged write may have left either credential set live.
+      restore_pending = enabled();
+      invite_deadline = steady_clock::time_point::min();
+      return stop_locked();
+    }
 
     // Reads the device record and recovers one a crash left mid-transaction.
     bool
@@ -456,7 +516,15 @@ namespace remote_connect {
       return true;
     }
 
-    enum class start_reason_e { startup, required_restart, on_demand };
+    enum class start_reason_e { startup, required_restart, on_demand, recovery };
+
+    void
+    note_exit_locked(easytier::process_state_e state) {
+      if (!restore_pending && state == easytier::process_state_e::exited) {
+        metrics::record({ metrics::action_e::core_exit, metrics::method_e::unknown, false });
+      }
+      restore_pending = true;
+    }
 
     // The caller owns pairing_mutex, so the pairing snapshot cannot change
     // during start.
@@ -476,26 +544,35 @@ namespace remote_connect {
       }
       if (reason != start_reason_e::required_restart && !restore_pending && running_host_key) {
         std::string error;
-        if (runtime.running(error)) {
+        const auto state = runtime.process_state(error);
+        if (state == easytier::process_state_e::running) {
           return true;
         }
         // The child can exit after launch returns. Preserve the restore
         // intent across stop_locked() clearing its old public key.
-        restore_pending = true;
+        note_exit_locked(state);
       }
+      // Count one attempt, whether the supervisor or an incoming request noticed the exit.
+      const bool recovery = reason == start_reason_e::recovery || (reason == start_reason_e::on_demand && restore_pending);
+      const auto start = steady_clock::now();
+      const auto finish = [&](bool success) {
+        metrics::operation(recovery ? metrics::action_e::core_recovery : metrics::action_e::core_start, success, start);
+        return success;
+      };
+      if (reason == start_reason_e::recovery && !ensure_devices_adopted()) return finish(false);
       auto keys = authorizer->authorized_keys();
       if (!keys) {
         if (initial_start) stop_locked();
-        return false;
+        return finish(false);
       }
-      if (!initial_start && !stop_locked()) return false;
-      if (start_locked(*keys)) return true;
+      if (!initial_start && !stop_locked()) return finish(false);
+      if (launch_locked(*keys)) return finish(true);
       if (initial_start) {
         auto startup_error = last_error;
         if (stop_locked()) last_error = std::move(startup_error);
       }
       BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
-      return false;
+      return finish(false);
     }
 
     void
@@ -512,10 +589,10 @@ namespace remote_connect {
     revoke_lan_pairings(std::optional<std::string_view> client_uuid) {
       std::lock_guard pairing_lock(pairing_mutex);
       if (!ensure_devices_adopted()) return false;
+      if (!client_uuid && !withdraw_invite_locked()) {
+        return false;
+      }
       lan_enrollment.clear_approvals(client_uuid);
-      // GameStream can keep the pairing if saving the subsequent unpair fails.
-      // Its pre-revocation permission must not authorize a replacement key.
-      nvhttp::invalidate_recent_pairings(client_uuid);
       auto grants = authorizer->devices();
       if (client_uuid) {
         std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
@@ -544,6 +621,8 @@ namespace remote_connect {
           BOOST_LOG(warning) << "Unable to remove revoked devices from the remote access preferences";
         }
       }
+      if (client_uuid) approved_enrollments.erase(std::string(*client_uuid));
+      else approved_enrollments.clear();
       remove_revoked(disk_settings);
       if (settings) {
         remove_revoked(*settings);
@@ -559,6 +638,113 @@ namespace remote_connect {
   }  // namespace
 
   std::recursive_mutex &paired_enrollment_mutex() { return pairing_mutex; }
+
+  std::optional<lan_access::tunnel_scope_t>
+  tunnel_scope() {
+    std::lock_guard pairing_lock(pairing_mutex);
+    std::string ignored;
+    if (!enabled() || !running_host_key || !settings || !runtime.running(ignored)) return std::nullopt;
+    boost::system::error_code parse_error;
+    const auto host = boost::asio::ip::make_address_v4(settings->virtual_ip, parse_error);
+    if (parse_error) return std::nullopt;
+    return lan_access::tunnel_scope_t { host, runtime.device_name(), tunnel_provider };
+  }
+
+  static std::string
+  device_address(const std::string &host, const lan_bytes_t &certificate) {
+    return host.substr(0, host.rfind('.') + 1) + std::to_string(lan_client_octet(certificate));
+  }
+
+  bool
+  allows_stream(std::string_view local, std::string_view peer, const std::string &client_uuid) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    // A failed process query must not turn a tunnel request into a LAN request.
+    const auto &host = settings ? settings->virtual_ip : disk_settings.virtual_ip;
+    if (host.empty() || local != host) return true;
+    if (!accepting_settings || !enabled() || !running_host_key || retry_settings || stop_pending || restore_pending ||
+        client_uuid.empty() || !devices_adopted || !authorizer->ready()) return false;
+    const auto device = authorizer->device(client_uuid);
+    if (!device || !device_permitted(*device) || peer != device_address(host, device->gamestream_certificate_sha256)) return false;
+    std::string error;
+    return runtime.running(error);
+  }
+
+  std::optional<pairing_invite_t>
+  issue_pairing_invite() {
+    std::lock_guard pairing_lock(pairing_mutex);
+    std::string error;
+    if (!accepting_settings || !enabled() || !settings || retry_settings || !running_host_key ||
+        !runtime.running(error) || !confighttp::credentials_exist()) {
+      return std::nullopt;
+    }
+    const auto keys = authorizer->authorized_keys();
+    const auto key = host_key::generate();
+    const auto &host = settings->virtual_ip;
+    if (!keys || !key || !host.ends_with(".1")) {
+      return std::nullopt;
+    }
+    std::set<unsigned int> reserved;
+    for (const auto &device : authorizer->devices()) {
+      reserved.insert(lan_client_octet(device.gamestream_certificate_sha256));
+    }
+    unsigned int octet = 254;
+    while (reserved.contains(octet)) {
+      --octet;
+    }
+    if (octet < 2) {
+      return std::nullopt;
+    }
+
+    constexpr auto lifetime = 300s;
+    const auto expires = std::time(nullptr) + lifetime.count();
+    auto address = host.substr(0, host.size() - 1) + std::to_string(octet);
+    lan_enrollment_result_t config {
+      settings->network_name, core_config::key_hex(*running_host_key),
+      core_config::key_hex(key->public_key), core_config::key_hex(key->private_key),
+      host, address, discovery_peers(settings->custom_peer, settings->custom_backup_peers),
+      false, net::map_port(nvhttp::PORT_HTTP),
+    };
+    // The replacement key set omits the old invitation. Keep its cancellation ID
+    // until the core confirms that set, or withdrawal confirms a clean key set or stop.
+    core_config::invitation_t next_invite { config.client_public_key, expires };
+    if (!refresh_keys_locked(*keys, error, next_invite)) {
+      // Even a first publication may have reached the core before its acknowledgement failed.
+      if (!active_invite) active_invite = std::move(next_invite);
+      withdraw_invite_locked();
+      return std::nullopt;
+    }
+    if (active_invite && !invite_used) {
+      const bool expired = steady_clock::now() >= invite_deadline || std::time(nullptr) >= active_invite->expiry_unix;
+      metrics::record({ expired ? metrics::action_e::invite_expired : metrics::action_e::invite_replaced, metrics::method_e::invite });
+    }
+    forget_invite_locked();
+    invite_used = false;
+    active_invite = std::move(next_invite);
+    invite_address = std::move(address);
+    invite_deadline = steady_clock::now() + lifetime;
+    metrics::record({ metrics::action_e::invite_created, metrics::method_e::invite });
+    return pairing_invite_t { std::move(config), expires };
+  }
+
+  std::string
+  pairing_invite_id(const connection_source_t &source) {
+    if (source.kind != source_kind_e::overlay || source.provider != tunnel_provider) return {};
+    std::lock_guard pairing_lock(pairing_mutex);
+    if (!active_invite || source.address != invite_address || steady_clock::now() >= invite_deadline ||
+        std::time(nullptr) >= active_invite->expiry_unix) {
+      return {};
+    }
+    return active_invite->public_key_hex;
+  }
+
+  bool
+  cancel_pairing_invite(std::string_view public_key) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    if (!active_invite || active_invite->public_key_hex != public_key) return true;
+    if (!withdraw_invite_locked()) return false;
+    metrics::record({ metrics::action_e::invite_cancelled, metrics::method_e::invite });
+    return true;
+  }
 
   std::optional<lan_challenge_t>
   issue_lan_challenge(const lan_client_identity_t &identity) {
@@ -587,26 +773,41 @@ namespace remote_connect {
     if (!enabled() || !runtime.running(ignored)) {
       return std::nullopt;
     }
+    if (!identity.source.invite_id.empty() && identity.source.invite_id != pairing_invite_id(identity.source)) return std::nullopt;
     auto candidate = lan_enrollment.complete(identity, challenge, client_public_key, proof);
     if (!candidate) return std::nullopt;
     // Pairing mutations and this commit use the same outer lock. Both the
     // mTLS identity and enabled pairing were rechecked above under that lock.
     auto credential = authorizer->device(identity.uuid);
     if (credential && credential->gamestream_certificate_sha256 != identity.certificate_sha256) return std::nullopt;
-    if (!credential && !nvhttp::consume_recent_pairing(identity.uuid)) {
+    const auto method = enrollment_method(identity.source);
+    if (method == metrics::method_e::invite && !invite_used) {
+      invite_used = true;
+      metrics::record({ metrics::action_e::invite_used, method });
+    }
+    const bool first_grant = !credential;
+    // A PIN authenticates GameStream. Only local panel approval grants first remote access.
+    if (!credential) {
       const auto request = lan_enrollment.request_approval(*candidate, challenge);
       if (!request) return std::nullopt;
       if (!request->approved) {
         const auto id = format_lan_hex(request->request_id);
         approval_code = id.substr(0, 8);
         // Repeated proofs use new challenges but retain the original request ID.
-        if (new_approval_id && request->request_id == challenge) *new_approval_id = id;
+        if (request->request_id == challenge) {
+          metrics::record({ metrics::action_e::approval_requested, method });
+          approved_enrollments.erase(identity.uuid);
+          if (new_approval_id) *new_approval_id = id;
+        }
         return std::nullopt;
       }
     }
     if (!credential || !credential->has_key_pair()) {
       const auto generated = host_key::generate();
-      if (!generated) return std::nullopt;
+      if (!generated) {
+        if (first_grant) metrics::record({ metrics::action_e::enrollment_failed, method });
+        return std::nullopt;
+      }
       credential = credential_transaction::device_t {
         identity.uuid,
         generated->public_key,
@@ -615,6 +816,8 @@ namespace remote_connect {
       };
     }
     const auto authorized = authorizer->authorize_proven_lan(*candidate, *credential);
+    // Count the host grant, not every later download of an existing credential.
+    if (first_grant) metrics::record({ authorized.success ? metrics::action_e::enrollment_success : metrics::action_e::enrollment_failed, method });
     publish_status_locked();
     if (!authorized.success) return std::nullopt;
     lan_enrollment.clear_approvals(identity.uuid);
@@ -628,13 +831,17 @@ namespace remote_connect {
     const auto last_dot = host_ip.rfind('.');
     if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
         settings->network_name.empty()) return std::nullopt;
+    if (active_invite && identity.source.invite_id == active_invite->public_key_hex) {
+      // The completion response still travels over the temporary connection.
+      invite_deadline = std::min(invite_deadline, steady_clock::now() + 15s);
+    }
     return lan_enrollment_result_t {
       settings->network_name,
       core_config::key_hex(*running_host_key),
       core_config::key_hex(credential->easytier_public_key),
       core_config::key_hex(credential->easytier_private_key),
       host_ip,
-      host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
+      device_address(host_ip, identity.certificate_sha256),
       discovery_peers(settings->custom_peer, settings->custom_backup_peers),
       false,
       net::map_port(nvhttp::PORT_HTTP),
@@ -649,11 +856,58 @@ namespace remote_connect {
     return pending;
   }
 
+  std::optional<approval_receipt_t>
+  recent_lan_approval(std::string_view uuid) {
+    // Do not block list requests behind a runtime update. A busy host is
+    // queried again by the panel, and an explicit retry holds the same lock.
+    std::unique_lock lock(pairing_mutex, std::try_to_lock);
+    if (!lock) return std::nullopt;
+    const auto receipt = approved_enrollments.find(uuid);
+    if (receipt == approved_enrollments.end() || receipt->second.undone ||
+        steady_clock::now() >= receipt->second.visible_until) return std::nullopt;
+
+    // An invitation may have expired or been withdrawn before delivery.
+    // An old receipt on its own must never confirm a grant.
+    const auto waiting = lan_enrollment.pending_approval(uuid, true);
+    if (waiting) {
+      if (!waiting->approved || waiting->request_id != receipt->second.request_id) return std::nullopt;
+    } else {
+      const auto snapshot = published_status.load();
+      if (!snapshot || std::none_of(snapshot->devices.begin(), snapshot->devices.end(),
+                         [&](const auto &device) { return device.uuid == uuid; })) return std::nullopt;
+    }
+    return receipt->second;
+  }
+
   bool
   approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id) {
     std::lock_guard pairing_lock(pairing_mutex);
+    // The first POST may have succeeded even if its response never reached the panel.
+    if (const auto receipt = recent_lan_approval(uuid)) return receipt->request_id == request_id;
     const auto pending = pending_lan_approval(uuid);
-    return pending && pending->request_id == request_id && lan_enrollment.approve(uuid, request_id);
+    if (!pending || pending->request_id != request_id || !lan_enrollment.approve(uuid, request_id)) return false;
+    metrics::record({ metrics::action_e::approval_accepted, enrollment_method(pending->identity.source) });
+    approved_enrollments[pending->identity.uuid] = { request_id, pending->identity.source, steady_clock::now() + 3min };
+    return true;
+  }
+
+  bool
+  undo_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    const auto receipt = approved_enrollments.find(uuid);
+    if (receipt == approved_enrollments.end() || receipt->second.request_id != request_id) return false;
+    if (receipt->second.undone) return steady_clock::now() < receipt->second.visible_until;
+
+    // Block a polling client from collecting the approval, even if runtime cleanup fails.
+    lan_enrollment.clear_approvals(uuid);
+    if (active_invite && active_invite->public_key_hex == receipt->second.source.invite_id && !withdraw_invite_locked()) return false;
+    const auto method = enrollment_method(receipt->second.source);
+    if (!revoke_lan_pairings(uuid)) return false;
+    metrics::record({ metrics::action_e::approval_undone, method });
+    // The revoke removed the approval. Keep only its ID for a lost reply.
+    // A new request for this device discards the old acknowledgement.
+    approved_enrollments[std::string(uuid)] = { request_id, {}, steady_clock::now() + 3min, true };
+    return true;
   }
 
   pairing_update_e
@@ -719,6 +973,7 @@ namespace remote_connect {
     healthy_since.reset();
     retry_delay = first_retry_delay;
     lan_enrollment.clear_approvals();
+    approved_enrollments.clear();
     if (!stop_locked()) return false;
     devices_adopted = false;
     replace_settings_locked(std::nullopt);
@@ -731,7 +986,9 @@ namespace remote_connect {
   release_for_host_shutdown() {
     std::lock_guard pairing_lock(pairing_mutex);
     accepting_settings = false;
-    runtime.release();
+    if (withdraw_invite_locked()) {
+      runtime.release();
+    }
   }
 
   // A partial identity must not replace an established one,
@@ -754,7 +1011,7 @@ namespace remote_connect {
   static bool
   finish_network_reset(const settings_t &committed) {
     lan_enrollment.clear_approvals();
-    nvhttp::invalidate_recent_pairings(std::nullopt);
+    approved_enrollments.clear();
     // Block enrollment even if the service job has not exited yet.
     replace_settings_locked(std::nullopt);
     restore_pending = false;
@@ -1085,9 +1342,13 @@ namespace remote_connect {
     // A device switch accepts just that UUID, even when the disk already
     // contains the requested value or a runtime restart is pending.
     auto next = retry_settings.value_or(disk_settings);
-    update_permission(next);
+    const bool changed = update_permission(next);
     if (update_permission(*candidate) && !save_settings(*candidate)) return settings_result_e::invalid;
-    return apply_accepted_settings(next);
+    const auto result = apply_accepted_settings(next);
+    if (changed && (result == settings_result_e::applied || result == settings_result_e::retry_pending)) {
+      metrics::record({ enabled ? metrics::action_e::device_resumed : metrics::action_e::device_paused });
+    }
+    return result;
   }
 
   settings_result_e
@@ -1155,6 +1416,13 @@ namespace remote_connect {
           }
         }
       }
+      const auto previous = published_status.load();
+      const auto devices = [](const auto &state) { return std::min<std::size_t>(4, state.devices.size()); };
+      if (accepting_settings && (!previous || previous->enabled != result->enabled ||
+                                previous->custom_peers.size() != result->custom_peers.size() || devices(*previous) != devices(*result))) {
+        metrics::record({ .action = metrics::action_e::config, .enabled = result->enabled,
+                          .nodes = result->custom_peers.size(), .devices = devices(*result) });
+      }
       published_status.store(std::move(result));
     }
   }  // namespace
@@ -1194,6 +1462,12 @@ namespace remote_connect {
       const auto state = runtime.process_state(state_error);
       result.running = state == easytier::process_state_e::running;
       result.runtime_state_known = state != easytier::process_state_e::unknown;
+      // A failed reload followed by an unconfirmed stop invalidates matching
+      // immediately, but the panel still needs the public ID to retry withdrawal.
+      if (active_invite && (invite_deadline == steady_clock::time_point::min() ||
+          (result.running && steady_clock::now() < invite_deadline && std::time(nullptr) < active_invite->expiry_unix))) {
+        result.active_invite_id = active_invite->public_key_hex;
+      }
       // Include external catalogue edits for the editor's optimistic check.
       if (accepting_settings) {
         if (const auto saved = load_settings(false)) {
@@ -1236,10 +1510,27 @@ namespace remote_connect {
     // A foreground change owns the runtime. The supervisor can check again
     // on its next tick instead of queuing behind a slow process operation.
     std::unique_lock pairing_lock(pairing_mutex, std::try_to_lock);
-    if (!pairing_lock || retry_settings) {
+    if (!pairing_lock) {
       return;
     }
     const auto now = clock();
+    // An already open undo dialog only needs the request ID and invitation ID.
+    for (auto it = approved_enrollments.begin(); it != approved_enrollments.end();) {
+      auto &receipt = it->second;
+      if (now >= receipt.visible_until && receipt.undone) {
+        it = approved_enrollments.erase(it);
+        continue;
+      }
+      if (now >= receipt.visible_until && !receipt.source.address.empty()) receipt.source.address.clear();
+      ++it;
+    }
+    if (active_invite && (now >= invite_deadline || std::time(nullptr) >= active_invite->expiry_unix)) {
+      const bool expired = !invite_used && invite_deadline != steady_clock::time_point::min();
+      if (withdraw_invite_locked() && expired) metrics::record({ metrics::action_e::invite_expired, metrics::method_e::invite });
+    }
+    if (retry_settings) {
+      return;
+    }
     if (stop_pending) {
       // Nothing may start until the previous core is confirmed gone, so this
       // does not depend on the enabled switch.
@@ -1275,7 +1566,7 @@ namespace remote_connect {
     if (state == easytier::process_state_e::unknown) {
       return;
     }
-    restore_pending = true;
+    note_exit_locked(state);
     if (!retry_at) {
       schedule_recovery_locked(now);
       return;
@@ -1286,7 +1577,7 @@ namespace remote_connect {
 
     // Read current pairings on each attempt and confirm the previous job has
     // exited before starting another core.
-    if (ensure_devices_adopted() && restart_with_current_pairings(start_reason_e::required_restart)) {
+    if (restart_with_current_pairings(start_reason_e::recovery)) {
       publish_status_locked();
       BOOST_LOG(info) << "EasyTier restart launched";
       return;
