@@ -66,6 +66,12 @@ namespace nvhttp::apps::poster {
   std::optional<representation_t>
   preview(const std::filesystem::path &source);
 
+#ifdef _WIN32
+  /** Match a wallpaper setting to a validated cache file. Never return the source itself. */
+  std::optional<representation_t>
+  cached_wallpaper(const std::filesystem::path &setting, const std::wstring &owner);
+#endif
+
   /** Wait for a scheduled source to produce a preview, up to `limit`. */
   std::optional<representation_t>
   preview_when_ready(const std::filesystem::path &source, std::chrono::milliseconds limit = preview_wait_limit);

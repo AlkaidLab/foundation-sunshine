@@ -494,6 +494,31 @@ namespace platf {
     return WTSQueryUserToken(selection.session_id, &token) != FALSE;
   }
 
+  std::wstring
+  user_wallpaper_setting(std::wstring &owner) {
+    owner.clear();
+    bool system = false;
+    HANDLE token = nullptr;
+    if (!query_local_credential_owner(system, token) || !token) return {};
+    const auto close = util::fail_guard([&]() { CloseHandle(token); });
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size)) return {};
+    LPWSTR sid = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, &sid)) return {};
+    const auto free_sid = util::fail_guard([&]() { LocalFree(sid); });
+    owner = sid;
+    const auto key = owner + L"\\Control Panel\\Desktop";
+    wchar_t path[MAX_PATH] {};
+    size = sizeof(path);
+    if (RegGetValueW(HKEY_USERS, key.c_str(), L"Wallpaper", RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) return {};
+    // Do not probe network paths on behalf of an asset request.
+    if (path[1] != L':' || path[2] != L'\\') return {};
+    wchar_t drive[] { path[0], L':', L'\\', 0 };
+    if (GetDriveTypeW(drive) != DRIVE_FIXED) return {};
+    return path;
+  }
+
   bool
   merge_user_environment_block(bp::environment &env, HANDLE shell_token) {
     // Get the target user's environment block
