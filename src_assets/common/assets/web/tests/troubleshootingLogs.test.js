@@ -25,6 +25,7 @@ const liveResponse = (text, size, range = 'full') => ({
   headers: new Map([
     ['X-Log-Size', String(size)],
     ['X-Log-Range', range],
+    ['X-Log-Generation', 'test-host'],
   ]),
   text: async () => text,
 })
@@ -79,16 +80,19 @@ test('troubleshooting incremental updates append to the capped live view', async
   }
   console.warn = () => {}
 
+  const requests = []
   const state = useTroubleshooting({
-    fetchLogs: async (offset) => liveResponse(offset === 500000 ? '\nnew-line' : 'old-lines', 500010, 'incremental'),
+    fetchLogs: async (offset, headers) => {
+      requests.push([offset, headers['X-Log-Generation']])
+      return offset ? liveResponse('new-line', 500010, 'incremental') : liveResponse('old-lines\n', 500000)
+    },
   })
 
   try {
-    state.logs.value = 'old-lines'
-    state.logOffset.value = 500000
+    await state.refreshLogs()
     await state.refreshLogs()
     await nextTick()
-
+    assert.deepEqual(requests, [[0, undefined], [500000, 'test-host']])
     assert.equal(state.logs.value, 'old-lines\nnew-line')
     assert.equal(state.logOffset.value, 500010)
     assert.ok(state.actualLogs.value.includes('new-line'))

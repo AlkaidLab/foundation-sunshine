@@ -1066,6 +1066,7 @@ TEST(ReachabilityTestEndpoints, KeepsValidEntriesInTheCanonicalListAndDropsTheRe
 
 TEST(ReachabilityTestEndpoints, IsBoundedBeforeParsingAndKeepsAtMostTheLimit) {
   EXPECT_EQ(test_endpoints_option(std::string(5000, 'a')), "");
+  EXPECT_TRUE(test_endpoints_option("home.example.net," + std::string(1024, 'a')).empty());
   std::string many;
   for (int i = 1; i <= 20; ++i) many += "h" + std::to_string(i) + ".example.net,";
   const auto kept = test_endpoints_option(many);

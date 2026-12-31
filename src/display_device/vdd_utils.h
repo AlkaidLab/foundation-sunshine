@@ -28,6 +28,20 @@ namespace display_device::vdd_utils {
 
   extern const std::chrono::milliseconds kDefaultDebounceInterval;
 
+  // Without a pending layout to restore, a connected but disabled physical
+  // output cannot replace the last active virtual screen.
+  inline bool
+  keep_headless_monitor(const device_info_map_t &devices, const std::string &vdd, bool restoring_layout) {
+    if (devices.empty()) return true;
+    const auto monitor = devices.find(vdd);
+    if (monitor == devices.end()) return false;
+    if (devices.size() == 1) return true;
+    if (restoring_layout || monitor->second.device_state == device_state_e::inactive) return false;
+    return std::none_of(devices.begin(), devices.end(), [&](const auto &entry) {
+      return entry.first != vdd && entry.second.device_state != device_state_e::inactive;
+    });
+  }
+
   // HDR亮度范围结构
   struct hdr_brightness_t {
     float max_nits = 1000.0f;
@@ -235,10 +249,23 @@ namespace display_device::vdd_utils {
    *          This does not persist the session resolution to vdd_settings.xml.
    * @param config Parsed display configuration containing the requested session mode.
    * @param settings Full standard mode list plus the requested session mode.
+   * @param allow_cached 为 false 时忽略缓存并强制下发完整命令。监视器不存在
+   *                      或即将重建时传 false；请求模式未发布时也用它在本
+   *                      次准备中恢复驱动的模式表。
    * @return Typed outcome describing whether the complete live update was accepted.
    */
   set_vdd_result
-  set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings);
+  set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings, bool allow_cached = true);
+
+  /**
+   * @brief Forget the last successfully pushed SETMODES command.
+   * @details Call when the VDD monitor failed to publish the requested mode
+   *          (e.g. the driver was restarted outside Sunshine and its in-memory
+   *          mode list reverted), so the next session preparation resends the
+   *          full SETMODES command instead of relying on the cache.
+   */
+  void
+  invalidate_session_mode_cache();
 
   /**
    * @brief 从客户端标识符生成GUID字符串（用于驱动识别）

@@ -23,6 +23,7 @@
 #include <future>
 #include <limits>
 #include <locale>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -407,8 +408,18 @@ namespace display_device {
       }
     }
 
+    // SETMODES 命令缓存：内容未变化时跳过 IOCTL，避免每次会话准备都触发
+    // 驱动重新发布模式表（部分驱动版本上可感知为一次全屏闪烁）。
+    // 创建、销毁 monitor 不清空缓存，新建 monitor 之后的第一次恢复同样不该
+    // 重发。缓存只在请求模式未发布时清空：沿用现有 monitor 时由调用方检查
+    // 请求模式是否已发布并强制重发，监视器不存在或即将重建时不读缓存。
+    // 延迟重试线程会在不持有会话锁时清空缓存，与会话准备并发访问，
+    // 因此由专用互斥量保护全部读写。
+    static std::mutex session_setmodes_mutex;
+    static std::wstring last_session_setmodes_command;
+
     set_vdd_result
-    set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings) {
+    set_vdd_session_mode(const parsed_config_t &config, const VddSettings &settings, bool allow_cached) {
       if (!config.resolution || !config.refresh_rate) {
         BOOST_LOG(debug) << "SETMODES skipped: session resolution or refresh rate is not set";
         return set_vdd_result::invalid_config;
@@ -436,11 +447,20 @@ namespace display_device {
                         << vdd_mode_list::kMaxTotalModes << " modes)";
       }
 
+      // 比较、下发和更新在同一临界区内完成，保证失效不会与在途的下发交错，
+      // 旧操作也不会在失效之后把过期的命令写回缓存。
+      std::lock_guard cache_lock { session_setmodes_mutex };
+      if (allow_cached && command_string == last_session_setmodes_command) {
+        BOOST_LOG(debug) << "SETMODES skipped: session mode list is unchanged";
+        return set_vdd_result::ok;
+      }
+
       switch (vdd_ioctl::send_command(command_string)) {
         case vdd_ioctl::result::success:
           BOOST_LOG(info) << "VDD live mode list updated via SETMODES: " << mode_count
                           << " modes; requested " << to_string(*config.resolution)
                           << "@" << *session_refresh_hz << "Hz";
+          last_session_setmodes_command = command_string;
           return set_vdd_result::ok;
         case vdd_ioctl::result::failed:
           BOOST_LOG(warning) << "VDD SETMODES IOCTL failed";
@@ -451,6 +471,12 @@ namespace display_device {
       }
 
       return set_vdd_result::failed;
+    }
+
+    void
+    invalidate_session_mode_cache() {
+      std::lock_guard cache_lock { session_setmodes_mutex };
+      last_session_setmodes_command.clear();
     }
 
     std::string

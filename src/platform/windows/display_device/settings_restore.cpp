@@ -7,6 +7,16 @@
 #include "src/logging_severity.h"  // boost-log-sources-1.92-20261121, Logging sources.
 
 namespace display_device {
+  bool
+  complete_mode_baseline(device_display_mode_map_t &baseline, std::unordered_set<std::string> active_ids) {
+    for (const auto &[id, mode] : baseline) active_ids.erase(id);
+    if (active_ids.empty()) return true;
+    auto missing = get_current_display_modes(active_ids);
+    if (missing.size() != active_ids.size()) return false;
+    baseline.merge(missing);
+    return true;
+  }
+
   namespace {
 
     /**

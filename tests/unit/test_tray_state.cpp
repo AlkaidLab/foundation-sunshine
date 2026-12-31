@@ -209,6 +209,20 @@ TEST_F(TrayStateTest, NotificationDoesNotDestroyStreamingState) {
   EXPECT_EQ(json.at("tooltip"), "Streaming Desktop");
 }
 
+TEST_F(TrayStateTest, StreamNoticeWaitsForVideoAndNeverReplacesPendingNotifications) {
+  auto notify = [] { return tray_state::set_notification("Privacy", "Virtual touch allowed", "default", {}, tray_state::notification_policy_e::when_streaming_and_free); };
+  EXPECT_EQ(notify(), 0u);
+  tray_state::set_streaming("Desktop");
+  tray_state::set_pairing_required("Phone");
+  EXPECT_EQ(notify(), 0u);
+  EXPECT_EQ(tray_state::get().notification.action, "open_pin");
+  tray_state::clear_pairing_required();
+  const auto id = notify();
+  ASSERT_NE(id, 0u);
+  EXPECT_EQ(notify(), 0u);
+  EXPECT_EQ(tray_state::get().notification.id, id);
+}
+
 TEST_F(TrayStateTest, OldNotificationTimerCannotClearNewNotification) {
   const auto old_id = tray_state::set_notification("Old", "Old notification");
   const auto new_id = tray_state::set_notification("New", "New notification");

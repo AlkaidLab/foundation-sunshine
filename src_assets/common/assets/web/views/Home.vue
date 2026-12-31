@@ -45,6 +45,18 @@
     <MSupportSheet v-if="showSponsors" v-model="sponsorSheet" :title="$t('home.dash.sponsor')" :sections="supportSections" :close-label="$t('_common.close')" @open="onSupportOpen" />
     <ResourceSheet v-if="showLinks" v-model="linksSheet" />
 
+    <ConfirmDialog :show="!!starDialog" dialog-id="home-star" :title="$t('home.dash.star')" :title-icon="starDialog === 'error' ? 'warning' : 'star'" @close="closeStarDialog">
+      <p role="status">{{ starDialog === 'error' ? $t('home.dash.star_open_failed') : $t('home.dash.starred_cli') }}</p>
+      <template v-if="starDialog === 'error'">
+        <textarea ref="repoAddress" class="repo-address" readonly rows="2" aria-label="GitHub URL" :value="FOUNDATION_REPOSITORY_URL" @focus="$event.target.select()" />
+        <p v-if="copyStatus" role="status">{{ $t(copyStatus) }}</p>
+      </template>
+      <template #actions>
+        <MButton variant="text" @click="closeStarDialog">{{ $t('_common.close') }}</MButton>
+        <MButton v-if="starDialog === 'error'" icon="content_copy" @click="copyRepository">{{ $t('_common.copy') }}</MButton>
+        <MButton v-else icon="open_in_new" :loading="checkingStar" @click="supportDeveloper(true)">{{ $t('home.dash.star_open_anyway') }}</MButton>
+      </template>
+    </ConfirmDialog>
     <ConfirmDialog :show="stopAsk" dialog-id="home-stop-session" :title="$t('home.stop_session')" title-icon="warning" tone="danger" :close-label="$t('_common.close')" @close="stopAsk = false">
       <p>{{ $t('home.stop_body') }}</p>
       <template #actions>
@@ -60,10 +72,12 @@
       </template>
     </ConfirmDialog>
     <MSnackbar v-model="notice" :message="noticeText" />
+    <PinTargetDialog ref="pinTarget" :locale="String(locale)" />
   </div>
 </template>
 
 <script setup>
+import PinTargetDialog from '../components/PinTargetDialog.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createHostLayoutStore, coverKnown, heroArtReady, firstImage, micIsReady, startupProblems, MStartupProblems, MDriverGuardNotice, MBanner, MButton, MIcon, MIconButton, MPage, MSheet, MSnackbar, MHomeDash, MAnnouncementStrip, useAnnouncements, useGuideCard, buildHomeModel, buildStartSteps, buildCards, useJourneyHome, useReleaseAssets, useStarCard, useSystemInfo, reachProblemOf, registeredComponentStatus, guideCardData, downloadCardData, sponsorCardData, GUIDE_TARGET, homeTexts, parseErrorLog, parseSessionLog } from 'foundation-ui/vue'
@@ -87,6 +101,7 @@ import { kept, SETTLE_CAP_MS } from '../composables/homeKept.js'
 import { SPONSORS, sponsorUrl } from '../config/sponsors.js'
 import { configureHomeActions, deviceIconFor } from '../utils/homeData.js'
 import { openExternalUrl } from '../utils/helpers.js'
+import { FOUNDATION_REPOSITORY_URL, openFoundationRepository, requestFoundationStar } from '../utils/githubStarSupport.js'
 import { getImagePreviewUrl } from '../utils/imageUtils.js'
 import { ds4HintOf } from '../utils/gamepadHint.js'
 import { apiFetch, apiJson, apiPostJson } from '../utils/apiFetch.js'
@@ -330,7 +345,7 @@ const catalogueInput = computed(() => {
     host: { version: versionLabel.value, update: updateLabel.value },
     session: s ? { ...s, fpsMeasured: perf.value?.fps, latencyMs: perf.value?.avgMs, latencyP95Ms: perf.value?.p95Ms, uptimeMs: perf.value?.uptimeMs, frameRates: perf.value?.frameRates, perfCapture: perf.value?.capture, ...pipelineAverages({ pipeline: perf.value?.sessionId === s.session_id ? perf.value?.pipeline : null }) } : null,
     mic: live.mic.value,
-    history: { samples: history.samples, sessions: history.sessions, days: history.days, last: () => history.last() },
+    history,
     sys: sy ? { memTotal: sy.memory_total || 0, memAvail: sy.memory_available || 0 } : null,
     config: hostConfig.value, audio: webShell?.audio?.value || null, logText: logs.value, logs: logErrors.value, clients: model.value.table?.tabs?.find((x) => x.id === 'clients') ? shellLive.clients.value.list.map((c) => ({ ...c, icon: deviceIconFor(c.name, c.os) })) : null, apps: apps.value,
     codecModes: hostConfig.value && hostConfig.value.hevc_mode !== undefined ? { hevc: hostConfig.value.hevc_mode, av1: hostConfig.value.av1_mode } : null,
@@ -390,7 +405,10 @@ function onAction(a) {
     case 'address-save': saveSetting({ key: 'external_endpoints', value: a.value?.value ?? '' }).then(() => saveSetting({ key: 'external_ip', value: '' })).then(() => reach.refresh(true)).catch(() => {}); break
     case 'reach-check': reach.refresh(true); break
     case 'pin-open': webShell?.openSetting?.(a.value?.key); break
-    case 'open-url': window.open(a.value, '_blank', 'noopener,noreferrer'); break
+    case 'open-url':
+      if (a.card === 'star' && a.value === FOUNDATION_REPOSITORY_URL) supportDeveloper()
+      else window.open(a.value, '_blank', 'noopener,noreferrer')
+      break
     case 'open-desktop': openBigScreenOnHost().catch((e) => say(`${T.value.openDesktopFailed}${e?.message ? `: ${e.message}` : ''}`)); break
     case 'pair-qr-begin': pairQr.begin(a.value === true); break
     case 'pair-qr-stop': pairQr.stop(); break
@@ -408,7 +426,7 @@ function onAction(a) {
     case 'runtime-bitrate': runtimeBitrate(a.value); break
     case 'runtime-host-audio': setHostAudio(a.value); break
     case 'ds5-tune': ds5Tune(a.value); break
-    case 'sponsor': { const target = SPONSORS.find((x) => x.id === a.value); if (a.value === 'star') window.open('https://github.com/AlkaidLab/foundation-sunshine', '_blank', 'noopener,noreferrer'); else if (target) window.open(sponsorUrl(target, locale.value), '_blank', 'noopener,noreferrer'); else sponsorSheet.value = true; break }
+    case 'sponsor': { const target = SPONSORS.find((x) => x.id === a.value); if (a.value === 'star') supportDeveloper(); else if (target) window.open(sponsorUrl(target, locale.value), '_blank', 'noopener,noreferrer'); else sponsorSheet.value = true; break }
     default: break
   }
 }
@@ -429,10 +447,13 @@ const journey = useJourneyHome({ storageKey: 'web-home', assetsOf: releases.asse
 // the star card: due after the first pairing or the first stream; while a stream runs the star of the client in use, otherwise the host and the sponsor entry; 以后再说 hides it until the next stream
 const star = useStarCard({ storageKey: 'web-home', triggered: () => journey.done.value || sessionSeen.value, paired: () => shellLive.clients.value?.list?.length || 0, streaming: () => !!session.value })
 // the PIN typed on the pairing card goes to the host like the pairing sheet sends it
+const pinTarget = ref(null)
 async function pairPin(pin) {
   if (!/^\d{4}$/.test(String(pin || ''))) return
   try {
-    const response = await apiFetch('/api/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: String(pin), name: T.value.pairDefaultName }) })
+    const id = await pinTarget.value.choose()
+    if (!id) return
+    const response = await apiFetch('/api/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: String(pin), name: T.value.pairDefaultName, id }) })
     const data = await response.json()
     say(String(data.status) === 'true' ? T.value.pairSent : T.value.pairFailed)
   } catch { say(T.value.pairFailed) }
@@ -457,13 +478,45 @@ const showSponsors = hasOpened(sponsorSheet)
 const supportSections = computed(() => [
   { title: t('home.dash.sponsor'), items: SPONSORS.map((x) => ({ id: x.id, icon: 'favorite', title: x.label, url: sponsorUrl(x, locale.value) })) },
   { items: [
-    { id: 'star', icon: 'star', title: t('home.dash.star'), url: 'https://github.com/AlkaidLab/foundation-sunshine' },
+    { id: 'star', icon: 'star', title: t('home.dash.star'), url: FOUNDATION_REPOSITORY_URL },
     { id: 'qq', icon: 'groups', title: t('home.dash.qq'), url: 'https://qm.qq.com/q/AfMQoyKrkc' },
     { id: 'more', icon: 'public', title: t('home.dash.more_resources') },
   ] },
 ])
+const checkingStar = ref(false)
+const starDialog = ref('')
+const repoAddress = ref(null)
+const copyStatus = ref('')
+function closeStarDialog() {
+  starDialog.value = ''
+  copyStatus.value = ''
+}
+async function supportDeveloper(openAnyway = false) {
+  if (checkingStar.value) return
+  checkingStar.value = true
+  try {
+    const result = openAnyway ? await openFoundationRepository() : await requestFoundationStar()
+    if (openAnyway && !starDialog.value) return // dismissed while the native call was pending
+    starDialog.value = result === 'requested' ? '' : result
+  } finally {
+    checkingStar.value = false
+  }
+}
+async function copyRepository() {
+  const address = repoAddress.value
+  try {
+    await navigator.clipboard.writeText(FOUNDATION_REPOSITORY_URL)
+    if (address === repoAddress.value) copyStatus.value = '_common.copied'
+  } catch {
+    if (address !== repoAddress.value) return
+    address.focus()
+    address.select()
+    copyStatus.value = 'home.dash.star_copy_manual'
+  }
+}
 const onSupportOpen = (item) => {
   if (item.id === 'more') { sponsorSheet.value = false; linksSheet.value = true; return }
+  if (item.id === 'star') { supportDeveloper(); return }
   window.open(item.url, '_blank', 'noopener,noreferrer')
 }
 const stopAsk = ref(false)
@@ -543,6 +596,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.repo-address { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; font: inherit; overflow-wrap: anywhere; resize: none; user-select: text; }
 /* 组件默认把 actions 放到文字下的第二行；这里改成同一行右侧，按钮用红色突出 */
 .m-banner.setup-banner { grid-template-columns: auto 1fr auto; padding-block: 12px; }
 .m-banner.setup-banner :deep(.m-banner__actions) { grid-column: 3; grid-row: 1; align-self: center; }

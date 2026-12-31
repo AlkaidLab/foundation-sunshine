@@ -26,6 +26,6 @@ test('the five encoder panes and the app editor load through lazyPane with a loa
 test('the clients page stays on its list skeleton until the first list is back, and the log page draws the log as a skeleton while it has none', () => {
   const pin = read('views/Pin.vue')
   assert.match(pin, /v-if="\(loading \|\| !listed\) && !clients\.length"/)
-  assert.match(pin, /const clientsLoaded = await refreshClients\(\)\n  listed\.value = true/)
+  assert.match(pin, /const clientsLoaded = await refreshClients\(\)\s+if \(disposed\) return\s+listed\.value = true/)
   assert.match(read('views/Troubleshooting.vue'), /:log-loading="logs === 'Loading\.\.\.'"/)
 })

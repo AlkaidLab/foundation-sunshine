@@ -6,12 +6,14 @@
 
 #include "amf_avcodec_compat.h"
 #include "amf_encoder.h"
+#include "amf_ltr.h"
 
 #include "src/video_hdr_bitstream.h"
 #include "src/video_hdr_metadata.h"
 
 #include <d3d11.h>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -49,7 +51,7 @@ namespace amf {
     amf_encoded_frame
     receive_frame() override;
 
-    bool
+    video::rfi_result_e
     invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
 
     bool
@@ -116,28 +118,15 @@ namespace amf {
     AMF_SURFACE_FORMAT surface_format = AMF_SURFACE_NV12;
     int encode_width = 0;
     int encode_height = 0;
-    bool rfi_pending = false;
-    uint64_t last_rfi_ltr_index = 0;
+    ltr_state_t ltr;
     int max_ltr_frames = 0;
 
     // Whether the driver supports QUERY_TIMEOUT (FFmpeg-style safety check)
     bool query_timeout_supported = false;
 
-    // Current LTR state for RFI.
-    // Slot 0 is reserved as the IDR baseline (set on every IDR, never overwritten by
-    // periodic marks) so RFI always has a known-good fallback even when every recent
-    // periodic-marked frame was inside a packet-loss window. Slots 1..N-1 form a
-    // sliding window of more recent anchors.
-    static constexpr int MAX_LTR_SLOTS = 4;
-    static constexpr uint64_t LTR_MARK_INTERVAL = 4;  // Mark LTR every N frames
-    int effective_ltr_slots = 0;    // Clamped to min(max_ltr_frames, MAX_LTR_SLOTS)
-    int current_ltr_slot = 0;      // Which LTR slot to mark next
-    bool ltr_slots_valid[MAX_LTR_SLOTS] = {};
-    uint64_t ltr_slot_frame_index[MAX_LTR_SLOTS] = {};  // Frame index when each LTR slot was marked
-
     // Pending outputs stashed during SubmitInput retry or proactive backpressure drain
     std::deque<::amf::AMFDataPtr> pending_outputs;
-    std::unordered_map<uint64_t, bool> frame_rfi_flags;
+    std::map<uint64_t, int> rfi_references;
 
     // Dynamic HDR metadata (HDR10+ / HDR Vivid). AMF exposes only static
     // AMFHDRMetadata, so the payloads are written as an HEVC prefix SEI or an AV1
@@ -145,7 +134,7 @@ namespace amf {
     //
     // The units are built when the frame is submitted, where the analyzer output
     // still belongs to that frame, and keyed by frame index because AMF may return
-    // the encoded frame several submissions later. Trimmed like frame_rfi_flags so a
+    // the encoded frame several submissions later. Trimmed like rfi_references so a
     // stream that keeps dropping frames cannot grow the map without bound.
     std::optional<video::hdr_bitstream::codec_e> dynamic_metadata_codec;
     video::hdr_metadata::dynamic_metadata_builder_t dynamic_metadata;

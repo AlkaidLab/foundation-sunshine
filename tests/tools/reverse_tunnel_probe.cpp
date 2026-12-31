@@ -88,7 +88,9 @@ int main(int argc, char **argv) {
   if (!peer) return 2;
   config.verify_client_cert = [&](X509 *cert) { return X509_cmp(cert, peer.get()) == 0; };
   auto authorization = std::make_shared<const client_session::authorization_t>();
-  config.authorization_for_cert = [&, ref = client_session::authorization_ref_t { authorization }](X509 *cert) {
+  config.authorization_for_cert = [&, ref = client_session::authorization_ref_t { authorization }](X509 *cert, const auto &local, const auto &remote) {
+    if (!local.is_loopback() || !remote.is_loopback() || mode == "unapproved") return client_session::authorization_ref_t {};
+    if (mode == "remote-revoked" && std::filesystem::exists(std::string(argv[7]) + ".withdraw")) return client_session::authorization_ref_t {};
     return X509_cmp(cert, peer.get()) == 0 ? ref : client_session::authorization_ref_t {};
   };
   if (mode == "limited") config.max_sessions = 2;

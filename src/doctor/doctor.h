@@ -307,6 +307,7 @@ namespace doctor {
     std::vector<std::string> public_reasons;
     bool public_address_unset = false;  ///< no external_ip and no external_endpoints: the public path has no configured address
     std::string mesh_verdict;  ///< "verified", "likely", "unknown", "none"
+    bool mesh_adapter_down = false;  ///< the host found mesh adapters but none are up
     bool lan_listening = false;  ///< a stream port is bound on a LAN address
     std::string lan_address;  ///< the address, or "*" for every address
     std::vector<std::string> evidence_kinds;  ///< kinds of the reachability evidence: client-connected-from-*, external-probe-v4|v6 (audit #5)

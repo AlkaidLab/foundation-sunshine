@@ -22,6 +22,17 @@ namespace platf::privacy_screen::detail {
       }
     }
 
+    TEST(PrivacyInput, OnlyExemptsTheExactWindowsVirtualTouchDevice) {
+      constexpr auto name = L"\\??\\VIRTUAL_DIGITIZER";
+      EXPECT_TRUE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_EXTERNAL_PEN, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_INTEGRATED_PEN, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_MAX, name));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L""));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L"VIRTUAL_DIGITIZER"));
+      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L"\\??\\VIRTUAL_DIGITIZER_2"));
+    }
+
     TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {
       held_inputs_t held;
       held.snapshot([](unsigned vk) { return vk == VK_LSHIFT || vk == VK_LBUTTON || vk == VK_XBUTTON2; });

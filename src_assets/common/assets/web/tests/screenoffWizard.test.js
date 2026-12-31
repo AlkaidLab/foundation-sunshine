@@ -82,6 +82,9 @@ test('the Web UI preview route serves exactly the packaged Windows poster preset
     'privacy-screen/do-not-disturb/door-hanger.jpg',
     'privacy-screen/do-not-disturb/pixel-den.jpg',
     'privacy-screen/do-not-disturb/arcade-comic.jpg',
+    'privacy-screen/minimal/soft-gold.jpg',
+    'privacy-screen/minimal/pine-mist.jpg',
+    'privacy-screen/minimal/dawn-arc.jpg',
   ])
   const en = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/en.json'), 'utf8'))
   const zh = JSON.parse(readFileSync(join(WEB, 'public/assets/locale/zh.json'), 'utf8'))

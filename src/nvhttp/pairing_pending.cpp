@@ -22,6 +22,7 @@
 
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/remote_connect/service.h"
 #include "src/tray/system_tray.h"
 #include "src/tray/tray_state.h"
 #include "src/uuid.h"
@@ -57,18 +58,6 @@ namespace nvhttp::pairing_pending {
         return true;
       }
 
-      bool
-      would_allow(const std::string &address, std::chrono::steady_clock::time_point now) const {
-        const auto entry = attempts.find(address);
-        if (entry == attempts.end()) {
-          return true;
-        }
-        if (now - entry->second.second > std::chrono::seconds(creation_window_seconds)) {
-          return true;
-        }
-        return entry->second.first < max_creations_per_window;
-      }
-
       void
       cleanup(std::chrono::steady_clock::time_point now) {
         for (auto entry = attempts.begin(); entry != attempts.end();) {
@@ -83,10 +72,10 @@ namespace nvhttp::pairing_pending {
     };
 
     struct entry_t {
-      std::string unique_id;
+      remote_connect::connection_source_t source;
+      pair_session_t session;
       std::string request_id;
       std::string device_name;
-      std::string source_address;
       std::chrono::system_clock::time_point started_at;
       std::chrono::system_clock::time_point expires_at;
       std::chrono::steady_clock::time_point expires_steady;
@@ -216,11 +205,33 @@ namespace nvhttp::pairing_pending {
       notify_changed_locked();
     }
 
+    bool
+    disconnected(entry_t &entry) {
+      auto &response = entry.response;
+      return response.has_left() ? response.left()->closed() : response.right()->closed();
+    }
+
+    // The pending response is held until the operator enters a PIN. Observe
+    // disconnects even when no UI is polling. Never remove a replacement by UUID.
+    void
+    check_connection(const std::string &id) {
+      std::lock_guard lock { mutex };
+      const auto entry = entries.find(id);
+      if (entry == entries.end()) {
+        return;
+      }
+      if (disconnected(entry->second)) {
+        erase_locked(entry);
+        return;
+      }
+      task_pool.pushDelayed([id]() { check_connection(id); }, 1s);
+    }
+
     void
     expire(std::string unique_id, std::string request_id) {
       std::lock_guard lock { mutex };
       const auto entry = entries.find(request_id);
-      if (entry == entries.end() || entry->second.unique_id != unique_id) {
+      if (entry == entries.end() || entry->second.session.client.uniqueID != unique_id) {
         return;
       }
 
@@ -233,8 +244,8 @@ namespace nvhttp::pairing_pending {
     void
     purge_expired_locked(std::chrono::steady_clock::time_point now) {
       std::vector<std::string> expired;
-      for (const auto &[id, entry] : entries) {
-        if (entry.expires_steady <= now) {
+      for (auto &[id, entry] : entries) {
+        if (entry.expires_steady <= now || disconnected(entry)) {
           expired.push_back(id);
         }
       }
@@ -242,6 +253,10 @@ namespace nvhttp::pairing_pending {
       for (const auto &id : expired) {
         const auto entry = entries.find(id);
         if (entry == entries.end()) {
+          continue;
+        }
+        if (disconnected(entry->second)) {
+          erase_locked(entry);
           continue;
         }
         send_xml(entry->second.response, 408, "Pairing PIN entry timed out");
@@ -338,46 +353,69 @@ namespace nvhttp::pairing_pending {
   }
 
   add_result_e
-  add(const std::string &unique_id, std::string_view device_name,
-    const std::string &source_address, response_t &response) {
+  add(pair_session_t session, std::string_view device_name,
+    remote_connect::connection_source_t source, const std::string &retry_id, response_t &response) {
+    // Cancellation takes the enrollment lock before clearing the queue. Keep that order through insertion.
+    std::unique_lock<std::recursive_mutex> invite_lock;
+    if (!source.invite_id.empty()) {
+      invite_lock = std::unique_lock { remote_connect::paired_enrollment_mutex() };
+      if (remote_connect::pairing_invite_id(source) != source.invite_id) return add_result_e::superseded;
+    }
     std::lock_guard lock { mutex };
     const auto now_steady = std::chrono::steady_clock::now();
     purge_expired_locked(now_steady);
     creation_limiter.cleanup(now_steady);
 
+    // A rejection or expiry can race the lookup. Never replace a different
+    // request or revive a cancelled one. A retry reuses its slot but still
+    // counts against the per-source creation limit.
+    const bool retry = !retry_id.empty();
+    if (retry && !entries.contains(retry_id)) return add_result_e::superseded;
     std::size_t per_address = 0;
     for (const auto &[id, entry] : entries) {
-      if (entry.source_address == source_address) {
+      if (entry.source.address == source.address) {
         ++per_address;
       }
     }
-    if (entries.size() >= max_pending_requests ||
-        per_address >= max_pending_requests_per_address ||
-        !creation_limiter.allow(source_address, now_steady)) {
+    if ((!retry && (entries.size() >= max_pending_requests || per_address >= max_pending_requests_per_address)) ||
+        !creation_limiter.allow(source.address, now_steady)) {
       return add_result_e::rate_limited;
     }
 
     const auto now = std::chrono::system_clock::now();
     const auto timeout = pending_timeout;
     entry_t entry;
-    entry.unique_id = unique_id;
+    const auto unique_id = session.client.uniqueID;
+    entry.session = std::move(session);
     entry.request_id = make_request_id_locked();
     entry.device_name = sanitize_device_name(device_name);
-    entry.source_address = source_address;
+    entry.source = std::move(source);
     entry.started_at = now;
     entry.expires_at = now + timeout;
     entry.expires_steady = now_steady + timeout;
+    // Start the transport's peer-close probe without sending data or
+    // changing the XML response. This request owns its connection.
+    if (response.has_left()) {
+      response.left()->begin_deferred_response();
+    } else {
+      response.right()->begin_deferred_response();
+    }
     entry.response = std::move(response);
 
     const auto request_id = entry.request_id;
-    entries.emplace(request_id, std::move(entry));
+    const auto inserted = entries.emplace(request_id, std::move(entry)).first;
+    if (retry) {
+      auto previous = entries.extract(retry_id);
+      send_xml(previous.mapped().response, 400, "Pairing request superseded");
+    }
     refresh_indicator_locked();
     notify_changed_locked();
 
     BOOST_LOG(info) << "Pairing request waiting for PIN: id=" << mask_for_log(request_id)
                     << " device_bytes=" << device_name.size()
-                    << " from=" << source_address;
+                    << " from=" << inserted->second.source.address;
 
+    task_pool.pushDelayed([request_id]() { check_connection(request_id); }, 1s);
     task_pool.pushDelayed([unique_id, request_id]() {
       expire(unique_id, request_id);
     },
@@ -385,41 +423,37 @@ namespace nvhttp::pairing_pending {
     return add_result_e::added;
   }
 
-  bool
-  can_add(const std::string &source_address) {
+  pending_match_t
+  match(const pair_session_t &session, const remote_connect::connection_source_t &source) {
     std::lock_guard lock { mutex };
     const auto now = std::chrono::steady_clock::now();
     purge_expired_locked(now);
-
-    std::size_t per_address = 0;
-    for (const auto &[id, entry] : entries) {
-      if (entry.source_address == source_address) {
-        ++per_address;
+    // A new attempt can have a fresh UID. Only supersede a plain HTTP
+    // wait whose sending side has ended on this same certificate and route.
+    // A live UID conflict always takes precedence over a possible retry.
+    pending_match_t retry;
+    bool ambiguous = false;
+    for (auto &[id, entry] : entries) {
+      const auto &client = entry.session.client;
+      const bool same_uid = client.uniqueID == session.client.uniqueID;
+      const bool can_retry = entry.response.has_left() && entry.response.left()->read_ended() &&
+                             entry.source == source && !client.cert.empty() && client.cert == session.client.cert;
+      if (same_uid) return can_retry ? pending_match_t { false, id } : pending_match_t { true, {} };
+      if (can_retry) {
+        if (!retry.retry_id.empty()) ambiguous = true;
+        retry.retry_id = id;
       }
     }
-    return entries.size() < max_pending_requests &&
-           per_address < max_pending_requests_per_address &&
-           creation_limiter.would_allow(source_address, now);
-  }
-
-  bool
-  has_pending(const std::string &unique_id) {
-    std::lock_guard lock { mutex };
-    const auto now = std::chrono::steady_clock::now();
-    purge_expired_locked(now);
-    for (const auto &[id, entry] : entries) {
-      if (entry.unique_id == unique_id) {
-        return true;
-      }
-    }
-    return false;
+    // Two half-closed requests can share a restored identity. Never guess
+    // which one to retire solely from the unordered map's iteration order.
+    return ambiguous ? pending_match_t {} : retry;
   }
 
   void
   remove(const std::string &unique_id) {
     std::lock_guard lock { mutex };
     for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
-      if (entry->second.unique_id != unique_id) {
+      if (entry->second.session.client.uniqueID != unique_id) {
         continue;
       }
       send_xml(entry->second.response, 400, "Pairing request cancelled");
@@ -428,8 +462,21 @@ namespace nvhttp::pairing_pending {
     }
   }
 
+  void
+  cancel_invite(std::string_view invite_id) {
+    std::lock_guard lock { mutex };
+    for (auto entry = entries.begin(); entry != entries.end();) {
+      if (!invite_id.empty() && entry->second.source.invite_id == invite_id) {
+        send_xml(entry->second.response, 400, "Pairing invitation ended");
+        erase_locked(entry++);
+      } else {
+        ++entry;
+      }
+    }
+  }
+
   std::optional<taken_t>
-  take(const std::string &request_id) {
+  take(const std::string &request_id, const std::string &approved_invite) {
     std::lock_guard lock { mutex };
     purge_expired_locked(std::chrono::steady_clock::now());
 
@@ -447,12 +494,14 @@ namespace nvhttp::pairing_pending {
       }
     }
 
-    if (selected == entries.end()) {
+    if (selected == entries.end() || (!approved_invite.empty() &&
+        (request_id.empty() || selected->second.source.invite_id != approved_invite))) {
       return std::nullopt;
     }
 
     taken_t result;
-    result.unique_id = std::move(selected->second.unique_id);
+    result.session = std::move(selected->second.session);
+    if (!approved_invite.empty()) result.session.consent = { approved_invite, selected->first };
     result.request_id = selected->first;
     result.device_name = std::move(selected->second.device_name);
     result.response = std::move(selected->second.response);
@@ -497,6 +546,7 @@ namespace nvhttp::pairing_pending {
     for (const auto *entry : ordered) {
       pending_pair_request_t request;
       request.id = entry->request_id;
+      request.source = entry->source;
       request.device_name = entry->device_name.empty() ? "Unknown device"s : entry->device_name;
       request.started_at = std::chrono::duration_cast<std::chrono::seconds>(
         entry->started_at.time_since_epoch())
@@ -534,6 +584,13 @@ namespace nvhttp::pairing_pending {
   }
 
 #ifdef SUNSHINE_TESTS
+  bool
+  read_ended_for_test(const std::string &request_id) {
+    std::lock_guard lock { mutex };
+    const auto it = entries.find(request_id);
+    return it != entries.end() && it->second.response.has_left() && it->second.response.left()->read_ended();
+  }
+
   void
   set_timeout_for_test(std::chrono::milliseconds timeout) {
     std::lock_guard lock { mutex };
@@ -552,3 +609,8 @@ namespace nvhttp::pairing_pending {
   }
 #endif
 }  // namespace nvhttp::pairing_pending
+
+void
+nvhttp::cancel_pending_invite(std::string_view invite_id) {
+  pairing_pending::cancel_invite(invite_id);
+}

@@ -5,9 +5,14 @@
 #pragma once
 
 #include "src/confighttp/types.h"
+#include "src/remote_connect/types.h"
+#include <nlohmann/json_fwd.hpp>
 #include <string>
 
 namespace confighttp::pairing {
+  nlohmann::json
+  connection_source_json(const remote_connect::connection_source_t &source, bool local_panel);
+
   struct pin_request_t {
     std::string pin;
     std::string name;

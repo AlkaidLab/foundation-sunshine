@@ -14,8 +14,14 @@
 
 namespace nvhttp::apps::poster {
 
-  inline constexpr std::size_t preview_limit_bytes = 200 * 1024;
+  inline constexpr std::size_t passthrough_bytes = 200 * 1024;
+#ifdef _WIN32
+  inline constexpr std::size_t preview_limit_bytes = 1024 * 1024;  // Soft target. Keep the dimensions even at minimum quality.
+  inline constexpr int preview_longest_side = 1920;
+#else
+  inline constexpr std::size_t preview_limit_bytes = passthrough_bytes;
   inline constexpr int preview_longest_side = 640;
+#endif
   /** Maximum number of files kept in the poster cache. */
   inline constexpr std::size_t cache_file_limit = 64;
   /** Maximum time a poster request waits for a preview. */
@@ -59,6 +65,12 @@ namespace nvhttp::apps::poster {
   /** Return a ready preview without waiting for the background pass. */
   std::optional<representation_t>
   preview(const std::filesystem::path &source);
+
+#ifdef _WIN32
+  /** Match a wallpaper setting to a validated cache file. Never return the source itself. */
+  std::optional<representation_t>
+  cached_wallpaper(const std::filesystem::path &setting, const std::wstring &owner);
+#endif
 
   /** Wait for a scheduled source to produce a preview, up to `limit`. */
   std::optional<representation_t>

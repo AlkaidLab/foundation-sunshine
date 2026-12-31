@@ -19,6 +19,7 @@
   #include <cstdio>
   #include <fcntl.h>
   #include <sys/random.h>
+  #include <sys/stat.h>
   #include <unistd.h>
 #endif
 
@@ -190,6 +191,24 @@ namespace remote_connect::protected_file {
     }
 #endif
   }  // namespace
+
+  bool
+  ensure_directory(const std::filesystem::path &path) {
+#ifdef _WIN32
+    const auto plain_directory = [](const std::filesystem::path &dir) {
+      const auto attrs = GetFileAttributesW(dir.c_str());
+      return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+             !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+    };
+    if (!plain_directory(path.parent_path())) return false;
+    if (!CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    return plain_directory(path);
+#else
+    if (::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST) return false;
+    struct stat status {};
+    return ::lstat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode);
+#endif
+  }
 
   bool
   store(const std::filesystem::path &path, std::string_view contents) {

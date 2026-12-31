@@ -107,7 +107,11 @@ namespace platf::dxgi {
     vdd_capture_t::cursor_snapshot cursor_state;
     const bool has_cursor_state = should_poll_cursor &&
                                   (cursor_pipeline_ready || use_local_cursor) &&
-                                  dup.poll_cursor(cursor_state) &&
+                                  dup.poll_cursor(
+                                    cursor_state,
+                                    display_rotation,
+                                    static_cast<UINT32>(width),
+                                    static_cast<UINT32>(height)) &&
                                   cursor_state.valid;
     const bool cursor_overlay_required = has_cursor_state &&
                                          cursor_state.visible &&

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <bitset>
+#include <string_view>
 
 namespace platf::privacy_screen::detail {
   struct pointer_redirections_t {
@@ -23,6 +24,11 @@ namespace platf::privacy_screen::detail {
       }
     }
   };
+
+  inline bool
+  is_virtual_touch(POINTER_DEVICE_TYPE type, std::wstring_view product) {
+    return type == POINTER_DEVICE_TYPE_TOUCH && product == L"\\??\\VIRTUAL_DIGITIZER";
+  }
 
   class held_inputs_t {
   public:

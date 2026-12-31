@@ -57,6 +57,16 @@ namespace platf::dxgi {
                          normalized_cursor_shape_t &normalized);
 
   /**
+   * Convert a VDD cursor snapshot from the driver's oriented panel space to
+   * unrotated desktop coordinates and shape pixels.
+   */
+  bool
+  unrotate_vdd_cursor(vdd_capture_t::cursor_snapshot &cursor,
+    DXGI_MODE_ROTATION display_rotation,
+    UINT32 display_width,
+    UINT32 display_height);
+
+  /**
    * Publish visibility and, when present, a canonical BGRA cursor shape.
    *
    * @return true when a shape was published or an empty hidden shape was

@@ -3,6 +3,7 @@
  * @brief Tests for the GUI agent lifecycle policy used by sunshinesvc.
  */
 #include "src/config_session_binding.h"
+#include "src/config_service_token_uiaccess.h"
 #include <tools/sunshinesvc_state.h>
 
 #include <array>
@@ -15,6 +16,17 @@ TEST(CoreStartup, PortBindFailureRequiresAnExplicitServiceStart) {
   EXPECT_FALSE(sunshinesvc::is_core_port_bind_failure(10049));  // WSAEADDRNOTAVAIL
   EXPECT_FALSE(sunshinesvc::is_core_port_bind_failure(0));
   EXPECT_FALSE(sunshinesvc::is_core_port_bind_failure(0xc0000005));  // Access violation, normal crash recovery
+}
+
+TEST(ServiceTokenUIAccess, ParsesNumericSettings) {
+  using namespace service_token_uiaccess;
+  EXPECT_FALSE(default_enabled);
+  EXPECT_FALSE(parse("0"));
+  EXPECT_TRUE(parse("1"));
+  EXPECT_TRUE(parse("\"1\""));
+  EXPECT_TRUE(parse("0x1"));
+  EXPECT_FALSE(parse("2"));
+  EXPECT_FALSE(parse("true"));
 }
 
 TEST(SessionBinding, MissingOrInvalidSettingUsesConsoleCapture) {
@@ -65,6 +77,18 @@ TEST(SessionBinding, GuiLoginAndLogoutDoNotChangeConsoleCapture) {
   EXPECT_TRUE(disconnect.update_gui);
   EXPECT_FALSE(disconnect.restart_capture);
   EXPECT_FALSE(disconnect.retry);
+}
+
+TEST(SessionBinding, FirstSignInOnCurrentConsoleUpdatesOnlyTheGui) {
+  using namespace config_session_binding;
+  constexpr std::uint32_t console = 3;
+  for (const auto mode : {default_mode, mode_e::automatic}) {
+    const auto before = select_sessions(mode, console, invalid_session_id);
+    const auto sign_in = update_sessions(mode, before.capture, before.gui, console, console, false);
+    EXPECT_TRUE(sign_in.update_gui);
+    EXPECT_FALSE(sign_in.restart_capture);
+    EXPECT_EQ(sign_in.targets.capture, console);
+  }
 }
 
 TEST(SessionBinding, TransientQueriesDoNotMoveTheWrongSession) {

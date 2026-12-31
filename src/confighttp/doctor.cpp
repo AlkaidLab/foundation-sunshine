@@ -21,7 +21,7 @@ namespace confighttp::doctor {
     getDoctor(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
 
-      const auto query = request->parse_query_string();
+      const auto query = request->parse_query_string_ci();
       std::vector<std::string> only;
       if (const auto found = query.find("only"); found != query.end()) {
         std::vector<std::string> unknown;

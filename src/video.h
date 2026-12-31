@@ -8,6 +8,8 @@
 #include "platform/common.h"
 #include "thread_safe.h"
 #include "video_colorspace.h"
+#include "video_idle_policy.h"
+#include "video_recovery.h"
 
 #include <boost/smart_ptr/shared_ptr.hpp>
 
@@ -17,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -35,6 +38,7 @@ namespace image_enhancement {
 }
 
 namespace video {
+  struct encoder_t;
 
   /**
    * Runtime state for one active Windows frame-conversion pipeline.
@@ -165,7 +169,7 @@ namespace video {
     int videoFormat;  // 0 - H.264, 1 - HEVC, 2 - AV1
 
     /* Encoding color depth and HDR transfer function:
-       0 - SDR 8-bit
+       0 - SDR (8-bit by default, 10-bit with negotiated bitDepth)
        1 - HDR 10-bit with PQ (SMPTE ST 2084)
        2 - HDR 10-bit with HLG (ARIB STD-B67)
        HDR encoding activates when dynamicRange > 0 and the display is operating in HDR mode */
@@ -222,13 +226,26 @@ namespace video {
     bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
     // Additional HDR payloads already selected by RTSP.
     std::uint32_t dynamic_hdr_additional_payloads = 0;
+    std::shared_ptr<const encoder_t> capture_encoder;  // Keeps the negotiated capture generation alive.
+    int bitDepth = 0;  // Optional SDR override. Keep legacy aggregate initializers intact.
+
+    int effective_bit_depth() const {
+      return dynamicRange != 0 || bitDepth == 10 ? 10 : 8;
+    }
+
+    platf::frame_pipeline_policy_t
+    resolve_pipeline(bool hdr_filter, bool nr_filter = false) const {
+      auto policy = platf::resolve_frame_pipeline_policy(dynamicRange, hdr_filter, nr_filter);
+      policy.output.require_10bit = effective_bit_depth() == 10;
+      return policy;
+    }
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {
       if (frame_pipeline_policy_resolved) {
         return frame_pipeline_policy;
       }
-      return platf::resolve_frame_pipeline_policy(dynamicRange, false);
+      return resolve_pipeline(false);
     }
 
     // Helper to get effective framerate as double
@@ -271,9 +288,6 @@ namespace video {
     int boost_fps {};
     int window_ms {};
   };
-
-  std::chrono::duration<double, std::milli>
-  minimum_frame_time_for_vrr(int stream_fps, int minimum_fps_target);
 
   input_activity_boost_policy_t
   make_input_activity_boost_policy(const input_activity_boost_config_t &config);
@@ -435,6 +449,12 @@ namespace video {
       operator[](flag_e flag) {
         return capabilities[(std::size_t) flag];
       }
+
+      bool supports(const config_t &config) const {
+        return (*this)[PASSED] &&
+               (config.effective_bit_depth() != 10 || (*this)[DYNAMIC_RANGE]) &&
+               (config.chromaSamplingType != 1 || (*this)[YUV444]);
+      }
     } av1, hevc, h264;
 
     const codec_t &
@@ -477,8 +497,19 @@ namespace video {
     virtual void
     request_normal_frame() = 0;
 
-    virtual void
-    invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+    recovery_tracker_t recovery;
+
+    virtual rfi_result_e
+    invalidate_ref_frames(uint64_t, uint64_t) {
+      return rfi_result_e::unsupported;
+    }
+
+    bool
+    consume_recovery(recovery_requests_t &requests) {
+      return requests.pending() && recovery.consume(requests.take(), [this](auto first, auto last) {
+        return invalidate_ref_frames(first, last);
+      });
+    }
 
     // Accepts an encoder target; transport/FEC allocation happens once upstream.
     virtual bool
@@ -697,6 +728,13 @@ namespace video {
   std::string
   active_encoder_name();
 
+  /// Pin the worker generation for legacy, fallback and explicit-depth sessions.
+  bool reserve_capture_encoder(config_t &config);
+
+  /// Reserve the capture encoder only when its capabilities match the SDR10 request.
+  bool
+  reserve_sdr10_encoder(config_t &config);
+
   /// In-band dynamic HDR capabilities of the selected encoding path.
   std::uint32_t
   dynamic_hdr_encoder_caps(const config_t &config);
@@ -711,10 +749,12 @@ namespace video {
   void
   capture(
     safe::mail_t mail,
+    recovery_requests_t &requests,
     config_t config,
     std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events = std::nullopt,
-    int packet_size = 0);
+    int packet_size = 0,
+    std::stop_token stop = {});
 
   bool
   validate_encoder(
@@ -738,8 +778,10 @@ namespace video {
   void
   forget_encoder_probe_result();
 
+  /// A manual retry may be vetoed under the probe lock before any driver state changes.
+  inline constexpr int probe_skipped = 1;
   int
-  probe_encoders(std::optional<probe_target_t> target = std::nullopt);
+  probe_encoders(std::optional<probe_target_t> target = std::nullopt, bool (*begin_retry)() = nullptr);
 
   /** One codec of a health-check probe. */
   struct doctor_codec_result_t {

@@ -1,5 +1,6 @@
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toValue, watch } from 'vue'
 import { apiFetch } from '../utils/apiFetch.js'
+import { hdrOf } from './useCodecFormat.js'
 
 // What the host reports about HDR right now (/api/runtime/hdr): the pipelines of the streams in progress. The page shows one state: streaming in HDR, fallen back to SDR, unavailable (with the
 // reason), or ready. Polled while the page is open and visible; nothing is guessed: no report is "unknown".
@@ -7,7 +8,7 @@ export function useHdrRuntime({ enabled, config }) {
   const status = ref(null)
   const loaded = ref(false)
   const pipeline = computed(() => { const list = status.value?.pipelines ?? []; return list.find((p) => p.hdr_mode !== 'sdr') ?? list[0] ?? null })
-  const allowed = computed(() => Number(config.hevc_mode) === 3 || Number(config.av1_mode) === 3)
+  const allowed = computed(() => hdrOf(toValue(config)))
 
   const view = computed(() => {
     if (!loaded.value) return { state: 'unknown', reason: '' }

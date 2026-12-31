@@ -45,6 +45,8 @@ const bootScript = fs.readFileSync(resolve(assetsSrcPath, 'login-boot.js'), 'utf
 // foundation-ui is the shared Material 3 Expressive package (sibling checkout, see its README).
 const foundationUi = process.env.FOUNDATION_UI_DIR || fileURLToPath(new URL('../../../ds5-ui-m3e', import.meta.url))
 
+const { localeChunks } = await import(pathToFileURL(resolve(foundationUi, 'src/build/localeChunks.js')).href)
+
 // Release builds keep their source maps OUT of the shipped files: with SOURCEMAP_DIR set the maps are built "hidden" (no reference in the bundle) and moved to that folder, which CI keeps as a private
 // artifact; error reports carry minified positions, the private pipeline maps them back to source lines (foundation-ui src/build/privateSourcemaps.js, tools/map-stack.mjs). Unset: nothing changes.
 const privateMapsDir = process.env.SOURCEMAP_DIR
@@ -66,7 +68,7 @@ export default defineConfig({
       ...foundationUiAliases(foundationUi),
     ],
   },
-  plugins: [foundationChunks(foundationUi, assetsSrcPath), vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }), ViteEjsPlugin({ header, bootScript }), compressAssets(), ...(privateSourcemaps ? [privateSourcemaps({ dir: privateMapsDir })] : [])],
+  plugins: [foundationChunks(foundationUi), localeChunks(foundationUi), vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }), ViteEjsPlugin({ header, bootScript }), compressAssets(), ...(privateSourcemaps ? [privateSourcemaps({ dir: privateMapsDir })] : [])],
   root: resolve(assetsSrcPath),
   preview: {
     port: 3000,

@@ -13,8 +13,9 @@ import { $tp } from '../../../platform-i18n'
 const props = defineProps({ platform: { type: String, default: 'windows' }, config: { type: Object, required: true }, focus: { type: String, default: '' }, localRuntimeAllowed: Boolean })
 const { locale } = useI18n()
 const x = computed(() => displayTreeTexts(locale.value))
-const runtime = useHdrRuntime({ enabled: () => props.platform === 'windows' && props.localRuntimeAllowed, config: props.config })
-const { hdr, hdrAvailable } = useCodecFormat(props.config)
+const currentConfig = () => props.config
+const runtime = useHdrRuntime({ enabled: () => props.platform === 'windows' && props.localRuntimeAllowed, config: currentConfig })
+const { hdr, hdrAvailable } = useCodecFormat(currentConfig)
 const hdrPrep = computed({ get: () => (props.config.hdr_prep || 'automatic') === 'automatic', set: (value) => { props.config.hdr_prep = value ? 'automatic' : 'no_operation' } })
 const statusText = computed(() => {
   const { reason } = runtime.view.value

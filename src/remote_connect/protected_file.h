@@ -4,6 +4,9 @@
 #include <string_view>
 
 namespace remote_connect::protected_file {
+  // Create a real state directory. Refuse links before reading or writing its files.
+  bool ensure_directory(const std::filesystem::path &path);
+
   // Replaces the contents of a file whose integrity matters as much as a
   // secret's, in one step: the new contents go to a temporary file beside the
   // old one, access to that file is restricted on Windows to SYSTEM,

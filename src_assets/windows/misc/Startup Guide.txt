@@ -1,13 +1,20 @@
 Foundation Sunshine · Windows Portable Startup Guide
 
-For a first installation or an in-place upgrade, download the release asset ending
-in WindowsInstaller.exe. Upgrading an existing installation in its original folder
-preserves settings, applications and paired devices. The portable build is for
-special uses such as testing. You manage its files, permissions and system
-components. The project does not provide troubleshooting support for this build.
+If you have no special need, DO NOT use this portable ZIP! Download the release asset
+ending in WindowsInstaller.exe from the releases page instead. The installer supports
+a first installation and in-place upgrades, preserving settings, applications and
+paired devices. The portable build is only for special uses such as testing. You
+manage its files, permissions and system components, and the project does not
+provide troubleshooting support for this build.
 Official downloads: https://github.com/AlkaidLab/foundation-sunshine/releases
 
 Starting Sunshine
+
+For an upgrade, exit Sunshine and back up config. Extract the ZIP over the old copy,
+run install_portable.bat and confirm installation, then start Sunshine after it succeeds.
+If you use a custom sunshine.conf, run the following command in PowerShell from
+the portable directory before install_portable.bat, replacing the example path:
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\migrate-remote-connect.ps1 -RecoverPortableDefaults -SunshineConfigPath "C:\path\to\sunshine.conf"
 
 1. Extract the entire ZIP into a folder you can write to and intend to keep.
    Run sunshine.exe there. By default, settings, applications, pairing data and

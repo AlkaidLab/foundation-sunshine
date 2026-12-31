@@ -1,4 +1,4 @@
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, onScopeDispose } from 'vue'
 import QRCode from 'qrcode'
 import { apiFetch, apiJson } from '../utils/apiFetch.js'
 
@@ -13,6 +13,8 @@ export function useQrPair() {
 
   let countdownTimer = null
   let pollTick = 0
+  // A response from a closed sheet must not populate the next sheet.
+  let generation = 0
 
   const qrActive = computed(() => qrRemaining.value > 0 && qrDataUrl.value !== '')
 
@@ -42,10 +44,11 @@ export function useQrPair() {
       }
 
       // Poll status every 2 ticks
-      if (++pollTick % 2 === 0) {
+      if (++pollTick % 2 === 0 && !qrLoading.value) {
+        const request = generation
         try {
           const data = await apiJson('/api/qr-pair')
-          if (data.status === 'paired') {
+          if (request === generation && qrActive.value && data.status === 'paired') {
             stopCountdown()
             resetQrDisplay()
             qrPaired.value = true
@@ -56,37 +59,45 @@ export function useQrPair() {
   }
 
   const generateQrCode = async () => {
+    if (qrLoading.value) return
+    const request = ++generation
     qrLoading.value = true
     qrError.value = ''
     qrPaired.value = false
     try {
       const data = await apiJson('/api/qr-pair', { method: 'POST' })
+      if (request !== generation) return
 
       if (data.status?.toString() !== 'true') {
         qrError.value = data.error || 'Failed to generate QR code'
         return
       }
 
-      qrPin.value = data.pin
-      qrExpiresAt.value = Date.now() + data.expires_in * 1000
-      qrRemaining.value = data.expires_in
-
-      qrDataUrl.value = await QRCode.toDataURL(data.url, {
+      const expiresAt = Date.now() + data.expires_in * 1000
+      const image = await QRCode.toDataURL(data.url, {
         width: 280,
         margin: 2,
         color: { dark: '#000000', light: '#ffffff' },
       })
 
+      if (request !== generation) return
+      qrPin.value = data.pin
+      qrExpiresAt.value = expiresAt
+      qrRemaining.value = data.expires_in
+      qrDataUrl.value = image
       startCountdown()
     } catch (error) {
+      if (request !== generation) return
       console.error('Failed to generate QR pair info:', error)
       qrError.value = 'Network error'
     } finally {
-      qrLoading.value = false
+      if (request === generation) qrLoading.value = false
     }
   }
 
   const cancelQrCode = async () => {
+    generation++
+    qrLoading.value = false
     stopCountdown()
     resetQrDisplay()
     qrRemaining.value = 0
@@ -97,7 +108,8 @@ export function useQrPair() {
     }
   }
 
-  onUnmounted(() => {
+  onScopeDispose(() => {
+    generation++
     stopCountdown()
   })
 

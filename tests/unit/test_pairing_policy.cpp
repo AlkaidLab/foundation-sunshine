@@ -130,6 +130,65 @@ TEST_F(PairingPolicy, FailedUnpairPersistencePutsTheClientBackAndReportsFailure)
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
 }
 
+TEST_F(PairingPolicy, FailedUnpairAllKeepsClientsAndSessionsUntilRetrySucceeds) {
+  auto certificate = crypto::x509(first.x509);
+  const auto first_session = nvhttp::pairing::session_authorization("first");
+  const auto second_session = nvhttp::pairing::session_authorization("second");
+  std::filesystem::create_directories(directory / "state.json.tmp");
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_TRUE(nvhttp::is_client_enabled("second"));
+  EXPECT_FALSE(first_session.expired());
+  EXPECT_FALSE(second_session.expired());
+  EXPECT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).at("root").at("named_devices").size(), 2U);
+
+  std::filesystem::remove(directory / "state.json.tmp");
+  ASSERT_TRUE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(first_session.expired());
+  EXPECT_TRUE(second_session.expired());
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).at("other_state"), "retained");
+}
+
+TEST_F(PairingPolicy, UnpairAllRepairsCorruptStateOnlyWhenReplacementSucceeds) {
+  const auto session = nvhttp::pairing::session_authorization("first");
+  const auto host_id = http::unique_id;
+  std::ofstream(config::nvhttp.file_state) << "{";
+  std::filesystem::create_directories(directory / "state.json.tmp");
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_FALSE(session.expired());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
+
+  std::filesystem::remove(directory / "state.json.tmp");
+  ASSERT_TRUE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(session.expired());
+  nvhttp::pairing::load_state();
+  EXPECT_EQ(http::unique_id, host_id);
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+}
+
+TEST_F(PairingPolicy, PairingAgainKeepsAnExistingClientDisabled) {
+  ASSERT_TRUE(nvhttp::set_client_enabled("first", false));
+  nvhttp::add_paired_client_for_test("First", first.x509, {});
+  nvhttp::pairing::load_state();
+  EXPECT_FALSE(nvhttp::is_client_enabled("first"));
+  EXPECT_TRUE(nvhttp::is_client_enabled("second"));
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
+}
+
+TEST_F(PairingPolicy, UnpairKeepsAnotherClientsUnusedInviteConsentWithoutAnActiveSession) {
+  nvhttp::add_paired_client_for_test("First", first.x509, {}, { "invite-a", "pending-pin-a" });
+  ASSERT_EQ(nvhttp::unpair_client("second"), 1);
+  const auto saved = nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).dump();
+  EXPECT_EQ(saved.find("pending-pin-a"), std::string::npos);
+  EXPECT_TRUE(nvhttp::consume_invite_consent("first", "another-invite").empty());
+  EXPECT_EQ(nvhttp::consume_invite_consent("first", "invite-a"), "pending-pin-a");
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(nvhttp::consume_invite_consent("first", "invite-a").empty());
+}
+
 TEST_F(PairingPolicy, UnpairPreservesOtherSessionsUntilThoseClientsAreAlsoRemoved) {
   const auto first_session = nvhttp::pairing::session_authorization("first");
   const auto second_session = nvhttp::pairing::session_authorization("second");
@@ -183,6 +242,8 @@ TEST_F(PairingPolicy, ReloadExpiresRemovedAndDisabledClients) {
 }
 
 TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
+  nvhttp::add_paired_client_for_test("First", first.x509, {}, { "invite-a", "pending-pin-a" });
+  nvhttp::add_paired_client_for_test("Second", second.x509, {}, { "invite-b", "pending-pin-b" });
   const auto old_cert = crypto::x509(first.x509);
   const auto old_session = nvhttp::pairing::session_authorization(old_cert.get());
   const auto unaffected_session = nvhttp::pairing::session_authorization("second");
@@ -198,10 +259,65 @@ TEST_F(PairingPolicy, ReloadExpiresReplacedCertificatesAndKeepsEquivalentOnes) {
   nvhttp::pairing::load_state();
 
   EXPECT_TRUE(old_session.expired());
+  EXPECT_TRUE(nvhttp::consume_invite_consent("first", "invite-a").empty());
+  EXPECT_EQ(nvhttp::consume_invite_consent("second", "invite-b"), "pending-pin-b");
   EXPECT_TRUE(nvhttp::pairing::session_authorization(old_cert.get()).expired());
   EXPECT_FALSE(unaffected_session.expired());
   const auto new_cert = crypto::x509(replacement.x509);
   EXPECT_FALSE(nvhttp::pairing::session_authorization(new_cert.get()).expired());
+}
+
+TEST(PairedRoutes, OnlyDiscoveryPairingAndEnrollmentPrecedeRemoteApproval) {
+  using server_t = web::Server<web::PairedHTTPS>;
+  server_t server;
+  int calls = 0;
+  const auto handler = [&](auto response, auto) {
+    ++calls;
+    response->write("handler reached");
+  };
+  for (const auto *path : { "/serverinfo", "/pair", "/api/v1/usb-forwarding", "/applist", "/cancel" }) {
+    server.resource[std::string("^") + path + "$"]["GET"] = handler;
+  }
+  for (const auto *path : { "/api/v1/easytier-enrollment/challenge", "/api/v1/easytier-enrollment/complete",
+                            "/ai/completions", "/pair", "/future-feature" }) {
+    server.resource[std::string("^") + path + "$"]["POST"] = handler;
+  }
+  bool approved = false;
+  nvhttp::protect_remote_routes(server, [&](const auto &req) { return approved && req->client_uuid == "phone"; });
+  const auto request = [&](const std::string &method, const std::string &path) {
+    auto req = std::make_shared<web::Request>();
+    req->method = method;
+    req->path = path;
+    req->client_uuid = "phone";
+    std::string reply;
+    web::detail::ResponseChannel channel;
+    channel.send = [&](std::string bytes, auto, bool, bool) { reply += bytes; };
+    server.resource.at("^" + path + "$").at(method)(std::make_shared<server_t::Response>(*req, std::move(channel)), req);
+    return reply;
+  };
+  request("GET", "/serverinfo");
+  request("GET", "/pair");
+  request("POST", "/api/v1/easytier-enrollment/challenge");
+  request("POST", "/api/v1/easytier-enrollment/complete");
+  ASSERT_EQ(calls, 4);
+  for (const bool granted : { false, true, false }) {
+    approved = granted;
+    const auto before = calls;
+    const auto ai = request("POST", "/ai/completions");
+    const auto usb = request("GET", "/api/v1/usb-forwarding");
+    EXPECT_EQ(calls, before + (granted ? 2 : 0));
+    if (!granted) {
+      EXPECT_TRUE(ai.starts_with("HTTP/1.1 403"));
+      EXPECT_TRUE(usb.starts_with("HTTP/1.1 403"));
+      EXPECT_EQ(usb.find("token"), std::string::npos);
+    }
+  }
+  EXPECT_TRUE(request("GET", "/applist").starts_with("HTTP/1.1 403"));
+  EXPECT_TRUE(request("POST", "/pair").starts_with("HTTP/1.1 403"));
+  EXPECT_TRUE(request("POST", "/future-feature").starts_with("HTTP/1.1 403"));
+  const auto cancel = request("GET", "/cancel");
+  EXPECT_NE(cancel.find(R"(status_code="403")"), std::string::npos);
+  EXPECT_NE(cancel.find("<cancel>0</cancel>"), std::string::npos);
 }
 
 TEST_F(PairingPolicy, PausedTlsPeerGetsForbiddenAndRemovedPeerGetsUnauthorized) {

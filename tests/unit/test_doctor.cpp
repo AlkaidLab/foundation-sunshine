@@ -456,6 +456,24 @@ TEST(DoctorFix, LevelsFromTheKindAndEffectsBeforeTheyRun) {
   EXPECT_EQ(evaluate_vdd(vdd, lang_e::en)[0].fix.action->target, "driver:vdd");
 }
 
+TEST(DoctorNetwork, OptionalMeshAdapterIsNotADirectConnectionTest) {
+  network_fact_t facts;
+  facts.checked = true;
+  facts.mesh_verdict = "unknown";
+  facts.mesh_adapter_down = true;
+  auto items = evaluate_network(facts, lang_e::zh);
+  ASSERT_NE(find(items, "network.mesh"), nullptr);
+  EXPECT_EQ(find(items, "network.mesh")->status, status_e::skip);
+  EXPECT_NE(find(items, "network.mesh")->detail.find("不检测 V+"), std::string::npos);
+  facts.mesh_adapter_down = false;
+  items = evaluate_network(facts, lang_e::zh);
+  EXPECT_EQ(find(items, "network.mesh")->status, status_e::warn);
+  EXPECT_NE(find(items, "network.mesh")->detail.find("无法确认"), std::string::npos);
+  facts.mesh_verdict = "verified";
+  items = evaluate_network(facts, lang_e::zh);
+  EXPECT_NE(find(items, "network.mesh")->detail.find("曾有客户端"), std::string::npos);
+}
+
 TEST(DoctorNetwork, NatIpv6AndTheExternalProbe) {
   network_fact_t facts;
   facts.checked = true;

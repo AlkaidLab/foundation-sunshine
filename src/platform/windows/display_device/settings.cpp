@@ -310,25 +310,9 @@ namespace display_device {
       }
     }
 
-    /**
-     * @brief Remove VDD device entries from a device_id-keyed map.
-     *
-     * VDD device IDs are unstable (change on destroy/recreate), so they should not be
-     * persisted. This function removes them before saving to persistent_data.
-     */
-    template <typename MapT>
-    void
-    filter_vdd_devices(MapT &map) {
-      for (auto it = map.begin(); it != map.end();) {
-        if (get_display_friendly_name(it->first) == ZAKO_NAME) {
-          BOOST_LOG(debug) << "Excluding VDD device from persistence: " << it->first;
-          it = map.erase(it);
-        }
-        else {
-          ++it;
-        }
-      }
-    }
+    constexpr auto is_vdd_entry = [](const auto &entry) {
+      return get_display_friendly_name(entry.first) == ZAKO_NAME;
+    };
 
     /**
      * @brief Modify the display modes based on the configuration and previously configured display modes.
@@ -351,7 +335,8 @@ namespace display_device {
       const std::unordered_set<std::string> valid_ids_set(valid_device_ids.begin(), valid_device_ids.end());
 
       if (resolution || refresh_rate) {
-        const auto original_display_modes { previous_display_modes.empty() ? get_current_display_modes(valid_device_ids) : previous_display_modes };
+        auto original_display_modes = previous_display_modes;
+        if (!complete_mode_baseline(original_display_modes, valid_device_ids)) return boost::none;
         auto new_display_modes { determine_new_display_modes(resolution, refresh_rate, original_display_modes, metadata) };
 
         filter_stale_devices(new_display_modes, valid_ids_set, "display modes");
@@ -559,7 +544,7 @@ namespace display_device {
      * @return Display HDR states to be used when reverting all settings (can be empty map), or an empty optional if the function fails.
      */
     boost::optional<hdr_state_map_t>
-    handle_hdr_state_configuration(const boost::optional<bool> &change_hdr_state, const hdr_state_map_t &previous_hdr_states, const topology_metadata_t &metadata) {
+    handle_hdr_state_configuration(const boost::optional<bool> &change_hdr_state, const hdr_state_map_t &previous_hdr_states, const topology_metadata_t &metadata, const std::string &force_commit_device_id) {
       // Build valid device ID set from current topology to filter stale entries
       const auto valid_device_ids { get_device_ids_from_topology(metadata.current_topology) };
       const std::unordered_set<std::string> valid_ids_set(valid_device_ids.begin(), valid_device_ids.end());
@@ -577,6 +562,29 @@ namespace display_device {
 
         auto new_hdr_states { determine_new_hdr_states(change_hdr_state, original_hdr_states, metadata) };
         filter_stale_devices(new_hdr_states, valid_ids_set, "HDR states");
+
+        // 已处于目标状态的显示器不再重复提交，避免 HDR 会话恢复时出现屏幕切换。
+        // 例外一：本次新启用的显示器仍走原有的 blank 规避，防止 IDD 偏色。
+        // 例外二：force_commit_device_id（刚创建/重建的 VDD）状态读取可能滞后，
+        // 跳过会导致主机端实际仍为 SDR。
+        for (auto it = new_hdr_states.begin(); it != new_hdr_states.end();) {
+          const auto current_it { current_hdr_states.find(it->first) };
+          const bool newly_enabled { metadata.newly_enabled_devices.contains(it->first) };
+          const bool needs_commit { newly_enabled || current_it == std::end(current_hdr_states) ||
+                                    current_it->second != it->second || it->first == force_commit_device_id };
+          if (!needs_commit) {
+            BOOST_LOG(debug) << "HDR state for " << it->first << " is already " << to_string(it->second) << ", skipping";
+            it = new_hdr_states.erase(it);
+          }
+          else {
+            ++it;
+          }
+        }
+
+        if (new_hdr_states.empty()) {
+          BOOST_LOG(info) << "All HDR states already match the target; skipping the HDR commit";
+          return original_hdr_states;
+        }
 
         BOOST_LOG(info) << "Changing hdr states to: " << to_string(new_hdr_states);
         if (!blank_hdr_states(new_hdr_states, metadata.newly_enabled_devices) || !set_hdr_states(new_hdr_states)) {
@@ -719,9 +727,11 @@ namespace display_device {
       if (!devices) {
         return false;
       }
-      const bool keep_privacy_vdd = !data.privacy_primary.empty() && config::video.vdd_keep_enabled;
-      auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_privacy_vdd);
-      const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_privacy_vdd);
+      // With no topology switch, keep_live_settings validates the entire clone group.
+      const bool keep_vdd = config::video.vdd_keep_enabled &&
+                            (!data.privacy_primary.empty() || is_topology_the_same(data.topology.initial, data.topology.modified));
+      auto removed_ids = remove_vdd_from_topology(restore_topology.initial, *devices, keep_vdd);
+      const auto removed_from_modified = remove_vdd_from_topology(restore_topology.modified, *devices, keep_vdd);
       removed_ids.insert(removed_from_modified.begin(), removed_from_modified.end());
 
       if (!removed_ids.empty()) {
@@ -946,11 +956,67 @@ namespace display_device {
     return no_ccd_access;
   }
 
+  namespace {
+    struct active_mode_t {
+      topology_pair_t topology;
+      device_display_mode_map_t original;
+      device_display_mode_map_t requested;
+    };
+
+    std::optional<active_mode_t>
+    read_active_mode(const parsed_config_t &config) {
+      const auto topology = get_current_topology_metadata(config.device_id);
+      if (!topology || topology->metadata.duplicated_devices.empty()) return std::nullopt;
+
+      // A clone group shares a source resolution. Leave all other sources alone.
+      const auto &group = topology->metadata.duplicated_devices;
+      const std::unordered_set<std::string> ids(group.begin(), group.end());
+      auto original = get_current_display_modes(ids);
+      if (original.size() != ids.size()) return std::nullopt;
+      auto requested = determine_new_display_modes(config.resolution, config.refresh_rate, original, topology->metadata);
+      return active_mode_t { topology->pair, std::move(original), std::move(requested) };
+    }
+  }  // namespace
+
+  std::optional<bool>
+  settings_t::active_mode_change_needed(const parsed_config_t &config) const {
+    if (!config.resolution && !config.refresh_rate) return false;
+    const auto mode = read_active_mode(config);
+    if (!mode) return std::nullopt;
+    return !display_modes_match(mode->original, mode->requested);
+  }
+
+  std::optional<bool>
+  settings_t::apply_active_display_mode(const parsed_config_t &config) {
+    // Re-read after capture drains, since Windows may have changed the mode.
+    auto mode = read_active_mode(config);
+    if (!mode) return std::nullopt;
+    auto &[topology, original, requested] = *mode;
+    if (display_modes_match(original, requested)) return true;
+
+    // Preserve the first physical mode across retries and subsequent reconfigurations.
+    filter_persisted_modes(original, topology.modified, config::video.vdd_keep_enabled, is_vdd_entry);
+    if (!original.empty()) {
+      if (!persistent_data) {
+        persistent_data = std::make_unique<persistent_data_t>();
+        persistent_data->topology = topology;
+      }
+      persistent_data->original_modes.insert(original.begin(), original.end());
+      if (!save_settings(filepath, *persistent_data)) {
+        return std::nullopt;
+      }
+    }
+
+    BOOST_LOG(info) << "[Display Deferred Retry] Applying active display modes: " << to_string(requested);
+    return set_display_modes(requested);
+  }
+
   settings_t::apply_result_t
   settings_t::apply_config(
     const parsed_config_t &config,
     const rtsp_stream::launch_session_t &session,
-    const boost::optional<active_topology_t> &pre_saved_initial_topology) {
+      const boost::optional<active_topology_t> &pre_saved_initial_topology,
+      bool force_commit_vdd_hdr) {
     auto profile_setting = color_profile::resolve_client_hdr_profile(
       config::get_clients_config(), session.client_cert_uuid, session.client_name);
     if (!profile_setting) {
@@ -962,7 +1028,14 @@ namespace display_device {
     }
 
     const bool client_hdr_enabled = session.enable_hdr;
-    const auto do_apply_config { [this, &pre_saved_initial_topology, &profile_setting, &session, client_hdr_enabled](const parsed_config_t &config) -> settings_t::apply_result_t {
+    // force_commit_device_id 仅在本次刚创建/重建 VDD 时为 VDD 设备 ID：
+    // 此时其 HDR 状态读取可能滞后，需要无条件提交一次。
+    std::string force_commit_device_id;
+    if (force_commit_vdd_hdr) {
+      force_commit_device_id = config.device_id;
+    }
+
+    const auto do_apply_config { [this, &pre_saved_initial_topology, &profile_setting, &session, client_hdr_enabled, &force_commit_device_id](const parsed_config_t &config) -> settings_t::apply_result_t {
       // 检测是否为VDD模式
       const bool is_vdd_mode = config.use_vdd && *config.use_vdd;
 
@@ -1096,13 +1169,13 @@ namespace display_device {
       }
       if (current_settings.privacy_primary.empty()) current_settings.original_primary_display = *original_primary_display;
 
-      const auto original_modes { handle_display_mode_configuration(config.resolution, config.refresh_rate, current_settings.original_modes, topology_result->metadata) };
+      auto original_modes { handle_display_mode_configuration(config.resolution, config.refresh_rate, current_settings.original_modes, topology_result->metadata) };
       if (!original_modes) {
         // Error already logged
         return { apply_result_t::result_e::modes_fail };
       }
-      current_settings.original_modes = *original_modes;
-      filter_vdd_devices(current_settings.original_modes);
+      filter_persisted_modes(*original_modes, current_settings.topology.modified, config::video.vdd_keep_enabled, is_vdd_entry);
+      current_settings.original_modes = std::move(*original_modes);
 
       // 如果有HDR切换操作，等待其他操作稳定后再进行HDR切换
       if (config.change_hdr_state) {
@@ -1112,13 +1185,13 @@ namespace display_device {
         }
       }
 
-      const auto original_hdr_states { handle_hdr_state_configuration(config.change_hdr_state, current_settings.original_hdr_states, topology_result->metadata) };
+      const auto original_hdr_states { handle_hdr_state_configuration(config.change_hdr_state, current_settings.original_hdr_states, topology_result->metadata, force_commit_device_id) };
       if (!original_hdr_states) {
         // Error already logged
         return { apply_result_t::result_e::hdr_states_fail };
       }
       current_settings.original_hdr_states = *original_hdr_states;
-      filter_vdd_devices(current_settings.original_hdr_states);
+      std::erase_if(current_settings.original_hdr_states, is_vdd_entry);
 
       // Windows can select a new recommended DPI when the mode changes.
       // Restore the old percentage on the replacement source after mode and HDR setup.

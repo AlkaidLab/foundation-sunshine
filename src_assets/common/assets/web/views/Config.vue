@@ -141,8 +141,8 @@ const pageTitle = computed(() => {
 })
 watch(() => tabNav.current.value, (id) => { if (!id) subNav.current.value = '' })
 watch(() => [tab.value, subNav.current.value], () => { subTitle.value = '' }, { flush: 'sync' })
-// a page opens at its top, whatever the one before was scrolled to
-watch(() => subNav.current.value, () => nextTick(() => {
+// In the panel, switching categories can leave both sections empty. The standalone shell owns its own tab scroll.
+watch(embedded ? [tab, subNav.current] : subNav.current, () => nextTick(() => {
   const page = document.querySelector('.cfg-page')
   for (const el of [...(page?.querySelectorAll('*') || []), ...(function* () { for (let a = page; a; a = a.parentElement) yield a })()]) if (el.scrollTop > 0) el.scrollTo({ top: 0 })
   window.scrollTo({ top: 0 })
@@ -173,6 +173,7 @@ const onHash = () => {
   asGamepad.value = target.focus === 'ds5-block'
   openTab(target.tab)
   if (target.sub) nextTick(() => openSub(target.sub, target.tab))
+  else subNav.open('', true)
   if (target.focus) landOn(target.focus)
 }
 

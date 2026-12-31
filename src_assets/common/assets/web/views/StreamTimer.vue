@@ -25,9 +25,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MButton, MGroup, MIcon, MItem, MPage } from 'foundation-ui/vue'
+import { MButton, MGroup, MIcon, MItem, MPage, useStreamClock } from 'foundation-ui/vue'
 import { streamTimerTexts } from './streamTimerTexts.js'
 
 // 串流计时器 (system): the clock to read while streaming, at a size to choose. The same page as the control panel's (docs/parity.md): the time, the date, the size.
@@ -37,25 +37,8 @@ const STEP = 0.2
 const { locale } = useI18n()
 const T = computed(() => streamTimerTexts(String(locale.value)))
 const tag = computed(() => (/^zh/i.test(String(locale.value)) ? 'zh-CN' : String(locale.value).replace('_', '-')))
-const now = ref(new Date())
 const scale = ref(1)
-let ticker = 0
-function formatter(options) {
-  return computed(() => {
-    try { return new Intl.DateTimeFormat(tag.value, options) }
-    catch { return new Intl.DateTimeFormat('en', options) }
-  })
-}
-const clockFormat = formatter({ hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-const dateFormat = formatter({ weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
-const time = computed(() => clockFormat.value.format(now.value))
-const date = computed(() => dateFormat.value.format(now.value))
-function tick() {
-  now.value = new Date()
-  ticker = window.setTimeout(tick, 1000 - now.value.getMilliseconds())
-}
-onMounted(tick)
-onBeforeUnmount(() => window.clearTimeout(ticker))
+const { time, date } = useStreamClock(tag)
 </script>
 
 <style scoped>
