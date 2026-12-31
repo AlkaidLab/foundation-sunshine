@@ -10,6 +10,9 @@
 #include <thread>
 
 namespace display_device::vdd_ioctl::detail {
+  // Give a reconnect the same budget as the post-PnP interface probe.
+  inline constexpr auto interface_wait = std::chrono::seconds(2);
+
   // A timed-out Windows call still owns the slot until it actually returns.
   class restart_gate {
   public:
@@ -139,12 +142,13 @@ namespace display_device::vdd_ioctl::detail {
       }
       else {
         // PnP can return before the driver publishes its new interface.
-        for (int i = 0; i < 40; ++i) {
+        const auto until = std::chrono::steady_clock::now() + interface_wait;
+        do {
           if (control(IOCTL_VDD_PING, nullptr, 0, bytes)) {
             return restart_result::restarted;
           }
           Sleep(50);
-        }
+        } while (std::chrono::steady_clock::now() < until);
         error = ERROR_NOT_READY;
       }
     }

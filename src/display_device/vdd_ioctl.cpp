@@ -364,7 +364,7 @@ namespace display_device::vdd_ioctl {
 
   bool
   wait_for_idle_restart() noexcept {
-    return idle_restart.wait_for(std::chrono::seconds(1));
+    return idle_restart.wait_for(detail::interface_wait);
   }
 
   void
