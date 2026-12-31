@@ -962,8 +962,8 @@ namespace proc {
     // 特殊处理：桌面壁纸
     if (app_image_path == "desktop") {
 #ifdef _WIN32
-      wchar_t wallpaperPathW[MAX_PATH];
-      SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaperPathW, 0);
+      wchar_t wallpaperPathW[MAX_PATH] {};
+      if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaperPathW, 0) || !wallpaperPathW[0] || std::wstring_view(wallpaperPathW) == L"(None)") return {};
       auto wallpaperPath = platf::to_utf8(std::wstring(wallpaperPathW));
       BOOST_LOG(info) << "Use desktop image ["sv << wallpaperPath << ']';
       return wallpaperPath;
