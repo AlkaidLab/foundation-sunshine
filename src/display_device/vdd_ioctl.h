@@ -135,6 +135,10 @@ namespace display_device::vdd_ioctl {
    */
   bool ping();
 
+  // Called under the display session lock only after a successful teardown.
+  // Older drivers do not grant idle maintenance and are left untouched.
+  void restart_idle_adapter() noexcept;
+
   /**
    * @brief Probe whether the installed driver supports the v2 sealed frame
    *        channel negotiation IOCTL.

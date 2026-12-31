@@ -1275,6 +1275,12 @@ namespace display_device {
   session_t::restore_state_impl(revert_reason_e reason) {
     cancel_deferred_restore();
 #ifdef _WIN32
+    const auto remove_session_monitor = [this, reason]() {
+      if (destroy_vdd_monitor() && reason == revert_reason_e::stream_ended &&
+          !config::video.vdd_keep_enabled && !rtsp_stream::session_starting_or_active()) {
+        vdd_ioctl::restart_idle_adapter();
+      }
+    };
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing
     // the VDD. The layer itself is pass-through, but registration must remain
@@ -1283,12 +1289,12 @@ namespace display_device {
     if (settings.load_privacy_baseline()) {
       // During exclusive capture the VDD can be the only active Windows path.
       // Removing it first can leave CCD with no active source from which to restore.
-      const auto revert = [this, reason]() {
+      const auto revert = [this, reason, remove_session_monitor]() {
         if (settings.is_changing_settings_going_to_fail() || !settings.revert_settings(reason, true)) return false;
         if (!config::video.vdd_keep_enabled) {
           const auto vdd = find_device_by_friendlyname(ZAKO_NAME);
           const auto active = get_device_ids_from_topology(get_current_topology());
-          if (!vdd.empty() && !active.empty() && !active.contains(vdd)) destroy_vdd_monitor();
+          if (!vdd.empty() && !active.empty() && !active.contains(vdd)) remove_session_monitor();
         }
         return true;
       };
@@ -1408,7 +1414,11 @@ namespace display_device {
       }
 
       if (should_destroy) {
+#ifdef _WIN32
+        remove_session_monitor();
+#else
         destroy_vdd_monitor();
+#endif
         std::this_thread::sleep_for(1000ms);
       }
     }

@@ -11,6 +11,7 @@
 
 #include "vdd_ioctl.h"
 #include "vdd_control_ioctl.h"
+#include "vdd_idle_restart.h"
 
 extern "C" const GUID GUID_DEVINTERFACE_ZAKO_VDD_CONTROL = ZAKO_VDD_CONTROL_GUID_INIT;
 
@@ -351,6 +352,26 @@ namespace display_device::vdd_ioctl {
     }
 
     return result::success;
+  }
+
+  void
+  restart_idle_adapter() noexcept {
+    try {
+      const auto path = resolve_interface_path();
+      VDD_IDLE_RESTART grant {};
+      DWORD error = ERROR_SUCCESS;
+      const auto result = detail::restart_if_idle(path.c_str(), grant, error);
+      if (result == detail::restart_result::restarted) {
+        BOOST_LOG(info) << "Recycled idle ZakoVDD adapter after " << grant.Assignments
+                        << " swap chains and " << grant.HandleGrowth << " additional host handles";
+      }
+      else if (result == detail::restart_result::failed) {
+        BOOST_LOG(warning) << "Idle ZakoVDD adapter restart failed (err=" << error << ")";
+      }
+    }
+    catch (...) {
+      // Optional maintenance must not interrupt display restoration.
+    }
   }
 
   bool
