@@ -145,11 +145,16 @@ namespace crash::context {
   /// What the host runs when the last stream has ended (the crash-loop guard ends the safe mode: the driver worked for a whole stream). Set once at the start.
   inline std::atomic<void (*)() noexcept> g_stream_end_hook { nullptr };
 
-  /// The last stream has ended.
+  /// Drop the recorded stream context, including when error reports are turned off.
   inline void
   stream_ended() noexcept {
     state().streaming = 0;
     gpu_driver::set_phase(gpu_driver::phase_e::idle);
+  }
+
+  /// Only the video session owner can confirm the last stream actually ended.
+  inline void
+  notify_last_video_stream_ended() noexcept {
     if (auto hook = g_stream_end_hook.load()) hook();
   }
   /// The main thread enters a start-up phase; `phase_e::none` when the start is over.

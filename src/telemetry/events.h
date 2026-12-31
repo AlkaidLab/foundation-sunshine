@@ -74,9 +74,18 @@ namespace telemetry {
     std::string session_id;  ///< a record about an earlier run (session_abnormal): that run's session id, sent in an envelope of its own; empty = this run
   };
 
-  /** True for the high-volume usage and experience families the sender holds and merges before it uploads. */
+  /** Remote counters share the routine batch. Only the host's fixed remote faults are merged. */
   inline bool
-  high_volume_event(std::string_view name) {
+  remote_counter(const event_t &e) {
+    if (e.product != "host") return false;
+    if (e.name == "remote_enrollment" || e.name == "remote_core_health" || e.name == "remote_connect_config") return true;
+    return e.name == "error" && e.props.is_object() && e.props.value("component", "") == "remote_connect" &&
+           e.props.value("severity", "") == "error" && e.props.value("count", 0) == 1 &&
+           e.props.value("code", "").starts_with("E_REMOTE_");
+  }
+
+  inline bool
+  high_volume_event(const event_t &event) {
     static const std::array<std::string_view, 11> names {
       "app_start",
       "app_exit",
@@ -90,7 +99,7 @@ namespace telemetry {
       "page_vitals",
       "api_latency",
     };
-    return std::find(names.begin(), names.end(), name) != names.end();
+    return remote_counter(event) || std::find(names.begin(), names.end(), event.name) != names.end();
   }
 
   /** True when a stage of a stream start took longer than its bound (3 s; 5 s for the app launch and the first frame): only those are worth an event. */

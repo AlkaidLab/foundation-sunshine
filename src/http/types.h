@@ -9,6 +9,7 @@
 #include <chrono>
 #include <map>
 #include <regex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -29,18 +30,42 @@ namespace web {
   };
   using CaseInsensitiveMultimap = std::multimap<std::string, std::string, CaseInsensitiveLess>;
 
+  // Query names are case sensitive. Headers and legacy GameStream
+  // parameters retain their case-insensitive lookup and duplicate keys.
+  using QueryParams = std::multimap<std::string, std::string>;
+
   struct Percent {
     static std::string
     encode(std::string_view value);
+    // Decode one UTF-8 component. Only form-style query fields map '+' to space.
+    // Invalid escapes, invalid UTF-8 and embedded NUL throw std::invalid_argument.
     static std::string
-    decode(std::string_view value);
+    decode_path(std::string_view value);
+    static std::string
+    decode_query(std::string_view value);
+    static std::string
+    decode(std::string_view value) { return decode_path(value); }
   };
-  CaseInsensitiveMultimap
+  bool
+  valid_request_target(std::string_view target);
+  QueryParams
   parse_query(std::string_view query);
   std::string
   status_code(StatusCode status);
+  // RFC 4648 section 4. Both overloads accept arbitrary bytes, including NUL.
+  std::string
+  encode_base64(std::span<const unsigned char> bytes);
+  std::string
+  encode_base64(std::string_view value);
   std::string
   decode_base64(std::string_view value);
+  // RFC 4648 section 5, without trailing padding.
+  std::string
+  encode_base64url(std::string_view value);
+  // Accept canonical Base64URL with or without the full trailing padding.
+  // Malformed input throws std::invalid_argument.
+  std::string
+  decode_base64url(std::string_view value);
 
   class Content: public std::istringstream {
   public:
@@ -68,7 +93,9 @@ namespace web {
     remote_endpoint() const noexcept { return remote; }
     auto
     local_endpoint() const noexcept { return local; }
-    CaseInsensitiveMultimap
+    QueryParams
     parse_query_string() const { return parse_query(query_string); }
+    CaseInsensitiveMultimap
+    parse_query_string_ci() const;
   };
 }  // namespace web

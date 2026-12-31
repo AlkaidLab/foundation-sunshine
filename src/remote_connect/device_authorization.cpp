@@ -211,7 +211,7 @@ namespace remote_connect {
   }
 
   authorization_result_t
-  device_authorizer_t::revoke(std::string_view device_id) {
+  device_authorizer_t::revoke(std::string_view device_id, const boost::function<bool()> &cleanup) {
     std::lock_guard lock(mutex_);
     if (!usable_) return failure(unavailable_error);
     if (record_.phase != phase_t::stable) return failure(unfinished_error);
@@ -233,8 +233,14 @@ namespace remote_connect {
           : "The device is revoked in the record, but the runtime state is unknown; restart Sunshine to close its access"
       );
     }
-    if (!step_locked(action_t::revoke_verified) || !step_locked(action_t::commit_revoke) ||
-        !step_locked(action_t::finish_closed)) {
+    if (!step_locked(action_t::revoke_verified) || !step_locked(action_t::commit_revoke)) {
+      return failure(unavailable_error);
+    }
+    if (cleanup && !cleanup()) {
+      usable_ = false;
+      return failure("Device revoked, but its preferences still require cleanup");
+    }
+    if (!step_locked(action_t::finish_closed)) {
       return failure(unavailable_error);
     }
     return { true, {} };

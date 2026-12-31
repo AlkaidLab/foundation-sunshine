@@ -1,9 +1,8 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { apiFetch } from '../utils/apiFetch.js'
 
-// The live sessions of the host, for pages that show one line about them. /api/runtime/sessions answers only on the
-// host itself: a 403 stops the polling (nothing is faked), the page keeps whatever it last saw. One request every
-// five seconds while the page is open; nothing is asked while the tab is hidden.
+// Poll the authenticated session list every five seconds while the page is visible. An authentication or access
+// failure clears the list and stops polling.
 export function useRuntimeSessions(intervalMs = 5000) {
   const sessions = ref([])
   let timer = 0

@@ -47,11 +47,11 @@ namespace nvenc {
     nvenc_encoded_frame
     encode_frame(uint64_t frame_index, bool force_idr) override;
 
-    bool
+    video::rfi_result_e
     invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
 
     bool
-    set_bitrate(int bitrate_kbps) override;
+    set_bitrate(int bitrate_kbps, bool &requested_idr) override;
 
     void
     set_hdr_metadata(const std::optional<nvenc_hdr_metadata> &metadata) override;
@@ -128,8 +128,6 @@ namespace nvenc {
 
     struct {
       uint64_t last_encoded_frame_index = 0;
-      bool rfi_needs_confirmation = false;
-      std::pair<uint64_t, uint64_t> last_rfi_range;
       logging::min_max_avg_periodic_logger<double> frame_size_logger = { debug, "NvEnc: encoded frame sizes in kB", "" };
     } encoder_state;
 

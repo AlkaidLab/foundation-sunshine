@@ -10,6 +10,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <type_traits>
 
 namespace web {
@@ -25,6 +26,8 @@ namespace web {
     // Called with the address family (4 or 6) and the native socket handle of every socket after it is opened and before it connects; the network check
     // uses it to pin its requests to the physical adapter. Empty (the default): the socket connects as the system routes it.
     std::function<void(int family, std::uintptr_t native_handle)> on_socket_open;
+    // Optional permission to start a write after connection and TLS setup. An empty lock cancels the request.
+    std::function<std::unique_lock<std::mutex>()> acquire_write_permission;
   };
   struct ClientResponse {
     std::string http_version, status_code;

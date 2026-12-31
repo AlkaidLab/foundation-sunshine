@@ -4,9 +4,12 @@
  */
 #pragma once
 
-#include "thread_safe.h"
-
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
 #include <stop_token>
+#include <utility>
 
 #ifdef _WIN32
   #include <windows.h>
@@ -14,15 +17,10 @@
 
 namespace video {
   template <class T>
-  class frame_event_t: private safe::event_t<T> {
-    using base = safe::event_t<T>;
+  class frame_event_t {
     using clock = std::chrono::steady_clock;
 
   public:
-    using base::peek;
-    using base::pop;
-    using base::running;
-
     [[nodiscard]] auto
     stop_on(std::stop_token token) {
       return std::stop_callback(token, [this] { stop(); });
@@ -40,51 +38,97 @@ namespace video {
       if (ready) CloseHandle(ready);
       if (timer) CloseHandle(timer);
     }
+#else
+    explicit frame_event_t(bool) {}
+#endif
 
     void
     raise(T frame) {
-      base::raise(std::move(frame));
-      if (ready) SetEvent(ready);
+      std::lock_guard lock(mutex);
+      if (!active) return;
+      latest = std::move(frame);
+      signal();
     }
 
     void
     stop() {
-      base::stop();
-      if (ready) SetEvent(ready);
+      std::lock_guard lock(mutex);
+      active = false;
+      signal();
     }
-#else
-    explicit frame_event_t(bool) {}
-    using base::raise;
-    using base::stop;
-#endif
 
-    typename base::status_t
-    pop_until(clock::time_point deadline) {
+    // The request stays in its own mailbox. Pair notification with the
+    // predicate check under the same lock, without replacing a queued image.
+    void
+    wake() {
+      std::lock_guard lock(mutex);
+      signal();
+    }
+
+    bool
+    running() const {
+      std::lock_guard lock(mutex);
+      return active;
+    }
+
+    bool
+    peek() const {
+      std::lock_guard lock(mutex);
+      return active && latest.has_value();
+    }
+
+    std::optional<T>
+    pop(clock::duration wait) {
+      return pop_until(clock::now() + wait);
+    }
+
+    template <class Interrupted>
+    std::optional<T>
+    pop_until(clock::time_point deadline, Interrupted interrupted) {
+      std::unique_lock lock(mutex);
+      auto done = [&] { return !active || latest || interrupted(); };
 #ifdef _WIN32
       // A timed condition-variable wait can round up to a 15.6 ms tick.
-      // Wait on both handles so a capture or shutdown interrupts the timer.
       if (ready && timer) {
         const HANDLE handles[] { ready, timer };
-        while (running() && !peek()) {
+        while (!done()) {
           const auto remaining = deadline - clock::now();
           if (remaining <= clock::duration::zero()) break;
           using ticks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
           LARGE_INTEGER due;
           due.QuadPart = -std::chrono::ceil<ticks>(remaining).count();
           if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) break;
+          lock.unlock();
           const auto result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-          // A previous frame may already have been consumed before its signal.
+          lock.lock();
           if (result != WAIT_OBJECT_0) break;
         }
       }
 #endif
-      if (peek()) return pop(clock::duration::zero());
-      const auto remaining = deadline - clock::now();
-      return remaining > clock::duration::zero() ? pop(remaining) : typename base::status_t {};
+      if (!done() && clock::now() < deadline) cv.wait_until(lock, deadline, done);
+      if (!active) return {};
+      return std::exchange(latest, std::nullopt);
     }
 
-#ifdef _WIN32
+    std::optional<T>
+    pop_until(clock::time_point deadline) {
+      return pop_until(deadline, [] { return false; });
+    }
+
   private:
+    void
+    signal() {
+      cv.notify_all();
+#ifdef _WIN32
+      if (ready) SetEvent(ready);
+#endif
+    }
+
+    mutable std::mutex mutex;
+    std::condition_variable cv;
+    std::optional<T> latest;
+    bool active = true;
+#ifdef _WIN32
     HANDLE ready {};
     HANDLE timer {};
 #endif

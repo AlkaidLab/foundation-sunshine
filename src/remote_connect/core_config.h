@@ -14,17 +14,22 @@ namespace remote_connect::core_config {
   std::string
   key_hex(const public_key_t &key);
 
+  struct invitation_t {
+    std::string public_key_hex;
+    std::int64_t expiry_unix;
+  };
+
   // The EasyTier core's credential file, as text: one entry per device, named
   // by the device's EasyTier public key given as lowercase hex, and holding
   // that public key in the base64 form the core reads. No entry holds a
-  // private key or a secret, none may relay, none is reusable, and none
-  // expires: the device record decides who is authorized, not time.
+  // private key or a secret. Only an invitation has a short expiry.
   //
   // Returns nullopt if a key is not 64 lowercase hex characters or is all
   // zero: the file would then say something other than what the device record
   // says, so the caller must refuse to start rather than write it.
   std::optional<std::string>
-  render_credentials(const std::vector<std::string> &keys_hex, std::int64_t now_unix);
+  render_credentials(const std::vector<std::string> &keys_hex, std::int64_t now_unix,
+                     const std::optional<invitation_t> &invite = std::nullopt);
 
   // Everything the core is told, besides the credentials: the file it reads
   // them from, the network it serves, and the key it shows to devices.

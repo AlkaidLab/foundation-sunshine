@@ -63,12 +63,12 @@ namespace video {
    * @brief Whether the encode loop may skip this round (variable refresh rate, no new frame).
    *
    * Skipping is what variable refresh rate asks for: encode only when the source changed. It is never allowed for
-   * the very first frame of a session, nor when the client asked for a key frame, nor when a minimum rate or an input
+   * the very first frame of a session, nor while recovering a reference chain, nor when a minimum rate or an input
    * boost keeps the cadence, nor when the stream has been silent for vrr_idle_keepalive.
    *
    * @param variable_refresh_rate The host setting.
    * @param has_new_frame A captured frame is ready for this round.
-   * @param requested_idr_frame The client asked for a key frame.
+   * @param recovery_pending A recovery P frame or an IDR is needed.
    * @param minimum_fps_target The host minimum rate (0 = none).
    * @param input_boost_active The input activity boost holds the cadence.
    * @param frames_encoded How many frames this session has encoded so far.
@@ -79,13 +79,13 @@ namespace video {
   vrr_may_skip_encode(
     bool variable_refresh_rate,
     bool has_new_frame,
-    bool requested_idr_frame,
+    bool recovery_pending,
     int minimum_fps_target,
     bool input_boost_active,
     std::uint64_t frames_encoded,
     std::chrono::steady_clock::duration since_last_encode,
     bool before_repeat_deadline = false) {
-    if (!variable_refresh_rate || has_new_frame || requested_idr_frame || frames_encoded == 0) {
+    if (!variable_refresh_rate || has_new_frame || recovery_pending || frames_encoded == 0) {
       return false;
     }
     if (minimum_fps_target > 0) {

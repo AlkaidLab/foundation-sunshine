@@ -3,7 +3,7 @@
  * @brief The telemetry sender: event buffer, disk queue, retry with backoff, consent, install identity and the stream trackers.
  *
  * Everything the host needs to count and send, with its dependencies injected (clock, the HTTP post, the consent answer), so it is unit tested without a
- * network or a host. telemetry.h wires one instance to the host. No call here waits for the network except pump(), which only the sender thread calls.
+ * network or a host. telemetry.h wires one instance to the host. Only the sender thread waits for the network in pump() and pump_logs().
  *
  * Rules (contract: docs/privacy_telemetry.md):
  *   - Nothing is kept or sent for a kind whose consent is off; a consent that turns off drops what waits, in memory and on disk.
@@ -37,6 +37,7 @@
 #include "events.h"
 #include "hooks.h"
 #include "opt_out.h"
+#include "remote.h"
 #include "queue.h"
 #include "report_slot.h"
 #include "self_baseline.h"
@@ -134,6 +135,8 @@ namespace telemetry {
     std::function<std::string()> boot_id;
     /** Runs inside flush() before each batch write to the disk queue; the tests use it to move a consent change into the middle of a flush. */
     std::function<void()> before_queue_write;
+    /** Like post, with permission checked when the transport starts writing the excerpt. */
+    std::function<post_result_t(const std::string &, const std::string &, const write_permission_t &)> post_log;
   };
 
   struct service_counts_t {
@@ -188,6 +191,9 @@ namespace telemetry {
     /** Writes one feedback report to the disk queue now (its own batch, priority 0). true only when the batch is on disk. */
     bool
     persist_report(const event_t &event);
+
+    void video_peer_changed(std::uint32_t session_id) noexcept;
+    void record_remote(const remote::observation_t &observation) noexcept;
 
     // ---- streams ----
     void
@@ -247,7 +253,7 @@ namespace telemetry {
     void
     note_log(int severity, std::string_view message_template, std::string_view component = "host", std::string_view site = {}) noexcept;
 
-    /** Every host log record (any severity) goes to a short ring; an excerpt of it leaves only after a severe stream anomaly, scrubbed. Cheap; never throws. */
+    /** With error reporting enabled, keep a short log ring for scrubbed excerpts after severe stream anomalies. */
     void
     note_log_line(int severity, const char *message, std::size_t length) noexcept;
     void
@@ -325,6 +331,8 @@ namespace telemetry {
     collect_logs(std::int64_t now, bool close_hour);
     void
     on_window(stream_stats_t &stats, const health::window_t &window, std::int64_t now);
+    bool
+    queue_anomaly_log(const health::anomaly_t &anomaly, std::int64_t now);
     void
     emit_health_chunk(stream_stats_t &stats, std::int64_t now);
     void
@@ -396,8 +404,13 @@ namespace telemetry {
     log_error_table_t log_errors_;
     static constexpr std::size_t MAX_LOG_ERRORS = 40;
 
+    // Serialize lifetime changes with a tick or final summary, never with per-frame samples.
+    std::mutex stream_lifecycle_mutex_;
     mutable std::shared_mutex streams_mutex_;
+    std::set<std::uint32_t> crash_streams_;
     std::map<std::uint32_t, std::shared_ptr<stream_stats_t>> streams_;
+    // Errors only: track severe anomalies without client identity, reconnects or usage summaries.
+    std::map<std::uint32_t, health::stream_health_t> error_windows_;
     std::map<std::string, std::int64_t> last_end_by_client_;
     std::map<std::uint32_t, std::string> client_of_;
 
@@ -423,6 +436,7 @@ namespace telemetry {
     // taken before mutex_ and ring_mutex_ and never after them
     mutable std::mutex logs_mutex_;
     std::deque<pending_log_t> pending_logs_;
+    std::uint64_t log_generation_ = 0;  // under logs_mutex_, invalidates prepared excerpts and retries after opt-out
     std::string gpu_driver_;  // under mutex_
     remote_config_t config_;  // under mutex_
     std::unique_ptr<self_baseline_t> baseline_;

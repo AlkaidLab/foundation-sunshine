@@ -23,6 +23,7 @@
 #include "src/nvhttp.h"
 #include "src/platform/common.h"
 
+#include "src/remote_connect/connector_status.h"
 #include "src/remote_connect/service.h"
 #include "src/settings_reset.h"
 #include "src/sparxie/apps_file_lock.h"
@@ -147,6 +148,7 @@ namespace confighttp::configuration {
                                 { "applyPending", state.apply_pending },
                                 { "runtimeStateKnown", state.runtime_state_known },
                                 { "code", result == remote_connect::settings_result_e::invalid              ? "invalid_peer" :
+                                          result == remote_connect::settings_result_e::startup_override     ? "startup_override" :
                                           result == remote_connect::settings_result_e::unavailable          ? "service_unavailable" :
                                           result == remote_connect::settings_result_e::retry_pending        ? "apply_pending" :
                                           result == remote_connect::settings_result_e::credentials_required ? "credentials_required" :
@@ -191,6 +193,42 @@ namespace confighttp::configuration {
       }
       send_response(response, output);
     }
+
+    void
+    getRemoteConnectPeers(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) {
+        return;
+      }
+      json output {
+        { "status", true },
+        { "known", false },
+        { "peers", json::array() },
+      };
+      const auto target = remote_connect::active_connector_target();
+      if (!target) {
+        output["failure"] = "unavailable";
+      } else {
+        // Never hold the pairing lock across the portal read. Discard a reply
+        // from a core that was stopped or replaced while it was in flight.
+        const auto result = remote_connect::connector_status::query(*target);
+        if (remote_connect::active_connector_target() != target) {
+          output["failure"] = "target_changed";
+        } else if (result.failure != remote_connect::connector_status::failure_e::none) {
+          output["failure"] = remote_connect::connector_status::describe(result.failure);
+        } else {
+          output["known"] = true;
+          for (const auto &peer : result.peers) {
+            output["peers"].push_back(json {
+              { "peer", peer.peer },
+              { "state", peer.state },
+              { "error", peer.error ? json(*peer.error) : json(nullptr) },
+            });
+          }
+        }
+      }
+      write_json(response, web::StatusCode::ok, output);
+    }
+
     void
     getConfig(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
@@ -635,6 +673,7 @@ namespace confighttp::configuration {
     server.resource["^/api/remote-connect/apply$"]["POST"] = applyRemoteConnect;
     server.resource["^/api/remote-connect/enabled$"]["POST"] = setRemoteConnectEnabled;
     server.resource["^/api/remote-connect/custom-peer$"]["POST"] = setRemoteCustomPeer;
+    server.resource["^/api/remote-connect/peers$"]["GET"] = getRemoteConnectPeers;
     server.resource["^/api/network/listeners$"]["GET"] = getListeners;
   }
 

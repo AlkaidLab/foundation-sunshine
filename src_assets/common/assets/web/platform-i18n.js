@@ -40,7 +40,7 @@ function platformOf(platform) {
     return typeof value === 'string' && value ? value : platformHint
 }
 
-function catalogOf() {
+export function messageCatalog() {
     const provided = injected('i18n')
     return provided && typeof provided.t === 'function' ? provided : registeredI18n
 }
@@ -68,7 +68,7 @@ class PlatformMessageI18n {
      * @return {string} translated message, the unix variant, defaultMsg if provided, or the key; never throws
      */
     getMessageUsingPlatform(key, defaultMsg) {
-        const i18n = catalogOf()
+        const i18n = messageCatalog()
         const fallback = defaultMsg ? defaultMsg : key
         if (!i18n) return fallback
         const lookup = (name) => {

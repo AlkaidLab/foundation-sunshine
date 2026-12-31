@@ -6,11 +6,11 @@
 
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 #include "src/config.h"
 #include "src/remote_connect/lan_access.h"
-#include "src/remote_connect/service.h"
-#include "src/tray/tray_state.h"
+#include "src/remote_connect/enrollment_json.h"
 
 namespace nvhttp::easytier_enrollment {
   namespace {
@@ -30,16 +30,18 @@ namespace nvhttp::easytier_enrollment {
 
     std::optional<remote_connect::lan_client_identity_t>
     lan_identity(const req_https_t &request) {
-      if (!request || !remote_connect::lan_access::allowed(request->local_endpoint().address(), request->remote_endpoint().address())) {
-        return std::nullopt;
-      }
+      if (!request) return std::nullopt;
+      auto source = remote_connect::lan_access::classify(request->local_endpoint().address(),
+        request->remote_endpoint().address(), remote_connect::tunnel_scope());
+      if (source.kind == remote_connect::source_kind_e::unknown) return std::nullopt;
+      source.invite_id = remote_connect::pairing_invite_id(source);
 
       const auto uuid = get_client_cert_uuid_from_request(request);
       const auto digest = remote_connect::parse_lan_hex(request->certificate_sha256);
       if (uuid.empty() || !digest || !client_certificate_matches(uuid, *digest)) {
         return std::nullopt;
       }
-      return remote_connect::lan_client_identity_t { uuid, *digest };
+      return remote_connect::lan_client_identity_t { uuid, *digest, std::move(source) };
     }
 
     std::optional<json>
@@ -136,8 +138,14 @@ namespace nvhttp::easytier_enrollment {
 
     std::string approval_code;
     std::string new_approval_id;
+    const bool refresh_only = request->header.count("X-EasyTier-Refresh-Only") != 0;
+    bool grant_revoked = false;
     const auto result = remote_connect::complete_lan_enrollment(
-      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id);
+      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id, refresh_only, &grant_revoked);
+    if (grant_revoked) {
+      write_json(response, StatusCode::gone, { { "error", "enrollment_revoked" } });
+      return;
+    }
     if (!new_approval_id.empty()) {
       const auto clients = nvhttp::get_all_clients();
       std::string name;
@@ -148,10 +156,12 @@ namespace nvhttp::easytier_enrollment {
         }
       }
       const auto &locale = config::sunshine.locale;
-      const std::string title = locale == "zh" ? "允许此设备异地直连" : locale == "zh_TW" ? "允許此裝置遠端直連" : "Allow remote direct connections";
-      const std::string message = locale == "zh" ? "点击核对设备并完成一次性确认。" : locale == "zh_TW" ? "點擊核對裝置並完成一次性確認。" : "Click to verify the device and approve it once.";
+      const std::string title = locale == "zh" ? "远程连接申请待确认" : locale == "zh_TW" ? "遠端連線申請待確認" : "Remote connection request pending";
+      const std::string message = locale == "zh" ? "点击核对设备和 Moonlight 上的确认码，再决定是否允许远程连接。" :
+                                  locale == "zh_TW" ? "點擊核對裝置和 Moonlight 上的確認碼，再決定是否允許遠端連線。" :
+                                                      "Click to check the device and the code shown in Moonlight before allowing remote access.";
       const auto heading = name.empty() ? title : title + " · " + name;
-      tray_state::set_notification(heading, message, "locked", "open_remote-approval/" + new_approval_id);
+      remote_connect::notify_lan_approval(identity->uuid, *challenge_bytes, heading, message);
     }
     if (!approval_code.empty()) {
       auto headers = response_headers;
@@ -164,18 +174,6 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
-    const auto &peers = result->discovery_peers;
-    json response_body {
-      { "version", 1 },
-      { "network_name", result->network_name },
-      { "host_public_key", result->host_public_key },
-      { "client_public_key", result->client_public_key },
-      { "client_private_key", result->client_private_key },
-      { "host_virtual_ipv4", result->host_virtual_ipv4 },
-      { "client_virtual_ipv4", result->client_virtual_ipv4 },
-      { "discovery_peers", peers },
-      { "http_port", result->http_port },
-    };
-    write_json(response, StatusCode::ok, response_body);
+    write_json(response, StatusCode::ok, remote_connect::enrollment_json(*result));
   }
 }  // namespace nvhttp::easytier_enrollment

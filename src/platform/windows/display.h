@@ -916,6 +916,11 @@ namespace platf::dxgi {
     log_vdd_borrow_debug_telemetry();
 
   public:
+    ~display_vdd_vram_t() override {
+      // A stop requested by the push callback bypasses the loop's release_snapshot().
+      release_snapshot();
+    }
+
     int
     init(const ::video::config_t &config, const std::string &display_name);
     capture_e

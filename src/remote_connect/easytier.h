@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -38,6 +39,21 @@ namespace remote_connect::easytier {
     bool
     available() const;
 
+    // The loopback management portal of the running core, for the connector
+    // status read. Zero if the process is absent, exiting, or rolling back.
+    std::uint16_t
+    rpc_port() const;
+
+    // The process id of the running core, for telling a replaced core apart
+    // from the one that was queried. Zero under the same conditions.
+    std::uint32_t
+    process_id() const;
+
+    // The dev_name the running core was started with, for identifying its
+    // virtual adapter. Empty when no core is running or it started without one.
+    std::string
+    device_name() const;
+
     process_state_e
     process_state(std::string &error);
 
@@ -69,7 +85,8 @@ namespace remote_connect::easytier {
     // Publish the replacement credential file and wait for the verified core
     // to acknowledge its new key set. On failure the caller must stop the core.
     bool
-    update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error);
+    update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error,
+                           const std::optional<core_config::invitation_t> &invite = std::nullopt);
 
     // Retains ownership and returns false unless process exit is confirmed.
     bool

@@ -929,6 +929,7 @@ namespace nvenc {
       // This can happen with B-frame reordering or lookahead. Return empty frame to signal
       // the caller should continue without treating this as an error.
       BOOST_LOG(debug) << "NvEnc: frame " << frame_index << " buffered (need more input)";
+      encoder_state.last_encoded_frame_index = frame_index;
       return { {}, frame_index, false, false };
     }
     if (nvenc_failed(encode_status)) {
@@ -955,13 +956,8 @@ namespace nvenc {
       { data_pointer, data_pointer + lock_bitstream.bitstreamSizeInBytes },
       lock_bitstream.outputTimeStamp,
       lock_bitstream.pictureType == NV_ENC_PIC_TYPE_IDR,
-      encoder_state.rfi_needs_confirmation,
+      false,
     };
-
-    if (encoder_state.rfi_needs_confirmation) {
-      // Invalidation request has been fulfilled, and video network packet will be marked as such
-      encoder_state.rfi_needs_confirmation = false;
-    }
 
     encoder_state.last_encoded_frame_index = frame_index;
 
@@ -978,46 +974,28 @@ namespace nvenc {
     return encoded_frame;
   }
 
-  bool
+  video::rfi_result_e
   nvenc_base::invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) {
-    if (!encoder || !encoder_params.rfi) return false;
+    using result = video::rfi_result_e;
+    if (!encoder || !encoder_params.rfi) return result::unsupported;
+    if (last_frame < first_frame || first_frame > encoder_state.last_encoded_frame_index) return result::invalid_range;
 
-    if (first_frame >= encoder_state.last_rfi_range.first &&
-        last_frame <= encoder_state.last_rfi_range.second) {
-      BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame << " already done";
-      return true;
-    }
-
-    encoder_state.rfi_needs_confirmation = true;
-
-    if (last_frame < first_frame) {
-      BOOST_LOG(error) << "NvEnc: invaid rfi request " << first_frame << "-" << last_frame << ", generating IDR";
-      return false;
-    }
-
-    BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame
-                     << " expanding to last encoded frame " << encoder_state.last_encoded_frame_index;
+    // The decoder discards dependent frames up to the recovery packet.
     last_frame = encoder_state.last_encoded_frame_index;
-
-    encoder_state.last_rfi_range = { first_frame, last_frame };
-
-    if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) {
-      BOOST_LOG(debug) << "NvEnc: rfi request too large, generating IDR";
-      return false;
-    }
+    if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) return result::dpb_limit;
 
     for (auto i = first_frame; i <= last_frame; i++) {
       if (nvenc_failed(nvenc->nvEncInvalidateRefFrames(encoder, i))) {
-        BOOST_LOG(error) << "NvEnc: NvEncInvalidateRefFrames() " << i << " failed: " << last_nvenc_error_string;
-        return false;
+        BOOST_LOG(debug) << "NvEnc: NvEncInvalidateRefFrames() " << i << " failed: " << last_nvenc_error_string;
+        return result::driver_error;
       }
     }
-
-    return true;
+    return result::recovery;
   }
 
   bool
-  nvenc_base::set_bitrate(int bitrate_kbps) {
+  nvenc_base::set_bitrate(int bitrate_kbps, bool &requested_idr) {
+    requested_idr = false;
     if (!encoder) {
       BOOST_LOG(warning) << "NvEnc: 编码器未初始化，无法设置码率";
       return false;
@@ -1078,6 +1056,7 @@ namespace nvenc {
     }
 
     // 更新当前配置
+    requested_idr = reconfigure_params.forceIDR != 0;
     current_enc_config.rcParams.averageBitRate = bitrate_kbps * 1000;
     current_enc_config.rcParams.maxBitRate = bitrate_kbps * 1000;
     if (is_hevc) {

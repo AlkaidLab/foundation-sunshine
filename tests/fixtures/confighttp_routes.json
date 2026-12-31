@@ -8,6 +8,10 @@
     "method": "GET"
   },
   {
+    "pattern": "^/remote-connect/?$",
+    "method": "GET"
+  },
+  {
     "pattern": "^/apps/?$",
     "method": "GET"
   },
@@ -446,11 +450,27 @@
     "method": "POST"
   },
   {
+    "pattern": "^/api/remote-connect/invite$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/invite/cancel$",
+    "method": "POST"
+  },
+  {
     "pattern": "^/api/clients/approve-remote-enrollment$",
     "method": "POST"
   },
   {
+    "pattern": "^/api/clients/undo-remote-enrollment$",
+    "method": "POST"
+  },
+  {
     "pattern": "^/api/clients/remote-access$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/clients/revoke-remote-access$",
     "method": "POST"
   },
   {
@@ -464,6 +484,10 @@
   {
     "pattern": "^/api/remote-connect/custom-peer$",
     "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/peers$",
+    "method": "GET"
   },
   {
     "pattern": "^/api/network/listeners$",

@@ -172,7 +172,7 @@ namespace nvhttp::display_control {
     };
 
     try {
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       auto angle_param = args.find("angle");
 
       if (angle_param == args.end()) {

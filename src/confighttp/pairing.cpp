@@ -28,6 +28,19 @@
 #include "src/nvhttp.h"
 
 namespace confighttp::pairing {
+  nlohmann::json
+  connection_source_json(const remote_connect::connection_source_t &source, bool local_panel) {
+    using remote_connect::source_kind_e;
+    const bool overlay = source.kind == source_kind_e::overlay;
+    nlohmann::json result { { "kind", overlay ? "overlay" : source.kind == source_kind_e::lan ? "lan" : "unknown" } };
+    if (overlay) {
+      result["provider"] = source.provider;
+      result["invited"] = !source.invite_id.empty();
+    }
+    if (local_panel) result["ip"] = source.address;
+    return result;
+  }
+
   std::string
   validate_pin_request(const pin_request_t &request) {
     if (request.pin.size() < 4 || request.pin.size() > 8 ||
@@ -109,19 +122,24 @@ namespace confighttp::pairing {
     }
 
     void
-    write_pending_response(const resp_https_t &response, const nvhttp::pending_pair_snapshot_t &snapshot) {
+    write_pending_response(const resp_https_t &response, const nvhttp::pending_pair_snapshot_t &snapshot, bool panel) {
       // Source key: ds5-rfc8259-json-20261031 sections 1, 2 and 4.
       nlohmann::json body;
       body["pending"] = !snapshot.requests.empty();
       body["generation"] = snapshot.generation;
       body["requests"] = nlohmann::json::array();
       for (const auto &request : snapshot.requests) {
-        body["requests"].push_back(nlohmann::json {
+        nlohmann::json row {
           { "id", request.id },
           { "device_name", request.device_name },
+          { "source", connection_source_json(request.source, panel) },
           { "started_at", request.started_at },
           { "expires_at", request.expires_at },
-        });
+        };
+        if (panel && !request.source.invite_id.empty()) {
+          row["invite_id"] = request.source.invite_id;
+        }
+        body["requests"].push_back(std::move(row));
       }
 
       web::CaseInsensitiveMultimap headers;
@@ -159,6 +177,7 @@ namespace confighttp::pairing {
         since = *parsed;
       }
 
+      const bool panel = has_local_panel_credential(request);
       auto snapshot = nvhttp::get_pending_pair_requests();
       bool should_wait = wait_seconds > 0;
       if (should_wait) {
@@ -168,25 +187,25 @@ namespace confighttp::pairing {
         should_wait = since ? (*since == snapshot.generation) : snapshot.requests.empty();
       }
       if (!should_wait) {
-        write_pending_response(response, snapshot);
+        write_pending_response(response, snapshot, panel);
         return;
       }
 
       const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
       if (!try_acquire_waiter(address)) {
-        write_pending_response(response, snapshot);
+        write_pending_response(response, snapshot, panel);
         return;
       }
 
       const auto generation = snapshot.generation;
       const auto wait = std::chrono::seconds(wait_seconds);
       try {
-        std::thread([response, generation, wait, address] {
+        std::thread([response, generation, wait, address, panel] {
           nvhttp::wait_for_pending_pair_change(generation, wait);
           const auto latest = nvhttp::get_pending_pair_requests();
           try {
             if (!response->closed()) {
-              write_pending_response(response, latest);
+              write_pending_response(response, latest, panel);
             }
           }
           catch (...) {
@@ -197,7 +216,7 @@ namespace confighttp::pairing {
       }
       catch (...) {
         release_waiter(address);
-        write_pending_response(response, snapshot);
+        write_pending_response(response, snapshot, panel);
       }
     }
 

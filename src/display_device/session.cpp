@@ -1378,6 +1378,19 @@ namespace display_device {
   session_t::restore_state_impl(revert_reason_e reason) {
     cancel_deferred_restore();
 #ifdef _WIN32
+    const auto remove_session_monitor = [this, reason](const std::string &id) {
+      // destroy_vdd_monitor clears the identity even if removal fails.
+      const bool owned = current_use_vdd.value_or(false) && id == current_vdd_device_id;
+      if (!destroy_vdd_monitor()) return false;
+      rotations.forget(id);
+      return owned && reason == revert_reason_e::stream_ended;
+    };
+    const auto maintain = [] {
+      if (!config::video.vdd_keep_enabled && !mail::man->event<bool>(mail::shutdown)->peek() &&
+          !w_utils::is_current_session_rdp()) {
+        vdd_ioctl::restart_idle_adapter(rtsp_stream::session_starting_or_active);
+      }
+    };
     stop_privacy_screen();
     // Stop exposing the implicit layer before changing HDR state or removing
     // the VDD. The layer itself is pass-through, but registration must remain
@@ -1386,12 +1399,14 @@ namespace display_device {
     if (settings.load_privacy_baseline()) {
       // During exclusive capture the VDD can be the only active Windows path.
       // Removing it first can leave CCD with no active source from which to restore.
-      const auto revert = [this, reason]() {
+      const auto revert = [this, reason, remove_session_monitor, maintain]() {
         if (settings.is_changing_settings_going_to_fail() || !revert_display_settings(reason)) return false;
         if (!config::video.vdd_keep_enabled) {
           const auto vdd = find_device_by_friendlyname(ZAKO_NAME);
           const auto active = get_device_ids_from_topology(get_current_topology());
-          if (!vdd.empty() && !active.empty() && !active.contains(vdd)) destroy_vdd_monitor();
+          if (!vdd.empty() && !active.empty() && !active.contains(vdd)) {
+            if (remove_session_monitor(vdd)) maintain();
+          }
         }
         return true;
       };
@@ -1416,6 +1431,10 @@ namespace display_device {
     const auto vdd_id = display_device::find_device_by_friendlyname(ZAKO_NAME);
     // 常驻模式：只影响 VDD 是否销毁，不影响拓扑恢复
     const bool is_keep_enabled = config::video.vdd_keep_enabled;
+    const auto protect_headless = [&](bool restoring_layout) {
+      return config::video.vdd_headless_create_enabled &&
+             vdd_utils::keep_headless_monitor(enum_available_devices(), vdd_id, restoring_layout);
+    };
 
     // 如果没有会话配置过（current_use_vdd 为 nullopt），说明：
     // 1. 程序刚启动进行崩溃恢复（init() 调用）
@@ -1427,7 +1446,9 @@ namespace display_device {
 #endif
       BOOST_LOG(debug) << " 无会话配置（current_use_vdd=nullopt），仅执行 VDD 清理";
 
-      if (!vdd_id.empty() && !is_keep_enabled) {
+      // A second restore can still see the monitor retained by this process.
+      // Keep startup cleanup of an unknown leftover unchanged.
+      if (!vdd_id.empty() && !is_keep_enabled && !(vdd_id == current_vdd_device_id && protect_headless(false))) {
         if (settings.has_persistent_data()) {
           BOOST_LOG(info) << "非常驻模式，销毁残留 VDD";
         }
@@ -1481,6 +1502,9 @@ namespace display_device {
     // 检查 apply_config 是否曾成功执行（persistent_data 是否存在）
     const bool has_persistent = settings.has_persistent_data();
 
+#ifdef _WIN32
+    bool removed_session_monitor = false;
+#endif
     // 立即执行完整 restore
     // VDD 销毁逻辑
     if (!vdd_id.empty()) {
@@ -1504,19 +1528,16 @@ namespace display_device {
       // 无头主机保护：仅在无头模式开启（vdd_headless_create_enabled）时生效，
       // 如果销毁后会变成无头（VDD 是唯一显示设备），跳过销毁，
       // 避免无意义的销毁+重建循环（device ID 变化导致 persistent_data 失效）。
-      if (should_destroy && config::video.vdd_headless_create_enabled) {
-        auto devices = display_device::enum_available_devices();
-        bool only_vdd = (devices.size() == 1 && devices.count(vdd_id));
-        if (only_vdd || devices.empty()) {
-          BOOST_LOG(info) << "无头主机检测：VDD 是唯一显示设备，跳过销毁";
-          should_destroy = false;
-        }
+      if (should_destroy && protect_headless(has_persistent)) {
+        BOOST_LOG(info) << "无头主机检测：保留 VDD 以免丢失显示输出";
+        should_destroy = false;
       }
 
       if (should_destroy) {
-        const bool destroyed = destroy_vdd_monitor();
 #ifdef _WIN32
-        if (destroyed) rotations.forget(vdd_id);
+        removed_session_monitor = remove_session_monitor(vdd_id);
+#else
+        destroy_vdd_monitor();
 #endif
         std::this_thread::sleep_for(1000ms);
       }
@@ -1532,6 +1553,9 @@ namespace display_device {
       BOOST_LOG(info) << "apply_config 从未执行成功，跳过拓扑恢复";
       settings.release_audio_sink();
       stop_timer_and_clear_vdd_state();
+#ifdef _WIN32
+      if (removed_session_monitor) maintain();
+#endif
       return;
     }
 
@@ -1542,6 +1566,9 @@ namespace display_device {
     // VDD生命周期已在上面的逻辑中决定（销毁或保留），通知revert_settings不要再处理VDD销毁
     if (!settings_will_fail && revert_display_settings(reason)) {
       stop_timer_and_clear_vdd_state();
+#ifdef _WIN32
+      if (removed_session_monitor) maintain();
+#endif
     }
     else {
       // 无法立即恢复，添加任务到解锁队列

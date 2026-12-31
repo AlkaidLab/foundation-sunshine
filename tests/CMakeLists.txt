@@ -54,6 +54,12 @@ if (WIN32)
 endif ()
 add_test(NAME endpoint_refresh_unit_tests COMMAND endpoint_refresh_unit_tests)
 
+add_executable(dns_txt_unit_tests ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_dns_txt.cpp)
+target_link_libraries(dns_txt_unit_tests PRIVATE gtest_main alkaidlab::dns sunshine_project_options sunshine_coverage)
+target_compile_options(dns_txt_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+set_target_properties(dns_txt_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME dns_txt_unit_tests COMMAND dns_txt_unit_tests)
+
 # Adapter contract only: DSP fidelity belongs to the SDK, wire validation to common-c.
 add_executable(authored_ir_extended_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp
@@ -206,7 +212,9 @@ if (WIN32)
     set_target_properties(audio_devices_dump PROPERTIES CXX_STANDARD 23 LINK_SEARCH_START_STATIC 1)
 endif ()
 
-add_executable(video_idle_policy_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_video_idle_policy.cpp)
+add_executable(video_idle_policy_unit_tests
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_idle_policy.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_recovery.cpp)
 target_include_directories(video_idle_policy_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(video_idle_policy_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
 set_target_properties(video_idle_policy_unit_tests PROPERTIES CXX_STANDARD 23)
@@ -317,6 +325,9 @@ target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto Boost
         Boost::property_tree
         sunshine::host_headers sunshine_project_options sunshine_coverage)
 target_compile_definitions(poster_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
+if (WIN32)
+    target_link_libraries(poster_unit_tests PRIVATE webp)
+endif ()
 set_target_properties(poster_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME poster_unit_tests COMMAND poster_unit_tests)
 
@@ -1412,6 +1423,14 @@ if (WIN32)
             LINK_SEARCH_START_STATIC 1)
     add_test(NAME vdd_prerequisite_unit_tests COMMAND vdd_prerequisite_unit_tests)
 
+    add_executable(vdd_idle_restart_unit_tests unit/test_vdd_idle_restart.cpp)
+    target_include_directories(vdd_idle_restart_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(vdd_idle_restart_unit_tests PRIVATE gtest_main Boost::optional
+            nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
+    set_target_properties(vdd_idle_restart_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME vdd_idle_restart_unit_tests COMMAND vdd_idle_restart_unit_tests)
+    set_tests_properties(vdd_idle_restart_unit_tests PROPERTIES TIMEOUT 15)
+
     add_executable(credential_store_unit_tests
             ${CMAKE_SOURCE_DIR}/src/ai/credential_store.cpp
             ${CMAKE_SOURCE_DIR}/tests/unit/test_credential_store.cpp)
@@ -1582,6 +1601,7 @@ list(APPEND TEST_DEFINITIONS SUNSHINE_TESTS)
 
 # Exercise enrollment and revocation with a fake core, without opening a tunnel.
 set(REMOTE_CONNECT_TEST_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_connector_status.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_core_config.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_credential_transaction.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_device_record_store.cpp
@@ -1591,6 +1611,8 @@ set(REMOTE_CONNECT_TEST_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_service.cpp)
 add_executable(remote_connect_unit_tests
         ${REMOTE_CONNECT_TEST_SOURCES}
+        ${CMAKE_SOURCE_DIR}/src/tray/tray_state.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/connector_status.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/core_config.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/peer_url.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/credential_transaction.cpp
@@ -1603,6 +1625,7 @@ add_executable(remote_connect_unit_tests
         ${CMAKE_SOURCE_DIR}/src/remote_connect/protected_file.cpp
         ${CMAKE_SOURCE_DIR}/src/remote_connect/service.cpp)
 target_link_libraries(remote_connect_unit_tests PRIVATE
+        sunshine_http
         ${SUNSHINE_IDNA_LIBRARY}
         gtest_main Boost::asio Boost::beast Boost::log Boost::property_tree OpenSSL::Crypto
         enet nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
@@ -1615,6 +1638,13 @@ if (WIN32)
 endif ()
 add_test(NAME remote_connect_unit_tests COMMAND remote_connect_unit_tests)
 
+# Opt-in live DNSSEC check. It is excluded from the default build and CTest run.
+add_executable(remote_connect_dnssec_probe EXCLUDE_FROM_ALL
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/remote_connect_dnssec_probe.cpp)
+target_link_libraries(remote_connect_dnssec_probe PRIVATE alkaidlab::dns sunshine_project_options Threads::Threads)
+target_compile_options(remote_connect_dnssec_probe PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+set_target_properties(remote_connect_dnssec_probe PROPERTIES CXX_STANDARD 23)
+
 # Focused pending-pairing suite. It links the pairing registry, the Web UI
 # route module and their direct dependencies instead of the full host graph.
 add_executable(pairing_pending_unit_tests
@@ -1624,6 +1654,7 @@ add_executable(pairing_pending_unit_tests
         ${CMAKE_SOURCE_DIR}/src/client_family.cpp
         ${CMAKE_SOURCE_DIR}/src/nvhttp/pairing.cpp
         ${CMAKE_SOURCE_DIR}/src/nvhttp/pairing_pending.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/lan_access.cpp
         ${CMAKE_SOURCE_DIR}/src/nvhttp/preset_pin.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/pairing.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/auth.cpp
@@ -1668,7 +1699,7 @@ else ()
     target_link_libraries(pairing_pending_unit_tests PRIVATE m)
 endif ()
 target_compile_definitions(pairing_pending_unit_tests PRIVATE
-        ${SUNSHINE_DEFINITIONS} ${TEST_DEFINITIONS})
+        ${SUNSHINE_DEFINITIONS} ${TEST_DEFINITIONS} PAIRING_PENDING_TEST_STUBS)
 target_compile_options(pairing_pending_unit_tests PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(pairing_pending_unit_tests PROPERTIES CXX_STANDARD 23)

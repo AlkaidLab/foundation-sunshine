@@ -62,6 +62,7 @@ const preferred = computed(() => getPreferredEncoderTab({
 const chosenTab = computed(() => ids.value.find((id) => VALUE[id] === String(props.config?.encoder ?? '')) || '')
 // a search hit or a link can ask to see the parameters of an encoder that is not the chosen one: shown with a note and a way to use it
 const viewing = ref('')
+const open = ref(false)
 const encoderForFocus = (focus) => {
   if (focus === 'encoder') return ''
   const prefix = { nv: 'nvenc_', qsv: 'qsv_', amd: 'amd_', vt: 'vt_', sw: 'sw_' }
@@ -70,7 +71,6 @@ const encoderForFocus = (focus) => {
 watch(() => props.focus, (focus) => { viewing.value = encoderForFocus(focus); if (viewing.value) open.value = true }, { immediate: true })
 const shown = computed(() => (viewing.value && viewing.value !== chosenTab.value ? viewing.value : chosenTab.value || preferred.value))
 const useViewed = () => { props.config.encoder = VALUE[viewing.value]; viewing.value = '' }
-const open = ref(!!encoderForFocus(props.focus))
 const vendorName = computed(() => (shown.value ? NAME[shown.value] || encoderLabel(props.config?.active_encoder) || t(`tabs.${shown.value}`) : ''))
 </script>
 

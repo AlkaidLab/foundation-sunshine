@@ -19,6 +19,7 @@
 #include "audio.h"
 #include "crypto.h"
 #include "session_info.h"
+#include "telemetry/remote.h"
 #include "video.h"
 
 namespace rtsp_stream {
@@ -77,6 +78,7 @@ namespace stream {
     uint32_t encryptionFlagsEnabled;
 
     std::optional<int> gcmap;
+    telemetry::remote::path_e network_path = telemetry::remote::path_e::unknown;
   };
 
   namespace session {

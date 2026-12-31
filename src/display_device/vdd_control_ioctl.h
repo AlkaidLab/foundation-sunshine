@@ -74,6 +74,23 @@ DEFINE_GUID(GUID_DEVINTERFACE_ZAKO_VDD_CONTROL,
 #define IOCTL_VDD_OPEN_FRAME_CHANNEL \
   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_READ_DATA | FILE_WRITE_DATA)
 
+// A successful prepare reserves a short, monitor-free interval for an
+// elevated controller to issue a PnP property change. Close the control
+// handle first. Only the preparing process can cancel a failed attempt.
+#define IOCTL_VDD_PREPARE_IDLE_RESTART \
+  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_READ_DATA | FILE_WRITE_DATA)
+#define IOCTL_VDD_CANCEL_IDLE_RESTART \
+  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x805, METHOD_BUFFERED, FILE_READ_DATA | FILE_WRITE_DATA)
+
+#define VDD_IDLE_RESTART_VERSION 1u
+typedef struct VDD_IDLE_RESTART {
+  UINT32 Size;
+  UINT32 Version;
+  UINT32 Assignments;
+  UINT32 HandleGrowth;
+  UINT64 DeadlineTick;  // GetTickCount64() in ms. Never start PnP after expiry.
+} VDD_IDLE_RESTART;
+
 #define VDD_FRAME_CHANNEL_CAPS_VERSION 1u
 #define VDD_FRAME_CHANNEL_OPEN_VERSION 1u
 #define VDD_FRAME_CHANNEL_MAX_SLOTS 8u
@@ -123,6 +140,7 @@ typedef struct VDD_FRAME_CHANNEL_OPEN_RESPONSE {
 #ifdef __cplusplus
 }
 
+static_assert(sizeof(VDD_IDLE_RESTART) == 24, "VDD_IDLE_RESTART layout must stay stable");
 static_assert(sizeof(VDD_FRAME_CHANNEL_CAPS) == 32, "VDD_FRAME_CHANNEL_CAPS layout must stay stable");
 static_assert(sizeof(VDD_FRAME_CHANNEL_OPEN_REQUEST) == 40, "VDD_FRAME_CHANNEL_OPEN_REQUEST layout must stay stable");
 static_assert(sizeof(VDD_FRAME_CHANNEL_SLOT_HANDLE) == 16, "VDD_FRAME_CHANNEL_SLOT_HANDLE layout must stay stable");
