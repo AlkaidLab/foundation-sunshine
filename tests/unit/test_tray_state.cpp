@@ -92,6 +92,7 @@ TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   EXPECT_EQ(state.status, tray_state::status_e::streaming);
   EXPECT_EQ(state.icon, "playing");
   EXPECT_EQ(state.tooltip, "Streaming Desktop");
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
   EXPECT_EQ(state.app_name, "Desktop");
   EXPECT_GT(state.revision, initial_revision);
   EXPECT_GT(state.updated_at_ms, 0);
@@ -101,8 +102,13 @@ TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   EXPECT_EQ(state.status, tray_state::status_e::paused);
   EXPECT_EQ(state.icon, "pausing");
   EXPECT_EQ(state.tooltip, "Stream paused: Desktop");
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
+
+  tray_state::set_idle("Desktop", true);
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
   tray_state::set_idle("Desktop");
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), false);
   state = tray_state::get();
   EXPECT_EQ(state.status, tray_state::status_e::idle);
   EXPECT_EQ(state.icon, "default");

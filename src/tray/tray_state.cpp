@@ -131,10 +131,11 @@ namespace tray_state {
   }
 
   void
-  set_idle(const std::string &last_app_name) {
+  set_idle(const std::string &last_app_name, bool retained_app) {
     {
       std::lock_guard lock { state_mutex };
       current_state.status = status_e::idle;
+      current_state.retained_app = retained_app;
       current_state.icon = "default";
       current_state.tooltip = "Sunshine";
       current_state.app_name = last_app_name;
@@ -148,6 +149,7 @@ namespace tray_state {
     {
       std::lock_guard lock { state_mutex };
       current_state.status = status_e::streaming;
+      current_state.retained_app = false;
       current_state.icon = "playing";
       current_state.tooltip = app_name.empty() ? "Streaming" : "Streaming " + app_name;
       current_state.app_name = app_name;
@@ -161,6 +163,7 @@ namespace tray_state {
     {
       std::lock_guard lock { state_mutex };
       current_state.status = status_e::paused;
+      current_state.retained_app = false;
       current_state.icon = "pausing";
       current_state.tooltip = app_name.empty() ? "Stream paused" : "Stream paused: " + app_name;
       current_state.app_name = app_name;
@@ -458,6 +461,7 @@ namespace tray_state {
       { "owner", tray_owner() },
       { "capabilities", std::move(capabilities) },
       { "status", current_presentation.status },
+      { "can_end_stream", snapshot.can_end_stream() },
       { "icon", current_presentation.icon },
       { "tooltip", current_presentation.tooltip },
       { "app_name", snapshot.app_name },

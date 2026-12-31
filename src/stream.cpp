@@ -4908,7 +4908,7 @@ namespace stream {
                 // A session that started after the cancel was decided (a resume) keeps its own streaming status.
                 if (proc::proc.running() > 0 &&
                     video_session_count() == 0 && rtsp_stream::pending_session_count() == 0) {
-                  tray_state::set_idle(proc::proc.get_last_run_app_name());
+                  tray_state::set_idle(proc::proc.get_last_run_app_name(), true);
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
                   system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
 #endif
