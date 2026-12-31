@@ -1090,15 +1090,17 @@ namespace nvhttp {
     return last_pair_name;
   }
 
-  void
+  bool
   erase_all_clients() {
     std::lock_guard mutation_lock { client_mutation_mutex };
-    {
-      std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-      client_root = client_t {};
-      cert_chain.clear();
+    const client_t empty {};
+    if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &empty)) {
+      return false;
     }
-    save_state();
+    std::unique_lock<std::shared_mutex> ul(client_state_mutex);
+    client_root = client_t {};
+    cert_chain.clear();
+    return true;
   }
 
   int

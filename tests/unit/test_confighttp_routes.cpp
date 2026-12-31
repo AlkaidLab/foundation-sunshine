@@ -204,6 +204,17 @@ TEST_F(ConfigHttpRoutes, RemoteInvitationsAndEnrollmentApprovalRequireLocalPanel
   }
 }
 
+TEST_F(ConfigHttpRoutes, RevokeRemoteAccessRequiresAuthenticationAndExactlyOneDevice) {
+  auto client = connect();
+  const std::string path = "/api/clients/revoke-remote-access";
+  EXPECT_EQ(client->request("POST", path, R"({"uuid":"phone"})", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+  for (const std::string body : { "{}", R"({"uuid":""})", R"({"uuid":null})", R"({"uuid":["phone"]})", R"({"uuid":"phone","enabled":false})" }) {
+    const auto response = client->request("POST", path, body, { { "Authorization", authorization() }, { "Content-Type", "application/json" } });
+    EXPECT_EQ(response->status_code, "400 Bad Request");
+    EXPECT_EQ(nlohmann::json::parse(response->content.string())["code"], "invalid_request");
+  }
+}
+
 TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   auto client = connect();
   const auto response = client->request("GET", "/api/runtime/sessions");

@@ -366,11 +366,16 @@ namespace confighttp::clients {
         return;
       }
 
-      // the same as unpairing one client: end its sessions before the pairing goes
-      terminate_sessions_of_all(nvhttp::get_all_clients(), [](const std::string &uuid) {
+      const auto clients = nvhttp::get_all_clients();
+      if (!nvhttp::erase_all_clients()) {
+        outputTree.put("status", false);
+        outputTree.put("remote_revoked", true);
+        outputTree.put("error", "Remote access was revoked, but paired clients could not be removed");
+        return;
+      }
+      terminate_sessions_of_all(clients, [](const std::string &uuid) {
         rtsp_stream::terminate_client_sessions(uuid);
       });
-      nvhttp::erase_all_clients();
       proc::proc.terminate();
       outputTree.put("status", true);
     }
@@ -470,6 +475,23 @@ namespace confighttp::clients {
         output["error"] = error.what();
       }
       send_response(response, output);
+    }
+
+    void
+    revokeRemoteAccess(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      const auto uuid = input.is_object() && input.size() == 1 && input.contains("uuid") && input["uuid"].is_string()
+                          ? input["uuid"].get<std::string>()
+                          : std::string {};
+      if (uuid.empty() || uuid.size() > 64) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+      const bool removed = remote_connect::revoke_device_access(uuid);
+      send_response(response, json { { "status", removed }, { "code", removed ? "" : "revoke_failed" } });
     }
 
     void
@@ -674,6 +696,7 @@ namespace confighttp::clients {
         { "running", remote_status.running },
         { "applyPending", remote_status.apply_pending },
         { "runtimeStateKnown", remote_status.runtime_state_known },
+        { "grantsKnown", remote_status.grants_known },
         { "runtimeAvailable", remote_status.runtime_available },
         { "credentialsConfigured", remote_status.credentials_configured },
         { "peerOverridden", remote_status.peer_overridden },
@@ -764,6 +787,7 @@ namespace confighttp::clients {
     server.resource["^/api/clients/rename$"]["POST"] = renameClient;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
     server.resource["^/api/clients/remote-access$"]["POST"] = updateRemoteAccess;
+    server.resource["^/api/clients/revoke-remote-access$"]["POST"] = revokeRemoteAccess;
     server.resource["^/api/remote-connect/invite$"]["POST"] = pairingInvite;
     server.resource["^/api/remote-connect/invite/cancel$"]["POST"] = pairingInvite;
     server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = manageRemoteEnrollment;

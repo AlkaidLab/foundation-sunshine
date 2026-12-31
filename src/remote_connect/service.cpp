@@ -1007,6 +1007,16 @@ namespace remote_connect {
     return revoke_lan_pairings(client_uuid);
   }
 
+  bool revoke_device_access(const std::string &uuid) {
+    std::lock_guard pairing_lock(pairing_mutex);
+    // A stale device sheet must not cancel a pending first-time enrollment.
+    if (uuid.empty() || !accepting_settings || (retry_settings && retry_settings->reset_pending) ||
+        !ensure_devices_adopted() || !authorizer->device(uuid)) {
+      return false;
+    }
+    return revoke_lan_pairings(uuid);
+  }
+
   bool revoke_all_lan_pairings() {
     return revoke_lan_pairings(std::nullopt);
   }
@@ -1453,6 +1463,7 @@ namespace remote_connect {
         result->devices.push_back({ id, std::find(disabled.begin(), disabled.end(), id) == disabled.end() });
       };
       if (devices_adopted && authorizer->ready()) {
+        result->grants_known = true;
         for (const auto &device : authorizer->devices()) {
           add_device(device.id);
         }
@@ -1462,6 +1473,7 @@ namespace remote_connect {
         // them must not trigger a credential refresh or process shutdown.
         const auto stored = device_record_store::load(device_record_path());
         if (stored.status == device_record_store::load_status_e::loaded) {
+          result->grants_known = true;
           for (const auto &[id, device] : stored.record.active) {
             add_device(id);
           }
@@ -1504,6 +1516,7 @@ namespace remote_connect {
       result.enabled = enabled();
     }
     if (!lock) {
+      result.grants_known = false;
       result.apply_pending = true;
       result.runtime_state_known = false;
     } else {

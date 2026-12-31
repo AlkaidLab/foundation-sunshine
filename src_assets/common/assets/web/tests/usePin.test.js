@@ -357,6 +357,81 @@ test('device remote access changes do not alter Sunshine pairing permission', as
   assert.deepEqual(pin.clients.value[0], { uuid: 'client-1', enabled: false, remoteAccess: { enabled: false, pending: false } })
 })
 
+test('removing a remote grant keeps the LAN pairing, local edits and other grants', async t => {
+  const pin = usePin()
+  const phone = { uuid: 'phone', name: 'Phone', enabled: true, remoteAccess: { enabled: false }, recentRemoteApproval: { requestId: 'old' } }
+  const tablet = { uuid: 'tablet', remoteAccess: { enabled: true } }
+  pin.clients.value = [phone, tablet]
+  pin.startEdit('phone')
+  pin.clients.value[0].name = 'Unsaved name'
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, options.method, JSON.parse(options.body)])
+    return jsonResponse({ status: true })
+  })
+  const first = pin.revokeRemoteAccess('phone')
+  assert.equal(await pin.revokeRemoteAccess('phone'), false)
+  assert.equal(await first, true)
+  assert.deepEqual(requests, [['/api/clients/revoke-remote-access', 'POST', { uuid: 'phone' }]])
+  assert.equal(pin.clients.value[0].name, 'Unsaved name')
+  pin.cancelEdit('phone')
+  assert.equal(pin.clients.value[0].enabled, true)
+  assert.equal(pin.clients.value[0].remoteAccess, null)
+  assert.equal(pin.clients.value[0].recentRemoteApproval, undefined)
+  assert.equal(pin.clients.value[1].remoteAccess.enabled, true)
+  assert.equal(pin.remoteConnectSaving.value, false)
+})
+
+test('a lost revoke reply is confirmed without replaying the POST or replacing local edits', async t => {
+  const pin = usePin()
+  pin.clients.value = [{ uuid: 'phone', name: 'Phone', remoteAccess: { enabled: true } }]
+  pin.startEdit('phone')
+  pin.clients.value[0].name = 'Draft'
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.method || 'GET'])
+    if (options.method === 'POST') throw new Error('lost reply')
+    return jsonResponse({
+      status: 'true', named_certs: [{ uuid: 'phone', name: 'Phone' }],
+      remoteConnect: { grantsKnown: true, applyPending: false, canApproveEnrollment: false },
+    })
+  })
+  assert.equal(await pin.revokeRemoteAccess('phone'), true)
+  assert.deepEqual(calls, [['/api/clients/revoke-remote-access', 'POST'], ['/api/clients/list', 'GET']])
+  assert.equal(pin.clients.value[0].name, 'Draft')
+  assert.equal(pin.clients.value[0].remoteAccess, null)
+})
+
+test('an uncertain list, missing pairing or paused grant cannot confirm a revoke', async t => {
+  const pin = usePin()
+  pin.clients.value = [{ uuid: 'phone', remoteAccess: { enabled: true } }]
+  let snapshot
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (options.method === 'POST') throw new Error('lost reply')
+    return jsonResponse(snapshot)
+  })
+  for (const [grantsKnown, applyPending, client] of [
+    [false, false, { uuid: 'phone' }],
+    [true, true, { uuid: 'phone' }],
+    [true, false, { uuid: 'other' }],
+    [true, false, { uuid: 'phone', remoteAccess: { enabled: false } }],
+  ]) {
+    snapshot = { status: true, named_certs: [client], remoteConnect: { grantsKnown, applyPending } }
+    assert.equal(await pin.revokeRemoteAccess('phone'), false)
+    assert.equal(pin.clients.value[0].remoteAccess.enabled, true)
+  }
+})
+
+test('revoke failures keep the existing grant visible and release the device lock', async t => {
+  const pin = usePin()
+  pin.clients.value = [{ uuid: 'phone', remoteAccess: { enabled: true } }]
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ status: false, code: 'revoke_failed' }))
+  assert.equal(await pin.revokeRemoteAccess('phone'), false)
+  assert.equal(pin.clients.value[0].remoteAccess.enabled, true)
+  assert.equal(pin.updating.value.has('phone'), false)
+  assert.equal(pin.remoteConnectSaving.value, false)
+})
+
 test('a permission save supersedes an earlier poll and still accepts the next refresh', async (t) => {
   const pin = usePin()
   const oldList = Promise.withResolvers()
@@ -618,6 +693,15 @@ test('saveClient keeps the client editable when a 200 response reports failure',
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('partial unpair-all failure retains LAN clients and clears revoked grants', async t => {
+  const pin = usePin()
+  pin.clients.value = [{ uuid: 'phone', remoteAccess: { enabled: true } }]
+  t.mock.method(globalThis, 'fetch', async () => jsonResponse({ status: 'false', remote_revoked: 'true', error: 'save failed' }))
+  assert.equal(await pin.unpairAll(), false)
+  assert.deepEqual(pin.clients.value, [{ uuid: 'phone', remoteAccess: null }])
+  assert.equal(pin.clientError.value, 'save failed')
 })
 
 test('unpair all preserves clients when a 200 response reports failure', async () => {

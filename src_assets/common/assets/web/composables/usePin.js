@@ -400,6 +400,42 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     }
   }
 
+  const clearRemoteGrant = (client) => {
+    client.remoteAccess = null
+    delete client.recentRemoteApproval
+  }
+
+  // A lost acknowledgement must not replay a revoke against a later grant.
+  const confirmRemoteRevocation = async (uuid) => {
+    const data = await apiJson('/api/clients/list', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+    if (!isSuccessfulStatus(data.status) || !Array.isArray(data.named_certs) ||
+        data.remoteConnect?.grantsKnown !== true || data.remoteConnect.applyPending !== false) return false
+    const paired = data.named_certs.find(item => item.uuid === uuid)
+    return !!paired && !Object.hasOwn(paired, 'remoteAccess')
+  }
+
+  const revokeRemoteAccess = async (uuid) => {
+    if (!uuid || remoteConnectSaving.value || updating.value.has(uuid) ||
+        !clients.value.some(client => client.uuid === uuid && client.remoteAccess)) return false
+    remoteConnectSaving.value = true
+    updating.value.add(uuid)
+    clearRemoteMessage()
+    try {
+      const data = await apiPostJson('/api/clients/revoke-remote-access', { uuid }, { signal: AbortSignal.timeout(10000) }).catch(() => null)
+      if (!isSuccessfulStatus(data?.status) && !(await confirmRemoteRevocation(uuid))) return false
+      invalidatePendingList()
+      // Keep the open editor and its unsaved display/name fields intact.
+      const client = clients.value.find(item => item.uuid === uuid)
+      if (client) clearRemoteGrant(client)
+      return true
+    } catch {
+      return false
+    } finally {
+      updating.value.delete(uuid)
+      remoteConnectSaving.value = false
+    }
+  }
+
   const setClientEnabled = async (uuid, enabled) => {
     if (updating.value.has(uuid)) return false
     updating.value.add(uuid)
@@ -466,6 +502,10 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     clientError.value = ''
     try {
       const data = await apiJson('/api/clients/unpair-all', { method: 'POST' })
+      if (isSuccessfulStatus(data.remote_revoked)) {
+        invalidatePendingList()
+        clients.value.forEach(clearRemoteGrant)
+      }
       if (!isSuccessfulStatus(data.status)) throw new Error(data.error || 'Failed to unpair clients')
       clearAllEditingStates()
       await refreshClients()
@@ -625,6 +665,7 @@ export function usePin(translate = (key, { error } = {}) => key === 'connections
     setRemoteConnectEnabled,
     saveRemoteCustomPeers,
     setRemoteAccessEnabled,
+    revokeRemoteAccess,
     unpairAll,
     unpairSingle,
     saveClient,

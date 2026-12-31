@@ -130,6 +130,28 @@ TEST_F(PairingPolicy, FailedUnpairPersistencePutsTheClientBackAndReportsFailure)
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
 }
 
+TEST_F(PairingPolicy, FailedUnpairAllKeepsClientsAndSessionsUntilRetrySucceeds) {
+  auto certificate = crypto::x509(first.x509);
+  const auto first_session = nvhttp::pairing::session_authorization("first");
+  const auto second_session = nvhttp::pairing::session_authorization("second");
+  std::filesystem::create_directories(directory / "state.json.tmp");
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(nvhttp::is_client_enabled("first"));
+  EXPECT_TRUE(nvhttp::is_client_enabled("second"));
+  EXPECT_FALSE(first_session.expired());
+  EXPECT_FALSE(second_session.expired());
+  EXPECT_EQ(nvhttp::pairing::verify_client_certificate(certificate.get(), false), nullptr);
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).at("root").at("named_devices").size(), 2U);
+
+  std::filesystem::remove(directory / "state.json.tmp");
+  ASSERT_TRUE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(first_session.expired());
+  EXPECT_TRUE(second_session.expired());
+  nvhttp::pairing::load_state();
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+  EXPECT_EQ(nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).at("other_state"), "retained");
+}
+
 TEST_F(PairingPolicy, PairingAgainKeepsAnExistingClientDisabled) {
   ASSERT_TRUE(nvhttp::set_client_enabled("first", false));
   nvhttp::add_paired_client_for_test("First", first.x509, {});

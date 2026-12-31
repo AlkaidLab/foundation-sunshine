@@ -1693,6 +1693,29 @@ TEST(RemoteConnectService, AVersionOneFileMustNotCarryPausedDevices) {
   EXPECT_EQ(load_settings(false)->disabled_clients, std::vector<std::string> { "phone" });
 }
 
+TEST(RemoteConnectService, RevokeRemoteAccessRemovesOnlyTheSelectedGrantIncludingWhenPaused) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
+    device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65),
+  })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  EXPECT_FALSE(revoke_device_access("unknown"));
+  ASSERT_EQ(set_device_enabled("phone", false), settings_result_e::applied);
+  ASSERT_TRUE(revoke_device_access("phone"));
+  EXPECT_FALSE(revoke_device_access("phone"));
+  EXPECT_TRUE(load_settings(false)->disabled_clients.empty());
+  ASSERT_EQ(reload_settings(), settings_result_e::applied);
+  const auto state = remote_connect::status();
+  ASSERT_EQ(state.devices.size(), 1u);
+  EXPECT_EQ(state.devices.front().uuid, "tablet");
+  EXPECT_TRUE(state.devices.front().enabled);
+  EXPECT_EQ(start_keys().back(), std::vector<std::string> { std::string(64, '2') });
+  ASSERT_TRUE(revoke_device_access("tablet"));
+  EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
+  EXPECT_TRUE(remote_connect::status().grants_known);
+  EXPECT_TRUE(remote_connect::status().devices.empty());
+}
+
 TEST(RemoteConnectService, UnpairDoesNotApplyOtherDevicesPendingDiskEdits) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({

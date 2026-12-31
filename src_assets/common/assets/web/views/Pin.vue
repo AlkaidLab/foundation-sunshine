@@ -62,11 +62,15 @@
                   <span class="m-item__body">
                     <span class="m-item__title" data-redact="client">{{ client.name || $t('pin.unknown_client') }}</span>
                     <span v-if="rowText(client)" class="m-item__text" :class="{ 'pin-row__live': stateOf(client) === 'streaming' }">{{ rowText(client) }}</span>
-                    <span v-if="client.remoteAccess" class="m-item__text">{{ remoteAccessText(client) }}</span>
+                    <span v-if="remoteAccessText(client)" class="m-item__text">{{ remoteAccessText(client) }}</span>
                   </span>
                 </div>
                 <!-- a stopped device says so on its row and is restored from it, with no question -->
                 <span v-if="client.enabled === false" class="pin-row__stopped"><span class="pin-badge"><MIcon name="block" />{{ $t('connections.stopped') }}</span><MButton variant="tonal" size="sm" icon="undo" :disabled="updating.has(client.uuid) || loading || saving" @click="restoreClient(client)">{{ $t('connections.restore') }}</MButton></span>
+                <MIconButton v-if="client.remoteAccess" class="pin-row__remote" icon="hub" size="s"
+                  :label="$t('connections.remote_device_revoke')"
+                  :disabled="!client.uuid || updating.has(client.uuid) || loading || saving || remoteConnectSaving"
+                  @click="requestRemoteRevoke(client)" />
                 <!-- cancel pairing: a red icon button, always in view, two steps before anything happens -->
                 <button type="button" class="pin-row__unpair" :disabled="updating.has(client.uuid) || loading || saving" :aria-label="$t('connections.unpair_named', { name: client.name })" :data-tip="$t('connections.unpair_named', { name: client.name })" @click="requestUnpair(client)"><MIcon name="link_off" /></button>
                 <i class="m-split-item__divider" aria-hidden="true" />
@@ -226,6 +230,7 @@
         </div>
 
         <MBanner v-if="remoteConnectMessage" :tone="remoteConnectMessageTone">{{ remoteConnectMessage }}</MBanner>
+        <MBanner v-if="revokedUuid === selectedClient.uuid && !selectedClient.remoteAccess" tone="info" icon="check_circle">{{ $t('connections.remote_enrollment_undone') }}</MBanner>
 
         <MSection v-if="selectedClient.remoteAccess" :title="$t('connections.remote_access_title')">
           <MGroup>
@@ -236,6 +241,11 @@
               :disabled="updating.has(selectedClient.uuid) || remoteConnectSaving"
               @update:model-value="(enabled) => setRemoteAccessEnabled(selectedClient.uuid, enabled)"
             />
+            <MItem action class="pin-danger__item" icon="link_off" :title="$t('connections.remote_device_revoke')"
+              :text="$t('connections.remote_device_revoke_help')" :disabled="saving || remoteConnectSaving || updating.has(selectedClient.uuid)"
+              @click="requestRemoteRevoke(selectedClient)">
+              <template #trail><MIcon name="chevron_right" /></template>
+            </MItem>
           </MGroup>
         </MSection>
 
@@ -306,6 +316,7 @@
         <p v-if="isUndo" class="pin-access__note">{{ $t('connections.remote_enrollment_undo_help') }}</p>
       </div>
       <p v-else>{{ confirmationBody }}</p>
+      <MFooter v-if="confirmAction?.type === 'remote-revoke'" data-redact="client">ID · <bdi>{{ confirmAction.client.uuid }}</bdi></MFooter>
       <p v-if="confirmAction?.type === 'disable'" class="pin-confirm__how"><MIcon name="undo" />{{ $t('connections.disable_how') }}</p>
       <p v-if="clientError" class="pin-pair__error" role="alert">{{ clientError }}</p>
       <template #actions>
@@ -319,7 +330,7 @@
           </MButton>
         </div>
         <template v-else>
-          <MButton variant="text" :disabled="actionBusy" @keydown.right.prevent="$event.currentTarget.nextElementSibling?.focus()" @click="confirmAction = null">{{ $t('_common.cancel') }}</MButton>
+          <MButton variant="text" :autofocus="confirmAction?.type === 'remote-revoke'" :disabled="actionBusy" @keydown.right.prevent="$event.currentTarget.nextElementSibling?.focus()" @click="confirmAction = null">{{ $t('_common.cancel') }}</MButton>
           <MButton variant="danger" :disabled="actionBusy" @keydown.left.prevent="$event.currentTarget.previousElementSibling?.focus()" @click="performAction">{{ confirmButtonLabel }}</MButton>
         </template>
       </template>
@@ -349,7 +360,7 @@ const pin = usePin(t)
 const {
   clients, clientsAt, hdrProfileList, hasIccFileList, loading, saving, updating, clientError, listError,
     remoteConnect, remoteConnectLoaded, remoteConnectSaving, remoteConnectMessage, remoteConnectMessageTone, remoteSwitchDisabled, remoteSwitchInfo,
-    refreshClients: loadClients, setRemoteConnectEnabled, setRemoteAccessEnabled,
+    refreshClients: loadClients, setRemoteConnectEnabled, setRemoteAccessEnabled, revokeRemoteAccess,
   unpairAll, unpairSingle, saveClient, startEdit, cancelEdit, setClientEnabled, approveRemoteEnrollment, undoRemoteEnrollment, loadConfig, loadColorProfiles,
 } = pin
 // the page opens on the list skeleton and stays on it until the first list has come back (before that `loading` is still false and the empty state would show for a moment)
@@ -432,11 +443,12 @@ const DEFAULT_DEVICE_SIZE = 'medium'
 const rowText = (client) => (stateOf(client) === 'streaming' ? t('connections.streaming') : client.deviceSize && (client.deviceSizeSet || client.deviceSize !== DEFAULT_DEVICE_SIZE) ? `${t('pin.device_size')} · ${t(`pin.device_size_${client.deviceSize}`)}` : '')
 const leadTone = (client) => ({ 'm-lead-circle--success': stateOf(client) === 'streaming', 'm-lead-circle--off': stateOf(client) === 'disabled' })
 const remoteAccessText = (client) => {
+  if (!client.remoteAccess) return ''
   if (client.remoteAccess.pending || remoteConnect.value.applyPending) {
     return t('connections.remote_access_applying')
   }
   if (!client.remoteAccess.enabled) return t('connections.remote_access_paused')
-  return t(remoteConnect.value.enabled ? 'connections.remote_access_allowed' : 'connections.remote_access_host_off')
+  return remoteConnect.value.enabled ? '' : t('connections.remote_access_host_off')
 }
 const brightnessFields = [
   { key: 'hdrBrightnessMaxNits', label: 'pin.hdr_brightness_peak', min: 1, max: 10000, step: 1 },
@@ -462,6 +474,7 @@ watch(isUndo, (open, _, cleanup) => {
   cleanup(() => clearTimeout(timer))
 })
 const confirmationTitle = computed(() => {
+  if (confirmAction.value?.type === 'remote-revoke') return t('connections.remote_device_revoke_title', { name: confirmAction.value.client.name || t('pin.unknown_client') })
   if (isRemoteApproval.value) {
     const name = confirmAction.value.client.name || t('pin.unknown_client')
     return t(isUndo.value ? 'connections.remote_enrollment_granted' : 'connections.remote_enrollment_title', { name })
@@ -469,6 +482,7 @@ const confirmationTitle = computed(() => {
   return confirmAction.value?.type === 'disable' ? t('connections.disable_title', { name: confirmAction.value.client?.name }) : confirmAction.value?.type === 'unpair-all' ? t('connections.unpair_all_title') : t('connections.unpair_title', { name: confirmAction.value?.client?.name })
 })
 const confirmationBody = computed(() => {
+  if (confirmAction.value?.type === 'remote-revoke') return t('connections.remote_device_revoke_help')
   if (isUndo.value) return t('connections.remote_enrollment_approved')
   if (confirmAction.value?.type === 'remote-approval') {
     return t('connections.remote_enrollment_body', { code: confirmAction.value.client.remoteEnrollment.code })
@@ -476,6 +490,7 @@ const confirmationBody = computed(() => {
   return t(confirmAction.value?.type === 'disable' ? 'connections.disable_body' : confirmAction.value?.type === 'unpair-all' ? 'connections.unpair_all_body' : 'connections.unpair_body', { n: clients.value.length })
 })
 const confirmButtonLabel = computed(() => {
+  if (confirmAction.value?.type === 'remote-revoke') return t('connections.remote_device_revoke')
   return confirmAction.value?.type === 'disable' ? t('connections.disable_action') : confirmAction.value?.type === 'unpair-all' ? t('troubleshooting.unpair_all') : t('connections.unpair')
 })
 
@@ -486,7 +501,14 @@ watch(isRemoteApproval, (open, _, cleanup) => {
 })
 
 // ---- Device settings ----
+const revokedUuid = ref(null)
+const requestRemoteRevoke = (client) => {
+  if (!client.remoteAccess || !client.uuid || saving.value || remoteConnectSaving.value || updating.value.has(client.uuid)) return
+  clientError.value = ''
+  confirmAction.value = { type: 'remote-revoke', client }
+}
 const editClient = (client) => {
+  revokedUuid.value = null
   clientError.value = ''
   startEdit(client.uuid)
   selectedUuid.value = client.uuid
@@ -592,7 +614,14 @@ const performAction = async () => {
         say(t('connections.remote_enrollment_undone'))
       } else clientError.value = t('connections.remote_enrollment_undo_failed')
       return
-    } else success = await unpairAll()
+    } else if (action.type === 'remote-revoke') {
+      if (await revokeRemoteAccess(action.client.uuid)) {
+        revokedUuid.value = action.client.uuid
+        confirmAction.value = null
+        if (!selectedClient.value) say(t('connections.remote_enrollment_undone'))
+      } else clientError.value = t('connections.remote_enrollment_undo_failed')
+      return
+    } else if (action.type === 'unpair-all') success = await unpairAll()
     if (success) {
       confirmAction.value = null
       say(action.type === 'disable' ? t('connections.stopped_note', { name: action.client?.name }) : t('connections.action_done'))
@@ -625,12 +654,12 @@ function onRowMenu(event, client) {
     else if (entry.id === 'unpair') requestUnpair(client)
   })
 }
-// Arrow keys move between rows on the same kind of control (switch to switch, gear to gear)
+// Arrow keys move between rows on the same kind of control.
 function rowKeys(event) {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-  const kind = event.target.closest?.('.pin-row__unpair') ? '.pin-row__unpair' : event.target.closest?.('.m-split-item__gear') ? '.m-split-item__gear' : ''
+  const kind = ['.pin-row__remote', '.pin-row__unpair', '.m-split-item__gear'].find(selector => event.target.closest?.(selector))
   if (!kind) return
-  const all = [...event.currentTarget.querySelectorAll(kind)]
+  const all = [...event.currentTarget.querySelectorAll(kind)].filter(button => !button.disabled)
   const next = all[all.indexOf(event.target.closest(kind)) + (event.key === 'ArrowDown' ? 1 : -1)]
   if (next) { next.focus(); event.preventDefault() }
 }
