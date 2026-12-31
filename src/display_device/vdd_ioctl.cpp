@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include "vdd_ioctl.h"
+#include "bounded_call.h"
 #include "vdd_control_ioctl.h"
 #include "vdd_idle_restart.h"
 
@@ -28,6 +29,7 @@ extern "C" const GUID GUID_DEVINTERFACE_ZAKO_VDD_CONTROL = ZAKO_VDD_CONTROL_GUID
 namespace display_device::vdd_ioctl {
 
   namespace {
+    constinit detail::restart_gate idle_restart;
 
     constexpr DEVPROPKEY kDeviceProblemCodeProperty {
       { 0x4340a6c5, 0x93fa, 0x4706, { 0x97, 0x2c, 0x7b, 0x64, 0x80, 0x08, 0xa5, 0xa7 } },
@@ -76,7 +78,7 @@ namespace display_device::vdd_ioctl {
      * @return Empty wstring on failure (driver not installed / no interface).
      */
     std::wstring
-    resolve_interface_path() {
+    resolve_interface_path(bool log_errors = true) {
       HDEVINFO h_raw = SetupDiGetClassDevsW(
         &GUID_DEVINTERFACE_ZAKO_VDD_CONTROL,
         nullptr,
@@ -84,7 +86,9 @@ namespace display_device::vdd_ioctl {
         DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
 
       if (h_raw == INVALID_HANDLE_VALUE) {
-        BOOST_LOG(debug) << "vdd_ioctl: SetupDiGetClassDevsW failed (err=" << GetLastError() << ")";
+        if (log_errors) {
+          BOOST_LOG(debug) << "vdd_ioctl: SetupDiGetClassDevsW failed (err=" << GetLastError() << ")";
+        }
         return {};
       }
 
@@ -105,7 +109,7 @@ namespace display_device::vdd_ioctl {
             0,
             &iface_data)) {
         const DWORD err = GetLastError();
-        if (err != ERROR_NO_MORE_ITEMS) {
+        if (log_errors && err != ERROR_NO_MORE_ITEMS) {
           BOOST_LOG(debug) << "vdd_ioctl: SetupDiEnumDeviceInterfaces failed (err=" << err << ")";
         }
         return {};
@@ -115,7 +119,9 @@ namespace display_device::vdd_ioctl {
       DWORD required_size = 0;
       SetupDiGetDeviceInterfaceDetailW(h_dev_info.get(), &iface_data, nullptr, 0, &required_size, nullptr);
       if (required_size == 0) {
-        BOOST_LOG(debug) << "vdd_ioctl: SetupDiGetDeviceInterfaceDetailW size probe failed (err=" << GetLastError() << ")";
+        if (log_errors) {
+          BOOST_LOG(debug) << "vdd_ioctl: SetupDiGetDeviceInterfaceDetailW size probe failed (err=" << GetLastError() << ")";
+        }
         return {};
       }
 
@@ -130,7 +136,9 @@ namespace display_device::vdd_ioctl {
             required_size,
             nullptr,
             nullptr)) {
-        BOOST_LOG(debug) << "vdd_ioctl: SetupDiGetDeviceInterfaceDetailW failed (err=" << GetLastError() << ")";
+        if (log_errors) {
+          BOOST_LOG(debug) << "vdd_ioctl: SetupDiGetDeviceInterfaceDetailW failed (err=" << GetLastError() << ")";
+        }
         return {};
       }
 
@@ -354,19 +362,40 @@ namespace display_device::vdd_ioctl {
     return result::success;
   }
 
+  bool
+  wait_for_idle_restart() noexcept {
+    return idle_restart.wait_for(std::chrono::seconds(1));
+  }
+
   void
-  restart_idle_adapter() noexcept {
-    try {
-      const auto path = resolve_interface_path();
+  restart_idle_adapter(bool (*busy)()) noexcept {
+    struct outcome_t {
       VDD_IDLE_RESTART grant {};
       DWORD error = ERROR_SUCCESS;
-      const auto result = detail::restart_if_idle(path.c_str(), grant, error);
-      if (result == detail::restart_result::restarted) {
-        BOOST_LOG(info) << "Recycled idle ZakoVDD adapter after " << grant.Assignments
-                        << " swap chains and " << grant.HandleGrowth << " additional host handles";
+      detail::restart_result result = detail::restart_result::skipped;
+    };
+    try {
+      constexpr auto limit = std::chrono::milliseconds(500);
+      // Publish before checking the launch guard. A concurrent launch either
+      // prevents maintenance here or sees the slot before probing the driver.
+      auto slot = idle_restart.try_begin();
+      if (!slot || busy()) return;
+      auto outcome = std::make_shared<outcome_t>();
+      // The worker can outlive the display session and logging system.
+      // Only the caller logs or reads the result, after completion.
+      const bool finished = run_bounded([slot = std::move(slot), outcome, deadline = GetTickCount64() + limit.count()] {
+        const auto path = resolve_interface_path(false);
+        outcome->result = detail::restart_if_idle(path.c_str(), outcome->grant, outcome->error, deadline);
+      }, limit);
+      if (!finished) {
+        BOOST_LOG(warning) << "Idle ZakoVDD maintenance still pending, continuing teardown";
       }
-      else if (result == detail::restart_result::failed) {
-        BOOST_LOG(warning) << "Idle ZakoVDD adapter restart failed (err=" << error << ")";
+      else if (outcome->result == detail::restart_result::restarted) {
+        BOOST_LOG(info) << "Recycled idle ZakoVDD adapter after " << outcome->grant.Assignments
+                        << " swap chains and " << outcome->grant.HandleGrowth << " additional host handles";
+      }
+      else if (outcome->result == detail::restart_result::failed) {
+        BOOST_LOG(warning) << "Idle ZakoVDD adapter restart failed (err=" << outcome->error << ")";
       }
     }
     catch (...) {

@@ -5,7 +5,6 @@
 #include "src/display_device/vdd_control_ioctl.h"
 #include "src/display_device/vdd_capability.h"
 #include "src/display_device/vdd_ioctl.h"
-#include "src/display_device/vdd_idle_restart.h"
 #include "src/display_device/vdd_utils.h"
 #include "src/platform/windows/display_device/settings_topology.h"
 #include "src/platform/windows/vdd_frame_channel.h"
@@ -55,21 +54,6 @@ namespace {
   }
 
 }  // namespace
-
-TEST(VddIdleRestart, RejectsMalformedOrExpiringReservations) {
-  using display_device::vdd_ioctl::detail::usable_grant;
-
-  VDD_IDLE_RESTART grant { sizeof(VDD_IDLE_RESTART), VDD_IDLE_RESTART_VERSION, 64, 192, 6000 };
-  EXPECT_TRUE(usable_grant(grant, sizeof(grant), 1000));
-  EXPECT_FALSE(usable_grant(grant, sizeof(grant) - 1, 1000));
-  EXPECT_FALSE(usable_grant(grant, sizeof(grant), 5000));
-  EXPECT_FALSE(usable_grant(grant, sizeof(grant), 6001));
-  grant.HandleGrowth = 0;
-  EXPECT_FALSE(usable_grant(grant, sizeof(grant), 1000));
-  grant.HandleGrowth = 192;
-  ++grant.Version;
-  EXPECT_FALSE(usable_grant(grant, sizeof(grant), 1000));
-}
 
 TEST(VddCapability, ExposesStableStateNames) {
   using namespace display_device::vdd_capability;

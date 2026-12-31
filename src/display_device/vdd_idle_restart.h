@@ -1,11 +1,40 @@
 #pragma once
 
 #include "vdd_control_ioctl.h"
+#include <atomic>
+#include <chrono>
 #include <cwchar>
 #include <devguid.h>
+#include <memory>
 #include <setupapi.h>
+#include <thread>
 
 namespace display_device::vdd_ioctl::detail {
+  // A timed-out Windows call still owns the slot until it actually returns.
+  class restart_gate {
+  public:
+    auto
+    try_begin() {
+      const auto release = [](std::atomic_bool *flag) { flag->store(false); };
+      return std::unique_ptr<std::atomic_bool, decltype(release)> {
+        running.exchange(true) ? nullptr : &running, release
+      };
+    }
+
+    bool
+    wait_for(std::chrono::milliseconds limit) const {
+      const auto until = std::chrono::steady_clock::now() + limit;
+      while (running.load()) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+      return true;
+    }
+
+  private:
+    std::atomic_bool running { false };
+  };
+
   enum class restart_result {
     skipped,
     restarted,
@@ -19,10 +48,9 @@ namespace display_device::vdd_ioctl::detail {
            grant.Assignments && grant.HandleGrowth && grant.DeadlineTick > now && grant.DeadlineTick - now > 1000;
   }
 
-  // The caller serializes session teardown with display setup. Only the
-  // driver knows whether another client still owns a monitor or worker.
+  // Never start a late PnP operation if discovery or PREPARE stalled.
   inline restart_result
-  restart_if_idle(const wchar_t *path, VDD_IDLE_RESTART &grant, DWORD &error) {
+  restart_if_idle(const wchar_t *path, VDD_IDLE_RESTART &grant, DWORD &error, ULONGLONG deadline) {
     if (!path || !*path) {
       return restart_result::skipped;
     }
@@ -90,13 +118,16 @@ namespace display_device::vdd_ioctl::detail {
     };
 
     DWORD bytes = 0;
-    if (!control(IOCTL_VDD_PREPARE_IDLE_RESTART, &grant, sizeof(grant), bytes)) {
+    if (GetTickCount64() >= deadline || !control(IOCTL_VDD_PREPARE_IDLE_RESTART, &grant, sizeof(grant), bytes)) {
       return restart_result::skipped;
     }
 
     // No retry, disable/enable fallback, or system reboot. Release admission
     // immediately on failure. A crashed controller's reservation also expires.
-    if (!usable_grant(grant, bytes, GetTickCount64())) {
+    if (GetTickCount64() >= deadline) {
+      error = ERROR_TIMEOUT;
+    }
+    else if (!usable_grant(grant, bytes, GetTickCount64())) {
       error = ERROR_INVALID_DATA;
     }
     else if (!SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, devices.value, &node)) {
