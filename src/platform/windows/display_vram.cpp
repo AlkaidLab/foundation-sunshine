@@ -456,7 +456,7 @@ namespace platf::dxgi {
         const bool vpe_eligible = vpe_converter && !img.dummy;
         auto &img_ctx = image_context(img);
 
-        // Open the shared capture texture with our ID3D11Device
+        // Bind the input on the encoder device, importing only across devices.
         if (initialize_image_context(img, img_ctx)) {
           return -1;
         }
@@ -1309,7 +1309,8 @@ namespace platf::dxgi {
       pix_fmt_e pix_fmt,
       ::video::hdr_metadata::formats_t supported_formats,
       const ::video::config_t &config,
-      bool supports_dolby_vision = false) {
+      bool supports_dolby_vision = false,
+      bool native_amf = false) {
       hlg_target = config.hdr_capabilities;
       encoder_metadata_formats = supported_formats;
       encoder_supports_dolby_vision = supports_dolby_vision;
@@ -1351,20 +1352,29 @@ namespace platf::dxgi {
         D3D_FEATURE_LEVEL_9_1
       };
 
-      HRESULT status = D3D11CreateDevice(
-        adapter_p,
-        D3D_DRIVER_TYPE_UNKNOWN,
-        nullptr,
-        D3D11_CREATE_DEVICE_FLAGS | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-        featureLevels, sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
-        D3D11_SDK_VERSION,
-        &device,
-        nullptr,
-        &device_ctx);
+      HRESULT status = S_OK;
+      auto vdd = dynamic_cast<display_vdd_vram_t *>(display.get());
+      if (native_amf && vdd && vdd->claim_amf_device(adapter_p)) {
+        vdd->device->AddRef();
+        device.reset(vdd->device.get());
+        device->GetImmediateContext(&device_ctx);
+        BOOST_LOG(info) << "[vdd] sharing capture device with native AMF"sv;
+      } else {
+        status = D3D11CreateDevice(
+          adapter_p,
+          D3D_DRIVER_TYPE_UNKNOWN,
+          nullptr,
+          D3D11_CREATE_DEVICE_FLAGS | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+          featureLevels, sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
+          D3D11_SDK_VERSION,
+          &device,
+          nullptr,
+          &device_ctx);
 
-      if (FAILED(status)) {
-        BOOST_LOG(error) << "Failed to create encoder D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
-        return -1;
+        if (FAILED(status)) {
+          BOOST_LOG(error) << "Failed to create encoder D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
+          return -1;
+        }
       }
 
       dxgi::dxgi_t dxgi;
@@ -1530,7 +1540,7 @@ namespace platf::dxgi {
     }
 
     int
-    initialize_image_context(const img_d3d_t &img, encoder_img_ctx_t &img_ctx) {
+    initialize_image_context(img_d3d_t &img, encoder_img_ctx_t &img_ctx) {
       // If we've already opened the shared texture, we're done
       if (img_ctx.encoder_texture && img.capture_texture.get() == img_ctx.capture_texture_p) {
         return 0;
@@ -1540,18 +1550,31 @@ namespace platf::dxgi {
       // Textures can change when transitioning from a dummy image to a real image.
       img_ctx.reset();
 
-      device1_t device1;
-      auto status = device->QueryInterface(__uuidof(ID3D11Device1), (void **) &device1);
-      if (FAILED(status)) {
-        BOOST_LOG(error) << "Failed to query ID3D11Device1 [0x"sv << util::hex(status).to_string_view() << ']';
-        return -1;
+      HRESULT status = S_OK;
+      device_t owner;
+      if (img.capture_texture && display->device.get() == device.get()) {
+        img.capture_texture->GetDevice(&owner);
       }
+      if (owner.get() == device.get()) {
+        img.capture_texture->AddRef();
+        img_ctx.encoder_texture.reset(img.capture_texture.get());
+        if (img.borrowed_vdd_texture) {
+          BOOST_LOG(debug) << "[vdd] using borrowed texture on its original device"sv;
+        }
+      } else {
+        device1_t device1;
+        status = device->QueryInterface(__uuidof(ID3D11Device1), (void **) &device1);
+        if (FAILED(status)) {
+          BOOST_LOG(error) << "Failed to query ID3D11Device1 [0x"sv << util::hex(status).to_string_view() << ']';
+          return -1;
+        }
 
-      // Open a handle to the shared texture
-      status = device1->OpenSharedResource1(img.encoder_texture_handle, __uuidof(ID3D11Texture2D), (void **) &img_ctx.encoder_texture);
-      if (FAILED(status)) {
-        BOOST_LOG(error) << "Failed to open shared image texture [0x"sv << util::hex(status).to_string_view() << ']';
-        return -1;
+        // Open a handle to the shared texture
+        status = device1->OpenSharedResource1(img.encoder_texture_handle, __uuidof(ID3D11Texture2D), (void **) &img_ctx.encoder_texture);
+        if (FAILED(status)) {
+          BOOST_LOG(error) << "Failed to open shared image texture [0x"sv << util::hex(status).to_string_view() << ']';
+          return -1;
+        }
       }
 
       // Get the keyed mutex to synchronize with the capture code
@@ -3842,7 +3865,7 @@ namespace platf::dxgi {
       // the luminance analyzer that feeds it has to be switched on here. This was off
       // while AMF could only carry static metadata, and running the analyzer then
       // would have burned GPU time for nothing.
-      if (base.init(display, adapter_p, pix_fmt, { .hdr10plus = true, .vivid = true }, config, true)) return false;
+      if (base.init(display, adapter_p, pix_fmt, { .hdr10plus = true, .vivid = true }, config, true, true)) return false;
 
       amf_d3d = ::amf::create_amf_d3d11(base.device.get());
       if (!amf_d3d) return false;

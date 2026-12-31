@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <initguid.h>
 #include <iterator>
 #include <thread>
@@ -817,16 +818,29 @@ namespace platf::dxgi {
       return -1;
     }
 
-    status = D3D11CreateDevice(
-      adapter_p,
-      D3D_DRIVER_TYPE_UNKNOWN,
-      nullptr,
-      D3D11_CREATE_DEVICE_FLAGS,
-      featureLevels, sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
-      D3D11_SDK_VERSION,
-      &device,
-      &feature_level,
-      &device_ctx);
+    const auto create_device = [&](UINT flags) {
+      return D3D11CreateDevice(
+        adapter_p,
+        D3D_DRIVER_TYPE_UNKNOWN,
+        nullptr,
+        flags,
+        featureLevels, sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
+        D3D11_SDK_VERSION,
+        &device,
+        &feature_level,
+        &device_ctx);
+    };
+
+    const auto opt_in = std::getenv("SUNSHINE_VDD_AMF_SINGLE_DEVICE");
+    DXGI_ADAPTER_DESC desc {};
+    const bool try_shared = config.allow_vdd_autoselect && opt_in && std::string_view(opt_in) == "1" &&
+                            dynamic_cast<display_vdd_vram_t *>(this) &&
+                            SUCCEEDED(adapter_p->GetDesc(&desc)) && desc.VendorId == 0x1002;
+    status = create_device(D3D11_CREATE_DEVICE_FLAGS | (try_shared ? D3D11_CREATE_DEVICE_VIDEO_SUPPORT : 0));
+    if (try_shared && FAILED(status)) {
+      BOOST_LOG(warning) << "[vdd] video device unavailable, retrying with separate devices"sv;
+      status = create_device(D3D11_CREATE_DEVICE_FLAGS);
+    }
 
     adapter_p->Release();
 
