@@ -1296,7 +1296,7 @@
     "usb_forwarding_port": "TCP port pro USB přesměrování",
     "usb_forwarding_port_hint": "0: automaticky (hlavní port + 7; obvykle 47996). Pro přepsání zadejte 1024–65535. Klienti zjistí skutečný port z hostitele.",
     "usb_mic_default_input": "Použít mikrofon USB jako výchozí vstup",
-    "usb_mic_default_input_desc": "Při streamování dostávají aplikace používající výchozí zařízení Windows pro záznam nebo komunikaci zvuk z mikrofonu klienta. Ruční změny zůstanou zachovány.",
+    "usb_mic_default_input_desc": "Platí pouze při použití mikrofonu USB/IP. Při streamování dostávají aplikace používající výchozí zařízení Windows pro záznam nebo komunikaci zvuk z mikrofonu klienta. Ruční změny zůstanou zachovány.",
     "usb_wired_get_voidlink": "Získat VoidLink",
     "usb_wired_ios_notice": "Streamování po kabelu pro iPhone/iPad vyžaduje klienta VoidLink",
     "usb_wired_platform_android": "Android",

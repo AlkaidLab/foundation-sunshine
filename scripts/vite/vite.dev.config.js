@@ -3,6 +3,7 @@ import { resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { defineConfig } from 'vite'
 import { ViteEjsPlugin } from './vite-plugin-ejs.js'
+import { foundationSettings } from './foundationSettings.js'
 import { foundationUiAliases } from './foundationUi.js'
 import vue from '@vitejs/plugin-vue'
 import mkcert from 'vite-plugin-mkcert'
@@ -301,6 +302,7 @@ export default defineConfig(({ mode }) => {
       ],
     },
     plugins: [
+      foundationSettings(foundationUi),
       vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }),
       mkcert(),
       ViteEjsPlugin({

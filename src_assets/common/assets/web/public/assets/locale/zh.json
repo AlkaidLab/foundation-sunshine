@@ -1296,7 +1296,7 @@
     "usb_forwarding_port": "USB 转发 TCP 端口",
     "usb_forwarding_port_hint": "0：自动（主端口 +7，通常为 47996）。填写 1024–65535 可覆盖；客户端从主机获取实际端口。",
     "usb_mic_default_input": "串流时将 USB 虚拟麦克风设为默认输入",
-    "usb_mic_default_input_desc": "使用 Windows 默认录音或通信设备的应用可以听到客户端声音。串流结束时恢复原设置，保留你中途手动选择的设备。",
+    "usb_mic_default_input_desc": "仅在实际使用 USB/IP 麦克风时生效。使用 Windows 默认录音或通信设备的应用可以听到客户端声音。串流结束时恢复原设置，保留你中途手动选择的设备。",
     "usb_wired_get_voidlink": "下载 VoidLink",
     "usb_wired_ios_notice": "iPhone / iPad 插线串流需使用 VoidLink 客户端",
     "usb_wired_platform_android": "Android",
