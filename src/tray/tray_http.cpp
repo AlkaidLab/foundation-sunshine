@@ -481,7 +481,7 @@ namespace tray_http {
       }
 
       if (action == "end_stream") {
-        stream::session::request_global_cancel("Tray end stream", streaming::cancel_e::tray);
+        stream::session::request_global_cancel("Tray end stream", stream::session::cancel_e::tray);
         return action_success("Session termination requested");
       }
 

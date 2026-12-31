@@ -193,7 +193,7 @@ namespace stream {
   }
 
   namespace {
-    streaming::global_cancel_t global_cancel_state;
+    std::atomic<session::cancel_e> global_cancel_state { session::cancel_e::idle };
 
     std::uint32_t
     read_dynamic_param_u32(std::string_view payload, std::size_t offset) {
@@ -4857,16 +4857,24 @@ namespace stream {
       return video_session_count() > 0;
     }
 
+    bool
+    merge_cancel(std::atomic<cancel_e> &pending, cancel_e request) {
+      auto current = pending.load();
+      while (current < request) {
+        if (pending.compare_exchange_weak(current, request)) return current == cancel_e::idle;
+      }
+      return false;
+    }
+
     void
-    request_global_cancel(std::string_view source, streaming::cancel_e request) {
-      using streaming::cancel_e;
-      if (global_cancel_state.submit(request)) {
+    request_global_cancel(std::string_view source, cancel_e request) {
+      if (merge_cancel(global_cancel_state, request)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
           []() {
             // A launch or resume supersedes automatic cancellation only.
-            const bool cancel = global_cancel_state.unconditional() ||
+            const bool cancel = global_cancel_state.load() >= cancel_e::tray ||
                                 (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
@@ -4874,11 +4882,11 @@ namespace stream {
             return cancel;
           },
           [request](bool termination_started) {
-            const auto intent = global_cancel_state.finish();
+            const auto intent = global_cancel_state.exchange(cancel_e::idle);
             if (!termination_started) {
               // A manual request can arrive after the automatic predicate
-              // declined but before finish(). Repost it without the condition.
-              if (global_cancel_state.retry_skipped(request, intent)) {
+              // declined but before the exchange. Repost it without the condition.
+              if (request < cancel_e::tray && intent >= cancel_e::tray) {
                 request_global_cancel("Manual cancel after skipped auto-end"sv, intent);
               }
               return;
@@ -5155,7 +5163,7 @@ namespace stream {
             // so ending its stream ends it as well.
             const bool terminate = config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running();
             request_global_cancel("Automatic cancel after the last video session ended"sv,
-              terminate ? streaming::cancel_e::auto_terminate : streaming::cancel_e::auto_keep);
+              terminate ? cancel_e::auto_terminate : cancel_e::auto_keep);
           }
         }
       }
