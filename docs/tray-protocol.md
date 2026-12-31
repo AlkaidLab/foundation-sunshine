@@ -42,11 +42,10 @@ The `owner` field describes the packaged tray strategy (`gui`, `core`, or
 `disabled`). The packaged GUI uses its existing single-instance guard. Version
 1 deliberately does not add a second ownership heartbeat.
 
-The optional boolean `can_end_stream` enables the tray's End Stream action.
-It is true while streaming or paused, while a resumable app remains, or while
-a paused display layout still needs a restore request after the app exits.
-An idle status or empty client list alone cannot determine availability.
-Providers should hide the action if the field is absent.
+The optional boolean `can_end_stream` advertises support for End Stream.
+Enable the action whenever Core is connected and this field is true, even
+when the client list is empty. A launch can change the display layout before
+the RTSP handshake completes. Hide the action if the field is absent.
 
 When `sessions-v1` is advertised, the state includes a `sessions` array:
 
@@ -127,10 +126,12 @@ the GUI answers with `vdd_confirm_keep`, an `enabled` decision, and the matching
 `operation_id`.
 
 After user confirmation, `end_stream` requests disconnection of all clients,
-termination of the current app and restoration of the host display layout.
+termination of a stream-launched app and restoration of the stream's display
+layout. Apps launched independently through the Panel stay open. On an idle
+host with no stream layout, this leaves manually created displays alone.
 Success acknowledges the asynchronous request. Core can defer restoration
-while another session starts. The separate `clear_app` action terminates the
-app and leaves any paused display layout available for `end_stream` to restore.
+while another session starts. The separate `clear_app` action still targets
+the current managed app regardless of its launch source.
 
 VDD creation is non-interactive inside Core. A graphical provider must obtain
 user confirmation before requesting it. After creation and topology setup, Core

@@ -90,15 +90,6 @@ namespace tray_state {
     std::optional<touch_keyboard_t> touch_keyboard;
     std::uint64_t revision = 0;
     std::int64_t updated_at_ms = 0;
-    // Auto-end can leave a resumable app even when the status reads idle.
-    bool retained_app = false;
-    // The paused layout can outlive its app. Identify the pause by its revision.
-    std::optional<std::uint64_t> paused_layout;
-
-    bool
-    can_end_stream() const {
-      return retained_app || paused_layout.has_value() || status == status_e::streaming || status == status_e::paused;
-    }
   };
 
   state_t
@@ -111,16 +102,13 @@ namespace tray_state {
   set_change_sink(change_sink_t sink);
 
   void
-  set_idle(const std::string &last_app_name = {}, bool retained_app = false);
+  set_idle(const std::string &last_app_name = {});
 
   void
   set_streaming(const std::string &app_name);
 
   void
   set_paused(const std::string &app_name);
-
-  void
-  restore_after_cancel(const std::function<void()> &request_restore);
 
   void
   set_pairing_required(const std::string &client_name);

@@ -84,7 +84,6 @@ extern "C" {
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
-#include "streaming/global_cancel.h"
 #include "streaming/measured_bitrate.h"
 #include "streaming/perf_recorder.h"
 #include "streaming/session_join_stage.h"
@@ -4859,8 +4858,9 @@ namespace stream {
     }
 
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
-      if (global_cancel_state.submit(require_no_video_session, terminate_app)) {
+    request_global_cancel(std::string_view source, streaming::cancel_e request) {
+      using streaming::cancel_e;
+      if (global_cancel_state.submit(request)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
@@ -4873,19 +4873,32 @@ namespace stream {
 #endif
             return cancel;
           },
-          [require_no_video_session](bool termination_started) {
-            const auto intent = global_cancel_state.finish(require_no_video_session && !termination_started);
+          [request](bool termination_started) {
+            const auto intent = global_cancel_state.finish();
             if (!termination_started) {
               // A manual request can arrive after the automatic predicate
               // declined but before finish(). Repost it without the condition.
-              if (intent.retry_manual) {
-                request_global_cancel("Manual cancel after skipped auto-end"sv, false, intent.terminate_app);
+              if (global_cancel_state.retry_skipped(request, intent)) {
+                request_global_cancel("Manual cancel after skipped auto-end"sv, intent);
               }
               return;
             }
 
             try {
-              if (intent.terminate_app) {
+              if (intent == cancel_e::tray) {
+                // A standalone app may have been streamed via /resume. End
+                // its stream without closing it or leaving the tray paused.
+                if (!proc::proc.terminate_stream_app()) {
+                  const auto state = tray_state::get();
+                  if (state.status == tray_state::status_e::paused && !rtsp_stream::session_starting_or_active()) {
+                    tray_state::set_idle(state.app_name);
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+                    system_tray::update_tray_stopped(state.app_name);
+#endif
+                  }
+                }
+              }
+              else if (intent != cancel_e::auto_keep) {
                 // A launch or resume that began after the cancel was decided keeps its application.
                 if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
@@ -4898,7 +4911,7 @@ namespace stream {
                 // A session that started after the cancel was decided (a resume) keeps its own streaming status.
                 if (proc::proc.running() > 0 &&
                     video_session_count() == 0 && rtsp_stream::pending_session_count() == 0) {
-                  tray_state::set_idle(proc::proc.get_last_run_app_name(), true);
+                  tray_state::set_idle(proc::proc.get_last_run_app_name());
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
                   system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
 #endif
@@ -4913,9 +4926,7 @@ namespace stream {
             }
 
             try {
-              tray_state::restore_after_cancel([] {
-                display_device::session_t::get().restore_state_if_no_session_starting();
-              });
+              display_device::session_t::get().restore_state_if_no_session_starting(intent == cancel_e::tray);
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -5142,8 +5153,9 @@ namespace stream {
               stop_reason != stop_reason_e::host_terminate) {
             // An app without a process of its own, like the Desktop entry, has nothing to keep,
             // so ending its stream ends it as well.
-            request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running());
+            const bool terminate = config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running();
+            request_global_cancel("Automatic cancel after the last video session ended"sv,
+              terminate ? streaming::cancel_e::auto_terminate : streaming::cancel_e::auto_keep);
           }
         }
       }

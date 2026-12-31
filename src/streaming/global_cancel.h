@@ -3,36 +3,51 @@
 #include <atomic>
 
 namespace streaming {
-  // Only the first request posts an RTSP task. A manual stop and application
-  // termination are independent intents, both sticky until the task completes.
+  enum class cancel_e : unsigned {
+    auto_keep = 1,
+    auto_terminate = 2,
+    tray = 4,
+    client = 8,
+  };
+
+  // Only the first request posts an RTSP task. Preserve the source so a
+  // tray request never inherits permission to close a standalone Panel app.
   class global_cancel_t {
   public:
-    struct completion_t {
-      bool retry_manual;
-      bool terminate_app;
-    };
-
     bool
-    submit(bool require_no_video_session, bool terminate_app) {
-      const unsigned flags = pending | (require_no_video_session ? 0u : manual) | (terminate_app ? terminate : 0u);
-      return state.fetch_or(flags) == 0;
+    submit(cancel_e request) {
+      return state.fetch_or(static_cast<unsigned>(request)) == 0;
     }
 
     bool
     unconditional() const {
-      return (state.load() & manual) != 0;
+      return is_manual(merged(state.load()));
     }
 
-    completion_t
-    finish(bool skipped_auto_end) {
-      const auto flags = state.exchange(0);
-      return { skipped_auto_end && (flags & manual) != 0, (flags & terminate) != 0 };
+    cancel_e
+    finish() {
+      return merged(state.exchange(0));
+    }
+
+    static bool
+    is_manual(cancel_e request) {
+      return request == cancel_e::tray || request == cancel_e::client;
+    }
+
+    static bool
+    retry_skipped(cancel_e initial, cancel_e final_request) {
+      return !is_manual(initial) && is_manual(final_request);
     }
 
   private:
-    static constexpr unsigned pending = 1;
-    static constexpr unsigned manual = 2;
-    static constexpr unsigned terminate = 4;
+    static cancel_e
+    merged(unsigned flags) {
+      if (flags & static_cast<unsigned>(cancel_e::client)) return cancel_e::client;
+      if (flags & static_cast<unsigned>(cancel_e::tray)) return cancel_e::tray;
+      if (flags & static_cast<unsigned>(cancel_e::auto_terminate)) return cancel_e::auto_terminate;
+      return cancel_e::auto_keep;
+    }
+
     std::atomic<unsigned> state { 0 };
   };
 }  // namespace streaming

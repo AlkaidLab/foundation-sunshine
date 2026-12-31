@@ -19,6 +19,7 @@
 #include "audio.h"
 #include "crypto.h"
 #include "session_info.h"
+#include "streaming/global_cancel.h"
 #include "telemetry/remote.h"
 #include "video.h"
 
@@ -185,10 +186,10 @@ namespace stream {
      * 执行上下文中重新检查条件，并由完成回调释放去重标记、终止应用和恢复显示状态。
      *
      * @param source 用于本地日志的触发原因，不会作为外部协议数据发送。
-     * @param require_no_video_session 是否要求任务执行时仍没有视频会话和待处理的 RTSP 票据。
+     * @param request 区分客户端退出、托盘结束和自动结束的应用关闭策略。
      */
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session = false, bool terminate_app = true);
+    request_global_cancel(std::string_view source, streaming::cancel_e request = streaming::cancel_e::client);
 
     /**
      * @brief Send dynamic parameter change event to a specific client session.

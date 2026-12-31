@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <stdexcept>
 
 #include <src/tray/tray_state.h>
 
@@ -20,7 +19,6 @@ protected:
   void
   SetUp() override {
     tray_state::set_change_sink({});
-    tray_state::restore_after_cancel([] {});
     tray_state::clear_sessions();
     tray_state::set_touch_keyboard(std::nullopt);
     tray_state::clear_pairing_required();
@@ -88,13 +86,14 @@ TEST_F(TrayStateTest, TouchKeyboardPreferenceFollowsOwningSessions) {
 
 TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   const auto initial_revision = tray_state::get().revision;
+  // The RTSP handshake may never complete after display preparation.
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
   tray_state::set_streaming("Desktop");
   auto state = tray_state::get();
   EXPECT_EQ(state.status, tray_state::status_e::streaming);
   EXPECT_EQ(state.icon, "playing");
   EXPECT_EQ(state.tooltip, "Streaming Desktop");
-  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
   EXPECT_EQ(state.app_name, "Desktop");
   EXPECT_GT(state.revision, initial_revision);
   EXPECT_GT(state.updated_at_ms, 0);
@@ -106,52 +105,13 @@ TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   EXPECT_EQ(state.tooltip, "Stream paused: Desktop");
   EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
-  tray_state::set_idle("Desktop", true);
-  tray_state::restore_after_cancel([] {});
-  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
-
   tray_state::set_idle("Desktop");
-  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), false);
   state = tray_state::get();
   EXPECT_EQ(state.status, tray_state::status_e::idle);
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
   EXPECT_EQ(state.icon, "default");
   EXPECT_EQ(state.tooltip, "Sunshine");
   EXPECT_EQ(state.app_name, "Desktop");
-}
-
-TEST_F(TrayStateTest, EndStreamRestoresPausedLayoutAfterAppExitOrClearApp) {
-  tray_state::set_paused("Desktop");
-  // Both normal process exit and clear_app reach proc_t::terminate().
-  tray_state::set_idle("Desktop");
-  const auto idle = tray_state::get();
-  ASSERT_EQ(idle.status, tray_state::status_e::idle);
-  ASSERT_FALSE(idle.retained_app);
-  ASSERT_TRUE(tray_state::to_json().at("can_end_stream").get<bool>());
-
-  int requests = 0;
-  tray_state::restore_after_cancel([&] { ++requests; });
-  EXPECT_EQ(requests, 1);
-  EXPECT_GT(tray_state::get().revision, idle.revision);
-  EXPECT_FALSE(tray_state::to_json().at("can_end_stream").get<bool>());
-}
-
-TEST_F(TrayStateTest, FailedDisplayRestoreLeavesEndStreamAvailable) {
-  tray_state::set_paused("Desktop");
-  tray_state::set_idle("Desktop");
-  EXPECT_THROW(tray_state::restore_after_cancel([] { throw std::runtime_error("restore failed"); }), std::runtime_error);
-  EXPECT_TRUE(tray_state::get().can_end_stream());
-}
-
-TEST_F(TrayStateTest, OldRestoreCannotConsumeANewerPausedLayout) {
-  tray_state::set_paused("Desktop");
-  tray_state::set_idle("Desktop");
-  tray_state::restore_after_cancel([] {
-    tray_state::set_streaming("Desktop");
-    EXPECT_FALSE(tray_state::get().paused_layout.has_value());
-    tray_state::set_paused("Desktop");
-    tray_state::set_idle("Desktop");
-  });
-  EXPECT_TRUE(tray_state::get().can_end_stream());
 }
 
 TEST_F(TrayStateTest, SerializesPairingAndVddState) {

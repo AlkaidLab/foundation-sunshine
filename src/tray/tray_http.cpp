@@ -481,10 +481,7 @@ namespace tray_http {
       }
 
       if (action == "end_stream") {
-        if (!tray_state::get().can_end_stream()) {
-          return action_error("No stream to end");
-        }
-        stream::session::request_global_cancel("Tray end stream");
+        stream::session::request_global_cancel("Tray end stream", streaming::cancel_e::tray);
         return action_success("Session termination requested");
       }
 
