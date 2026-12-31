@@ -78,6 +78,7 @@ extern "C" {
 #include "src/log_text.h"
 #include "stream.h"
 #ifdef _WIN32
+  #include "platform/windows/mic_write.h"
   #include "usb_stream_tunnel.h"
 #endif
 #include "streaming/broadcast_send.h"
@@ -3253,7 +3254,7 @@ namespace stream {
     };
 
     mic_recv_func = [&](const boost::system::error_code &ec, size_t received_bytes) {
-      if (!ctx.mic_socket_enabled.load()) {
+      if (reset_mic_io_cycle || !ctx.mic_socket_enabled.load()) {
         return;
       }
 
@@ -3427,12 +3428,25 @@ namespace stream {
           }
         }
 
-        if (auto mixed = mixer.mix_next_frame()) {
-          const auto write_result = audio::write_mic_pcm(mixed->data(), mixed->size());
-          if (write_result == 0) {
-            ++stats.wasapi_backpressure_drops;
+        const auto mixed = mixer.mix_next_frame();
+        // A silent client may produce no frames at all. Still notice a broken
+        // USB/IP connection on the mix clock, without sending synthetic PCM.
+        const auto write_result = mixed ? audio::write_mic_pcm(mixed->data(), mixed->size()) : 0;
+        if (mixed && write_result == 0) {
+          ++stats.wasapi_backpressure_drops;
+        }
+#ifdef _WIN32
+        const bool usbip_lost = platf::audio::usbip_mic_needs_recovery();
+#else
+        constexpr bool usbip_lost = false;
+#endif
+        if (usbip_lost || write_result < 0) {
+          if (usbip_lost) {
+            BOOST_LOG(warning) << "USB/IP microphone connection lost; scheduling recovery"sv;
+            mixer.clear();
+            mixer_sources.clear();
           }
-          if (write_result < 0) {
+          else {
             if (write_result == -2) {
               BOOST_LOG(info) << "Microphone output backend became unavailable; reinitializing"sv;
             }
@@ -3441,13 +3455,13 @@ namespace stream {
             }
             release_mic_device();
             retry_receive_after_error = true;
-            reset_mic_io_cycle = true;
-            cancel_mix_timer();
-
-            boost::lock_guard<boost::mutex> lock(ctx.mic_socket_mutex);
-            cancel_mic_receive_locked(ctx);
-            return;
           }
+          reset_mic_io_cycle = true;
+          cancel_mix_timer();
+
+          boost::lock_guard<boost::mutex> lock(ctx.mic_socket_mutex);
+          cancel_mic_receive_locked(ctx);
+          return;
         }
 
         *next_mix_deadline += 20ms;
@@ -3498,6 +3512,21 @@ namespace stream {
         }
         reopen_mic_socket_after_error = false;
       }
+
+#ifdef _WIN32
+      // Attach/detach can block. Run only after the old receive cycle drained,
+      // outside all socket locks, and recheck shutdown/session count afterwards.
+      if (mic_device_initialized && platf::audio::usbip_mic_needs_recovery()) {
+        if (!platf::audio::recover_usbip_mic()) {
+          (void) broadcast_shutdown_event->view(retry_delay);
+          retry_delay = std::min(retry_delay * 2, 5000ms);
+        }
+        else {
+          retry_delay = 300ms;
+        }
+        continue;
+      }
+#endif
 
       // 在麦克风设备的完整生命周期内持有音频上下文，确保音频采集退出后仍能恢复设备。
       if (!mic_device_initialized) {

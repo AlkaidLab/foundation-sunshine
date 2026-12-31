@@ -67,8 +67,15 @@ namespace platf {
     virtual_usb::transport_status
     status() const override;
 
+    /** Nonblocking loss signal for the PCM path. Cleared at the next attach. */
+    bool
+    connection_lost() const noexcept;
+
     usbip_transport_counters
     counters() const;
+
+    static bool
+    helper_present();
 
     /** True when this build and machine can attach devices (usbip-win2 present). */
     bool

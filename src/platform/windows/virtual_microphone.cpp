@@ -40,21 +40,6 @@ namespace platf::audio {
     virtual_microphone_t *registered_session = nullptr;
     virtual_microphone_status last_failure;
     bool have_failure = false;
-
-    bool
-    usbip_helper_present() {
-      if (SearchPathW(nullptr, L"usbip.exe", nullptr, 0, nullptr, nullptr) != 0) return true;
-      /* The usbip-win2 installer does not add its directory to the PATH of the service account;
-       * the host controller that runs the attach also probes the machine-wide install directory. */
-      for (const wchar_t *variable : { L"ProgramW6432", L"ProgramFiles" }) {
-        wchar_t base[MAX_PATH];
-        const auto length = GetEnvironmentVariableW(variable, base, MAX_PATH);
-        if (length == 0 || length >= MAX_PATH) continue;
-        const auto attributes = GetFileAttributesW((std::wstring(base) + L"\\USBip\\usbip.exe").c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return true;
-      }
-      return false;
-    }
   }  // namespace
 
   struct virtual_microphone_t::impl {
@@ -117,7 +102,7 @@ namespace platf::audio {
       s.phase = 0;
       stop();
       virtual_microphone_status failure;
-      failure.component_available = usbip_helper_present();
+      failure.component_available = usbip_device_transport::helper_present();
       failure.generation = s.generation;
       failure.state = "absent";
       failure.error_code = code;
@@ -132,7 +117,7 @@ namespace platf::audio {
       BOOST_LOG(warning) << "The virtual microphone is already in use on this host"sv;
       return fail("MIC_USBIP_DEVICE_BUSY");
     }
-    if (!usbip_helper_present()) {
+    if (!usbip_device_transport::helper_present()) {
       BOOST_LOG(warning) << "usbip.exe was not found; the virtual microphone needs the usbip-win2 host component"sv;
       return fail("MIC_USBIP_COMPONENT_UNAVAILABLE");
     }
@@ -153,6 +138,8 @@ namespace platf::audio {
           return fail("MIC_USBIP_COMPONENT_UNAVAILABLE");
         case usbip_transport_error::attach_timed_out:
           return fail("MIC_USBIP_START_TIMEOUT");
+        case usbip_transport_error::connection_lost:
+          return fail("MIC_USBIP_TRANSPORT_LOST");
         default:
           return fail("MIC_USBIP_CREATE_FAILED");
       }
@@ -204,10 +191,16 @@ namespace platf::audio {
     BOOST_LOG(info) << "Virtual microphone removed"sv;
   }
 
+  bool
+  virtual_microphone_t::transport_lost() const noexcept {
+    return impl_->transport && impl_->transport->connection_lost();
+  }
+
   int
   virtual_microphone_t::write_pcm(const std::int16_t *samples, std::size_t frame_count) noexcept {
     auto &s = *impl_;
     if (!s.up.load(std::memory_order_acquire) || !s.model) return -1;
+    if (transport_lost()) return -2;
     return static_cast<int>(s.model->write_pcm(samples, frame_count) * sizeof(std::int16_t));
   }
 
@@ -218,14 +211,14 @@ namespace platf::audio {
 
   bool
   virtual_microphone_t::host_capturing() const noexcept {
-    return impl_->up.load(std::memory_order_acquire) && impl_->model && impl_->model->stats().capturing;
+    return impl_->up.load(std::memory_order_acquire) && !transport_lost() && impl_->model && impl_->model->stats().capturing;
   }
 
   virtual_microphone_status
   virtual_microphone_t::status() const {
     const auto &s = *impl_;
     virtual_microphone_status out;
-    out.component_available = usbip_helper_present();
+    out.component_available = usbip_device_transport::helper_present();
     out.generation = s.generation;
     out.error_code = s.error_code;
     out.last_error = s.last_error;
@@ -249,7 +242,7 @@ namespace platf::audio {
     const auto counters = s.transport->counters();
     out.device_created = true;
     out.online = bus.state == virtual_usb::transport_state::attached;
-    out.host_streaming = stats.capturing;
+    out.host_streaming = out.online && stats.capturing;
     out.buffered_bytes = stats.buffered_frames * 2;
     out.underruns = stats.underruns;
     out.dropped_frames = static_cast<std::uint32_t>(stats.frames_dropped + stats.frames_trimmed);
@@ -285,7 +278,7 @@ namespace platf::audio {
     if (registered_session != nullptr) return registered_session->status();
     if (have_failure) return last_failure;
     virtual_microphone_status absent;
-    absent.component_available = usbip_helper_present();
+    absent.component_available = usbip_device_transport::helper_present();
     return absent;
   }
 

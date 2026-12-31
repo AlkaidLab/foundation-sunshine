@@ -79,6 +79,14 @@ namespace platf::audio {
   int
   init_mic_redirect();
 
+  /** Receive thread only: poll even on silent ticks and retry only the failed USB backend. */
+  bool
+  usbip_mic_needs_recovery() noexcept;
+
+  /** Run one teardown or attach step. False requests a retry after backoff. */
+  bool
+  recover_usbip_mic();
+
   /** Close the session's backend. */
   void
   release_mic_redirect();

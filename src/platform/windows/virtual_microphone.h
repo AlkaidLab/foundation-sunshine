@@ -58,10 +58,14 @@ namespace platf::audio {
     bool
     running() const noexcept;
 
+    /** True only for an unexpected USB/IP disconnect, never for an idle capture endpoint. */
+    bool
+    transport_lost() const noexcept;
+
     /**
      * Queue mono 48 kHz signed 16-bit PCM without blocking.  Returns the bytes
      * stored, 0 when the frames were dropped because the queue is full and -1
-     * when no device exists.
+     * when no device exists. Returns -2 on USB/IP connection loss.
      */
     int
     write_pcm(const std::int16_t *samples, std::size_t frame_count) noexcept;

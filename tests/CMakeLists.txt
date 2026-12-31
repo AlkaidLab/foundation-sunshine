@@ -118,6 +118,21 @@ if (WIN32)
 endif ()
 
 if (WIN32)
+    # Real redirect and UAC1 paths with a link-time fake USB/IP transport and audio endpoints.
+    add_executable(usb_mic_recovery_unit_tests
+            ${CMAKE_SOURCE_DIR}/tests/tools/usb_mic_recovery.cpp
+            ${CMAKE_SOURCE_DIR}/src/platform/windows/mic_redirect.cpp
+            ${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_microphone.cpp
+            ${CMAKE_SOURCE_DIR}/src/virtual_usb/uac1_microphone.cpp)
+    target_include_directories(usb_mic_recovery_unit_tests PRIVATE
+            "${CMAKE_SOURCE_DIR}/third-party" ${FFMPEG_INCLUDE_DIRS}
+            "${CMAKE_SOURCE_DIR}/third-party/build-deps/dist/${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}/include")
+    target_link_libraries(usb_mic_recovery_unit_tests PRIVATE
+            gtest_main sunshine_project_options Boost::log nlohmann_json::nlohmann_json
+            ${Boost_LIBRARIES} ole32 uuid ws2_32)
+    set_target_properties(usb_mic_recovery_unit_tests PROPERTIES CXX_STANDARD 23 LINK_SEARCH_START_STATIC 1)
+    add_test(NAME usb_mic_recovery_unit_tests COMMAND usb_mic_recovery_unit_tests)
+
     # Drives the production virtual microphone session for the verification runs
     # (attach cycles, rate, tone, latency, crash recovery).  Not a unit test.
     add_executable(virtual_mic_harness

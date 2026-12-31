@@ -155,6 +155,11 @@ namespace platf::audio {
       result.state = usbip.state;
       result.error_code = usbip.error_code;
     }
+    else if (result.active_backend.empty() && result.fallback_reason == "MIC_USBIP_TRANSPORT_LOST") {
+      // The old session is unregistered while detaching and reattaching.
+      result.state = "device_faulted";
+      result.error_code = result.fallback_reason;
+    }
     else if (result.active_backend == "vb_cable") {
       result.online = true;
       result.device_created = true;
@@ -219,6 +224,34 @@ namespace platf::audio {
     return 0;
   }
 
+  bool
+  usbip_mic_needs_recovery() noexcept {
+    return usbip_session && (!usbip_session->running() || usbip_session->transport_lost());
+  }
+
+  bool
+  recover_usbip_mic() {
+    // Retain the session reservation across retries. Re-running auto selection here
+    // could send a previously USB-only conversation to a different audio device.
+    if (!usbip_mic_needs_recovery()) return true;
+    if (usbip_session->running()) {
+      report_mic_redirect_backend({}, "MIC_USBIP_TRANSPORT_LOST");
+      usbip_session->stop();
+      // Detach can take seconds. Let the receive loop check for shutdown
+      // and the last client leaving before attempting another attach.
+      return false;
+    }
+    const auto error_code = usbip_session->start();
+    if (!error_code.empty()) {
+      report_mic_redirect_backend({}, error_code);
+      BOOST_LOG(warning) << "USB/IP microphone recovery failed: "sv << error_code;
+      return false;
+    }
+    report_mic_redirect_backend("usbip_experimental");
+    BOOST_LOG(info) << "USB/IP microphone reconnected"sv;
+    return true;
+  }
+
   void
   release_mic_redirect() {
     if (usbip_session) {
@@ -273,7 +306,7 @@ namespace platf::audio {
       result.backend = live.active_backend;
       result.input_peak = live.input_peak;
       result.input_active_ms = live.input_active_ms;
-      result.success = !live.active_backend.empty();
+      result.success = !live.active_backend.empty() && live.online && live.error_code.empty();
       if (!result.success) result.error_code = live.error_code.empty() ? "MIC_TEST_DEVICE_UNAVAILABLE" : live.error_code;
       return result;
     }
