@@ -208,6 +208,15 @@ TEST_F(ConfigHttpRoutes, RevokeRemoteAccessRequiresAuthenticationAndExactlyOneDe
   auto client = connect();
   const std::string path = "/api/clients/revoke-remote-access";
   EXPECT_EQ(client->request("POST", path, R"({"uuid":"phone"})", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+  const auto cross_site = client->request("POST", path, R"({"uuid":"phone"})", {
+    { "Authorization", authorization() }, { "Content-Type", "application/json" }, { "Sec-Fetch-Site", "cross-site" },
+  });
+  EXPECT_EQ(cross_site->status_code, "403 Forbidden");
+  const auto admin = client->request("POST", path, R"({"uuid":"unknown"})", {
+    { "Authorization", authorization() }, { "Content-Type", "application/json" },
+  });
+  ASSERT_EQ(admin->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(admin->content.string())["code"], "revoke_failed");
   for (const std::string body : { "{}", R"({"uuid":""})", R"({"uuid":null})", R"({"uuid":["phone"]})", R"({"uuid":"phone","enabled":false})" }) {
     const auto response = client->request("POST", path, body, { { "Authorization", authorization() }, { "Content-Type", "application/json" } });
     EXPECT_EQ(response->status_code, "400 Bad Request");

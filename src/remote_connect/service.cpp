@@ -645,7 +645,7 @@ namespace remote_connect {
     // Without an adopted handle, or when the state is unknown, confirm that
     // no core still runs before committing.
     bool
-    revoke_lan_pairings(std::optional<std::string_view> client_uuid) {
+    revoke_lan_pairings(std::optional<std::string_view> client_uuid, bool keep_pairing = false) {
       std::lock_guard pairing_lock(pairing_mutex);
       if (!ensure_devices_adopted()) return false;
       if (!client_uuid && !withdraw_invite_locked()) {
@@ -656,19 +656,25 @@ namespace remote_connect {
       if (client_uuid) {
         std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
       }
+      boost::function<bool()> cleanup;
+      if (keep_pairing) {
+        // Re-enrollment reuses the LAN UUID. Keep the transaction open
+        // until its old pause preference has been durably removed.
+        cleanup = [client_uuid] { return clear_revoked_preferences(client_uuid); };
+      }
       if (!grants.empty()) {
         if (!untracked_core_gone_locked()) {
           return false;
         }
         for (const auto &device : grants) {
-          if (!authorizer->revoke(device.id).success) {
+          if (!authorizer->revoke(device.id, cleanup).success) {
             // A failed acknowledgement can follow a durable withdrawal.
             publish_status_locked();
             return false;
           }
         }
       }
-      if (!clear_revoked_preferences(client_uuid)) {
+      if (!keep_pairing && !clear_revoked_preferences(client_uuid)) {
         BOOST_LOG(warning) << "Unable to remove revoked devices from the remote access preferences";
       }
       publish_status_locked();
@@ -1034,7 +1040,7 @@ namespace remote_connect {
     }
     // A stale device sheet must not cancel a pending first-time enrollment.
     if (!authorizer->device(uuid)) return false;
-    return revoke_lan_pairings(uuid);
+    return revoke_lan_pairings(uuid, true);
   }
 
   bool revoke_all_lan_pairings() {
@@ -1410,8 +1416,10 @@ namespace remote_connect {
   set_device_enabled(std::string_view uuid, bool enabled) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!accepting_settings || (retry_settings && retry_settings->reset_pending)) return settings_result_e::unavailable;
+    // Recovery may remove another device's pause flag from the settings file.
+    if (!ensure_devices_adopted()) return settings_result_e::invalid;
     auto candidate = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
-    if (!candidate || !can_save_switch(*candidate) || !ensure_devices_adopted()) return settings_result_e::invalid;
+    if (!candidate || !can_save_switch(*candidate)) return settings_result_e::invalid;
     if (candidate->reset_pending || !authorizer->device(std::string(uuid))) return settings_result_e::invalid;
     const auto update_permission = [&](settings_t &snapshot) {
       auto &disabled = snapshot.disabled_clients;
@@ -1493,7 +1501,7 @@ namespace remote_connect {
         // them must not trigger a credential refresh or process shutdown.
         const auto stored = device_record_store::load(device_record_path());
         if (stored.status == device_record_store::load_status_e::loaded) {
-          result->grants_known = true;
+          result->grants_known = stored.record.phase == credential_transaction::phase_t::stable;
           for (const auto &[id, device] : stored.record.active) {
             add_device(id);
           }

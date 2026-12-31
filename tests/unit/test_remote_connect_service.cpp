@@ -1741,6 +1741,53 @@ TEST(RemoteConnectService, RetryCompletesInterruptedRevokeOfPausedDevice) {
   EXPECT_TRUE(recovered.active.contains("tablet"));
 }
 
+TEST(RemoteConnectService, SwitchingAnotherDeviceDoesNotRestoreARecoveredPauseFlag) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  saved->easytier_enabled = false;
+  saved->disabled_clients = { "phone", "tablet" };
+  ASSERT_TRUE(save_settings(*saved));
+  const auto previous = stable_record({ device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65) });
+  auto revoke = transition(action_t::prepare_revoke, previous, transaction_id_t {9});
+  revoke.target_id = "phone";
+  ASSERT_TRUE(device_record_store::store(device_record_path(), reduced(previous, revoke)));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+
+  ASSERT_EQ(set_device_enabled("tablet", true), settings_result_e::applied);
+  EXPECT_TRUE(load_settings(false)->disabled_clients.empty());
+  ASSERT_EQ(reload_settings(), settings_result_e::applied);
+  const auto state = remote_connect::status();
+  ASSERT_EQ(state.devices.size(), 1U);
+  EXPECT_EQ(state.devices.front().uuid, "tablet");
+  EXPECT_TRUE(state.devices.front().enabled);
+}
+
+TEST(RemoteConnectService, FailedPreferenceCleanupKeepsTheRevokedTargetUntilRetry) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({ device("phone", 0x11, 0x43) })));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+  ASSERT_EQ(set_device_enabled("phone", false), settings_result_e::applied);
+  const auto path = appdata_directory / "remote-connect.json";
+  const auto paused = nlohmann::json::parse(std::ifstream(path));
+  std::ofstream(path) << "{";
+  EXPECT_FALSE(revoke_device_access("phone"));
+  const auto pending = device_record_store::load(device_record_path()).record;
+  EXPECT_EQ(pending.phase, credential_transaction::phase_t::revoke_committed_closed);
+  EXPECT_EQ(pending.revoke_target, "phone");
+  EXPECT_TRUE(pending.active.empty());
+  EXPECT_FALSE(remote_connect::status().grants_known);
+
+  std::ofstream(path) << paused;
+  ASSERT_TRUE(revoke_device_access("phone"));
+  EXPECT_TRUE(load_settings(false)->disabled_clients.empty());
+  const auto recovered = device_record_store::load(device_record_path()).record;
+  EXPECT_EQ(recovered.phase, credential_transaction::phase_t::stable);
+  EXPECT_FALSE(recovered.revoke_target);
+  EXPECT_TRUE(recovered.active.empty());
+  EXPECT_FALSE(revoke_device_access("phone"));
+}
+
 TEST(RemoteConnectService, UnpairDoesNotApplyOtherDevicesPendingDiskEdits) {
   ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
   ASSERT_TRUE(device_record_store::store(device_record_path(), stable_record({
