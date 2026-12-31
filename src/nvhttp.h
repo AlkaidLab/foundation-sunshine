@@ -378,10 +378,11 @@ namespace nvhttp {
 
   /**
    * @brief Remove all paired clients.
+   * @return False if saving failed and the pairings were kept.
    * @examples
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void
+  bool
   erase_all_clients();
 }  // namespace nvhttp

@@ -84,8 +84,10 @@ namespace remote_connect {
 
     // Removes the device from the active authorization set. A later explicit
     // enrollment can create a new credential for the same paired client.
+    // The optional cleanup runs under the lock while the revoke target is
+    // still durable. It must not call back into this authorizer.
     authorization_result_t
-    revoke(std::string_view device_id);
+    revoke(std::string_view device_id, const boost::function<bool()> &cleanup = {});
 
     // Current permitted grants, or no snapshot while recovery is incomplete.
     std::optional<std::vector<std::string>>

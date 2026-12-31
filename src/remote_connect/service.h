@@ -60,6 +60,7 @@ namespace remote_connect {
     bool running = false;
     bool apply_pending = false;
     bool runtime_state_known = true;
+    bool grants_known = false;
     std::string active_invite_id;  // Public ID only, for the local panel.
     bool runtime_available = false;
     bool credentials_configured = false;
@@ -119,6 +120,9 @@ namespace remote_connect {
   // removal removes its EasyTier credential rather than treating it as paused.
   bool
   revoke_lan_pairing(std::string_view client_uuid);
+  // Remove an existing EasyTier grant without changing the GameStream pairing.
+  bool
+  revoke_device_access(const std::string &uuid);
   bool
   revoke_all_lan_pairings();
   // False means termination was not confirmed and the process remains owned.
