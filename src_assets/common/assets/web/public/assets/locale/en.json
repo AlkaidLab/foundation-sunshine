@@ -1295,6 +1295,8 @@
     "usb_forwarding_enabled_desc": "Lets a client use USB devices plugged into this computer. Needs the USB/IP driver; use it on a trusted network only.",
     "usb_forwarding_port": "USB forwarding TCP port",
     "usb_forwarding_port_hint": "0: automatic (main port + 7; normally 47996). Set 1024–65535 to override. Clients discover the actual port from the host.",
+    "usb_mic_default_input": "Use the USB microphone as the default input",
+    "usb_mic_default_input_desc": "During streaming, apps using the Windows default input or communications device can hear the client microphone. Manual changes are kept.",
     "usb_wired_get_voidlink": "Get VoidLink",
     "usb_wired_ios_notice": "Plug-in streaming for iPhone/iPad requires the VoidLink client",
     "usb_wired_platform_android": "Android",

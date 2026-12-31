@@ -1295,6 +1295,8 @@
     "usb_forwarding_enabled_desc": "クライアントが自身のコンピューターに接続された USB 機器をこのホストへ転送できるようにします。USB/IP ドライバーが必要で、信頼できるネットワークでのみ使用してください。",
     "usb_forwarding_port": "USB 転送 TCP ポート",
     "usb_forwarding_port_hint": "0: 自動（メインポート + 7、通常は 47996）。上書きする場合は 1024～65535 を指定します。クライアントはホストから実際のポートを取得します。",
+    "usb_mic_default_input": "USB マイクを既定の入力にする",
+    "usb_mic_default_input_desc": "配信中、Windows の既定の入力または通信デバイスを使うアプリにクライアントの音声が届きます。手動での変更は保持されます。",
     "usb_wired_get_voidlink": "VoidLink を入手",
     "usb_wired_ios_notice": "iPhone / iPad の有線ストリーミングには VoidLink クライアントが必要です",
     "usb_wired_platform_android": "Android",

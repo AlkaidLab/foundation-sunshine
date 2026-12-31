@@ -94,9 +94,11 @@ parse and build), `paced_reply_queue` (`paced_reply_queue.h`, formerly
   bus id, remote bus/device) that this process does not own, then attaches.
 * `UNLINK` of a held isochronous reply is answered with `-ECONNRESET` and the
   reply is withdrawn; one already sent reports 0.
-* The Windows default audio endpoints are recorded before the attach; any
-  default that moves onto the device while the class driver publishes its
-  endpoints is put back (conditional on the default being this device).
+* By default, the host puts back any default that moved to the new USB microphone.
+  With `usb_mic_default_input = true`, a live session instead selects the new capture
+  endpoint once for each saved role still using its original input. It restores
+  those roles before detach only when they still point at this exact endpoint.
+  This includes roles Windows moved automatically. Self-tests keep the original guard.
 
 ## Backend values and codes
 
@@ -127,7 +129,7 @@ only if the tone dominates the last second of the recording.
   that carried it.
 * When the component is unavailable: say that the usbip-win2 host component is
   missing and offer VB-CABLE.
-* A note that the Windows default devices are never changed.
+* An opt-in switch for using the USB microphone as the default Windows input during streaming.
 
 ## Open items
 

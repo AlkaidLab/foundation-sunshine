@@ -44,12 +44,13 @@ namespace platf::audio {
     operator=(const virtual_microphone_t &) = delete;
 
     /**
+     * Optionally select the input for this session only. Self-tests leave this off.
      * Create the device and wait until Windows has attached it.  Returns an
      * empty string on success, otherwise one of MIC_USBIP_COMPONENT_UNAVAILABLE,
      * MIC_USBIP_DEVICE_BUSY, MIC_USBIP_START_TIMEOUT or MIC_USBIP_CREATE_FAILED.
      */
     std::string
-    start();
+    start(bool make_default_input = false);
 
     /** Remove the device and release everything.  Safe to repeat. */
     void

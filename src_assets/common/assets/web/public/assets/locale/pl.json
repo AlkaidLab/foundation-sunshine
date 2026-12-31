@@ -1295,6 +1295,8 @@
     "usb_forwarding_enabled_desc": "Pozwala klientom przekazywać do tego hosta urządzenia USB podłączone do ich własnego komputera. Wymaga sterownika USB/IP; używaj tylko w zaufanej sieci.",
     "usb_forwarding_port": "Port TCP przekazywania USB",
     "usb_forwarding_port_hint": "0: automatycznie (główny port + 7; zwykle 47996). Aby zastąpić wartość, wpisz 1024–65535. Klienci wykrywają rzeczywisty port hosta.",
+    "usb_mic_default_input": "Użyj mikrofonu USB jako domyślnego wejścia",
+    "usb_mic_default_input_desc": "Podczas transmisji aplikacje korzystające z domyślnego urządzenia do nagrywania lub komunikacji w systemie Windows odbierają dźwięk z mikrofonu klienta. Zmiany ręczne zostają zachowane.",
     "usb_wired_get_voidlink": "Pobierz VoidLink",
     "usb_wired_ios_notice": "Strumieniowanie po kablu USB dla iPhone'a/iPada wymaga klienta VoidLink",
     "usb_wired_platform_android": "Android",

@@ -1295,6 +1295,8 @@
     "usb_forwarding_enabled_desc": "클라이언트가 자기 컴퓨터에 연결된 USB 장치를 이 호스트로 전달할 수 있게 합니다. USB/IP 드라이버가 필요하며 신뢰할 수 있는 네트워크에서만 사용하세요.",
     "usb_forwarding_port": "USB 전달 TCP 포트",
     "usb_forwarding_port_hint": "0: 자동(기본 포트 + 7, 일반적으로 47996). 덮어쓰려면 1024–65535를 입력하세요. 클라이언트가 호스트에서 실제 포트를 확인합니다.",
+    "usb_mic_default_input": "USB 마이크를 기본 입력으로 설정",
+    "usb_mic_default_input_desc": "스트리밍 중 Windows 기본 입력 또는 통신 장치를 사용하는 앱에 클라이언트 음성이 전달됩니다. 직접 변경한 설정은 유지됩니다.",
     "usb_wired_get_voidlink": "VoidLink 받기",
     "usb_wired_ios_notice": "iPhone / iPad 유선 스트리밍에는 VoidLink 클라이언트가 필요합니다",
     "usb_wired_platform_android": "Android",

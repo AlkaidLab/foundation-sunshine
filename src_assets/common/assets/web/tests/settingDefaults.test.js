@@ -70,7 +70,7 @@ const HOST_DEFAULTS = Object.freeze({
   enable_dsu_server: false, dsu_server_port: 26760, back_button_timeout: -1, keyboard: true, key_repeat_delay: 500,
   key_repeat_frequency: 24.9, always_send_scancodes: true, key_rightalt_to_key_win: false, mouse: true,
   high_resolution_scrolling: true, native_pen_touch: true, native_touchpad_optimization: true, capture_cursor: true,
-  amf_draw_mouse_cursor: false, virtual_mouse: true, audio_sink: null, virtual_sink: null, keep_sink_default: false,
+  amf_draw_mouse_cursor: false, virtual_mouse: true, audio_sink: null, virtual_sink: null, keep_sink_default: false, usb_mic_default_input: false,
   install_steam_audio_drivers: true, stream_audio: true, mat_live: false, stream_mic: true, max_bitrate: 0,
   output_name: null, vdd_keep_enabled: false, vdd_headless_create: false, vdd_reuse: false, variable_refresh_rate: false,
   minimum_fps_target: 0, microphone_redirect_backend: 'auto', display_device_prep: 'no_operation', resolution_change: 'automatic',
@@ -136,6 +136,7 @@ test('host-default table is anchored to the current C++ defaults', () => {
   assert.match(NVENC_HEADER, /int quality_preset = 1;/)
   assert.match(NVENC_HEADER, /bool frame_budget_guard = false;/)
   assert.match(NVENC_HEADER, /bool adaptive_quantization = true;/)
+  assert.match(CONFIG_CPP, /false,\s*\/\/ usb_mic_default_input/)
   assert.match(CONFIG_CPP, /true,\s*\/\/ dynamic_resolution_follow_display/)
   assert.match(CONFIG_CPP, /"fullscreen",\s*\/\/ pin_prompt/)
   assert.match(CONFIG_CPP, /qsv::medium,\s*\/\/ preset/)
@@ -159,7 +160,7 @@ test('every visible setting default matches the host default table', () => {
 
 test('localized setting descriptions do not repeat a static default beside the popup default', () => {
   const claim = /default|standard|par défaut|por defeito|por defecto|predeterm|predefinit|по умолч|по подразбиране|domyśl|výchoz|alapér|стандарт|默认|デフォルト|既定|기본값|padrão|predvolen|defeito/i
-  const ignored = new Set(['keep_sink_default_desc', 'audio_sink_desc_linux', 'audio_sink_desc_windows', 'output_name_desc_windows', 'log_level_desc', 'qsv_preset_desc', ...BEHAVIOR_DEFAULT_KEYS, ...NO_POPUP_DEFAULT_LABEL_KEYS])
+  const ignored = new Set(['keep_sink_default_desc', 'usb_mic_default_input_desc', 'audio_sink_desc_linux', 'audio_sink_desc_windows', 'output_name_desc_windows', 'log_level_desc', 'qsv_preset_desc', ...BEHAVIOR_DEFAULT_KEYS, ...NO_POPUP_DEFAULT_LABEL_KEYS])
   const violations = []
   for (const file of readdirSync(LOCALE_DIR).filter((name) => name.endsWith('.json'))) {
     const locale = JSON.parse(readFileSync(join(LOCALE_DIR, file), 'utf8'))

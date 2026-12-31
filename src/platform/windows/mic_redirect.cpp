@@ -184,7 +184,7 @@ namespace platf::audio {
 
     if (wants_usbip(backend)) {
       auto session = std::make_unique<virtual_microphone_t>();
-      usbip_fallback_reason = session->start();
+      usbip_fallback_reason = session->start(config::audio.usb_mic_default_input);
       if (usbip_fallback_reason.empty()) {
         usbip_session = std::move(session);
         report_mic_redirect_backend("usbip_experimental");

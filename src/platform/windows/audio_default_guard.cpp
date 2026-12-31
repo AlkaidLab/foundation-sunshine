@@ -11,6 +11,7 @@
 #include <propidl.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmreg.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cwctype>
@@ -66,7 +67,67 @@ namespace platf::audio {
       bool
       usable() const { return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE; }
     };
+
+    std::wstring
+    endpoint_id(IMMDevice *device) {
+      LPWSTR id = nullptr;
+      if (FAILED(device->GetId(&id)) || !id) return {};
+      std::wstring result(id);
+      CoTaskMemFree(id);
+      return result;
+    }
   }  // namespace
+
+  std::wstring
+  find_new_capture_endpoint(std::wstring_view adapter, const std::set<std::wstring> &existing) {
+    using Microsoft::WRL::ComPtr;
+    com_scope com;
+    if (!com.usable() || adapter.empty()) return {};
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDeviceCollection> devices;
+    UINT count = 0;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+        FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices)) ||
+        FAILED(devices->GetCount(&count))) return {};
+
+    std::wstring match;
+    for (UINT i = 0; i < count; ++i) {
+      ComPtr<IMMDevice> device;
+      ComPtr<IPropertyStore> store;
+      if (FAILED(devices->Item(i, &device)) || FAILED(device->OpenPropertyStore(STGM_READ, &store))) continue;
+      PROPVARIANT name;
+      PropVariantInit(&name);
+      const bool ours = SUCCEEDED(store->GetValue(kAdapterFriendlyName, &name)) &&
+                        name.vt == VT_LPWSTR && name.pwszVal && adapter == name.pwszVal;
+      PropVariantClear(&name);
+      if (!ours) continue;
+      const auto id = endpoint_id(device.Get());
+      if (id.empty() || existing.contains(id)) continue;
+      if (!match.empty()) return {};  // Ambiguous: leave selection to the user.
+      match = id;
+    }
+    return match;
+  }
+
+  bool
+  switch_capture_defaults(const std::vector<default_endpoint> &original, const std::wstring &mic_id, bool restoring) {
+    using Microsoft::WRL::ComPtr;
+    com_scope com;
+    if (!com.usable()) return false;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IPolicyConfig> policy;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+        FAILED(CoCreateInstance(policy_config_clsid(), nullptr, CLSCTX_ALL, policy_config_iid(),
+          reinterpret_cast<void **>(policy.GetAddressOf())))) return false;
+
+    return switch_capture_defaults(original, mic_id, restoring, [&](ERole role) -> std::wstring {
+      ComPtr<IMMDevice> current;
+      if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, role, &current))) return {};
+      return endpoint_id(current.Get());
+    }, [&](ERole role, const std::wstring &id) {
+      return SUCCEEDED(policy->SetDefaultEndpoint(id.c_str(), role));
+    });
+  }
 
   std::optional<std::vector<default_endpoint>>
   capture_default_endpoints() {

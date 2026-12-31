@@ -593,6 +593,7 @@ namespace config {
     true,  // stream_mic (enable microphone streaming from client)
     true,  // install_steam_drivers
     false,  // mat_live (starts the installed capture helper when enabled)
+    false,  // usb_mic_default_input
   };
 
   stream_t stream {
@@ -1693,6 +1694,7 @@ namespace config {
       { "vb_cable"sv, "usbip_experimental"sv, "auto"sv, "disabled"sv });
     bool_f(vars, "stream_audio", audio.stream);
     bool_f(vars, "stream_mic", audio.stream_mic);
+    bool_f(vars, "usb_mic_default_input", audio.usb_mic_default_input);
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
     bool_f(vars, "mat_live", audio.mat_live);
 

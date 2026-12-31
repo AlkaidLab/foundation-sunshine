@@ -1295,6 +1295,8 @@
     "usb_forwarding_enabled_desc": "Låter klienter vidarebefordra USB-enheter anslutna till sin egen dator till den här värden. Kräver drivrutinen USB/IP; använd den bara i ett betrott nätverk.",
     "usb_forwarding_port": "TCP-port för USB-vidarebefordran",
     "usb_forwarding_port_hint": "0: automatiskt (huvudport + 7; normalt 47996). Ange 1024–65535 för att åsidosätta. Klienterna hittar värdens faktiska port.",
+    "usb_mic_default_input": "Använd USB-mikrofonen som standardingång",
+    "usb_mic_default_input_desc": "Under strömning får appar som använder Windows standardenhet för inspelning eller kommunikation ljud från klientens mikrofon. Manuella ändringar behålls.",
     "usb_wired_get_voidlink": "Hämta VoidLink",
     "usb_wired_ios_notice": "Kabelströmning till iPhone/iPad kräver VoidLink-klienten",
     "usb_wired_platform_android": "Android",
