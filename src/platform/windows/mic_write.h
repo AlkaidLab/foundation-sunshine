@@ -170,40 +170,9 @@ namespace platf::audio {
     cleanup();
 
   private:
-    // Virtual device type enumeration
-    enum class VirtualDeviceType {
-      NONE,
-      STEAM,
-      VB_CABLE,
-    };
-
-    /**
-     * @brief Find an installed virtual audio device without changing the system
-     * @return 0 on success, -1 on failure
-     */
+    /** Configure Windows defaults using the same endpoints selected for the writer. */
     int
-    detect_virtual_audio_device();
-
-    /**
-     * @brief Setup virtual microphone loopback
-     * @return 0 on success, -1 on failure
-     */
-    int
-    setup_virtual_mic_loopback();
-
-    /**
-     * @brief Setup Steam virtual microphone loopback
-     * @return 0 on success, -1 on failure
-     */
-    int
-    setup_steam_mic_loopback();
-
-    /**
-     * @brief Setup VB-Cable virtual microphone loopback
-     * @return 0 on success, -1 on failure
-     */
-    int
-    setup_vb_cable_mic_loopback();
+    setup_vb_cable_mic_loopback(const std::wstring &render_id, const std::wstring &capture_id);
 
     /**
      * @brief Find device ID by matching criteria
@@ -265,7 +234,6 @@ namespace platf::audio {
     WAVEFORMATEX current_format = {};
     UINT32 buffer_frame_count = 0;
     std::vector<std::int16_t> pcm_output_buffer;
-    VirtualDeviceType virtual_device_type = VirtualDeviceType::NONE;
 
     // Audio device restoration state
     struct {

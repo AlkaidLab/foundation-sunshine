@@ -131,54 +131,26 @@ namespace platf::audio {
       return -1;
     }
 
-    if (!test_mode) {
-      // 存储原始音频设备设置
-      store_original_audio_settings();
-
-      // 查找已安装的虚拟音频设备；安装由控制面板组件管理负责。
-      if (detect_virtual_audio_device() != 0) {
-        BOOST_LOG(warning) << "Virtual audio device not available, microphone redirection may not work";
-      }
-
-      // 设置loopback
-      if (setup_virtual_mic_loopback() != 0) {
-        BOOST_LOG(warning) << "Failed to setup virtual microphone loopback";
-      }
-    }
-
-    // 对于麦克风重定向，我们需要使用虚拟音频输出设备
-    device_t device;
-
-    auto vb_matched = find_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-    if (vb_matched) {
-      hr = device_enum->GetDevice(vb_matched->second.c_str(), &device);
-      if (SUCCEEDED(hr) && device) {
-        BOOST_LOG(info) << "Using VB-Audio Virtual Cable for client mic redirection";
-      }
-    }
-
-    if (test_mode) {
-      const auto vb_capture = find_capture_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-      if (!vb_matched || !vb_capture || FAILED(hr) || !device) {
-        BOOST_LOG(warning) << "Microphone route test requires active VB-Cable render and capture endpoints";
-        cleanup();
-        return -1;
-      }
-    }
-
-    // 最后尝试使用默认的扬声器设备
-    if (!test_mode && (FAILED(hr) || !device)) {
-      hr = device_enum->GetDefaultAudioEndpoint(eRender, eConsole, &device);
-      if (SUCCEEDED(hr) && device) {
-        BOOST_LOG(info) << "Using default console audio output device for client mic redirection";
-      }
-    }
-
-    if (FAILED(hr) || !device) {
-      BOOST_LOG(error) << "No suitable audio output device available for client mic redirection";
+    // A client microphone must never be rendered to the host's default speakers.
+    // Live streams and the self-test require the same active VB-CABLE pair.
+    const match_fields_list_t cable { { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } };
+    const auto render = find_device_id(cable);
+    const auto capture = find_capture_device_id(cable);
+    if (!render || !capture) {
+      BOOST_LOG(warning) << "Microphone redirection requires active VB-Cable render and capture endpoints";
       cleanup();
       return -1;
     }
+
+    device_t device;
+    hr = device_enum->GetDevice(render->second.c_str(), &device);
+    if (FAILED(hr) || !device) {
+      BOOST_LOG(error) << "Failed to open VB-Cable render endpoint: [0x" << util::hex(hr).to_string_view() << "]";
+      cleanup();
+      return -1;
+    }
+
+    BOOST_LOG(info) << "Using VB-Audio Virtual Cable for client mic redirection";
 
     // 激活 IAudioClient
     auto status = device->Activate(
@@ -263,6 +235,14 @@ namespace platf::audio {
       audio_client->Stop();
       cleanup();
       return -1;
+    }
+
+    // Only change defaults once the cable is open and ready for writes.
+    if (!test_mode) {
+      store_original_audio_settings();
+      if (setup_vb_cable_mic_loopback(render->second, capture->second) != 0) {
+        BOOST_LOG(warning) << "Failed to configure VB-Cable defaults";
+      }
     }
 
     // 设置MMCSS优先级
@@ -410,22 +390,6 @@ namespace platf::audio {
     return total_bytes_written;
   }
 
-  int
-  mic_write_wasapi_t::detect_virtual_audio_device() {
-    BOOST_LOG(info) << "Checking virtual audio device for client mic redirection";
-
-    // 检查VB-Cable虚拟设备
-    auto vb_matched = find_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-    if (vb_matched) {
-      BOOST_LOG(info) << "Found existing VB-Audio Virtual Cable device";
-      virtual_device_type = VirtualDeviceType::VB_CABLE;
-      return 0;  // 设备已存在
-    }
-
-    BOOST_LOG(warning) << "VB-Cable is unavailable; manage the component in Sunshine Control Panel";
-    return -1;
-  }
-
   std::optional<matched_field_t>
   mic_write_wasapi_t::find_device_id(const match_fields_list_t &match_list) {
     if (match_list.empty() || !device_enum) {
@@ -434,7 +398,7 @@ namespace platf::audio {
 
     collection_t collection;
     auto status = device_enum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection);
-    if (FAILED(status)) {
+    if (FAILED(status) || !collection) {
       BOOST_LOG(error) << "Couldn't enumerate render devices: [0x"sv << util::hex(status).to_string_view() << ']';
       return std::nullopt;
     }
@@ -450,7 +414,7 @@ namespace platf::audio {
 
     collection_t collection;
     auto status = device_enum->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &collection);
-    if (FAILED(status)) {
+    if (FAILED(status) || !collection) {
       BOOST_LOG(error) << "Couldn't enumerate capture devices: [0x"sv << util::hex(status).to_string_view() << ']';
       return std::nullopt;
     }
@@ -467,14 +431,14 @@ namespace platf::audio {
     std::vector<std::wstring> matched(match_list.size());
     for (auto x = 0; x < count; ++x) {
       device_t device;
-      collection->Item(x, &device);
+      if (FAILED(collection->Item(x, &device)) || !device) continue;
 
       wstring_t wstring_id;
-      device->GetId(&wstring_id);
+      if (FAILED(device->GetId(&wstring_id)) || !wstring_id) continue;
       std::wstring device_id = wstring_id.get();
 
       prop_t prop;
-      device->OpenPropertyStore(STGM_READ, &prop);
+      if (FAILED(device->OpenPropertyStore(STGM_READ, &prop)) || !prop) continue;
 
       prop_var_t adapter_friendly_name;
       prop_var_t device_friendly_name;
@@ -497,7 +461,7 @@ namespace platf::audio {
               break;
 
             case match_field_e::adapter_friendly_name:
-              match_value = adapter_friendly_name.prop.pwszVal;
+              if (adapter_friendly_name.prop.vt == VT_LPWSTR) match_value = adapter_friendly_name.prop.pwszVal;
               break;
 
             case match_field_e::device_description:
@@ -552,55 +516,8 @@ namespace platf::audio {
   }
 
   int
-  mic_write_wasapi_t::setup_virtual_mic_loopback() {
-    if (virtual_device_type == VirtualDeviceType::NONE) {
-      BOOST_LOG(warning) << "No virtual device available for loopback setup";
-      return -1;
-    }
-
-    BOOST_LOG(info) << "Setting up virtual microphone loopback for client mic redirection";
-
-    // 根据虚拟设备类型设置循环
-    switch (virtual_device_type) {
-      case VirtualDeviceType::STEAM:
-        return setup_steam_mic_loopback();
-      case VirtualDeviceType::VB_CABLE:
-        return setup_vb_cable_mic_loopback();
-      default:
-        BOOST_LOG(warning) << "Unknown virtual device type for loopback setup";
-        return -1;
-    }
-  }
-
-  int
-  mic_write_wasapi_t::setup_steam_mic_loopback() {
-    BOOST_LOG(info) << "Setting up Steam virtual microphone loopback";
-
-    // Steam Streaming Speakers 会自动循环到 Steam Streaming Microphone
-    // 我们需要确保Steam Streaming Microphone被设置为默认录音设备
-    if (auto steam_mic = find_capture_device_id({ { match_field_e::adapter_friendly_name, L"Steam Streaming Microphone" } })) {
-      HRESULT hr = set_default_device_all_roles(steam_mic->second);
-      if (FAILED(hr)) {
-        BOOST_LOG(error) << "Failed to set Steam Streaming Microphone as default device: [0x" << util::hex(hr).to_string_view() << "]";
-        return -1;
-      }
-    }
-    return 0;
-  }
-
-  int
-  mic_write_wasapi_t::setup_vb_cable_mic_loopback() {
-    BOOST_LOG(info) << "Setting up VB-Cable virtual microphone loopback";
-
-    // 1. 检查VB-Cable输入设备是否存在
-    auto vb_input = find_capture_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-    if (!vb_input) {
-      BOOST_LOG(warning) << "VB-Cable Input device not found";
-      return -1;
-    }
-
-    // 2. 设置VB-Cable为默认录音设备
-    HRESULT hr = set_default_device_all_roles(vb_input->second);
+  mic_write_wasapi_t::setup_vb_cable_mic_loopback(const std::wstring &render_id, const std::wstring &capture_id) {
+    HRESULT hr = set_default_device_all_roles(capture_id);
     if (FAILED(hr)) {
       BOOST_LOG(error) << "Failed to set VB-Cable as default device: [0x" << util::hex(hr).to_string_view() << "]";
       return -1;
@@ -608,14 +525,7 @@ namespace platf::audio {
     restoration_state.input_device_changed = true;
     BOOST_LOG(info) << "Successfully set VB-Cable as default recording device";
 
-    // 3. 检查VB-Cable输出设备
-    auto vb_output = find_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-    if (!vb_output) {
-      BOOST_LOG(info) << "VB-Cable output device not found, skipping output device check";
-      return 0;
-    }
-
-    // 4. 检查VB-Cable是否是默认播放设备
+    // 检查 VB-Cable 是否是默认播放设备
     device_t default_device;
     if (FAILED(device_enum->GetDefaultAudioEndpoint(eRender, eConsole, &default_device)) || !default_device) {
       BOOST_LOG(warning) << "Failed to get default playback device";
@@ -628,12 +538,12 @@ namespace platf::audio {
       return 0;
     }
 
-    if (default_id.get() != vb_output->second) {
+    if (default_id.get() != render_id) {
       BOOST_LOG(info) << "VB-Cable is not the default playback device, no need to switch";
       return 0;
     }
 
-    // 5. 寻找替代播放设备
+    // 寻找替代播放设备
     BOOST_LOG(info) << "VB-Cable is currently the default playback device, switching to alternative...";
     collection_t collection;
     if (FAILED(device_enum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection))) {
@@ -655,7 +565,7 @@ namespace platf::audio {
         continue;
       }
 
-      if (device_id.get() != vb_output->second) {
+      if (device_id.get() != render_id) {
         if (SUCCEEDED(set_default_device_all_roles(device_id.get()))) {
           BOOST_LOG(info) << "Successfully changed default playback device to: " << platf::to_utf8(device_id.get());
           // restoration_state.output_device_changed = true;
