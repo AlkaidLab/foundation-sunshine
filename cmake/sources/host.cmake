@@ -38,7 +38,7 @@ set(SUNSHINE_HOST_SOURCES
     src/display_device/vdd_mode_list.h
     src/display_device/vdd_settings.cpp src/display_device/vdd_settings.h
     src/display_device/display_device.h
-    src/display_device/vdd_control_ioctl.h
+    src/display_device/vdd_control_ioctl.h src/display_device/vdd_idle_restart.h
 
     # src
     src/upnp.cpp src/upnp.h

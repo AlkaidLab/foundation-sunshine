@@ -28,6 +28,20 @@ namespace display_device::vdd_utils {
 
   extern const std::chrono::milliseconds kDefaultDebounceInterval;
 
+  // Without a pending layout to restore, a connected but disabled physical
+  // output cannot replace the last active virtual screen.
+  inline bool
+  keep_headless_monitor(const device_info_map_t &devices, const std::string &vdd, bool restoring_layout) {
+    if (devices.empty()) return true;
+    const auto monitor = devices.find(vdd);
+    if (monitor == devices.end()) return false;
+    if (devices.size() == 1) return true;
+    if (restoring_layout || monitor->second.device_state == device_state_e::inactive) return false;
+    return std::none_of(devices.begin(), devices.end(), [&](const auto &entry) {
+      return entry.first != vdd && entry.second.device_state != device_state_e::inactive;
+    });
+  }
+
   // HDR亮度范围结构
   struct hdr_brightness_t {
     float max_nits = 1000.0f;
