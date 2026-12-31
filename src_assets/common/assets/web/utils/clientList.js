@@ -12,9 +12,9 @@ export function clientKind(client) {
 }
 
 const TEXTS = {
-  en: { pinPair: 'Pair with a PIN', pinPairText: 'Type the 4 digits the client shows', qrPair: 'Pair with a QR code', qrPairText: 'Scan it with the client', all: 'All', other: 'Other', filter: 'Device type', search: 'Filter clients', noMatch: 'No client matches',
+  en: { pinPair: 'Pair with a PIN', pinPairText: 'Type the 4 digits the client shows', qrPairText: 'Scan on the same local network', all: 'All', other: 'Other', filter: 'Device type', search: 'Filter clients', noMatch: 'No client matches',
     phone: 'Phones', tablet: 'Tablets', computer: 'PCs', mac: 'Macs', handheld: 'Handhelds', tv: 'TVs' },
-  zh: { pinPair: 'PIN 配对', pinPairText: '输入客户端显示的 4 位数字', qrPair: '二维码配对', qrPairText: '用客户端扫描', all: '全部', other: '其他', filter: '设备类型', search: '筛选客户端', noMatch: '没有匹配的客户端',
+  zh: { pinPair: 'PIN 配对', pinPairText: '输入客户端显示的 4 位数字', qrPairText: '用同一局域网内客户端扫码配对', all: '全部', other: '其他', filter: '设备类型', search: '筛选客户端', noMatch: '没有匹配的客户端',
     phone: '手机', tablet: '平板', computer: 'PC', mac: 'Mac', handheld: '掌机', tv: '电视' },
 }
 const KINDS = {

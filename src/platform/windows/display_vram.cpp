@@ -29,6 +29,7 @@ extern "C" {
 #include "src/image_enhancement/config.h"
 #include "display_cursor.h"
 #include "display_vram_internal.h"
+#include "hdr_analysis_input.h"
 #include "misc.h"
 #include "pre_encode_filter.h"
 #include "src/config.h"
@@ -68,7 +69,9 @@ namespace platf::dxgi {
     constexpr DWORD vdd_borrow_encoder_acquire_timeout_ms = 16;
     constexpr auto hdr_readback_submit_delay = std::chrono::milliseconds(40);
     constexpr auto vram_timing_telemetry_interval = std::chrono::seconds(5);
-    constexpr uint64_t vram_gpu_timing_sample_interval = 30;
+    // Keep this coprime with the three ordinary frames per HDR analysis cycle
+    // so timing samples rotate through all three positions.
+    constexpr uint64_t vram_gpu_timing_sample_interval = 31;
     constexpr uint64_t vram_hdr_gpu_timing_sample_interval = 4;
     constexpr size_t vram_gpu_timing_max_pending = 8;
 
@@ -451,7 +454,7 @@ namespace platf::dxgi {
         // Startup dummies have no capture domain. Keep them on the shader path
         // without configuring or disabling VPE before the first real frame.
         const bool vpe_eligible = vpe_converter && !img.dummy;
-        auto &img_ctx = img_ctx_map[img.id];
+        auto &img_ctx = image_context(img);
 
         // Open the shared capture texture with our ID3D11Device
         if (initialize_image_context(img, img_ctx)) {
@@ -744,8 +747,10 @@ namespace platf::dxgi {
         // output instead of reusing statistics from a different source/resampler.
         HdrAnalysisSource hdr_analysis_source;
         if (hdr_analysis_due) {
+          // Only the PS path consumes the draw input before releasing it.
+          auto *draw_srv = pixel_shader_draw && hdr_analysis_direct_ps ? conversion_input_srv : nullptr;
           hdr_analysis_source = vpe_used ? prepare_vpe_hdr_analysis_source() :
-                                          prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture);
+                                          prepare_hdr_analysis_source(hdr_analysis_snapshot_written, conversion_input_texture, draw_srv);
         }
 
         // A pixel-shader frame has to end with its conversion draw. After a compute
@@ -786,6 +791,11 @@ namespace platf::dxgi {
         }
       }
 
+      // Failed encoder attempts must not seed the shared capture baseline.
+      if (pending_hlg_peak) {
+        hlg_startup_sample = display->record_hlg_capture_peak(*pending_hlg_peak);
+        pending_hlg_peak.reset();
+      }
       return 0;
     }
 
@@ -816,6 +826,8 @@ namespace platf::dxgi {
 
     int
     configure_hdr_encoding(const ::video::sunshine_colorspace_t &colorspace, bool is_probe) {
+      hlg_startup_sample.reset();
+      pending_hlg_peak.reset();
       hdr_encoding_cbuf.reset();
       hdr_nominal_peak_nits = 1000.0f;
 
@@ -823,14 +835,12 @@ namespace platf::dxgi {
       HdrEncodingParams params {};
       if (::video::colorspace_is_hlg(colorspace)) {
         SS_HDR_METADATA metadata {};
-        // Use the effective capture-display metadata as the single source of
-        // truth. VDD reports the client-mapped capabilities here; a physical
-        // output reports the values after Windows applies its HDR color profile.
-        const bool has_display_peak =
-          display->get_hdr_metadata(metadata) && metadata.maxDisplayLuminance > 0;
-        // HLG needs the nominal display peak for its inverse OOTF.
-        const float peak_nits = has_display_peak ?
-                                  static_cast<float>(metadata.maxDisplayLuminance) : 1000.0f;
+        const std::uint16_t capture_peak = display->get_hdr_metadata(metadata) ?
+                                             metadata.maxDisplayLuminance : 0;
+        const float peak_nits = ::hdr::resolve_hlg_peak(capture_peak, hlg_target);
+        if (!is_probe) {
+          pending_hlg_peak = capture_peak;
+        }
         hdr_nominal_peak_nits = peak_nits;
         const float system_gamma = ::video::hlg_system_gamma(peak_nits);
         params.nominalPeakNits = peak_nits;
@@ -841,9 +851,8 @@ namespace platf::dxgi {
         BOOST_LOG(is_probe ? debug : info)
           << "HLG conversion: BT.2100 inverse OOTF, nominal display peak "
           << peak_nits << " nits, system gamma " << system_gamma
-          << (has_display_peak
-                ? " (capture display metadata)"
-                : " (1000-nit fallback)");
+          << " (capture=" << capture_peak
+          << ", target=" << (hlg_target.reported ? hlg_target.max_nits : 0.0f) << " nits)";
       }
       else if (!::video::colorspace_is_hdr(colorspace) && display->is_hdr()) {
         // The Method B input is absolute scRGB. Windows has already applied
@@ -1301,6 +1310,7 @@ namespace platf::dxgi {
       ::video::hdr_metadata::formats_t supported_formats,
       const ::video::config_t &config,
       bool supports_dolby_vision = false) {
+      hlg_target = config.hdr_capabilities;
       encoder_metadata_formats = supported_formats;
       encoder_supports_dolby_vision = supports_dolby_vision;
       negotiated_dynamic_hdr_format = config.dynamic_hdr_format;
@@ -1507,6 +1517,18 @@ namespace platf::dxgi {
       }
     };
 
+    encoder_img_ctx_t &
+    image_context(const img_d3d_t &img) {
+      if (!img.borrowed_vdd_texture) {
+        return img_ctx_map[img.id];
+      }
+
+      // A pool image can alternate between owned copies and different VDD slots.
+      // Release its previous private copy when returning to direct capture.
+      img_ctx_map.erase(img.id);
+      return vdd_texture_contexts[img.capture_texture.get()];
+    }
+
     int
     initialize_image_context(const img_d3d_t &img, encoder_img_ctx_t &img_ctx) {
       // If we've already opened the shared texture, we're done
@@ -1548,7 +1570,9 @@ namespace platf::dxgi {
 
       img_ctx.capture_texture_p = img.capture_texture.get();
 
-      img_ctx.img_weak = img.weak_from_this();
+      if (!img.borrowed_vdd_texture) {
+        img_ctx.img_weak = img.weak_from_this();
+      }
 
       return 0;
     }
@@ -2099,6 +2123,8 @@ namespace platf::dxgi {
     buf_t color_matrix;
     buf_t hdr_encoding_cbuf;
     float hdr_nominal_peak_nits = 1000.0f;
+    std::optional<std::uint16_t> pending_hlg_peak;
+    std::shared_ptr<const std::uint16_t> hlg_startup_sample;
 
     blend_t blend_disable;
     sampler_state_t sampler_linear;
@@ -2132,6 +2158,7 @@ namespace platf::dxgi {
     std::uint64_t filter_handoff_generation = 0;
 
     std::shared_ptr<display_base_t> display;
+    ::hdr::client_display_capabilities_t hlg_target;
 
     vs_t convert_Y_or_YUV_vs;
     ps_t convert_Y_or_YUV_ps;
@@ -2148,6 +2175,11 @@ namespace platf::dxgi {
 
     device_t device;
     device_ctx_t device_ctx;
+
+    // The display keeps each VDD slot texture alive for this device's lifetime.
+    // Pool images can change slots. Cache the import per source texture and
+    // encoder device, but still acquire and return the keyed mutex every frame.
+    std::map<texture2d_t::const_pointer, encoder_img_ctx_t> vdd_texture_contexts;
 
     std::unique_ptr<::amf::amf_vpe_d3d11> vpe_converter;
     std::string vpe_fallback_reason;
@@ -2184,6 +2216,8 @@ namespace platf::dxgi {
     cs_t hdr_pass1_cs;                     // First pass: per-tile analysis
     cs_t hdr_pass2_cs;                     // Second pass: global reduction
     D3D11_TEXTURE2D_DESC hdr_analysis_input_desc {}; // Matches the full-frame analysis constant buffer
+    bool hdr_analysis_direct_ps = false;
+    bool hdr_analysis_direct_logged = false;
     std::chrono::steady_clock::time_point hdr_analysis_input_retry_at {};
     texture2d_t hdr_analysis_input_tex;    // Allocated on the first compatible full-frame fallback
     shader_res_t hdr_analysis_input_srv;   // SRV for the copied HDR frame
@@ -2586,7 +2620,8 @@ namespace platf::dxgi {
     HdrAnalysisSource
     prepare_hdr_analysis_source(
       bool snapshot_written,
-      ID3D11Texture2D *encoder_texture) {
+      ID3D11Texture2D *encoder_texture,
+      ID3D11ShaderResourceView *draw_srv) {
       if (snapshot_written) {
         return {
           hdr_analysis_snapshot_srv.get(),
@@ -2594,8 +2629,6 @@ namespace platf::dxgi {
         };
       }
 
-      // Pixel-shader fallback: preserve the source outside the encoder keyed
-      // mutex, then analyze the same unmodified scRGB signal used for encoding.
       if (!encoder_texture) {
         return {};
       }
@@ -2614,6 +2647,14 @@ namespace platf::dxgi {
         // incompatible resources and reusing stale luminance metadata.
         return {};
       }
+      if (can_reuse_hdr_analysis_srv(encoder_texture, draw_srv)) {
+        if (!hdr_analysis_direct_logged) {
+          BOOST_LOG(info) << "[vram] HDR analysis using pixel shader input directly"sv;
+          hdr_analysis_direct_logged = true;
+        }
+        return { draw_srv, hdr_analysis_cbuf.get() };
+      }
+
       if (!hdr_analysis_input_tex) {
         const auto now = std::chrono::steady_clock::now();
         if (now < hdr_analysis_input_retry_at) return {};
@@ -2897,6 +2938,8 @@ namespace platf::dxgi {
       cs_writes_output_directly = false;
       cs_for_p010 = false;
       cs_is_scaled = false;
+      hdr_analysis_direct_ps = false;
+      hdr_analysis_direct_logged = false;
       cs_p010.reset();
       cs_p010_hdr_analysis.reset();
       cs_nv12_pass.reset();
@@ -2938,7 +2981,13 @@ namespace platf::dxgi {
       }
 
       // Phase 2B: scaling supported via *_scaled variants. Rotation still TBD.
-      const bool is_scaled = (active_w != display->width || active_h != display->height);
+      // WGC window capture delivers a window-sized image. The native variants read
+      // the source at output coordinates, so only a source that matches the output
+      // may take them; anything else needs the scaled variants.
+      int input_width = display->width;
+      int input_height = display->height;
+      display->get_capture_size(input_width, input_height);
+      const bool is_scaled = (active_w != input_width || active_h != input_height);
       if (display->display_rotation != DXGI_MODE_ROTATION_UNSPECIFIED &&
           display->display_rotation != DXGI_MODE_ROTATION_IDENTITY) {
         cs_fallback_reason = "rotation";
@@ -2947,10 +2996,12 @@ namespace platf::dxgi {
 
       // Automatic mode uses the compute path where it has a clear payoff:
       // scaling, or fusing HDR conversion with luminance-analysis sampling.
-      // NVIDIA is left out of the native-size fusion (reproduced on an RTX 4070):
-      // after a compute dispatch the 3D engine keeps reporting this context as
-      // busy until the next full pixel-shader draw, so those frames have to end
-      // with the conversion draw.
+      // NVIDIA is left out of the native-size fusion for monitor capture
+      // (reproduced on an RTX 4070): after a compute dispatch the 3D engine keeps
+      // reporting this context as busy until the next full pixel-shader draw, so
+      // those frames have to end with the conversion draw. WGC window capture
+      // keeps the fusion: its source has the window size, which the pixel-shader
+      // analysis fallback rejects when it differs from the display size.
       const auto &cfg = config::video.capture_compute_shader;
       if (cfg == "off") {
         cs_fallback_reason = "disabled";
@@ -2964,8 +3015,10 @@ namespace platf::dxgi {
           SUCCEEDED(dxgi_device->GetAdapter(&adapter)) && adapter) {
         nvidia_adapter = SUCCEEDED(adapter->GetDesc(&adapter_desc)) && adapter_desc.VendorId == 0x10de;
       }
-      const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_adapter;
+      const bool nvidia_monitor_capture = nvidia_adapter && display->captures_monitor;
+      const bool fuse_native_hdr_analysis = is_p010 && hdr_analysis_enabled && !nvidia_monitor_capture;
       if (cfg == "auto" && !is_scaled && !fuse_native_hdr_analysis) {
+        hdr_analysis_direct_ps = is_p010 && hdr_analysis_enabled && nvidia_monitor_capture;
         cs_fallback_reason = "not_beneficial";
         return;
       }
@@ -3174,7 +3227,7 @@ namespace platf::dxgi {
       } layout = {
         { active_offset_x, active_offset_y },
         { active_w, active_h },
-        { display->width, display->height },
+        { input_width, input_height },
         { 0, 0 },
       };
       cs_layout_cbuf = make_buffer(device.get(), layout);
@@ -3278,7 +3331,7 @@ namespace platf::dxgi {
         BOOST_LOG(info) << "CS RGB->P010 fast path enabled ("
                         << (use_pq ? "PQ" : "HLG") << ", "
                         << (is_scaled ? "scaled, " : "")
-                        << display->width << "x" << display->height << " -> "
+                        << input_width << "x" << input_height << " -> "
                         << active_w << "x" << active_h
                         << " into " << out_width << "x" << out_height
                         << (cs_writes_output_directly ? ", direct UAV" : ", scratch+CopyResource")
@@ -3290,7 +3343,7 @@ namespace platf::dxgi {
                         << (is_scaled ? ", scaled" : "")
                         << (has_pass ? ", passthrough" : "")
                         << (has_lin ? ", linear" : "")
-                        << ", " << display->width << "x" << display->height << " -> "
+                        << ", " << input_width << "x" << input_height << " -> "
                         << active_w << "x" << active_h
                         << " into " << out_width << "x" << out_height
                         << (cs_writes_output_directly ? ", direct UAV" : ", scratch+CopyResource")
@@ -3500,6 +3553,9 @@ namespace platf::dxgi {
       base_.apply_colorspace(colorspace);
       if (base_.init_output(conversion_output_.get(), config.width, config.height, colorspace, video_format) != 0) {
         return false;
+      }
+      if (::video::colorspace_is_hlg(colorspace)) {
+        hlg_nominal_peak_nits = static_cast<std::uint16_t>(std::lround(base_.hdr_nominal_peak_nits));
       }
       if (dynamic_metadata && !base_.hdr_luminance_analysis_available()) {
         BOOST_LOG(warning) << "PyroWave dynamic HDR requires the HDR luminance analyzer";

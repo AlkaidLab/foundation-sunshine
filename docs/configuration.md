@@ -26,31 +26,62 @@ editing the `conf` file in a text editor. Use the examples as reference.
 ### Remote connection
 
 Edit `remote_connect/remote-connect.json` in Sunshine's application data directory,
-beside `remote-host-key.json`. Sunshine creates the file with restricted access.
-If the host key exists but the network settings are lost, restore
-`remote-connect.json` from a private backup.
+beside `remote-host-key.json`. Sunshine creates the file with restricted access. EasyTier is
+disabled by default. Set a Sunshine Web UI username and password before enabling it.
 
-Each entry in `providers` has its own
-`enabled` switch; they are independent, not a selection list. Only EasyTier is implemented today.
-In version 1, `providers.easytier.enabled` is always a boolean and defaults to `false`.
-Set it to `true` to enable EasyTier. Inside that entry, `virtual_ip`, `network_name`, and
-`network_secret` identify the host's overlay network. An empty `peer` uses the built-in
-discovery endpoints; `profile` is retained for compatibility only. Existing EasyTier command-line
-overrides apply only to that entry for the current process. They do not change the saved values.
+The following example shows a new host with one saved node. Replace the example address with
+your own secure-mode EasyTier server. On an existing host, keep the generated identity fields.
 
-To disable EasyTier, set only `providers.easytier.enabled` to `false` and keep the network credentials.
-If `remote-host-key.json` exists and any of `virtual_ip`, `network_name`, or `network_secret`
-is empty after command-line overrides, Sunshine rejects the entire edit, including `enabled`.
-Even without a host key, clearing a previously nonempty network identity field during hot reload
-rejects the entire edit.
-After editing, restart Sunshine or explicitly apply the saved settings with an authenticated
-WebUI POST to `/api/remote-connect/apply` (JSON body `{}`). A failed EasyTier
-start is retried with increasing delays. Changing an active setting restarts only EasyTier
-and may disconnect remote clients. A missing or incomplete file during editing
-does not replace the running settings. If EasyTier starts while the file is incomplete,
-restore the file and apply it before restarting Sunshine so any generated network settings
-can be saved. Back up the file privately; do not include it in
-support logs. The host identity and device authorizations remain in their own files.
+~~~json
+{
+  "version": 1,
+  "providers": {
+    "easytier": {
+      "enabled": false,
+      "virtual_ip": "",
+      "network_name": "",
+      "network_secret": "",
+      "peer": "udp://server.example:11010",
+      "profile": "",
+      "custom_peer": "udp://server.example:11010",
+      "custom_backup_peers": [],
+      "saved_peers": ["udp://server.example:11010"],
+      "peer_names": {"udp://server.example:11010": "Home node"},
+      "disabled_clients": []
+    }
+  }
+}
+~~~
+
+Sunshine generates `virtual_ip`, `network_name`, and `network_secret` for the host's network.
+To turn off remote access, set `enabled` to `false` and keep those values. If the host key exists
+and the network identity is missing, restore the configuration from a private backup. Sunshine
+rejects incomplete identity changes, including attempts to clear these fields during a reload.
+
+The Web UI accepts `host:port` for UDP and normalizes addresses when you save them. If you edit
+the file by hand, Sunshine rejects addresses that are not already in canonical form. Use
+`udp://host:port` or `tcp://host:port` with a lowercase scheme, a lowercase ASCII domain name
+without a trailing dot (Punycode for internationalized names), and a port from 1 to 65535
+without leading zeros. For IPv6, enclose the address in brackets. When in doubt, save the node
+in the Web UI and copy the exact address from `saved_peers`.
+
+Save up to 128 addresses in `saved_peers`. Optional names in `peer_names` appear only on the host.
+Choose one saved address as the primary node in `custom_peer` and up to two other saved addresses
+in `custom_backup_peers`. Bind at least one node before enabling EasyTier.
+
+Keep the legacy fields `peer` and `profile`. When you change node bindings in the Web UI, Sunshine
+copies the primary address to `peer` for older hosts. If you edit `custom_peer` by hand, update
+`peer` to match, including when clearing the address. Restarting Sunshine or applying the file
+leaves `peer` unchanged, so an older host could use the previous node after a rollback.
+
+Sunshine imports `peer` when reading files that predate the node list. It writes version 2
+when `disabled_clients` lists paused devices or a network reset is pending.
+
+After editing, restart Sunshine or apply the saved settings with an authenticated WebUI POST to
+`/api/remote-connect/apply` (JSON body `{}`). Changing the bound nodes restarts EasyTier and may
+briefly disconnect remote clients. Renaming a node or editing an unbound node keeps the connection
+running. Command-line overrides apply only to the current process. Back up the file privately and
+keep it out of support logs. Sunshine stores the host key and device authorizations separately.
 
 ### Windows capture session
 
@@ -2344,7 +2375,11 @@ provide the desktop of a separate RDP session.
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="3">Choices</td>
+        <td rowspan="4">Choices</td>
+        <td>auto</td>
+        <td>Native NVENC uses one pass for HEVC and AV1 with CBR or VBR from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.</td>
+    </tr>
+    <tr>
         <td>disabled</td>
         <td>One pass (fastest)</td>
     </tr>

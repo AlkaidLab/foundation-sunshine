@@ -69,7 +69,7 @@ namespace nvhttp::dynamic_params {
     });
 
     try {
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       auto bitrate_param = args.find("bitrate");
       auto clientname_param = args.find("clientname");
 
@@ -146,7 +146,7 @@ namespace nvhttp::dynamic_params {
     });
 
     try {
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       auto param_type_param = args.find("type");
       auto param_value_param = args.find("value");
       auto clientname_param = args.find("clientname");

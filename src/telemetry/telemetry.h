@@ -99,9 +99,11 @@ namespace telemetry {
     std::string sparxie_game;  ///< its game as a catalogue id; empty for any other app
     std::string encoder;  ///< the encoder family (nvenc, quicksync, amdvce, vaapi, videotoolbox, software); lower-case word
     std::string capture_backend;  ///< the configured capture method (wgc, ddx, dxgi, ...), "auto" when none is configured
+    remote::path_e network_path = remote::path_e::unknown;
     bool altp = false;  ///< the session runs over ALTP (no such flag on this branch line yet: the stream code passes false)
   };
   void stream_started(const stream_info_t &info);
+  void video_peer_changed(std::uint32_t session_id) noexcept;
   /** `clip_offer` and `clip_flow` are the clipboard words of the session (clipboard_bridge::offer_name and none | ok | dropped); empty leaves them out. */
   void stream_ended(std::uint32_t session_id, std::string_view stop_reason, std::string_view clip_offer = {}, std::string_view clip_flow = {});
   /** The host's encoder family now (video::active_encoder_name), asked for by the sender for a stream that began before the encoder was known. Set once after start(). */

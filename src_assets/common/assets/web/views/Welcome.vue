@@ -1,5 +1,6 @@
 <template>
   <div class="m-app m-root welcome-page">
+    <PinTargetDialog ref="pinTarget" :locale="selectedLocale" />
     <MGuideFlow
       :steps="steps"
       :state="flowState"
@@ -16,6 +17,7 @@
 </template>
 
 <script setup>
+import PinTargetDialog from '../components/PinTargetDialog.vue'
 import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
@@ -32,7 +34,8 @@ const selectedLocale = ref('en')
 
 // Nothing is asked about what is sent: the first screen tells once (the notice of the shared guide) and 关于 › 隐私 holds the switches
 const steps = buildGuideSteps({ skip: ['update'] })
-const { state, callbacks: hostCallbacks } = useGuide()
+const pinTarget = ref(null)
+const { state, callbacks: hostCallbacks } = useGuide(() => pinTarget.value?.choose())
 state.account.exists = false
 // The language of the first screen: 跟随系统 (the default, stored as such) or a language; shown at once
 const localeChoice = ref(LOCALE_SYSTEM)

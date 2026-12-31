@@ -20,10 +20,10 @@ namespace {
 
   Report
   build(std::uint32_t flags, std::uint8_t lt = 0, std::uint8_t rt = 0, std::int16_t lx = 0, std::int16_t ly = 0,
-    std::int16_t rx = 0, std::int16_t ry = 0) {
+    std::int16_t rx = 0, std::int16_t ry = 0, bool back_as_touchpad_click = false) {
     AlkDs5State state { sizeof(state), ALK_DS5_CORE_ABI_VERSION, 0, 1, 0, bm::hat(flags), lt, rt, 0,
       bm::stick_x(lx), bm::stick_y(ly), bm::stick_x(rx), bm::stick_y(ry), 0 };
-    state.buttons = bm::buttons(flags, lt, rt);
+    state.buttons = bm::buttons(flags, lt, rt, back_as_touchpad_click);
     Report report {};
     std::size_t length = 0;
     EXPECT_EQ(alk_ds5_build_input_report(&state, report.data(), report.size(), &length), ALK_DS5_OK);
@@ -61,6 +61,27 @@ namespace {
     EXPECT_EQ(report[byte0], 0x08);
     EXPECT_EQ(report[byte1], 0);
     EXPECT_EQ(report[byte2], 0);
+  }
+
+  TEST(Ds5ButtonMap, BackMappingReplacesCreateWithoutChangingOtherButtons) {
+    const auto flags = fl::back | fl::start | fl::home | fl::misc | fl::a;
+    // Changing the option while Back is held replaces the previous bit on the next report.
+    for (const bool enabled : { false, true, false }) {
+      const auto report = build(flags, 0, 0, 0, 0, 0, 0, enabled);
+      EXPECT_EQ(report[byte0], 0x28);  // cross, hat released
+      EXPECT_EQ(report[byte1], enabled ? 0x20 : 0x30);  // options, optional Create
+      EXPECT_EQ(report[byte2], enabled ? 0x07 : 0x05);  // PS, mute, optional touchpad click
+    }
+  }
+
+  TEST(Ds5ButtonMap, BackAndTouchpadReleaseIndependentlyWhenMappedToTheSameClick) {
+    // Release either source first; the click stays pressed until both sources are up.
+    for (const auto flags : { fl::back, fl::back | fl::touchpad, fl::touchpad, 0u,
+           fl::touchpad, fl::back | fl::touchpad, fl::back, 0u }) {
+      const auto report = build(flags, 0, 0, 0, 0, 0, 0, true);
+      EXPECT_EQ(report[byte1], 0);  // never also press Create
+      EXPECT_EQ(report[byte2], flags ? 0x02 : 0x00);
+    }
   }
 
   TEST(Ds5ButtonMap, TriggersSetTheDigitalBitFromTheAnalogValue) {

@@ -13,7 +13,7 @@
 #include <optional>
 #include <system_error>
 
-#include "file_mapping_base64.h"
+#include "src/http/types.h"
 
 namespace file_mapping::operations {
   namespace {
@@ -336,7 +336,7 @@ namespace file_mapping::operations {
       out["total_size"] = total_size;
       out["eof"] = offset + bytes_read >= total_size;
       out["encoding"] = "base64";
-      out["data"] = file_mapping::base64::encode(bytes.data(), bytes.size());
+      out["data"] = web::encode_base64(bytes);
       return out;
     }
   }  // namespace

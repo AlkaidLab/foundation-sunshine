@@ -20,6 +20,7 @@
 #include "crypto.h"
 #include "session_info.h"
 #include "streaming/dynamic_param_session.h"
+#include "telemetry/remote.h"
 #include "video.h"
 
 namespace rtsp_stream {
@@ -78,6 +79,7 @@ namespace stream {
     uint32_t encryptionFlagsEnabled;
 
     std::optional<int> gcmap;
+    telemetry::remote::path_e network_path = telemetry::remote::path_e::unknown;
   };
 
   namespace session {
@@ -154,6 +156,9 @@ namespace stream {
   namespace session {
     std::shared_ptr<session_t>
     alloc(config_t &config, rtsp_stream::launch_session_t &launch_session);
+    enum class broadcast_result_e { ready, busy, failed };
+    broadcast_result_e
+    acquire_broadcast(session_t &session, bool guarded_resume);
     int
     start(session_t &session, const std::string &addr_string);
     void

@@ -269,13 +269,18 @@ namespace platf {
       &AdministratorsGroup);
     if (ret) {
       if (!CheckTokenMembership(user_token, AdministratorsGroup, &ret)) {
+        // Capture the error before the log statement. BOOST_LOG allocates and formats
+        // the record internally, which resets the thread's last-error value before it
+        // is finally streamed, so reading GetLastError() inline always reported 0.
+        const DWORD last_error = GetLastError();
         ret = false;
-        BOOST_LOG(error) << "Failed to verify token membership for administrative access: " << GetLastError();
+        BOOST_LOG(error) << "Failed to verify token membership for administrative access: " << last_error;
       }
       FreeSid(AdministratorsGroup);
     }
     else {
-      BOOST_LOG(error) << "Unable to allocate SID to check administrative access: " << GetLastError();
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(error) << "Unable to allocate SID to check administrative access: " << last_error;
     }
 
     return ret;
@@ -417,7 +422,9 @@ namespace platf {
     // Elevation - Limited: User is an admin, has UAC enabled.
     // Elevation - Full:    User is an admin, has UAC disabled.
     if (!GetTokenInformation(userToken, TokenElevationType, &elevationType, sizeof(TOKEN_ELEVATION_TYPE), &dwSize)) {
-      BOOST_LOG(debug) << "Retrieving token information failed: " << GetLastError();
+      // Capture before logging: BOOST_LOG may reset the thread's last-error value.
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(debug) << "Retrieving token information failed: " << last_error;
       CloseHandle(userToken);
       return nullptr;
     }
@@ -436,7 +443,9 @@ namespace platf {
       // Retrieve the administrator token that is linked to the limited token
       if (!GetTokenInformation(userToken, TokenLinkedToken, reinterpret_cast<void *>(&linkedToken), sizeof(TOKEN_LINKED_TOKEN), &dwSize)) {
         // If the retrieval failed, log an error message and return null
-        BOOST_LOG(error) << "Retrieving linked token information failed: " << GetLastError();
+        // Capture before logging: BOOST_LOG may reset the thread's last-error value.
+        const DWORD last_error = GetLastError();
+        BOOST_LOG(error) << "Retrieving linked token information failed: " << last_error;
         CloseHandle(userToken);
 
         // There is no scenario where this should be hit, except for an actual error.
@@ -483,6 +492,31 @@ namespace platf {
     if (selection.query_failed) return false;
     if (selection.session_id == 0xffffffffu) return true;
     return WTSQueryUserToken(selection.session_id, &token) != FALSE;
+  }
+
+  std::wstring
+  user_wallpaper_setting(std::wstring &owner) {
+    owner.clear();
+    bool system = false;
+    HANDLE token = nullptr;
+    if (!query_local_credential_owner(system, token) || !token) return {};
+    const auto close = util::fail_guard([&]() { CloseHandle(token); });
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size)) return {};
+    LPWSTR sid = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, &sid)) return {};
+    const auto free_sid = util::fail_guard([&]() { LocalFree(sid); });
+    owner = sid;
+    const auto key = owner + L"\\Control Panel\\Desktop";
+    wchar_t path[MAX_PATH] {};
+    size = sizeof(path);
+    if (RegGetValueW(HKEY_USERS, key.c_str(), L"Wallpaper", RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) return {};
+    // Do not probe network paths on behalf of an asset request.
+    if (path[1] != L':' || path[2] != L'\\') return {};
+    wchar_t drive[] { path[0], L':', L'\\', 0 };
+    if (GetDriveTypeW(drive) != DRIVE_FIXED) return {};
+    return path;
   }
 
   bool
@@ -535,7 +569,9 @@ namespace platf {
     // Allocate memory for the SID structure
     SystemSid = LocalAlloc(LMEM_FIXED, dwSize);
     if (SystemSid == nullptr) {
-      BOOST_LOG(error) << "Failed to allocate memory for the SID structure: " << GetLastError();
+      // Capture before logging: BOOST_LOG may reset the thread's last-error value.
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(error) << "Failed to allocate memory for the SID structure: " << last_error;
       return false;
     }
 
@@ -544,12 +580,14 @@ namespace platf {
     if (ret) {
       // Check if the current process token contains this SID
       if (!CheckTokenMembership(nullptr, SystemSid, &ret)) {
-        BOOST_LOG(error) << "Failed to check token membership: " << GetLastError();
+        const DWORD last_error = GetLastError();
+        BOOST_LOG(error) << "Failed to check token membership: " << last_error;
         ret = false;
       }
     }
     else {
-      BOOST_LOG(error) << "Failed to create a SID for the local system account. This may happen if the system is out of memory or if the SID buffer is too small: " << GetLastError();
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(error) << "Failed to create a SID for the local system account. This may happen if the system is out of memory or if the SID buffer is too small: " << last_error;
     }
 
     // Free the memory allocated for the SID structure

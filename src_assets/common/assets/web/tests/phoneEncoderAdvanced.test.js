@@ -14,7 +14,7 @@ import { labelPx, segFits, segNeed } from '../composables/useSegFit.js'
 //   - every button of every group can be pressed and sets the setting; every switch toggles
 // and the desktop (a 1280 px window) keeps its groups. The fake DOM has no layout: `layout()` gives every row the width a phone gives it.
 const require = createRequire(import.meta.url)
-const { reactive } = require('vue')
+const { reactive, h: render } = require('vue')
 
 let h
 let Nvenc
@@ -104,6 +104,11 @@ test('the desktop keeps its groups: at 1280 px the same choices are buttons', as
   const page = await h.mount(Nvenc, { platform: 'windows', config }, {}, { messages: zh })
   const keys = groups(page.root).map((g) => g.key)
   for (const key of ['nvenc_preset', 'nvenc_twopass', 'nvenc_rate_control']) assert.ok(keys.includes(key), `${key} is buttons on the desktop`)
+  const passes = groups(page.root).find((g) => g.key === 'nvenc_twopass')
+  const auto = passes.labels.indexOf(zh.config.nvenc_twopass_auto)
+  assert.ok(auto >= 0)
+  await page.press(passes.radios[auto])
+  assert.equal(config.nvenc_twopass, 'auto')
   page.unmount()
 })
 
@@ -141,6 +146,30 @@ test('the advanced page of 显示 on a phone: its choices fit and work, its swit
   await page.press(options()[1])
   assert.equal(config.capture, 'vdd')
   page.unmount()
+})
+
+test('encoder search opens the requested settings without switching encoders', async (t) => {
+  layout(390)
+  const DisplayEncoding = (await h.load('/configs/tabs/display/DisplayEncoding.vue')).default
+  const config = { encoder: 'software' }
+  const props = reactive({ platform: 'windows', config, encoders: [{ id: 'sw' }, { id: 'nv' }], focus: 'nvenc_twopass' })
+  const page = await h.mount(() => render(DisplayEncoding, { ...props }))
+  t.after(() => page.unmount())
+  const expander = () => findAll(page.root, (n) =>
+    n.tagName === 'button' && /\bm-expander__head\b/.test(n.className || n.attrs.class || ''))[0]
+
+  assert.equal(findAll(page.root, (n) => n.attrs['data-cfg'] === 'nvenc_twopass').length, 1)
+  assert.equal(expander().attrs['aria-expanded'], 'true')
+  assert.equal(config.encoder, 'software')
+
+  await page.press(expander())
+  props.focus = ''
+  await page.settle()
+  assert.equal(expander().attrs['aria-expanded'], 'false')
+  props.focus = 'nvenc_twopass'
+  await page.settle()
+  assert.equal(expander().attrs['aria-expanded'], 'true')
+  assert.equal(config.encoder, 'software')
 })
 
 test('the rule itself: what a group of buttons needs', () => {

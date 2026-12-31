@@ -1,9 +1,10 @@
 #pragma once
 
+#include "types.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -11,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include <boost/function.hpp>
 
 namespace remote_connect {
   using lan_bytes_t = std::array<std::uint8_t, 32>;
@@ -20,6 +23,7 @@ namespace remote_connect {
   struct lan_client_identity_t {
     std::string uuid;
     lan_bytes_t certificate_sha256 {};
+    connection_source_t source {};
   };
 
   class lan_enrollment_t;
@@ -62,7 +66,7 @@ namespace remote_connect {
   class lan_enrollment_t {
   public:
     using clock_t = std::chrono::steady_clock;
-    using clock_source_t = std::function<clock_t::time_point()>;
+  using clock_source_t = boost::function<clock_t::time_point()>;
     lan_enrollment_t();
     explicit lan_enrollment_t(clock_source_t clock_source);
     ~lan_enrollment_t();
@@ -78,11 +82,15 @@ namespace remote_connect {
     std::optional<lan_approval_t>
     request_approval(const proven_lan_device_t &device, const lan_bytes_t &request_id);
     std::optional<lan_approval_t>
-    pending_approval(std::string_view uuid);
+    pending_approval(std::string_view uuid, bool include_approved = false);
     bool
     approve(std::string_view uuid, const lan_bytes_t &request_id);
     void
+    clear_invite_approvals(std::string_view invite_id);
+    void
     clear_approvals(std::optional<std::string_view> uuid = std::nullopt);
+    void
+    expire(clock_t::time_point now);
 
   private:
     struct approval_entry_t {

@@ -82,6 +82,7 @@ namespace config {
     constexpr std::array protected_round_trip_fields {
       "file_mappings",
       "file_mapping_port",
+      "service_token_uiaccess",
       "remote_connect_enabled",
       "remote_connect_profile",
       "remote_connect_virtual_ip",
@@ -145,6 +146,7 @@ namespace config {
 
     nvenc::nvenc_two_pass
     twopass_from_view(const std::string_view &preset) {
+      if (preset == "auto") return nvenc::nvenc_two_pass::automatic;
       if (preset == "disabled") return nvenc::nvenc_two_pass::disabled;
       if (preset == "quarter_res") return nvenc::nvenc_two_pass::quarter_resolution;
       if (preset == "full_res") return nvenc::nvenc_two_pass::full_resolution;
@@ -703,6 +705,7 @@ namespace config {
     "ipv4",  // Address family
     {},  // Bind address
     config_session_binding::default_mode,  // Capture session binding
+    service_token_uiaccess::default_enabled,  // UIAccess for the service-launched core token
     file_handler::path_to_utf8(platf::appdata() / "sunshine.log"),  // log file
     false,  // restore_log - 默认不恢复日志文件
     50,  // max_log_size_mb - 默认50MB，超过自动轮转
@@ -1356,9 +1359,10 @@ namespace config {
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
     video.nv_legacy.preset = video.nv.quality_preset + 11;
-    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
-                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                                 NV_ENC_MULTI_PASS_DISABLED;
+    // Legacy FFmpeg settings have no negotiated session rate here.
+    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::disabled ? NV_ENC_MULTI_PASS_DISABLED :
+                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                             NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
     video.nv_legacy.h264_coder = video.nv.h264_cavlc ? NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC : NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
     video.nv_legacy.aq = video.nv.adaptive_quantization;
     video.nv_legacy.vbv_percentage_increase = video.nv.vbv_percentage_increase;
@@ -1797,6 +1801,10 @@ namespace config {
     if (const auto binding = vars.find(session_binding_key); binding != vars.end()) {
       sunshine.session_binding = config_session_binding::parse_or_default(binding->second);
       vars.erase(binding);
+    }
+    if (const auto uiaccess = vars.find(std::string { service_token_uiaccess::key }); uiaccess != vars.end()) {
+      sunshine.service_token_uiaccess = service_token_uiaccess::parse(uiaccess->second);
+      vars.erase(uiaccess);
     }
 
     bool upnp = false;
@@ -2255,6 +2263,7 @@ namespace config {
       static const auto protectedFields = [] {
         std::set<std::string> fields {
           "session_binding",
+          "service_token_uiaccess",
           "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
           "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
           "tray_locale",  // 由系统托盘控制，不通过Web UI修改

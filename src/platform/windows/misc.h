@@ -160,6 +160,10 @@ namespace platf {
   bool
   query_local_credential_owner(bool &system, HANDLE &token);
 
+  /** The interactive user's wallpaper setting, for matching existing previews only. */
+  std::wstring
+  user_wallpaper_setting(std::wstring &owner);
+
   /**
    * @brief Impersonate the current user and execute a callback.
    * @param user_token The user's token to impersonate.

@@ -136,6 +136,8 @@ namespace ds5::tuning::runtime {
     std::atomic<bool> touchpad_reverse_scroll { false };
     std::atomic<std::uint32_t> touchpad_click_action { 0 };
     std::atomic<std::uint32_t> touchpad_two_finger { 0 };
+    // Key 108: Back/Select becomes a virtual controller touchpad click instead of Create.
+    std::atomic<bool> back_as_touchpad_click { false };
 
     // Key 106: 0 auto, 2 Xbox 360, 3 DualShock 4, 4 DualSense.
     std::atomic<std::uint32_t> identity_mode { 0 };
@@ -268,6 +270,7 @@ namespace ds5::tuning::runtime {
       case 78:  // ds5.touchpad.reverseScroll
       case 79:  // ds5.touchpad.clickAction
       case 80:  // ds5.touchpad.twoFingerAction
+      case 108:  // ds5.touchpad.backAsClick
       case 81:  // ds5.led.lightbar.mode
       case 82:  // ds5.led.lightbar.colorR
       case 83:  // ds5.led.lightbar.colorG

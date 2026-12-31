@@ -8,6 +8,7 @@
 
 #include "src/remote_connect/credential_transaction.h"
 #include "src/remote_connect/device_authorization.h"
+#include "src/remote_connect/host_key.h"
 
 namespace {
   namespace tx = remote_connect::credential_transaction;
@@ -143,11 +144,10 @@ namespace {
     EXPECT_FALSE(authorizer.authorized_keys());
     EXPECT_TRUE(applied.empty());
     ASSERT_EQ(visible.phase, tx::phase_t::revoke_pending);
-    EXPECT_TRUE(visible.tombstones.contains(revoked.id));
+    EXPECT_FALSE(visible.active.contains(revoked.id));
 
     ASSERT_TRUE(authorizer.adopt(visible).success);
     EXPECT_EQ(visible.phase, tx::phase_t::stable);
-    EXPECT_TRUE(visible.tombstones.contains(revoked.id));
     EXPECT_FALSE(visible.active.contains(revoked.id));
     EXPECT_EQ(applied, std::vector<std::vector<std::string>> {{std::string(64, '5')}});
   }
@@ -222,7 +222,7 @@ namespace {
     }
   }
 
-  TEST(CredentialTransaction, RevocationFailureAndCrashNeverRestoreTombstonedKey) {
+  TEST(CredentialTransaction, RevocationFailureAndCrashNeverRestoreRevokedKey) {
     fake_store_t store;
     const auto revoked = device("phone", 4);
     store.durable.active.emplace(revoked.id, revoked);
@@ -233,8 +233,7 @@ namespace {
     core.close_gate();
     auto revoke = event(tx::action_t::prepare_revoke, store.snapshot(), id(4));
     revoke.target_id = revoked.id;
-    ASSERT_TRUE(store.write(revoke)); // durable tombstone precedes activation
-    EXPECT_TRUE(store.snapshot().tombstones.contains("phone"));
+    ASSERT_TRUE(store.write(revoke)); // durable removal precedes activation
     EXPECT_FALSE(store.snapshot().active.contains("phone"));
     core.stop();
     core.fail_start = true;
@@ -250,9 +249,7 @@ namespace {
     EXPECT_TRUE(core.loaded.contains("other"));
     auto attempt = event(tx::action_t::prepare_add, store.snapshot(), id(5));
     attempt.candidate = revoked;
-    EXPECT_FALSE(store.write(attempt));
-    attempt.candidate = device("different-id", 4);
-    EXPECT_FALSE(store.write(attempt));
+    EXPECT_TRUE(store.write(attempt));
   }
 
   TEST(CredentialTransaction, EveryDurableRevocationPhaseRecoversWithoutResurrection) {
@@ -272,13 +269,30 @@ namespace {
       fake_core_t core;
       core.crash();
       ASSERT_TRUE(store.write(event(tx::action_t::recover_closed, store.snapshot(), id(7))));
-      EXPECT_TRUE(store.snapshot().tombstones.contains("phone"));
       EXPECT_FALSE(store.snapshot().active.contains("phone"));
       ASSERT_TRUE(core.start(store.snapshot().active));
       ASSERT_TRUE(store.write(event(tx::action_t::finish_closed, store.snapshot(), id(7))));
       core.open_gate();
       EXPECT_FALSE(core.loaded.contains("phone"));
       EXPECT_TRUE(core.loaded.contains("other"));
+    }
+  }
+
+  TEST(CredentialTransaction, RejectsPersistedRevocationWithActiveTarget) {
+    const auto revoked = device("phone", 4);
+    for (const auto phase : {tx::phase_t::revoke_pending, tx::phase_t::revoke_verified_closed, tx::phase_t::revoke_committed_closed}) {
+      SCOPED_TRACE(static_cast<int>(phase));
+      tx::record_t record;
+      record.phase = phase;
+      record.transaction_id = id(7);
+      record.revoke_target = revoked.id;
+      const auto recovery = event(tx::action_t::recover_closed, record, record.transaction_id);
+      ASSERT_TRUE(tx::valid(record));
+      ASSERT_TRUE(tx::reduce(record, recovery));
+
+      record.active.emplace(revoked.id, revoked);
+      EXPECT_FALSE(tx::valid(record));
+      EXPECT_FALSE(tx::reduce(record, recovery));
     }
   }
 
@@ -294,7 +308,6 @@ namespace {
     store.fail_next = true;
     EXPECT_FALSE(store.write(revoke));
     EXPECT_TRUE(store.snapshot().active.contains("phone"));
-    EXPECT_FALSE(store.snapshot().tombstones.contains("phone"));
     EXPECT_FALSE(core.gate_open);
     // No acknowledgement or core reopening is performed after the failed write.
   }
@@ -317,6 +330,32 @@ namespace {
     EXPECT_FALSE(store.write(prepare));
   }
 
+  TEST(CredentialTransaction, IssuingAKeyPairRequiresTheSameIdentityAndSurvivesInterruptedApply) {
+    tx::record_t record;
+    const auto original = device("phone", 1);
+    record.active.emplace(original.id, original);
+    auto issue = event(tx::action_t::issue_key_pair, record, id(1));
+    issue.candidate = original;
+    EXPECT_FALSE(tx::reduce(record, issue));
+    const auto pair = remote_connect::host_key::generate();
+    ASSERT_TRUE(pair);
+    issue.candidate->easytier_public_key = pair->public_key;
+    issue.candidate->easytier_private_key = pair->private_key;
+    issue.candidate->gamestream_certificate_sha256[0] ^= 1;
+    EXPECT_FALSE(tx::reduce(record, issue));
+    issue.candidate->gamestream_certificate_sha256 = original.gamestream_certificate_sha256;
+    const auto committed = tx::reduce(record, issue);
+    ASSERT_TRUE(committed);
+    const auto recovering = tx::reduce(*committed, event(tx::action_t::recover_closed, *committed, id(1)));
+    ASSERT_TRUE(recovering);
+    const auto recovered = tx::reduce(*recovering, event(tx::action_t::finish_closed, *recovering, id(1)));
+    ASSERT_TRUE(recovered);
+    EXPECT_EQ(recovered->active.at(original.id), *issue.candidate);
+    issue.expected_revision = recovered->revision;
+    issue.transaction_id = id(2);
+    EXPECT_FALSE(tx::reduce(*recovered, issue));
+  }
+
   TEST(CredentialTransaction, RejectsCandidateReusingActiveCertificate) {
     fake_store_t store;
     const auto first = device("phone-a", 1);
@@ -330,7 +369,7 @@ namespace {
     EXPECT_EQ(store.snapshot().active.size(), std::size_t {1});
   }
 
-  TEST(CredentialTransaction, TombstonedCertificateCannotBeReusedWithFreshEasyTierKey) {
+  TEST(CredentialTransaction, AnUnpairedDeviceMayEnrollAgainWithTheSameCertificate) {
     fake_store_t store;
     const auto first = device("old-phone", 1);
     store.durable.active.emplace(first.id, first);
@@ -344,13 +383,10 @@ namespace {
     auto second = device("new-phone", 2);
     second.gamestream_certificate_sha256 = first.gamestream_certificate_sha256;
     prepare.candidate = second;
-    EXPECT_FALSE(store.write(prepare));
-    EXPECT_TRUE(store.snapshot().tombstones.contains(first.id));
-    prepare.candidate = device("new-phone", 2);
     EXPECT_TRUE(store.write(prepare));
   }
 
-  TEST(CredentialTransaction, RejectsPersistedDuplicateCertificatesAcrossAllSets) {
+  TEST(CredentialTransaction, RejectsPersistedDuplicateCertificatesAmongActiveDevicesAndCandidate) {
     tx::record_t record;
     const auto first = device("first", 1);
     auto second = device("second", 2);
@@ -360,13 +396,6 @@ namespace {
     const auto recovery = event(tx::action_t::recover_closed, record, id(1));
     EXPECT_FALSE(tx::reduce(record, recovery));
     record.active.erase(second.id);
-    record.tombstones.emplace(second.id, second);
-    EXPECT_FALSE(tx::reduce(record, recovery));
-    record.active.erase(first.id);
-    record.tombstones.emplace(first.id, first);
-    EXPECT_FALSE(tx::reduce(record, recovery));
-    record.tombstones.clear();
-    record.active.emplace(first.id, first);
     record.phase = tx::phase_t::add_prepared;
     record.transaction_id = id(1);
     record.candidate = second;
@@ -407,7 +436,7 @@ namespace {
     EXPECT_FALSE(tx::reduce(record, prepare));
   }
 
-  TEST(CredentialTransaction, FullRecordStillRevokesItsLastActiveDevice) {
+  TEST(CredentialTransaction, FullRecordRejectsEnrollmentAndStillRevokes) {
     tx::record_t record;
     const auto make_device = [](std::uint16_t index) {
       auto value = device("device-" + std::to_string(index), 17);
@@ -415,24 +444,23 @@ namespace {
       value.easytier_public_key[1] = value.gamestream_certificate_sha256[1] = static_cast<std::uint8_t>(index >> 8);
       return value;
     };
-    for (std::uint16_t index = 0; index < 2047; ++index) {
+    for (std::uint16_t index = 0; index < 1024; ++index) {
       const auto value = make_device(index);
-      record.tombstones.emplace(value.id, value);
+      record.active.emplace(value.id, value);
     }
-    const auto last = make_device(2047);
-    record.active.emplace(last.id, last);
     ASSERT_TRUE(tx::valid(record));
 
     auto prepare = event(tx::action_t::prepare_add, record, id(1));
-    prepare.candidate = make_device(2048);
+    prepare.candidate = make_device(1024);
     EXPECT_FALSE(tx::reduce(record, prepare));
 
     auto revoke = event(tx::action_t::prepare_revoke, record, id(2));
-    revoke.target_id = last.id;
+    revoke.target_id = "device-1023";
     const auto after = tx::reduce(record, revoke);
     ASSERT_TRUE(after);
-    EXPECT_TRUE(after->active.empty());
-    EXPECT_EQ(after->tombstones.size(), 2048u);
-    EXPECT_EQ(after->tombstones.at(last.id), last);
+    EXPECT_EQ(after->active.size(), 1023u);
+    EXPECT_FALSE(after->active.contains("device-1023"));
+    ASSERT_TRUE(after->revoke_target);
+    EXPECT_EQ(*after->revoke_target, "device-1023");
   }
 }  // namespace

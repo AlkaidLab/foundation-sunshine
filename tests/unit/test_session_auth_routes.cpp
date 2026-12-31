@@ -287,6 +287,12 @@ namespace {
           response->write("local");
         }
       };
+      server->resource["^/api/test-panel-only$"]["GET"] = [](auto response, auto request) {
+        if (confighttp::authenticate(response, request) &&
+            confighttp::require_local_panel_credential(response, request, "test panel access")) {
+          response->write("panel");
+        }
+      };
       server->resource["^/page-test$"]["GET"] = [](auto response, auto request) {
         request->remote.address(boost::asio::ip::make_address("192.0.2.1"));
         if (confighttp::authenticate(response, request)) {
@@ -383,6 +389,22 @@ TEST_F(SessionAuthRoutes, FolderSharingRequiresTheLocalPanelCredential) {
   EXPECT_EQ(client->request("GET", path, "", { { header, token }, { "Forwarded", "for=localhost" } })->status_code, "403 Forbidden");
   ASSERT_TRUE(confighttp::local_auth_token::initialize());
   EXPECT_EQ(client->request("GET", path, "", { { header, token } })->status_code, "403 Forbidden");
+}
+
+TEST_F(SessionAuthRoutes, PanelOnlyRoutesAdmitTheControlPanelAndNotASignedInLocalBrowser) {
+  auto client = connect();
+  const std::string path = "/api/test-panel-only";
+  const std::string header = "X-Sunshine-Local-Token";
+  const auto token = local_token();
+  const auto session = cookie_header(cookies_from(*login(*client, "route-user", "route-password")));
+  // A browser signed in on this computer is a local request, but it is not the Control Panel.
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", session } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", session }, { header, token } })->status_code, "200 OK");
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", session }, { header, "invalid" } })->status_code, "403 Forbidden");
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", session }, { header, token }, { "Forwarded", "for=localhost" } })->status_code, "403 Forbidden");
+  // The host rotates the credential when the active console user changes.
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  EXPECT_EQ(client->request("GET", path, "", { { "Cookie", session }, { header, token } })->status_code, "403 Forbidden");
 }
 
 TEST_F(SessionAuthRoutes, LoginSetsHostOnlyCookiesAndSessionEndpointReportsState) {
@@ -1093,6 +1115,24 @@ TEST_F(SessionAuthRoutes, PasswordChangeRotatesSessionIdentifier) {
   // The old session token must be revoked
   auto old_session_check = client->request("GET", "/api/auth/session", "", { { "Cookie", cookie_header(original_cookies) } });
   EXPECT_EQ(json::parse(old_session_check->content.string())["authenticated"], false);
+}
+
+TEST_F(SessionAuthRoutes, RevokeAllAcceptsLegacyCaseAndRequiresOneExplicitFlag) {
+  auto client = connect();
+  const auto response = login(*client, "route-user", "route-password");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto cookies = cookies_from(*response);
+  const web::CaseInsensitiveMultimap headers {
+    { "Cookie", cookie_header(cookies) }, { "X-CSRF-Token", cookies.csrf }
+  };
+  for (const auto *query : { "", "?all=0", "?all=0&ALL=1" }) {
+    EXPECT_EQ(client->request("DELETE", std::string("/api/auth/sessions") + query, "", headers)->status_code, "400 Bad Request");
+  }
+  const auto revoked = client->request("DELETE", "/api/auth/sessions?ALL=1", "", headers);
+  ASSERT_EQ(revoked->status_code, "200 OK");
+  EXPECT_EQ(json::parse(revoked->content.string())["revoked"], 1);
+  EXPECT_NE(cookie_line(*revoked, cookie_name("session")).find("Max-Age=0"), std::string::npos);
+  EXPECT_EQ(client->request("GET", "/api/auth/sessions", "", headers)->status_code, "401 Unauthorized");
 }
 
 TEST_F(SessionAuthRoutes, CookieAuthenticatedStateChangeRequiresCsrfHeader) {

@@ -187,19 +187,33 @@ def main():
                 pass
         print("PASS host: stop cancels pending import and drains TLS callbacks")
 
-        with server() as (port, log), connect(port) as client:
-            handshake(client)
-            assert json.loads(line(client))["op"] == "ready"
-            assert receive(client, 8) == b"\0IMPORT\n"
-            client.sendall(b"REPLY\0\r\n")
-            # The service installs the binding after the USB/IP reply is exchanged.
-            wait_for(lambda: "attached busid" in log.read_text())
-            log.with_suffix(".stop.revoke").touch()
+        with server("unapproved") as (port, log), connect(port) as client:
             try:
-                assert client.recv(1) == b"", "revoked USB tunnel stayed connected"
-            except (ConnectionResetError, ssl.SSLEOFError):
+                handshake(client)
+                assert client.recv(1) == b"", "unapproved route reached USB forwarding"
+            except (ConnectionError, ssl.SSLEOFError):
                 pass
-            wait_for(lambda: "DETACHED" in log.read_text())
+            assert "IMPORT_EXCHANGED" not in log.read_text()
+        print("PASS host: pairing and a valid token do not override route approval")
+
+        def check_revocation(port, log, signal):
+            with connect(port) as client:
+                handshake(client)
+                assert json.loads(line(client))["op"] == "ready"
+                assert receive(client, 8) == b"\0IMPORT\n"
+                client.sendall(b"REPLY\0\r\n")
+                wait_for(lambda: "attached busid" in log.read_text())
+                log.with_suffix(signal).touch()
+                try:
+                    assert client.recv(1) == b"", "revoked USB tunnel stayed connected"
+                except (ConnectionResetError, ssl.SSLEOFError):
+                    pass
+                wait_for(lambda: "DETACHED" in log.read_text())
+
+        with server() as (port, log):
+            check_revocation(port, log, ".stop.revoke")
+        with server("remote-revoked") as (port, log):
+            check_revocation(port, log, ".stop.withdraw")
         print("PASS host: revocation closes an idle reverse tunnel and detaches the device")
 
         if args.client_probe:

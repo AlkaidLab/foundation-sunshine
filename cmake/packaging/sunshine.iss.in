@@ -263,8 +263,8 @@ Source: "{#MySourceDir}\tools\sunshinesvc.exe"; DestDir: "{app}\tools"; Flags: i
 Source: "{#MySourceDir}\tools\qiin-tabtip.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\alkaidlab_pyrowave_probe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
 #if @SUNSHINE_BUNDLED_STRICT_EASYTIER@
-Source: "{#MySourceDir}\tools\EasyTier-Strict\easytier-core.exe"; DestDir: "{app}\tools\EasyTier-Strict"; Flags: ignoreversion; Components: application
-Source: "{#MySourceDir}\tools\EasyTier-Strict\wintun.dll"; DestDir: "{app}\tools\EasyTier-Strict"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\tools\foundation-easytier\easytier-core.exe"; DestDir: "{app}\tools\foundation-easytier"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\tools\foundation-easytier\wintun.dll"; DestDir: "{app}\tools\foundation-easytier"; Flags: ignoreversion; Components: application
 #endif
 #if @SUNSHINE_MAT_CAPTURE_AVAILABLE@
 Source: "{#MySourceDir}\tools\mat-capture\sunshine-plugin-mat-capture.exe"; DestDir: "{app}\tools\mat-capture"; Flags: ignoreversion; Components: application
@@ -2301,6 +2301,13 @@ begin
     // Delete portable scripts in installed version
     DeleteFile(ExpandConstant('{app}\install_portable.bat'));
     DeleteFile(ExpandConstant('{app}\uninstall_portable.bat'));
+    // The remote-access runtime moved from tools\EasyTier-Strict to tools\foundation-easytier. The
+    // old folder is removed only now that the new one is in place: [InstallDelete] is the first
+    // step of the installation and Setup does not undo it on a rollback, and the previous version
+    // starts its runtime from that folder.
+    if FileExists(ExpandConstant('{app}\tools\foundation-easytier\easytier-core.exe')) then
+      if not DelTree(ExpandConstant('{app}\tools\EasyTier-Strict'), True, True, True) then
+        Log('The previous EasyTier runtime folder could not be removed.');
     EmitInstallerEvent('install', 'done', 'InstallFinished', GetCustomSetupExitCode());
     // a service that was verified is reported as done (a failure was reported where it was found)
     if not RemoteMigrationFailed and not ServiceVerifyFailed then

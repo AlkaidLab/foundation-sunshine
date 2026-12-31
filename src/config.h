@@ -21,6 +21,7 @@
 
 #include "nvenc/nvenc_config.h"
 #include "config_session_binding.h"
+#include "config_service_token_uiaccess.h"
 
 namespace config {
   // track modified config options
@@ -302,6 +303,7 @@ namespace config {
     // Capture-session policy: 0 (default) selects the automatic console/RDP
     // policy; 1 selects the console. GUI identity is selected separately.
     config_session_binding::mode_e session_binding;
+    bool service_token_uiaccess;
 
     std::string log_file;
     bool restore_log;  // 是否恢复日志文件（true=恢复，false=覆盖）

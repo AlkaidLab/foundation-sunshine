@@ -4,11 +4,18 @@
  */
 #pragma once
 
+#include <windows.h>
+
+#include <dxgicommon.h>
 #include <dxgiformat.h>
 
 #include "src/platform/frame_contract.h"
 
 namespace platf::dxgi {
+  /** G22 output signaling does not distinguish ordinary SDR from SDR ACM. */
+  bool
+  capture_gamma_is_linear(DXGI_COLOR_SPACE_TYPE output_color_space, bool advanced_color_enabled);
+
   DXGI_FORMAT
   select_wgc_capture_format(const capture_contract_t &contract);
 

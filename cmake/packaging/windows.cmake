@@ -55,7 +55,7 @@ configure_file("${CMAKE_MODULE_PATH}/packaging/verify-strict-easytier-package.cm
 if(SUNSHINE_BUNDLED_STRICT_EASYTIER)
   install(FILES "${SUNSHINE_STRICT_EASYTIER_DIR}/easytier-core.exe"
                 "${SUNSHINE_STRICT_EASYTIER_DIR}/wintun.dll"
-          DESTINATION "tools/EasyTier-Strict" COMPONENT application)
+          DESTINATION "tools/foundation-easytier" COMPONENT application)
   install(FILES ${SUNSHINE_STRICT_EASYTIER_LICENSES}
           DESTINATION "licenses/easytier-strict" COMPONENT application)
 endif()

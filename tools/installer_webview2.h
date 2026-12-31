@@ -22,11 +22,27 @@ namespace installer_webview2 {
   inline constexpr std::wstring_view kRequiredSigner = L"Microsoft Corporation";
   /** The bootstrapper is 1.9 MB; a response much larger than that is not it. */
   inline constexpr std::uint64_t kMaxDownloadBytes = 8ull * 1024 * 1024;
+  /** Major versions below this threshold (e.g. 133.x in #1561) trigger a best-effort silent update during install. */
+  inline constexpr unsigned long kMinimumMajorVersion = 140;
 
   /** The pv value of the Evergreen client key: empty and 0.0.0.0 both mean "not installed" (Microsoft Learn, detection). */
   inline bool
   pv_means_installed(std::wstring_view pv) {
     return !pv.empty() && pv != L"0.0.0.0";
+  }
+
+  inline bool
+  pv_needs_update(std::wstring_view pv, unsigned long min_major = kMinimumMajorVersion) {
+    if (!pv_means_installed(pv)) return false;
+    unsigned long major = 0;
+    bool has_digit = false;
+    for (wchar_t ch : pv) {
+      if (ch == L'.') break;
+      if (ch < L'0' || ch > L'9') return false;
+      has_digit = true;
+      major = major * 10 + static_cast<unsigned long>(ch - L'0');
+    }
+    return has_digit && major < min_major;
   }
 
   inline bool
@@ -81,6 +97,7 @@ namespace installer_webview2 {
   /** What the worker implements. Every step reports a failure code through its argument; none of them throws. */
   struct steps {
     std::function<bool()> runtime_present;
+    std::function<bool()> runtime_needs_update;           // optional: true when an installed Runtime is below kMinimumMajorVersion
     std::function<bool(unsigned long *)> download;           // the bootstrapper into a file of the protected run directory
     std::function<bool(unsigned long *)> verify_signature;   // Authenticode valid and signed by kRequiredSigner
     std::function<bool(unsigned long *)> run_bootstrapper;   // started and finished; the exit code does not decide, the registry does
@@ -88,26 +105,31 @@ namespace installer_webview2 {
     std::function<void(std::string_view)> progress;          // "download" and "install", for the events file
   };
 
-  /** Install the Runtime if it is missing. A failure never stops the install of the host: the caller records it and goes on. */
+  /** Install the Runtime if it is missing, or best-effort update it if outdated. A failure never stops the install of the host. */
   inline result
   ensure_runtime(const steps &s) {
-    if (s.runtime_present()) return {outcome::already_installed, 0};
+    const bool was_present = s.runtime_present();
+    const bool needs_update = was_present && s.runtime_needs_update && s.runtime_needs_update();
+    if (was_present && !needs_update) return {outcome::already_installed, 0};
     unsigned long code = 0;
     if (s.progress) s.progress("download");
     if (!s.download(&code)) {
       if (s.discard) s.discard();  // a partial file
-      return {outcome::download_failed, code};
+      return was_present ? result {outcome::already_installed, 0} : result {outcome::download_failed, code};
     }
     if (!s.verify_signature(&code)) {
       if (s.discard) s.discard();
-      return {outcome::signature_invalid, code};
+      return was_present ? result {outcome::already_installed, 0} : result {outcome::signature_invalid, code};
     }
     if (s.progress) s.progress("install");
     code = 0;
     const bool ran = s.run_bootstrapper(&code);
     if (s.discard) s.discard();
     // The bootstrapper's exit code is not trusted either way: what counts is the Runtime being registered afterwards.
-    if (s.runtime_present()) return {outcome::installed, 0};
+    if (s.runtime_present()) {
+      if (was_present && s.runtime_needs_update && s.runtime_needs_update()) return {outcome::already_installed, 0};
+      return {outcome::installed, 0};
+    }
     return {outcome::install_failed, ran ? code : (code != 0 ? code : 1)};
   }
 

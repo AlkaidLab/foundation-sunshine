@@ -21,6 +21,7 @@
 #include "src/config.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/local_auth_token.h"
+#include "src/confighttp/network.h"
 #include "src/confighttp/routes.h"
 #include "src/crypto.h"
 #include "src/file_handler.h"
@@ -195,12 +196,109 @@ TEST_F(ConfigHttpRoutes, OrdinaryWebUiCredentialsCannotManageFileMappings) {
   }
 }
 
+TEST_F(ConfigHttpRoutes, RemoteInvitationsAndEnrollmentApprovalRequireLocalPanelCredentials) {
+  auto client = connect();
+  for (const std::string path : { "/api/remote-connect/invite", "/api/remote-connect/invite/cancel", "/api/clients/approve-remote-enrollment", "/api/clients/undo-remote-enrollment" }) {
+    EXPECT_EQ(client->request("POST", path, "{}", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+    EXPECT_EQ(client->request("POST", path, "{}", { { "Authorization", authorization() }, { "Content-Type", "application/json" } })->status_code, "403 Forbidden");
+  }
+}
+
+TEST_F(ConfigHttpRoutes, RevokeRemoteAccessRequiresAuthenticationAndExactlyOneDevice) {
+  auto client = connect();
+  const std::string path = "/api/clients/revoke-remote-access";
+  EXPECT_EQ(client->request("POST", path, R"({"uuid":"phone"})", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+  const auto cross_site = client->request("POST", path, R"({"uuid":"phone"})", {
+    { "Authorization", authorization() }, { "Content-Type", "application/json" }, { "Sec-Fetch-Site", "cross-site" },
+  });
+  EXPECT_EQ(cross_site->status_code, "403 Forbidden");
+  const auto admin = client->request("POST", path, R"({"uuid":"unknown"})", {
+    { "Authorization", authorization() }, { "Content-Type", "application/json" },
+  });
+  ASSERT_EQ(admin->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(admin->content.string())["code"], "revoke_failed");
+  for (const std::string body : { "{}", R"({"uuid":""})", R"({"uuid":null})", R"({"uuid":["phone"]})", R"({"uuid":"phone","enabled":false})" }) {
+    const auto response = client->request("POST", path, body, { { "Authorization", authorization() }, { "Content-Type", "application/json" } });
+    EXPECT_EQ(response->status_code, "400 Bad Request");
+    EXPECT_EQ(nlohmann::json::parse(response->content.string())["code"], "invalid_request");
+  }
+}
+
 TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   auto client = connect();
   const auto response = client->request("GET", "/api/runtime/sessions");
   EXPECT_EQ(response->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");
+}
+
+TEST_F(ConfigHttpRoutes, RemoteConnectPeersRequiresAuthenticationAndReportsNoSnapshotWhileNotRunning) {
+  auto client = connect();
+  const auto response = client->request("GET", "/api/remote-connect/peers");
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+  // Remote access is off in this fixture, so there is no core to describe the peers.
+  const auto authorized = client->request("GET", "/api/remote-connect/peers", "", { { "Authorization", authorization() } });
+  ASSERT_EQ(authorized->status_code, "200 OK");
+  ASSERT_TRUE(authorized->header.contains("Cache-Control"));
+  EXPECT_EQ(authorized->header.find("Cache-Control")->second, "no-store");
+  const auto body = nlohmann::json::parse(authorized->content.string());
+  EXPECT_EQ(body["status"], true);
+  EXPECT_EQ(body["known"], false);
+  ASSERT_TRUE(body["peers"].is_array());
+  EXPECT_TRUE(body["peers"].empty());
+}
+
+TEST(NetworkProbeRequest, TestOverridesBothSavedAddressesEvenWithMixedCaseAndRefresh) {
+  auto restore = util::fail_guard([saved = config::nvhttp.external_endpoints, legacy = config::nvhttp.external_ip] {
+    config::nvhttp.external_endpoints = saved;
+    config::nvhttp.external_ip = legacy;
+  });
+  config::nvhttp.external_endpoints = "saved.example.net";
+  config::nvhttp.external_ip = "192.0.2.1";
+  web::Request request;
+  for (const auto *query : { "refresh=1&TEST=Temp.example.net%3A57989", "Te%53t=temp.example.net:57989" }) {
+    request.query_string = query;
+    const auto test = confighttp::network::probe_for_request(request);
+    ASSERT_TRUE(test);
+    EXPECT_TRUE(test->refresh);
+    EXPECT_EQ(test->options.external_endpoints, "temp.example.net:57989");
+    EXPECT_TRUE(test->options.external_ip.empty());
+  }
+  request.query_string.clear();
+  const auto normal = confighttp::network::probe_for_request(request);
+  ASSERT_TRUE(normal);
+  EXPECT_FALSE(normal->refresh);
+  EXPECT_EQ(normal->options.external_endpoints, "saved.example.net");
+  EXPECT_EQ(normal->options.external_ip, "192.0.2.1");
+}
+
+TEST_F(ConfigHttpRoutes, InvalidProbeTargetsCannotFallBackToSavedAddresses) {
+  auto client = connect();
+  const web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+  for (const auto *query : { "refresh=1&TEST=", "refresh=1&Test=http%3A%2F%2Fexample.net",
+                             "test=a.example.net&TEST=b.example.net", "refresh=1&Refresh=0" }) {
+    const auto response = client->request("GET", std::string("/api/network/reachability?") + query, "", headers);
+    ASSERT_EQ(response->status_code, "400 Bad Request") << query;
+    EXPECT_EQ(nlohmann::json::parse(response->content.string())["error"], "invalid_probe_query");
+  }
+}
+
+TEST_F(ConfigHttpRoutes, MixedCaseDoctorFilterDoesNotRunEveryGroup) {
+  auto client = connect();
+  const auto response = client->request("GET", "/api/doctor?ONLY=missing-group", "", { { "Authorization", authorization() } });
+  EXPECT_EQ(response->status_code, "400 Bad Request");
+}
+
+TEST_F(ConfigHttpRoutes, NetworkCheckRecognizesLegacyRunIdsAndRejectsAmbiguousSelectors) {
+  auto client = connect();
+  const web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+  const auto missing = client->request("GET", "/api/network/check?ID=missing", "", headers);
+  ASSERT_EQ(missing->status_code, "404 Not Found");
+  EXPECT_EQ(nlohmann::json::parse(missing->content.string())["error"], "no_run");
+  for (const auto *query : { "?ID=", "?id=first&Id=second" }) {
+    const auto invalid = client->request("GET", std::string("/api/network/check") + query, "", headers);
+    EXPECT_EQ(invalid->status_code, "400 Bad Request");
+  }
 }
 
 TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {

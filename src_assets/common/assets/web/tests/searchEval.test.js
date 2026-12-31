@@ -54,16 +54,28 @@ test('did you mean: a query that matches nothing offers the nearest settings and
   assert.ok(SUGGESTIONS.length >= 3)
 })
 
-test('aliases: each belongs to a setting of the index, is a short list of words, and nothing is listed twice', () => {
+test('aliases belong to an indexed setting or navigation page and contain no duplicates', () => {
   const ids = new Set(SEARCH_INDEX.map((e) => e.id))
+  const pages = new Set(searchDocsOf('zh').filter(d => d.type === 'page').map(d => d.id))
   for (const [id, list] of Object.entries(ALIASES)) {
-    assert.ok(ids.has(id), `${id} is not a setting of the index`)
+    assert.ok(id.startsWith('page:') ? pages.has(id) : ids.has(id), `${id} is not in the search index`)
     assert.ok(Array.isArray(list) && list.length >= 1 && list.length <= 20, `${id}: ${list.length} aliases`)
     assert.equal(new Set(list).size, list.length, `${id} lists a word twice`)
     for (const w of list) assert.ok(typeof w === 'string' && w.trim() === w && w.length >= 2 && w === w.toLowerCase(), `${id}: "${w}"`)
   }
   // the settings people look for most have aliases
   for (const id of ['stream_audio', 'audio_sink', 'virtual_sink', 'stream_mic', 'resolution_change', 'max_bitrate', 'controller', 'external_endpoints', 'locale']) assert.ok(ALIASES[id], id)
+})
+
+test('remote invitation terms open the page and public address terms keep their setting', () => {
+  for (const locale of ['zh', 'en']) {
+    const index = buildIndex(searchDocsOf(locale))
+    for (const query of ['ET', '远程串流', '远程邀请', '绑定节点']) {
+      const [first] = search(index, query).flat
+      assert.equal(first?.entry?.route, 'remote-connect', `${locale}: ${query}`)
+    }
+    assert.equal(search(index, '外网访问').flat[0]?.id, 'setting:external_endpoints')
+  }
 })
 
 test('every Han character of the search docs has its pinyin in foundation-ui (a character without it only loses the whole-word pinyin: its initial still works)', () => {
