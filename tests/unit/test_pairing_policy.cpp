@@ -152,6 +152,23 @@ TEST_F(PairingPolicy, FailedUnpairAllKeepsClientsAndSessionsUntilRetrySucceeds) 
   EXPECT_EQ(nlohmann::json::parse(std::ifstream(config::nvhttp.file_state)).at("other_state"), "retained");
 }
 
+TEST_F(PairingPolicy, UnpairAllRepairsCorruptStateOnlyWhenReplacementSucceeds) {
+  const auto session = nvhttp::pairing::session_authorization("first");
+  const auto host_id = http::unique_id;
+  std::ofstream(config::nvhttp.file_state) << "{";
+  std::filesystem::create_directories(directory / "state.json.tmp");
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_FALSE(session.expired());
+  EXPECT_EQ(nvhttp::get_all_clients().size(), 2U);
+
+  std::filesystem::remove(directory / "state.json.tmp");
+  ASSERT_TRUE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(session.expired());
+  nvhttp::pairing::load_state();
+  EXPECT_EQ(http::unique_id, host_id);
+  EXPECT_TRUE(nvhttp::get_all_clients().empty());
+}
+
 TEST_F(PairingPolicy, PairingAgainKeepsAnExistingClientDisabled) {
   ASSERT_TRUE(nvhttp::set_client_enabled("first", false));
   nvhttp::add_paired_client_for_test("First", first.x509, {});

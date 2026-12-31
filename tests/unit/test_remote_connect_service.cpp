@@ -878,6 +878,9 @@ TEST_P(RemoteConnectLanEnrollment, PairedLanProofPersistsAndRevocationClosesTheD
     EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
     const auto pending = pending_lan_approval(identity.uuid);
     ASSERT_TRUE(pending);
+    EXPECT_FALSE(revoke_device_access(identity.uuid));
+    ASSERT_TRUE(pending_lan_approval(identity.uuid));
+    EXPECT_EQ(pending_lan_approval(identity.uuid)->request_id, pending->request_id);
     EXPECT_EQ(pending->identity.source, identity.source);
     EXPECT_EQ(approval_code, format_lan_hex(pending->request_id).substr(0, 8));
     EXPECT_EQ(new_approval_id, format_lan_hex(pending->request_id));
@@ -1714,6 +1717,28 @@ TEST(RemoteConnectService, RevokeRemoteAccessRemovesOnlyTheSelectedGrantIncludin
   EXPECT_TRUE(device_record_store::load(device_record_path()).record.active.empty());
   EXPECT_TRUE(remote_connect::status().grants_known);
   EXPECT_TRUE(remote_connect::status().devices.empty());
+}
+
+TEST(RemoteConnectService, RetryCompletesInterruptedRevokeOfPausedDevice) {
+  ASSERT_NO_FATAL_FAILURE(configure_remote_connect());
+  auto saved = load_settings(false);
+  ASSERT_TRUE(saved);
+  saved->easytier_enabled = false;
+  saved->disabled_clients = { "phone", "tablet" };
+  ASSERT_TRUE(save_settings(*saved));
+  const auto previous = stable_record({ device("phone", 0x11, 0x43), device("tablet", 0x22, 0x65) });
+  auto revoke = transition(action_t::prepare_revoke, previous, transaction_id_t {9});
+  revoke.target_id = "phone";
+  ASSERT_TRUE(device_record_store::store(device_record_path(), reduced(previous, revoke)));
+  ASSERT_EQ(start_if_enabled(), settings_result_e::applied);
+
+  ASSERT_TRUE(revoke_device_access("phone"));
+  EXPECT_FALSE(revoke_device_access("phone"));
+  EXPECT_EQ(load_settings(false)->disabled_clients, std::vector<std::string> { "tablet" });
+  const auto recovered = device_record_store::load(device_record_path()).record;
+  EXPECT_EQ(recovered.phase, credential_transaction::phase_t::stable);
+  EXPECT_FALSE(recovered.active.contains("phone"));
+  EXPECT_TRUE(recovered.active.contains("tablet"));
 }
 
 TEST(RemoteConnectService, UnpairDoesNotApplyOtherDevicesPendingDiskEdits) {

@@ -493,9 +493,36 @@ namespace remote_connect {
       return stop_locked();
     }
 
+    // Preserve unrelated edits in the saved, active and pending settings.
+    bool
+    clear_revoked_preferences(std::optional<std::string_view> client_uuid) {
+      const auto remove_revoked = [&](settings_t &snapshot) {
+        return std::erase_if(snapshot.disabled_clients, [&](const auto &uuid) {
+          return !client_uuid || uuid == *client_uuid;
+        });
+      };
+      auto saved_settings = load_settings(false, pending_defaults ? &*pending_defaults : nullptr);
+      // A device record can outlive its settings file. There is no pause
+      // preference to remove in that case, but a read error must be retried.
+      std::error_code ec;
+      const bool saved = saved_settings
+                           ? !remove_revoked(*saved_settings) || save_settings(*saved_settings)
+                           : !std::filesystem::exists(easytier::state_directory() / "remote-connect.json", ec) && !ec;
+      if (client_uuid) approved_enrollments.erase(std::string(*client_uuid));
+      else approved_enrollments.clear();
+      remove_revoked(disk_settings);
+      if (settings) {
+        remove_revoked(*settings);
+      }
+      if (retry_settings) {
+        remove_revoked(*retry_settings);
+      }
+      return saved;
+    }
+
     // Reads the device record and recovers one a crash left mid-transaction.
     bool
-    ensure_devices_adopted() {
+    ensure_devices_adopted(std::optional<std::string> *recovered_revoke = nullptr) {
       const auto path = device_record_path();
       const auto refuse = [](const std::string &message) {
         devices_adopted = false;
@@ -535,8 +562,14 @@ namespace remote_connect {
       if (previously_adopted || loaded.record.phase != credential_transaction::phase_t::stable) {
         if (!close_for_refresh_locked()) return false;
       }
+      // Recovery consumes the durable target. Keep it retriable if the
+      // paused-device preference cannot be removed yet.
+      if (loaded.record.revoke_target && !clear_revoked_preferences(*loaded.record.revoke_target)) {
+        return refuse("Unable to remove revoked device from remote access preferences");
+      }
       const auto adopted = authorizer->adopt(loaded.record);
       if (!adopted.success) return refuse(adopted.error);
+      if (recovered_revoke) *recovered_revoke = loaded.record.revoke_target;
       adopted_record_path = path;
       devices_adopted = true;
       return true;
@@ -635,26 +668,8 @@ namespace remote_connect {
           }
         }
       }
-      // A live revoke used the current permissions. Preserve unrelated edits
-      // in each snapshot until the user explicitly applies them.
-      const auto remove_revoked = [&](settings_t &snapshot) {
-        return std::erase_if(snapshot.disabled_clients, [&](const auto &uuid) {
-          return !client_uuid || uuid == *client_uuid;
-        });
-      };
-      if (auto saved_settings = load_settings(false, pending_defaults ? &*pending_defaults : nullptr)) {
-        if (remove_revoked(*saved_settings) && !save_settings(*saved_settings)) {
-          BOOST_LOG(warning) << "Unable to remove revoked devices from the remote access preferences";
-        }
-      }
-      if (client_uuid) approved_enrollments.erase(std::string(*client_uuid));
-      else approved_enrollments.clear();
-      remove_revoked(disk_settings);
-      if (settings) {
-        remove_revoked(*settings);
-      }
-      if (retry_settings) {
-        remove_revoked(*retry_settings);
+      if (!clear_revoked_preferences(client_uuid)) {
+        BOOST_LOG(warning) << "Unable to remove revoked devices from the remote access preferences";
       }
       publish_status_locked();
       restart_with_current_pairings(start_reason_e::on_demand);
@@ -1009,11 +1024,16 @@ namespace remote_connect {
 
   bool revoke_device_access(const std::string &uuid) {
     std::lock_guard pairing_lock(pairing_mutex);
-    // A stale device sheet must not cancel a pending first-time enrollment.
+    std::optional<std::string> recovered;
     if (uuid.empty() || !accepting_settings || (retry_settings && retry_settings->reset_pending) ||
-        !ensure_devices_adopted() || !authorizer->device(uuid)) {
-      return false;
+        !ensure_devices_adopted(&recovered)) return false;
+    if (recovered == uuid) {
+      publish_status_locked();
+      restart_with_current_pairings(start_reason_e::on_demand);
+      return true;
     }
+    // A stale device sheet must not cancel a pending first-time enrollment.
+    if (!authorizer->device(uuid)) return false;
     return revoke_lan_pairings(uuid);
   }
 

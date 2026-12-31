@@ -224,7 +224,7 @@ namespace nvhttp {
     }
 
     bool
-    save_state(bool preserve_existing = true, const client_t *snapshot = nullptr) {
+    save_state(bool preserve_existing = true, const client_t *snapshot = nullptr, bool repair_corrupt = false) {
       std::lock_guard mutation_lock { client_mutation_mutex };
       pt::ptree root;
       const auto state_path = state_file_path();
@@ -236,7 +236,14 @@ namespace nvhttp {
             if (!state_file.is_open()) {
               throw std::runtime_error("unable to open state file for reading");
             }
-            pt::read_json(state_file, root);
+            try {
+              pt::read_json(state_file, root);
+            }
+            catch (const pt::json_parser_error &) {
+              // Only a fully read, malformed file can be replaced during unpair-all.
+              if (!repair_corrupt || state_file.bad()) throw;
+              root.clear();
+            }
           }
         }
         catch (std::exception &e) {
@@ -1094,7 +1101,7 @@ namespace nvhttp {
   erase_all_clients() {
     std::lock_guard mutation_lock { client_mutation_mutex };
     const client_t empty {};
-    if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &empty)) {
+    if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &empty, true)) {
       return false;
     }
     std::unique_lock<std::shared_mutex> ul(client_state_mutex);
