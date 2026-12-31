@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 // The pinned foundation-ui freezes its metadata at module initialization. Apply
@@ -21,7 +22,7 @@ export function patchFoundationModule(path, source) {
 }
 
 export function foundationSettings(dir) {
-  const root = resolve(dir, 'src').replaceAll('\\', '/') + '/'
+  const root = realpathSync(resolve(dir, 'src')).replaceAll('\\', '/') + '/'
   return {
     name: 'sunshine-foundation-settings',
     enforce: 'pre',
