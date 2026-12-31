@@ -323,6 +323,39 @@ namespace nvhttp::stream_start {
       return true;
     }
 
+    /**
+     * @brief The VDD detail for the stream-start preflight, asking again when the control interface did not answer.
+     * @details A client that reconnects right after it disconnected reaches the preflight while the driver is
+     *          still processing the DESTROYMONITOR of the previous session, and its control interface does
+     *          not answer for a moment. The wait is bounded and only for a driver Windows lists as healthy;
+     *          a driver with a problem code is reported at once.
+     */
+    display_device::vdd_capability::detail_t
+    query_vdd_detail_patiently() {
+      namespace capability = display_device::vdd_capability;
+      auto detail = capability::query_detail();
+      if (!capability::control_interface_may_answer_later(detail)) {
+        return detail;
+      }
+
+      constexpr std::array retry_delays {
+        std::chrono::milliseconds { 250 },
+        std::chrono::milliseconds { 500 },
+        std::chrono::milliseconds { 1000 }
+      };
+      for (const auto delay : retry_delays) {
+        std::this_thread::sleep_for(delay);
+        detail = capability::query_detail();
+        if (!capability::control_interface_may_answer_later(detail)) {
+          if (detail.state != capability::state_e::driver_unreachable) {
+            BOOST_LOG(info) << "VDD preflight: the control interface answered after a short wait; continuing";
+          }
+          return detail;
+        }
+      }
+      return detail;
+    }
+
     bool
     validate_display_intent(pt::ptree &tree, const display_device::display_intent_t &intent) {
       if (intent.target == display_device::display_intent_t::target_e::unavailable) {
@@ -343,7 +376,7 @@ namespace nvhttp::stream_start {
         return true;
       }
 
-      const auto detail = display_device::vdd_capability::query_detail();
+      const auto detail = query_vdd_detail_patiently();
       const auto state = detail.state;
       using state_e = display_device::vdd_capability::state_e;
       switch (state) {
