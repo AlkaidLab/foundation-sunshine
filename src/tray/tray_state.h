@@ -92,10 +92,12 @@ namespace tray_state {
     std::int64_t updated_at_ms = 0;
     // Auto-end can leave a resumable app even when the status reads idle.
     bool retained_app = false;
+    // The paused layout can outlive its app. Identify the pause by its revision.
+    std::optional<std::uint64_t> paused_layout;
 
     bool
     can_end_stream() const {
-      return retained_app || status == status_e::streaming || status == status_e::paused;
+      return retained_app || paused_layout.has_value() || status == status_e::streaming || status == status_e::paused;
     }
   };
 
@@ -116,6 +118,9 @@ namespace tray_state {
 
   void
   set_paused(const std::string &app_name);
+
+  void
+  restore_after_cancel(const std::function<void()> &request_restore);
 
   void
   set_pairing_required(const std::string &client_name);

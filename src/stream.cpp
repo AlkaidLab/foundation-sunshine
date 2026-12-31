@@ -4913,7 +4913,9 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state_if_no_session_starting();
+              tray_state::restore_after_cancel([] {
+                display_device::session_t::get().restore_state_if_no_session_starting();
+              });
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();

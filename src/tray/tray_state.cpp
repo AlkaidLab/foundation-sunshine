@@ -135,6 +135,7 @@ namespace tray_state {
     {
       std::lock_guard lock { state_mutex };
       current_state.status = status_e::idle;
+      // App exit (including clear_app) does not restore a paused layout.
       current_state.retained_app = retained_app;
       current_state.icon = "default";
       current_state.tooltip = "Sunshine";
@@ -150,6 +151,7 @@ namespace tray_state {
       std::lock_guard lock { state_mutex };
       current_state.status = status_e::streaming;
       current_state.retained_app = false;
+      current_state.paused_layout.reset();
       current_state.icon = "playing";
       current_state.tooltip = app_name.empty() ? "Streaming" : "Streaming " + app_name;
       current_state.app_name = app_name;
@@ -167,6 +169,28 @@ namespace tray_state {
       current_state.icon = "pausing";
       current_state.tooltip = app_name.empty() ? "Stream paused" : "Stream paused: " + app_name;
       current_state.app_name = app_name;
+      touch_locked();
+      current_state.paused_layout = current_state.revision;
+    }
+    notify_changed();
+  }
+
+  void
+  restore_after_cancel(const std::function<void()> &request_restore) {
+    std::optional<std::uint64_t> layout;
+    {
+      std::lock_guard lock { state_mutex };
+      layout = current_state.paused_layout;
+    }
+
+    // Display work may block or defer. Leave the action available on exception.
+    request_restore();
+    if (!layout) return;
+
+    {
+      std::lock_guard lock { state_mutex };
+      if (current_state.paused_layout != layout) return;
+      current_state.paused_layout.reset();
       touch_locked();
     }
     notify_changed();
