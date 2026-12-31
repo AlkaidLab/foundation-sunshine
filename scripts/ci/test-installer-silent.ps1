@@ -230,7 +230,7 @@ function Test-UpdateSafety {
     # rolled back, and the rollback removed the Web UI folder it had just created. Every case below
     # ends with the Web UI folder of the installation that was there before.
     $app = Join-Path $testRoot 'update safety'
-    $common = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /LANG=english /TYPE=custom /COMPONENTS=application,assets,gui /TASKS= ' + "/DIR=`"$app`""
+    $common = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /LANG=english /TYPE=custom /COMPONENTS=application,assets,gui /TASKS=desktopicon ' + "/DIR=`"$app`""
     $kept = @('assets\web', 'sunshine.exe', 'tools\sunshinesvc.exe', 'scripts', 'assets\gui\sunshine-gui.exe')
     $gui = Join-Path $app 'assets\gui\sunshine-gui.exe'
     $previous = Join-Path $app 'assets\web.previous'
@@ -250,12 +250,35 @@ function Test-UpdateSafety {
         $before = Get-Manifest $app $kept
         if (-not (Test-Path -LiteralPath (Join-Path $app 'assets\web\index.html'))) { throw 'update-fresh: no Web UI folder to protect.' }
 
+        # Check both launchers, then recreate the two links shipped by older installers.
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcutDirs = @(
+            [Environment]::GetFolderPath('CommonDesktopDirectory')
+            (Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Sunshine')
+        )
+        foreach ($dir in $shortcutDirs) {
+            $launcher = $shell.CreateShortcut((Join-Path $dir 'Sunshine.lnk'))
+            if ($launcher.TargetPath -ine (Join-Path $app 'sunshine.exe') -or $launcher.Arguments -ne '--shortcut') {
+                throw "update-fresh: incorrect Sunshine launcher in $dir."
+            }
+            $legacy = Join-Path $dir 'Sunshine GUI.lnk'
+            if (Test-Path -LiteralPath $legacy) { throw "update-fresh: unexpected GUI launcher in $dir." }
+            $link = $shell.CreateShortcut($legacy)
+            $link.TargetPath = $gui
+            $link.Save()
+        }
+
         # A. A program of the folder is running (what the updater of an older Control Panel leaves behind).
         Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\ping.exe') -Destination $gui -Force
         $stub = Start-Process -FilePath $gui -ArgumentList '-t', '127.0.0.1' -PassThru -WindowStyle Hidden
         Invoke-BoundedProcess -File $Installer -Arguments "$common /LOG=`"$(Join-Path $EvidenceDirectory 'update-running.log')`"" -Phase 'update-running-program'
         if (-not $stub.HasExited) { throw 'update-running-program: the program of the folder was not ended.' }
         Stop-TestService 'update-running-program'
+        foreach ($dir in $shortcutDirs) {
+            if (Test-Path -LiteralPath (Join-Path $dir 'Sunshine GUI.lnk')) {
+                throw "update-running-program: legacy GUI launcher remains in $dir."
+            }
+        }
         Assert-SameManifest $before (Get-Manifest $app $kept) 'update-running-program' 'the installed files'
         if (Test-Path -LiteralPath $previous) { throw 'update-running-program: the old Web UI folder was left behind.' }
         Assert-NothingParked $app 'update-running-program'
