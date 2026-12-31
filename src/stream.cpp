@@ -84,6 +84,7 @@ extern "C" {
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
+#include "streaming/global_cancel.h"
 #include "streaming/measured_bitrate.h"
 #include "streaming/perf_recorder.h"
 #include "streaming/session_join_stage.h"
@@ -193,16 +194,7 @@ namespace stream {
   }
 
   namespace {
-    // Pending global cancel state: a cancel is accepted while idle, and an
-    // explicit /cancel arriving while one is pending merges into it. The
-    // terminate intent is sticky: once any accepted request wants the app
-    // terminated, the in-flight cancel ends the app too.
-    enum cancel_state_e : int {
-      cancel_idle = 0,
-      cancel_stop = 1,
-      cancel_stop_and_terminate = 2,
-    };
-    boost::atomic<int> global_cancel_state { cancel_idle };
+    streaming::global_cancel_t global_cancel_state;
 
     std::uint32_t
     read_dynamic_param_u32(std::string_view payload, std::size_t offset) {
@@ -4868,34 +4860,32 @@ namespace stream {
 
     void
     request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
-      const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
-      int expected = cancel_idle;
-      if (global_cancel_state.compare_exchange_strong(expected, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
+      if (global_cancel_state.submit(require_no_video_session, terminate_app)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
-          [require_no_video_session]() {
-            // A launch or resume in preparation owns the display and may still publish its ticket;
-            // it must not be terminated underneath.
-            const bool cancel = !require_no_video_session ||
+          []() {
+            // A launch or resume supersedes automatic cancellation only.
+            const bool cancel = global_cancel_state.unconditional() ||
                                 (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
             return cancel;
           },
-          [](bool termination_started) {
+          [require_no_video_session](bool termination_started) {
+            const auto intent = global_cancel_state.finish(require_no_video_session && !termination_started);
             if (!termination_started) {
-              // The cancel was superseded (for example by a client resuming);
-              // release the slot so later requests are accepted.
-              global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
+              // A manual request can arrive after the automatic predicate
+              // declined but before finish(). Repost it without the condition.
+              if (intent.retry_manual) {
+                request_global_cancel("Manual cancel after skipped auto-end"sv, false, intent.terminate_app);
+              }
               return;
             }
 
             try {
-              // Consume the merged intent: an explicit /cancel that arrived
-              // while this cancel was pending upgrades the slot to terminate.
-              if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
+              if (intent.terminate_app) {
                 // A launch or resume that began after the cancel was decided keeps its application.
                 if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
@@ -4936,10 +4926,6 @@ namespace stream {
           });
       }
       else {
-        // Merge into the in-flight cancel; upgrading to terminate is sticky.
-        if (terminate_app && expected == cancel_stop) {
-          global_cancel_state.compare_exchange_strong(expected, cancel_stop_and_terminate, boost::memory_order_acq_rel, boost::memory_order_acquire);
-        }
         BOOST_LOG(debug) << "Global app cancel is already in progress"sv;
       }
     }

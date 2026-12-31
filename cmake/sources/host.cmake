@@ -216,6 +216,7 @@ set(SUNSHINE_HOST_SOURCES
     src/streaming/abr.cpp src/streaming/abr.h
     src/streaming/bitrate.cpp src/streaming/bitrate.h
     src/streaming/fec.cpp src/streaming/fec.h
+    src/streaming/global_cancel.h
     src/streaming/perf_recorder.cpp src/streaming/perf_recorder.h
     src/streaming/frame_rate_tracker.h
 
