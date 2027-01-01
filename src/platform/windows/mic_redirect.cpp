@@ -28,7 +28,7 @@ namespace platf::audio {
   using namespace std::string_view_literals;
 
   namespace {
-    // Created, written and destroyed on the microphone receive thread.
+    /* Initialization, writing and release run on the microphone receive thread. */
     std::unique_ptr<mic_write_wasapi_t> mic_redirect_device;
 
     enum class mic_backend_e {

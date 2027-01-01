@@ -73,18 +73,26 @@ namespace platf::audio {
 
   // mic_write_wasapi_t implementation
   mic_write_wasapi_t::~mic_write_wasapi_t() {
-    // The receiver owns the writer, including partially initialized writers.
-    // Stop without waiting for padding. Release the child service before its
-    // client and leave MMCSS on the same thread that entered it.
+    // 停止音频客户端，不在清理路径等待尾部数据。
     if (audio_client) {
+      // 停止后 endpoint 不再消费已排队帧，因此不能在这里轮询 padding 等待清空。
       audio_client->Stop();
     }
+
+    // COM 接口释放顺序很重要：
+    // 1. audio_render (从 audio_client 获取的子接口)
+    // 2. audio_client
+    // 3. device_enum
     audio_render.reset();
     audio_client.reset();
     device_enum.reset();
+
+    // MMCSS 必须在注册它的线程上撤销，不能交给后台恢复任务。
     if (mmcss_task_handle) {
       AvRevertMmThreadCharacteristics(mmcss_task_handle);
     }
+
+    // 注意: 不在析构函数中使用 BOOST_LOG，避免静态对象析构顺序问题
   }
 
   capture_e
@@ -112,6 +120,8 @@ namespace platf::audio {
     // 对于麦克风重定向，我们需要使用虚拟音频输出设备
     device_t device;
 
+    // 查找已安装的虚拟音频设备；安装由控制面板组件管理负责。
+    // 检查 VB-Cable 输出设备，客户端麦克风数据写入这一端。
     auto vb_matched = find_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
     if (vb_matched) {
       hr = device_enum->GetDevice(vb_matched->second.c_str(), &device);
@@ -120,6 +130,7 @@ namespace platf::audio {
       }
     }
 
+    // 检查 VB-Cable 输入设备是否存在，主机应用从这一端录音。
     const bool using_cable = vb_matched && SUCCEEDED(hr) && device;
     const auto vb_capture = find_capture_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
     if (test_mode && (!using_cable || !vb_capture)) {
@@ -219,7 +230,7 @@ namespace platf::audio {
       return -1;
     }
 
-    // Leave capture defaults untouched until the writer is fully operational.
+    // 写入器初始化成功后才交给音频控制器设置默认录音设备，避免初始化失败时留下已切换的默认设备。
     if (!test_mode && using_cable && vb_capture) {
       capture_id = vb_capture->second;
       avoid_vb_cable_playback(vb_matched->second);
@@ -497,6 +508,7 @@ namespace platf::audio {
 
   int
   mic_write_wasapi_t::avoid_vb_cable_playback(const std::wstring &vb_output) {
+    // 检查 VB-Cable 是否是默认播放设备
     device_t default_device;
     if (FAILED(device_enum->GetDefaultAudioEndpoint(eRender, eConsole, &default_device)) || !default_device) {
       BOOST_LOG(warning) << "Failed to get default playback device";

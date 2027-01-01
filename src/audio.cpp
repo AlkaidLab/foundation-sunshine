@@ -756,7 +756,9 @@ namespace audio {
   namespace {
     auto control_shared = safe::make_shared<audio_ctx_t>(start_audio_control, stop_audio_control);
 
-    // Only the control and its endpoint notifications outlive a failed restore.
+    // A control whose original device has not come back yet keeps its restore pending and retries on
+    // device notifications, so it outlives the stream that assigned the default. The next stream
+    // takes it back unless the last restore finishes first and releases it.
     std::shared_ptr<platf::audio_control_t> parked_control;
     std::mutex parked_control_mutex;
 
@@ -766,6 +768,8 @@ namespace audio {
       // Recheck under the same lock used by release_restored_control(): the retry
       // may have finished between the first attempt and parking.
       if (ctx.control->has_pending_restore()) {
+        // The original device is away and the control restores the default when it returns: it has to
+        // outlive the stream, so it is parked here instead of going away with the context.
         parked_control = std::move(ctx.control);
       }
     }
@@ -908,6 +912,7 @@ namespace audio {
       }
       // Failure to start playback must not discard a previous pending restore.
       park_if_pending(ctx);
+      // Let the calling code know it failed
       ctx.control.reset();
       return 0;
     }

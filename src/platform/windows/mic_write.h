@@ -76,11 +76,14 @@ namespace platf::audio {
   void
   report_mic_redirect_backend(std::string active_backend, std::string fallback_reason = {});
 
-  /** On success, capture_id names the endpoint to assign, or is empty for a backend that keeps the defaults. */
+  /**
+   * Select and open the configured backend for a stream session; -1 when none can be used.
+   * On success, capture_id names the endpoint to assign, or is empty for a backend that keeps the defaults.
+   */
   int
   init_mic_redirect(std::wstring &capture_id);
 
-  /** Close the backend and restore its defaults before allowing a UI test to start. */
+  /** Close the session's backend. Restore its defaults before allowing a UI test to start. */
   void
   release_mic_redirect(const std::function<void()> &restore_defaults);
 
@@ -125,6 +128,8 @@ namespace platf::audio {
   class mic_write_wasapi_t: public mic_t {
   public:
     mic_write_wasapi_t() = default;
+
+    /** Clean up and release resources on the thread that initialized the writer. */
     ~mic_write_wasapi_t() override;
 
     // This class is not for sampling, only for writing
@@ -133,6 +138,8 @@ namespace platf::audio {
 
     /**
      * @brief Initialize the microphone write device
+     * @param[out] capture_id VB-Cable recording endpoint to assign after successful initialization.
+     * @param test_mode Require both VB-Cable endpoints and leave system defaults unchanged.
      * @return 0 on success, -1 on failure
      */
     int
@@ -156,6 +163,10 @@ namespace platf::audio {
     test_write();
 
   private:
+    /**
+     * @brief Select an alternative playback device if VB-Cable is the current default.
+     * @return 0 if no switch was needed or the switch succeeded, -1 if no alternative could be selected.
+     */
     int
     avoid_vb_cable_playback(const std::wstring &vb_output);
 

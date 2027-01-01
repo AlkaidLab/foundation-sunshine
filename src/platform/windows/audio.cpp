@@ -476,6 +476,7 @@ namespace platf::audio {
 
     HRESULT STDMETHODCALLTYPE
     OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId) {
+      // The id is null when the last device of this flow went away.
       if (pwstrDefaultDeviceId) {
         if (flow == eRender) {
           gate.signal();
@@ -1556,6 +1557,10 @@ namespace platf::audio {
       return SUCCEEDED(status);
     }
 
+    /**
+     * @brief Restore the original default audio input device for each role still assigned to us.
+     * @pre `assigned_sink_mutex` is held.
+     */
     void
     restore_mic_locked() {
       const bool done = mic_defaults.restore(
@@ -1570,15 +1575,19 @@ namespace platf::audio {
       }
     }
 
-    // Never run COM on the notification thread. A queued task owns no session
-    // resources. A running one releases its control before leaving COM, even
-    // when it finishes the last restore and unregisters the callback itself.
+    /**
+     * @brief Queue one attempt of the pending restore. Safe on the MMDevice callback thread and on
+     *        the stream teardown: it never calls COM and never waits.
+     */
     void
     schedule_restore_retry() {
       if (!has_pending_restore() || retry_queued.exchange(true)) {
         return;
       }
 
+      // One attempt of the pending restore, run by the task pool after a device event.
+      // Only a running attempt owns the control. Release it before leaving COM, even
+      // when this attempt finishes the last restore and unregisters the callback.
       task_pool.push([weak = weak_from_this()] {
         co_init_t co_init;
         auto control = std::static_pointer_cast<audio_control_t>(weak.lock());
@@ -2006,6 +2015,7 @@ namespace platf::audio {
     // set while a restore waits for the original device; read without the mutex on the MMDevice callback thread
     std::atomic_bool restore_pending { false };
     static_assert(mic_default_switch::assignment_t::role_count == ERole_enum_count);
+    // Audio device restoration state, retained after the microphone writer is released.
     mic_default_switch::assignment_t mic_defaults;
     std::atomic_bool mic_restore_pending { false };
     std::atomic_bool retry_queued { false };
@@ -2022,6 +2032,7 @@ namespace platf::audio {
 
       std::lock_guard lock { assigned_sink_mutex };
       mic_restore_pending = false;
+      // 获取并存储各角色当前的默认输入设备 ID，再将 VB-Cable 设置为默认录音设备。
       const bool assigned = mic_defaults.assign(
         capture_id,
         [this](int role) { return default_device_id_for_role(role, eCapture); },
@@ -2040,6 +2051,7 @@ namespace platf::audio {
       // original microphone is unplugged and restoration has to wait.
       release_mic_redirect([this] {
         std::lock_guard lock { assigned_sink_mutex };
+        // 恢复输入设备。只清除已恢复或用户已改选的角色，保留仍需重试的记录。
         restore_mic_locked();
         schedule_restore_retry();
       });
