@@ -4,8 +4,10 @@
  */
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -99,10 +101,13 @@ namespace text_context {
     bridge_t &operator=(const bridge_t &) = delete;
 
   private:
-    bridge_t();
+    friend struct timed_bridge_t;
+    using now_fn = std::function<std::chrono::steady_clock::time_point()>;
+    explicit bridge_t(now_fn now = std::chrono::steady_clock::now);
     ~bridge_t();
     bool correlate_locked(const observation_t &observation, bool flushing_pane = false);
     struct impl_t;
+    const now_fn _now;
     std::unique_ptr<impl_t> _impl;
   };
 }  // namespace text_context
