@@ -1252,7 +1252,8 @@ namespace stream {
         return;
       }
 
-      session->pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+      const auto ping_timeout = config::stream.ping_timeout;
+      session->pingTimeout = std::chrono::steady_clock::now() + ping_timeout;
       session->last_control_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
 
       switch (event.type) {
@@ -1262,9 +1263,15 @@ namespace stream {
             call(message->type, session, message->payload, false);
           }
         } break;
-        case ENET_EVENT_TYPE_CONNECT:
+        case ENET_EVENT_TYPE_CONNECT: {
+          // ENet times out unacknowledged reliable sends independently of inbound
+          // activity. Extend both bounds without shortening either ENet default.
+          const auto timeout_ms = static_cast<enet_uint32>(std::max(0ms, ping_timeout).count());
+          enet_peer_timeout(event.peer, 0,
+            std::max<enet_uint32>(ENET_PEER_TIMEOUT_MINIMUM, timeout_ms),
+            std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, timeout_ms));
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
-          break;
+        } break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
           // No more clients to send video data to ^_^
@@ -1275,6 +1282,40 @@ namespace stream {
       }
     }
   }
+
+#ifdef SUNSHINE_TESTS
+  // Exercise session matching and the real CONNECT handler on a private loopback port.
+  std::optional<std::array<std::uint32_t, 3>>
+  test_accepted_peer_timeout() {
+    auto session = std::make_unique<session_t>();
+    session->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+    session->control.connect_data = 0x5E551D01;
+
+    control_server_t server;
+    if (server.bind(net::IPV4, 0)) return std::nullopt;
+    {
+      auto lock = server._sessions.lock();
+      server._sessions->push_back(session.get());
+    }
+
+    net::host_t client { enet_host_create(AF_INET, nullptr, 1, 1, 0, 0) };
+    if (!client || !enet_host_connect(client.get(), &server._host->address, 1, session->control.connect_data)) {
+      return std::nullopt;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      ENetEvent event {};
+      if (enet_host_service(client.get(), &event, 10) < 0) return std::nullopt;
+      net::packet_t packet { event.type == ENET_EVENT_TYPE_RECEIVE ? event.packet : nullptr };
+      server.iterate(10ms);
+      if (const auto peer = session->control.peer) {
+        return std::array<std::uint32_t, 3> { peer->timeoutMinimum, peer->timeoutMaximum, peer->timeoutLimit };
+      }
+    }
+    return std::nullopt;
+  }
+#endif
 
   namespace fec {
     using rs_t = util::safe_ptr<reed_solomon, [](reed_solomon *rs) { reed_solomon_release(rs); }>;
