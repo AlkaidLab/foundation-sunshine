@@ -193,16 +193,7 @@ namespace stream {
   }
 
   namespace {
-    // Pending global cancel state: a cancel is accepted while idle, and an
-    // explicit /cancel arriving while one is pending merges into it. The
-    // terminate intent is sticky: once any accepted request wants the app
-    // terminated, the in-flight cancel ends the app too.
-    enum cancel_state_e : int {
-      cancel_idle = 0,
-      cancel_stop = 1,
-      cancel_stop_and_terminate = 2,
-    };
-    boost::atomic<int> global_cancel_state { cancel_idle };
+    std::atomic<session::cancel_e> global_cancel_state { session::cancel_e::idle };
 
     std::uint32_t
     read_dynamic_param_u32(std::string_view payload, std::size_t offset) {
@@ -4866,36 +4857,56 @@ namespace stream {
       return video_session_count() > 0;
     }
 
+    bool
+    merge_cancel(std::atomic<cancel_e> &pending, cancel_e request) {
+      auto current = pending.load();
+      while (current < request) {
+        if (pending.compare_exchange_weak(current, request)) return current == cancel_e::idle;
+      }
+      return false;
+    }
+
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
-      const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
-      int expected = cancel_idle;
-      if (global_cancel_state.compare_exchange_strong(expected, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
+    request_global_cancel(std::string_view source, cancel_e request) {
+      if (merge_cancel(global_cancel_state, request)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
-          [require_no_video_session]() {
-            // A launch or resume in preparation owns the display and may still publish its ticket;
-            // it must not be terminated underneath.
-            const bool cancel = !require_no_video_session ||
+          []() {
+            // A launch or resume supersedes automatic cancellation only.
+            const bool cancel = global_cancel_state.load() >= cancel_e::tray ||
                                 (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
             return cancel;
           },
-          [](bool termination_started) {
+          [request](bool termination_started) {
+            const auto intent = global_cancel_state.exchange(cancel_e::idle);
             if (!termination_started) {
-              // The cancel was superseded (for example by a client resuming);
-              // release the slot so later requests are accepted.
-              global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
+              // A manual request can arrive after the automatic predicate
+              // declined but before the exchange. Repost it without the condition.
+              if (request < cancel_e::tray && intent >= cancel_e::tray) {
+                request_global_cancel("Manual cancel after skipped auto-end"sv, intent);
+              }
               return;
             }
 
             try {
-              // Consume the merged intent: an explicit /cancel that arrived
-              // while this cancel was pending upgrades the slot to terminate.
-              if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
+              if (intent == cancel_e::tray) {
+                // A standalone app may have been streamed via /resume. End
+                // its stream without closing it or leaving the tray paused.
+                if (!proc::proc.terminate_stream_app()) {
+                  const auto state = tray_state::get();
+                  if (state.status == tray_state::status_e::paused && !rtsp_stream::session_starting_or_active()) {
+                    tray_state::set_idle(state.app_name);
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+                    system_tray::update_tray_stopped(state.app_name);
+#endif
+                  }
+                }
+              }
+              else if (intent != cancel_e::auto_keep) {
                 // A launch or resume that began after the cancel was decided keeps its application.
                 if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
@@ -4923,7 +4934,7 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state_if_no_session_starting();
+              display_device::session_t::get().restore_state_if_no_session_starting(intent == cancel_e::tray);
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -4936,10 +4947,6 @@ namespace stream {
           });
       }
       else {
-        // Merge into the in-flight cancel; upgrading to terminate is sticky.
-        if (terminate_app && expected == cancel_stop) {
-          global_cancel_state.compare_exchange_strong(expected, cancel_stop_and_terminate, boost::memory_order_acq_rel, boost::memory_order_acquire);
-        }
         BOOST_LOG(debug) << "Global app cancel is already in progress"sv;
       }
     }
@@ -5154,8 +5161,9 @@ namespace stream {
               stop_reason != stop_reason_e::host_terminate) {
             // An app without a process of its own, like the Desktop entry, has nothing to keep,
             // so ending its stream ends it as well.
-            request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running());
+            const bool terminate = config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running();
+            request_global_cancel("Automatic cancel after the last video session ended"sv,
+              terminate ? cancel_e::auto_terminate : cancel_e::auto_keep);
           }
         }
       }

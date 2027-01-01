@@ -458,6 +458,8 @@ namespace tray_state {
       { "owner", tray_owner() },
       { "capabilities", std::move(capabilities) },
       { "status", current_presentation.status },
+      // Capability for connected Panels, including recovery before an RTSP handshake.
+      { "can_end_stream", true },
       { "icon", current_presentation.icon },
       { "tooltip", current_presentation.tooltip },
       { "app_name", snapshot.app_name },

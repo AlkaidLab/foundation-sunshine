@@ -192,7 +192,7 @@ namespace proc {
     return cmd_path.parent_path();
   }
   int
-  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session, launch_origin_e origin) {
     std::lock_guard lifecycle(_lifecycle_mutex);
     if (running()) return 409;
     terminate();
@@ -357,6 +357,7 @@ namespace proc {
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
+    _launch_origin = origin;
     launch_session->app_instance = instance_id();
 
     fg.disable();
@@ -446,6 +447,17 @@ namespace proc {
     return placebo;
   }
 
+  bool
+  proc_t::terminate_stream_app() {
+    // A Panel launch can replace the old app while RTSP is joining sessions.
+    // Check the owner and terminate under the same lifecycle lock.
+    if (rtsp_stream::session_starting()) return false;
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    if (!can_terminate_from_tray(_launch_origin, rtsp_stream::session_starting())) return false;
+    terminate();
+    return true;
+  }
+
   void
   proc_t::terminate() {
     std::lock_guard lifecycle(_lifecycle_mutex);
@@ -515,6 +527,7 @@ namespace proc {
     }
 
     _app_id = -1;
+    _launch_origin = launch_origin_e::standalone;
 
     // Reset mouse mode to auto when app terminates
     platf::set_mouse_mode(0);
