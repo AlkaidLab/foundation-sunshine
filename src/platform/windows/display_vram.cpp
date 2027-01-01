@@ -415,6 +415,12 @@ namespace platf::dxgi {
       // 后端析构仍会调用 DLL；此时会话的版本引用和 D3D 设备必须继续存活。
       pre_encode_filter.reset();
       vpe_converter.reset();
+      if (auto *vdd = dynamic_cast<display_vdd_vram_t *>(display.get())) {
+        // The shared immediate context may retain encoder SRVs and render
+        // targets after the last frame. Clear only its active state. The
+        // capture state is kept separately by the VDD display.
+        vdd->clear_amf_context(device_ctx.get());
+      }
       ::video::unregister_hdr_pipeline_status(runtime_status_id);
     }
 

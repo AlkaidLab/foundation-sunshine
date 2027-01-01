@@ -1564,6 +1564,18 @@ namespace platf::dxgi {
     return capture_state && encoder_adapter == adapter.get() && !encoder_claimed.exchange(true);
   }
 
+  void
+  display_vdd_vram_t::clear_amf_context(ID3D11DeviceContext *encoder_context) {
+    if (!encoder_context || !context_lock || device_ctx.get() != encoder_context) {
+      return;
+    }
+
+    context_lock->Enter();
+    encoder_context->ClearState();
+    encoder_context->Flush();
+    context_lock->Leave();
+  }
+
   bool
   display_vdd_vram_t::is_hdr() {
     return dup.is_hdr();

@@ -937,6 +937,9 @@ namespace platf::dxgi {
     bool
     claim_amf_device(adapter_t::pointer encoder_adapter);
 
+    void
+    clear_amf_context(ID3D11DeviceContext *encoder_context);
+
     // Override HDR queries to use producer-reported metadata from
     // SharedFrameMetadata, instead of querying DXGI on the virtual output
     // (which may not propagate the producer's static HDR meta correctly).
