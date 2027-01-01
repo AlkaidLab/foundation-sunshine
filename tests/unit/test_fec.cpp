@@ -227,6 +227,92 @@ TEST(VideoFec, AutomaticCapCannotDisableRepresentableProtection) {
   EXPECT_FALSE(frame->skipped);
 }
 
+TEST(VideoFec, OnlyOverflowingRequestsSpendSparePackets) {
+  video_fec::controller_t control;
+  control.initialize(20, false, 50);
+  const auto send = [&](std::size_t data, std::size_t spare, unsigned allowance = 20, bool idr = true) {
+    return control.plan_for_send(data, control.percentage(data, 2, 0), 2, { allowance, spare, idr }, 0).value();
+  };
+  EXPECT_EQ(send(848, 0).percentage, 20u);
+  EXPECT_TRUE(video_fec::plan(849, 20, 2)->skipped);
+  EXPECT_TRUE(send(849, 0).skipped);
+  EXPECT_TRUE(send(849, 11).skipped);
+  EXPECT_EQ(send(849, 12).percentage, 1u);
+  EXPECT_EQ(send(849, 27).percentage, 2u);
+  EXPECT_EQ(send(849, 28).percentage, 3u);
+  EXPECT_EQ(send(849, 200).percentage, 3u);
+  EXPECT_EQ(send(849, 200, 20, false).percentage, 1u);
+  EXPECT_EQ(send(849, 200, 2).percentage, 2u);
+  EXPECT_EQ(send(849, 200, 0).percentage, 0u);
+  EXPECT_EQ(send(1008, 200).percentage, 1u);
+  EXPECT_TRUE(send(1009, 200).skipped);
+  EXPECT_TRUE(send(4092, 200).skipped);
+  EXPECT_FALSE(control.plan_for_send(4093, 20, 2, { 20, 200, true }, 0));
+  EXPECT_FALSE(control.plan_for_send(0, 20, 2, { 20, 200, true }, 0));
+  // A minimum of eight rounds up to 4% (nine packets) per block.
+  EXPECT_TRUE(control.plan_for_send(849, 20, 8, { 20, 35, true }, 0)->skipped);
+  const auto rounded = control.plan_for_send(849, 20, 8, { 20, 36, true }, 0).value();
+  for (const auto &block : rounded.blocks) {
+    EXPECT_EQ(block.parity, 9u);
+    EXPECT_EQ((block.fec_info(0) >> 4) & 0xff, 4u);
+  }
+  ASSERT_TRUE(control.set_mode(video_fec::mode_e::fixed, 0));
+  EXPECT_EQ(send(849, 200).percentage, 0u);
+  EXPECT_FALSE(send(849, 200).skipped);
+}
+
+TEST(VideoFec, FixedLossAndAutomaticFallbackRespectTheSubmittedFrame) {
+  video_fec::controller_t control;
+  control.initialize(20, true, 50);
+  ASSERT_TRUE(control.set_mode(video_fec::mode_e::fixed, 20));
+  ASSERT_TRUE(control.report(1, 1000, 50, 100));
+  const auto send = [&](int now, unsigned allowance, std::size_t spare) {
+    const auto request = control.percentage(849, 2, now);
+    return control.plan_for_send(849, request, 2, { allowance, spare, true }, now).value().percentage;
+  };
+  EXPECT_EQ(control.percentage(849, 2, 100), 20u);
+  EXPECT_GT(send(100, 20, 200), 3u);
+  EXPECT_EQ(send(100, 20, 28), 3u);
+  EXPECT_EQ(send(100, 0, 200), 0u);
+  ASSERT_TRUE(control.set_mode(video_fec::mode_e::automatic, 0));
+  const auto automatic = control.percentage(849, 2, 100);
+  EXPECT_GT(automatic, 3u);
+  EXPECT_EQ(send(100, 20, 0), automatic);
+  EXPECT_EQ(send(100, 2, 200), 2u);
+  EXPECT_EQ(control.percentage(849, 2, 3101), 20u);
+  EXPECT_EQ(send(3101, 20, 200), 3u);
+  EXPECT_EQ(control.percentage(849, 2, 3101), 20u);
+}
+
+TEST(VideoFec, DegradationKeepsAllRepresentableSizesWithinBudget) {
+  video_fec::controller_t control;
+  for (unsigned ratio : { 5u, 10u, 20u, 30u, 50u, 100u, 255u }) {
+    unsigned rescued = 0;
+    for (std::size_t data = 1; data <= video_fec::max_data_shards_per_frame; ++data) {
+      const auto original = video_fec::plan(data, ratio, 2).value();
+      const auto layout = control.plan_for_send(data, ratio, 2, { ratio, 32, true }, 0).value();
+      if (!original.skipped) {
+        ASSERT_EQ(layout.percentage, ratio);
+        continue;
+      }
+      ASSERT_EQ(layout.skipped, data > 1008) << data << " at " << ratio;
+      if (layout.skipped) continue;
+      ++rescued;
+      ASSERT_LT(layout.percentage, ratio);
+      unsigned total = 0, parity = 0;
+      for (const auto &block : layout.blocks) {
+        total += block.data;
+        parity += block.parity;
+        ASSERT_LE(block.data + block.parity, 255);
+        ASSERT_EQ((block.data * block.percentage + 99) / 100, block.parity);
+      }
+      ASSERT_EQ(total, data);
+      ASSERT_LE(parity, 32u);
+    }
+    if (ratio == 20) EXPECT_EQ(rescued, 160u);
+  }
+}
+
 TEST(VideoFecBudget, RepairRatioAndEncodingBudgetUseTheSameDenominator) {
   for (unsigned ratio = 0; ratio <= 255; ++ratio) {
     for (int total : { 1, 10000, 800000, std::numeric_limits<int>::max() }) {

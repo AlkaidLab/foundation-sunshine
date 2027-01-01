@@ -1,5 +1,5 @@
 /** @file src/streaming/fec.h
- * @brief Per-session RS protection, without changing the video send path.
+ * @brief Per-session RS protection and video shard layouts.
  */
 #pragma once
 
@@ -30,11 +30,24 @@ namespace video_fec {
     std::uint16_t data = 0;
     std::uint16_t parity = 0;
     std::uint8_t percentage = 0;
+
+    std::uint32_t
+    fec_info(std::size_t index) const {
+      return (static_cast<std::uint32_t>(data) << 22) |
+             (static_cast<std::uint32_t>(index) << 12) | (percentage << 4);
+    }
   };
   struct frame_t {
     std::array<block_t, max_blocks> blocks {};
     std::size_t count = 0;
     bool skipped = false;
+    unsigned percentage = 0;  // Nominal ratio before per-block minimums and rounding.
+    std::size_t added_parity = 0;  // Repair packets for an otherwise unprotected frame.
+  };
+  struct send_budget_t {
+    unsigned allowance;  // Captured when this frame was submitted to the encoder.
+    std::size_t spare_packets;  // Only for protection that would otherwise be skipped.
+    bool idr;
   };
   struct block_slice_t {
     std::string_view payload;
@@ -83,6 +96,10 @@ namespace video_fec {
     // clean time that earlier premature releases earned, then released.
     unsigned
     percentage(std::size_t data, unsigned minimum_parity, std::int64_t now_ms);
+    // Keep the controller request intact for bitrate allocation. Only a layout
+    // that cannot fit at the submitted ratio may use the spare packet budget.
+    std::optional<frame_t>
+    plan_for_send(std::size_t data, unsigned requested, unsigned minimum_parity, send_budget_t budget, std::int64_t now_ms);
 
   private:
     std::mutex mutex_;

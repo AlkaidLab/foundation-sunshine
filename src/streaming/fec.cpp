@@ -84,6 +84,7 @@ namespace video_fec {
         if (data < count || data > count * max_rs_shards) continue;
         frame_t frame;
         frame.count = count;
+        frame.percentage = percentage;
         bool valid = true;
         for (std::size_t i = 0; i < count; ++i) {
           const auto block_data = data / count + (i < data % count);
@@ -104,6 +105,44 @@ namespace video_fec {
       frame.blocks[i].data = static_cast<std::uint16_t>(data / frame.count + (i < data % frame.count));
     }
     return frame;
+  }
+
+  std::optional<frame_t>
+  controller_t::plan_for_send(std::size_t data, unsigned requested, unsigned minimum_parity, send_budget_t budget, std::int64_t now) {
+    const auto allowed = std::min(requested, budget.allowance);
+    const auto original = plan(data, allowed, minimum_parity);
+    if (!original || !original->skipped || allowed <= 1 || data >= max_blocks * max_rs_shards) return original;
+
+    // Reject ratios that cannot fit even before rounding individual blocks.
+    const auto spare = std::min(budget.spare_packets, max_blocks * max_rs_shards - data);
+    const auto ceiling = std::min(allowed - 1, static_cast<unsigned>(spare * 100 / data));
+    if (!ceiling) return original;
+
+    // Fixed and stale-feedback requests can overflow all four blocks. With
+    // unknown loss, keep a small repair margin, prioritizing recovery frames.
+    // Loss may justify stronger protection, but never creates send headroom.
+    auto limit = std::min(ceiling, budget.idr ? 3u : 1u);
+    std::optional<double> loss;
+    {
+      std::lock_guard lock(mutex_);
+      if (last_report_ms_ >= 0 && now >= last_report_ms_ && now - last_report_ms_ <= feedback_timeout_ms) {
+        loss = loss_window_.estimate(now);
+      }
+    }
+    if (limit < ceiling && loss && *loss > 0) {
+      limit = std::max(limit, select_percentage(*loss, data, minimum_parity, ceiling));
+    }
+    for (auto ratio = limit; ratio > 0; --ratio) {
+      auto candidate = plan(data, ratio, minimum_parity);
+      if (!candidate || candidate->skipped) continue;
+      std::size_t parity = 0;
+      for (std::size_t i = 0; i < candidate->count; ++i) parity += candidate->blocks[i].parity;
+      if (parity <= budget.spare_packets) {
+        candidate->added_parity = parity;
+        return candidate;
+      }
+    }
+    return original;
   }
 
   std::array<block_slice_t, max_blocks>
