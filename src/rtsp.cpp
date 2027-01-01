@@ -835,6 +835,9 @@ namespace rtsp_stream {
         retry_timer.expires_after(retry_delay);
         retry_delay = std::min(retry_delay * 2, 2000ms);
         retry_timer.async_wait([this](const boost::system::error_code &timer_error) {
+#ifdef SUNSHINE_TESTS
+          retry_completion_error = timer_error;
+#endif
           if (!timer_error) {
             accept_next();
           }
@@ -1128,6 +1131,7 @@ namespace rtsp_stream {
 #ifdef SUNSHINE_TESTS
     friend void test_accept_error(const boost::system::error_code &, void (*)(asio::io_context &, tcp::endpoint));
     friend bool test_shutdown_during_retry();
+    boost::system::error_code retry_completion_error;
 #endif
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
 
@@ -1337,13 +1341,16 @@ namespace rtsp_stream {
   test_shutdown_during_retry() {
     rtsp_server_t listener;
     listener.acceptor.open(tcp::v4());
+    // Keep the retry pending even if a busy test runner pauses before close().
+    listener.retry_delay = 30s;
     listener.handle_accept(asio::error::no_descriptors);
     listener.stop();
     if (!listener.io_context.stopped() || !listener.acceptor.is_open()) return false;
     listener.close();
     listener.io_context.restart();
-    // Drain the cancelled timer and check that it didn't arm a new accept.
-    return !listener.acceptor.is_open() && listener.io_context.run_one_for(1s) == 1 && !listener.next_socket;
+    if (listener.io_context.run_one_for(1s) != 1) return false;
+    return listener.retry_completion_error == asio::error::operation_aborted &&
+           !listener.acceptor.is_open() && !listener.next_socket;
   }
 #endif
 
