@@ -9,7 +9,6 @@
 #include <audioclient.h>
 #include <avrt.h>
 #include <chrono>
-#include <future>
 #include <mmdeviceapi.h>
 #include <mutex>
 #include <newdev.h>
@@ -19,12 +18,14 @@
 // local includes
 #include "mic_write.h"
 #include "misc.h"
+#include "src/audio.h"
 #include "src/audio_default_wait.h"
 #include "src/audio_devices.h"
 #include "src/audio_sink_plan.h"
 #include "src/config.h"
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/mic_default_switch.h"
 #include "src/platform/common.h"
 #include "src/tray/system_tray.h"
 #include "src/tray/tray_state.h"
@@ -475,9 +476,10 @@ namespace platf::audio {
 
     HRESULT STDMETHODCALLTYPE
     OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId) {
-      // the id is null when the last playback device went away
-      if (flow == eRender && pwstrDefaultDeviceId) {
-        gate.signal();
+      if (pwstrDefaultDeviceId) {
+        if (flow == eRender) {
+          gate.signal();
+        }
         on_device_event();
       }
       return S_OK;
@@ -1174,10 +1176,10 @@ namespace platf::audio {
     }
 
     std::optional<std::wstring>
-    default_device_id_for_role(int role) {
+    default_device_id_for_role(int role, EDataFlow flow = eRender) {
       device_t device;
       auto status = device_enum->GetDefaultAudioEndpoint(
-        eRender,
+        flow,
         (ERole) role,
         &device);
       if (FAILED(status) || !device) {
@@ -1185,7 +1187,7 @@ namespace platf::audio {
       }
 
       audio::wstring_t id;
-      if (FAILED(device->GetId(&id))) {
+      if (FAILED(device->GetId(&id)) || !id) {
         return std::nullopt;
       }
 
@@ -1445,6 +1447,11 @@ namespace platf::audio {
       return !assigned_sink.empty();
     }
 
+    bool
+    has_pending_restore() const override {
+      return restore_pending.load() || mic_restore_pending.load();
+    }
+
     void
     capture_original_defaults() override {
       std::lock_guard lock { assigned_sink_mutex };
@@ -1530,46 +1537,71 @@ namespace platf::audio {
       return true;
     }
 
-    /**
-     * @brief Queue one attempt of the pending restore. Safe on the MMDevice callback thread and on
-     *        the stream teardown: it never calls COM and never waits.
-     */
-    void
-    schedule_restore_retry() {
-      if (!restore_pending.load()) {
-        return;
+    // Both default flows share the policy client and assigned_sink_mutex.
+    bool
+    set_mic_role(int role, const std::wstring &id) {
+      // A disconnected endpoint can still be enumerated and accept policy
+      // changes without becoming the active default.
+      device_t device;
+      DWORD state {};
+      if (FAILED(device_enum->GetDevice(id.c_str(), &device)) || !device ||
+          FAILED(device->GetState(&state)) || !(state & DEVICE_STATE_ACTIVE)) {
+        return false;
       }
-
-      std::lock_guard lock { restore_retry_mutex };
-      if (shutting_down) {
-        return;
+      const auto status = policy->SetDefaultEndpoint(id.c_str(), static_cast<ERole>(role));
+      if (FAILED(status)) {
+        BOOST_LOG(debug) << "Couldn't set default microphone for role ["sv << role << "]: 0x"sv
+                         << util::hex(status).to_string_view();
       }
-
-      // finished attempts are dropped; the queued and running ones are waited for at destruction
-      std::erase_if(restore_retry_tasks, [](std::future<void> &task) {
-        return task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-      });
-      restore_retry_tasks.push_back(task_pool.push([this] { restore_retry(); }));
+      return SUCCEEDED(status);
     }
 
-    /**
-     * @brief One attempt of the pending restore, run by the task pool after a device event.
-     */
     void
-    restore_retry() {
-      co_init_t co_init;
-      if (!co_init.initialized()) {
-        BOOST_LOG(warning) << "Couldn't initialize COM to restore the original audio sink: [0x"sv
-                           << util::hex(co_init.result()).to_string_view() << ']';
+    restore_mic_locked() {
+      const bool done = mic_defaults.restore(
+        [this](int role) { return default_device_id_for_role(role, eCapture); },
+        [this](int role, const std::wstring &id) { return set_mic_role(role, id); });
+      const bool was_waiting = mic_restore_pending.exchange(!done);
+      if (!done && !was_waiting) {
+        BOOST_LOG(info) << "Waiting for the original microphone to restore its default roles"sv;
+      }
+      else if (done && was_waiting) {
+        BOOST_LOG(info) << "Finished restoring the original microphone defaults"sv;
+      }
+    }
+
+    // Never run COM on the notification thread. A queued task owns no session
+    // resources. A running one releases its control before leaving COM, even
+    // when it finishes the last restore and unregisters the callback itself.
+    void
+    schedule_restore_retry() {
+      if (!has_pending_restore() || retry_queued.exchange(true)) {
         return;
       }
 
-      std::lock_guard lock { assigned_sink_mutex };
-      if (!restore_pending.load() || assigned_sink.empty() || !assigned_sink_device_id) {
-        return;
-      }
-
-      restore_locked(true);
+      task_pool.push([weak = weak_from_this()] {
+        co_init_t co_init;
+        auto control = std::static_pointer_cast<audio_control_t>(weak.lock());
+        if (!control) {
+          return;
+        }
+        control->retry_queued = false;
+        if (!co_init.initialized()) {
+          BOOST_LOG(warning) << "Couldn't initialize COM to restore audio defaults: [0x"sv
+                             << util::hex(co_init.result()).to_string_view() << ']';
+          return;
+        }
+        {
+          std::lock_guard lock { control->assigned_sink_mutex };
+          if (control->restore_pending && control->assigned_sink_device_id) {
+            control->restore_locked(true);
+          }
+          if (control->mic_restore_pending) {
+            control->restore_mic_locked();
+          }
+        }
+        ::audio::release_restored_control(control.get());
+      });
     }
 
     int
@@ -1953,21 +1985,8 @@ namespace platf::audio {
     }
 
     ~audio_control_t() override {
-      std::vector<std::future<void>> pending_retries;
-      {
-        std::lock_guard lock { restore_retry_mutex };
-        shutting_down = true;
-        pending_retries = std::move(restore_retry_tasks);
-      }
-
       if (device_arrival_registered && device_enum) {
         device_enum->UnregisterEndpointNotificationCallback(&device_arrival);
-      }
-
-      // the attempts reference this object, so they must be over before it goes away.
-      // A restore still waiting for its device is dropped here without a word.
-      for (auto &task : pending_retries) {
-        task.wait();
       }
     }
 
@@ -1986,21 +2005,44 @@ namespace platf::audio {
     std::chrono::steady_clock::time_point pre_switch_roles_captured_at {};
     // set while a restore waits for the original device; read without the mutex on the MMDevice callback thread
     std::atomic_bool restore_pending { false };
-    // guards the queued attempts and `shutting_down`; never held across a COM call
-    std::mutex restore_retry_mutex;
-    std::vector<std::future<void>> restore_retry_tasks;
-    bool shutting_down = false;
+    static_assert(mic_default_switch::assignment_t::role_count == ERole_enum_count);
+    mic_default_switch::assignment_t mic_defaults;
+    std::atomic_bool mic_restore_pending { false };
+    std::atomic_bool retry_queued { false };
     std::chrono::steady_clock::time_point last_virtual_sink_notification {};
     std::mutex last_virtual_sink_notification_mutex;
 
     int
     init_mic_redirect_device() override {
-      return init_mic_redirect();
+      std::wstring capture_id;
+      const auto result = init_mic_redirect(capture_id);
+      if (result != 0 || capture_id.empty()) {
+        return result;
+      }
+
+      std::lock_guard lock { assigned_sink_mutex };
+      mic_restore_pending = false;
+      const bool assigned = mic_defaults.assign(
+        capture_id,
+        [this](int role) { return default_device_id_for_role(role, eCapture); },
+        [this](int role, const std::wstring &id) { return set_mic_role(role, id); });
+      if (!assigned) {
+        BOOST_LOG(warning) << "Couldn't assign the default microphone, rolling back changed roles"sv;
+        restore_mic_locked();
+        schedule_restore_retry();
+      }
+      return 0;
     }
 
     void
     release_mic_redirect_device() override {
-      release_mic_redirect();
+      // Stop WASAPI and revert MMCSS on the receive thread even if the
+      // original microphone is unplugged and restoration has to wait.
+      release_mic_redirect([this] {
+        std::lock_guard lock { assigned_sink_mutex };
+        restore_mic_locked();
+        schedule_restore_retry();
+      });
     }
 
     int

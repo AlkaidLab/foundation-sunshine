@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -75,13 +76,13 @@ namespace platf::audio {
   void
   report_mic_redirect_backend(std::string active_backend, std::string fallback_reason = {});
 
-  /** Select and open the configured backend for a stream session; -1 when none can be used. */
+  /** On success, capture_id names the endpoint to assign, or is empty for a backend that keeps the defaults. */
   int
-  init_mic_redirect();
+  init_mic_redirect(std::wstring &capture_id);
 
-  /** Close the session's backend. */
+  /** Close the backend and restore its defaults before allowing a UI test to start. */
   void
-  release_mic_redirect();
+  release_mic_redirect(const std::function<void()> &restore_defaults);
 
   /** Write mono 48 kHz S16 PCM to the session's backend; see mic_write_wasapi_t::write_pcm for the result codes. */
   int
@@ -126,8 +127,6 @@ namespace platf::audio {
     mic_write_wasapi_t() = default;
     ~mic_write_wasapi_t() override;
 
-    std::atomic<bool> is_cleaning_up = false;
-
     // This class is not for sampling, only for writing
     capture_e
     sample(std::vector<float> &sample_out) override;
@@ -137,7 +136,7 @@ namespace platf::audio {
      * @return 0 on success, -1 on failure
      */
     int
-    init(bool test_mode = false);
+    init(std::wstring &capture_id, bool test_mode = false);
 
     /**
      * @brief Write mono 48 kHz signed 16-bit PCM to the virtual audio device.
@@ -156,54 +155,9 @@ namespace platf::audio {
     int
     test_write();
 
-    /**
-     * @brief Restore audio devices to their original state
-     * @return 0 on success, -1 on error
-     */
-    int
-    restore_audio_devices();
-
-    /**
-     * @brief Cleanup and release resources
-     */
-    void
-    cleanup();
-
   private:
-    // Virtual device type enumeration
-    enum class VirtualDeviceType {
-      NONE,
-      STEAM,
-      VB_CABLE,
-    };
-
-    /**
-     * @brief Find an installed virtual audio device without changing the system
-     * @return 0 on success, -1 on failure
-     */
     int
-    detect_virtual_audio_device();
-
-    /**
-     * @brief Setup virtual microphone loopback
-     * @return 0 on success, -1 on failure
-     */
-    int
-    setup_virtual_mic_loopback();
-
-    /**
-     * @brief Setup Steam virtual microphone loopback
-     * @return 0 on success, -1 on failure
-     */
-    int
-    setup_steam_mic_loopback();
-
-    /**
-     * @brief Setup VB-Cable virtual microphone loopback
-     * @return 0 on success, -1 on failure
-     */
-    int
-    setup_vb_cable_mic_loopback();
+    avoid_vb_cable_playback(const std::wstring &vb_output);
 
     /**
      * @brief Find device ID by matching criteria
@@ -237,43 +191,13 @@ namespace platf::audio {
     HRESULT
     set_default_device_all_roles(const std::wstring &device_id);
 
-    /**
-     * @brief Store original audio device settings for restoration
-     */
-    void
-    store_original_audio_settings();
-
-    /**
-     * @brief Restore original default audio output device
-     * @return 0 on success, -1 on error
-     */
-    int
-    restore_original_output_device();
-
-    /**
-     * @brief Restore original default audio input device
-     * @return 0 on success, -1 on error
-     */
-    int
-    restore_original_input_device();
-
     // Member variables
     device_enum_t device_enum;
     audio_client_t audio_client;
-    IAudioRenderClient *audio_render = nullptr;
+    util::safe_ptr<IAudioRenderClient, Release<IAudioRenderClient>> audio_render;
     HANDLE mmcss_task_handle = nullptr;
     WAVEFORMATEX current_format = {};
     UINT32 buffer_frame_count = 0;
     std::vector<std::int16_t> pcm_output_buffer;
-    VirtualDeviceType virtual_device_type = VirtualDeviceType::NONE;
-
-    // Audio device restoration state
-    struct {
-      std::wstring original_input_device_id;
-      bool input_device_changed = false;
-      bool settings_stored = false;
-    } restoration_state;
   };
-
-  extern std::unique_ptr<mic_write_wasapi_t> mic_redirect_device;
 }  // namespace platf::audio
