@@ -10,6 +10,8 @@
 
 namespace ai {
   bool
+  canSendApiKey(const std::string &url, const std::string &key);
+  bool
   sameApiOrigin(const std::string &first, const std::string &second);
   bool
   validProviderOptions(const nlohmann::json &cfg);

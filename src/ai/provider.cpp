@@ -23,14 +23,19 @@ namespace ai {
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
       }
       if (!origin.starts_with("https://") && !origin.starts_with("http://")) return {};
+      if (origin.starts_with("https://") && origin.ends_with(":443")) origin.resize(origin.size() - 4);
+      if (origin.starts_with("http://") && origin.ends_with(":80")) origin.resize(origin.size() - 3);
+      if (origin.ends_with("://")) return {};
       return origin;
     }
 
     bool
     isOpenCodeGo(const std::string &url) {
       const auto origin = originOf(url);
-      if (origin != "https://opencode.ai" && origin != "https://opencode.ai:443") return false;
-      const auto route = std::string_view(url).substr(origin.size());
+      if (origin != "https://opencode.ai") return false;
+      const auto path = url.find_first_of("/?#", "https://"sv.size());
+      if (path == std::string::npos) return false;
+      const auto route = std::string_view(url).substr(path);
       return route.starts_with("/inference/go/") || route.starts_with("/zen/go/");
     }
 
@@ -48,6 +53,11 @@ namespace ai {
       return true;
     }
   }  // namespace
+
+  bool
+  canSendApiKey(const std::string &url, const std::string &key) {
+    return key.empty() || (originOf(url).starts_with("https://") && key.find_first_of("\r\n\0", 0, 3) == std::string::npos);
+  }
 
   bool
   sameApiOrigin(const std::string &first, const std::string &second) {
@@ -73,6 +83,7 @@ namespace ai {
       }
       if (key == "tokens" && (provider == "openai" || provider == "azure" || provider == "custom" || provider == "ollama") &&
           (value == "max_tokens" || value == "max_completion_tokens")) continue;
+      if (key == "effort" && (provider == "openai" || provider == "azure") && value == "none") continue;
       if (key == "effort" && (provider == "openai" || provider == "azure" || provider == "gemini" || provider == "ollama" || provider == "custom") &&
           (value == "low" || value == "medium" || value == "high")) continue;
       if (key == "thinking" && (provider == "qwen" || provider == "deepseek") && (value == "enabled" || value == "disabled")) continue;
@@ -127,7 +138,11 @@ namespace ai {
     const auto provider = cfg.value("provider", "");
     const bool reasoning = (provider == "openai" || provider == "azure") &&
                            (model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4") || model.starts_with("gpt-5"));
-    if (reasoning) body.erase("temperature");
+    // Only the base models and their dated snapshots support sampling with effort=none.
+    const bool supportsSampling = model == "gpt-5.1" || model == "gpt-5.2" ||
+                                  model.starts_with("gpt-5.1-20") || model.starts_with("gpt-5.2-20");
+    const bool noReasoning = body.contains("reasoning_effort") && body["reasoning_effort"] == "none";
+    if (reasoning && !(supportsSampling && noReasoning)) body.erase("temperature");
     const std::string tokens = options.value("tokens", reasoning ? "max_completion_tokens"s : "max_tokens"s);
     if ((reasoning || options.contains("tokens")) && body.contains("max_tokens") && tokens == "max_completion_tokens") {
       if (!body.contains(tokens)) body[tokens] = body.at("max_tokens");

@@ -72,6 +72,10 @@ namespace ai {
 
     isAnthropic = isAnthropicProvider(cfg);
     targetUrl = buildAiEndpoint(apiBase, isAnthropic);
+    if (!canSendApiKey(targetUrl, apiKey)) {
+      result = { 400, R"({"error":{"message":"API keys require a valid HTTPS endpoint","type":"invalid_request_error"}})", "application/json" };
+      return false;
+    }
 
     auto reqJson = json::parse(requestBody, nullptr, false);
     if (!reqJson.is_object()) {

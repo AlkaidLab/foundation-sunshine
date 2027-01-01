@@ -84,6 +84,11 @@ namespace ai::http {
         return;
       }
       const auto target_url = ai::buildModelsEndpoint(cfg);
+      if (!ai::canSendApiKey(target_url, api_key)) {
+        response->write(web::StatusCode::bad_request,
+          R"({"error":{"message":"API keys require a valid HTTPS endpoint","type":"invalid_request_error"}})", json_headers());
+        return;
+      }
       const auto headers = ai::providerHeaders(cfg);
 
       std::string body;

@@ -5,6 +5,47 @@
 #include "src/ai/provider.h"
 #include <gtest/gtest.h>
 
+TEST(AiProvider, RequiresHttpsBeforeSendingCredentials) {
+  EXPECT_TRUE(ai::canSendApiKey("http://localhost:11434/v1/models", ""));
+  EXPECT_TRUE(ai::canSendApiKey("HTTPS://gateway.test:8443/v1/messages", "test-key"));
+  EXPECT_FALSE(ai::canSendApiKey("http://gateway.test/v1/models", "test-key"));
+  EXPECT_FALSE(ai::canSendApiKey("http://gateway.test/v1/chat/completions", "test-key"));
+  EXPECT_FALSE(ai::canSendApiKey("https://gateway.test/v1/models", "key\r\nheader"));
+}
+
+TEST(AiProvider, RecognizesExplicitDefaultPortsWithoutMatchingOtherHosts) {
+  nlohmann::json cfg { { "provider", "custom" }, { "compatibility", "openai-chat" }, { "apiKey", "test-key" },
+                       { "apiBase", "https://api.anthropic.com:443/v1" } };
+  EXPECT_TRUE(ai::sameApiOrigin("https://api.anthropic.com", cfg.at("apiBase").get<std::string>()));
+  EXPECT_TRUE(ai::sameApiOrigin("http://localhost:80/v1", "http://localhost"));
+  EXPECT_TRUE(ai::isAnthropicProvider(cfg));
+  EXPECT_TRUE(ai::providerHeaders(cfg).contains("x-api-key"));
+  for (const auto *url : { "https://api.anthropic.com.example.test:443", "https://api.anthropic.com:8443" }) {
+    cfg["apiBase"] = url;
+    EXPECT_FALSE(ai::isAnthropicProvider(cfg));
+  }
+}
+
+TEST(AiProvider, PreservesTemperatureOnlyWhenTheEffectiveEffortAllowsIt) {
+  for (const auto *model : { "gpt-5.1", "gpt-5.2", "gpt-5.2-2025-12-11" }) {
+    nlohmann::json cfg { { "provider", "openai" } };
+    nlohmann::json body { { "model", model }, { "temperature", 0 }, { "reasoning_effort", "none" } };
+    ai::applyProviderOptions(cfg, body);
+    EXPECT_EQ(body.at("temperature"), 0);
+    cfg["providerOptions"] = { { "effort", "high" } };
+    ai::applyProviderOptions(cfg, body);
+    EXPECT_FALSE(body.contains("temperature"));
+    cfg["providerOptions"]["effort"] = "none";
+    ASSERT_TRUE(ai::validProviderOptions(cfg));
+    body["temperature"] = 0.5;
+    ai::applyProviderOptions(cfg, body);
+    EXPECT_EQ(body.at("temperature"), 0.5);
+    body["model"] = "gpt-5.2-pro";
+    ai::applyProviderOptions(cfg, body);
+    EXPECT_FALSE(body.contains("temperature"));
+  }
+}
+
 TEST(AiProvider, SharesDiscoveryAndChatAuthentication) {
   nlohmann::json cfg { { "provider", "custom" }, { "apiBase", "https://gateway.test/team/v1/messages/" },
                        { "compatibility", "anthropic-messages" }, { "apiKey", "test-key" } };
