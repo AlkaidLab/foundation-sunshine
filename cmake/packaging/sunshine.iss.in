@@ -364,6 +364,9 @@ Source: "{#MySourceDir}\scripts\vmouse\install-vmouse.bat"; DestDir: "{app}\scri
 Source: "{#MySourceDir}\scripts\vmouse\uninstall-vmouse.bat"; DestDir: "{app}\scripts\vmouse"; Flags: ignoreversion
 Source: "{#MySourceDir}\scripts\vmouse\driver\*"; DestDir: "{app}\scripts\vmouse\driver"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 
+; Keep the original archive intact for on-demand installation by the Panel.
+Source: "{#MySourceDir}\scripts\vbcable\@VBCABLE_ASSET_NAME@"; DestDir: "{app}\scripts\vbcable"; Flags: ignoreversion skipifsourcedoesntexist; Components: application
+
 ; Virtual audio sink (microphone / VB-Cable) scripts
 ; Legacy scripts remain available for manual maintenance; the Panel owns the
 ; component flow and does not install VB-CABLE during Sunshine setup.

@@ -34,6 +34,9 @@ binaries. Their license texts are installed under `licenses/`; the upstream
 tag, source URL and SHA-256 of each text are recorded in
 `third_party/licenses/manifest.json`.
 
+- VB-CABLE Pack43 by VB-Audio. VB-CABLE is donationware. All contributions
+  are welcome. Visit https://www.vb-cable.com to donate or purchase a license.
+  Distribution terms: https://vb-audio.com/Services/licensing.htm
 - ViGEmBus 1.22.0, BSD-3-Clause. Copyright (c) 2016-2020, Nefarius Software
   Solutions e.U. https://github.com/nefarius/ViGEmBus
 - usbip-win2 0.9.8.1, BSD-2-Clause. Copyright (c) 2021-2026, Vadym Hrynchyshyn
