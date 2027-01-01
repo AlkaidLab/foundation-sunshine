@@ -6,6 +6,7 @@
 #include <array>
 #include <future>
 #include <limits>
+#include <memory>
 #include <string>
 
 #include "src/encoder_snapshot.h"
@@ -89,6 +90,32 @@ TEST(RtspBroadcast, BindFailureIsDistinctFromContention) {
   ASSERT_TRUE(failed.has_value());
   EXPECT_FALSE(*failed);
   EXPECT_FALSE(broadcast.has_ref());
+}
+
+TEST(RtspBroadcast, FailedStartReleasesResourcesBeforeRetry) {
+  std::weak_ptr<int> resource;
+  int starts = 0;
+  int stops = 0;
+  auto broadcast = safe::make_shared<std::shared_ptr<int>>(
+    [&](std::shared_ptr<int> &context) {
+      context = std::make_shared<int>(42);
+      resource = context;
+      return ++starts == 1 ? -1 : 0;
+    },
+    [&](std::shared_ptr<int> &) { ++stops; });
+
+  EXPECT_FALSE(broadcast.ref());
+  EXPECT_TRUE(resource.expired());
+  EXPECT_EQ(stops, 0);
+
+  {
+    auto retry = broadcast.ref(std::try_to_lock);
+    ASSERT_TRUE(retry && *retry);
+    EXPECT_FALSE(resource.expired());
+    EXPECT_EQ(starts, 2);
+  }
+  EXPECT_TRUE(resource.expired());
+  EXPECT_EQ(stops, 1);
 }
 
 TEST(LaunchSessionManager, InvalidatedResumeCannotBeRequeuedByClosingSockets) {
