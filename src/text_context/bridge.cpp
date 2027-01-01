@@ -81,8 +81,13 @@ namespace text_context {
     struct pending_pane_t {
       session_id sid;
       std::uint64_t token;
-      clock_t::time_point ready;
+      clock_t::time_point matched_at;
       observation_t observation;
+    };
+
+    struct queued_msg_t {
+      outbound_msg_t message;
+      std::optional<std::uint64_t> closes_activation;
     };
 
     void put_u16(payload_t &out, std::size_t offset, std::uint16_t value) {
@@ -155,8 +160,11 @@ namespace text_context {
     std::unordered_map<pointer_key_t, candidate_t, pointer_key_hash_t> active_touches;
     std::unordered_map<session_id, candidate_t> active_mice;
     std::deque<candidate_t> recent;
-    std::deque<outbound_msg_t> outbox;
-    std::unordered_map<session_id, active_context_t> active_contexts;
+    std::deque<queued_msg_t> outbox;
+    // Windows has one foreground focus. Keep the context handed to the
+    // sender distinct from a replacement that is still in the queue.
+    std::optional<active_context_t> active_context;
+    std::optional<active_context_t> dispatched_context;
     std::optional<observation_t> current_uia;
     std::optional<pending_pane_t> pending_pane;
     clock_t::time_point last_gui_alive {};
@@ -188,9 +196,10 @@ namespace text_context {
     _impl->pending_pane.reset();
     std::erase_if(_impl->active_touches, [sid](const auto &entry) { return entry.first.sid == sid; });
     _impl->active_mice.erase(sid);
-    _impl->active_contexts.erase(sid);
+    if (_impl->active_context && _impl->active_context->candidate.sid == sid) _impl->active_context.reset();
+    if (_impl->dispatched_context && _impl->dispatched_context->candidate.sid == sid) _impl->dispatched_context.reset();
     std::erase_if(_impl->recent, [sid](const candidate_t &candidate) { return candidate.sid == sid; });
-    std::erase_if(_impl->outbox, [sid](const outbound_msg_t &msg) { return msg.target == sid; });
+    std::erase_if(_impl->outbox, [sid](const queued_msg_t &msg) { return msg.message.target == sid; });
     if (_impl->sessions.empty()) {
       _impl->current_uia.reset();
     }
@@ -345,11 +354,16 @@ namespace text_context {
       _impl->pending_pane.reset();
       return false;
     }
+    else if (_impl->pending_pane) {
+      return false;
+    }
     return correlate_locked(observation);
   }
 
   bool bridge_t::correlate_locked(const observation_t &observation, bool flushing_pane) {
-    const auto now = clock_t::now();
+    // The grace period defers delivery, not the gesture match. Revalidate
+    // ownership at drain time but judge the tap's age when the edge arrived.
+    const auto now = flushing_pane ? _impl->pending_pane->matched_at : clock_t::now();
     while (!_impl->recent.empty() && now - _impl->recent.front().created > kMatchWindow) {
       _impl->recent.pop_front();
     }
@@ -365,7 +379,7 @@ namespace text_context {
       if (observation.source == source_e::input_pane && candidate.cause != cause_e::remote_touch) return false;
       if (observation.source == source_e::uia) {
         if (is_uia_deactivation) {
-          return _impl->active_contexts.find(candidate.sid) != _impl->active_contexts.end();
+          return _impl->active_context && _impl->active_context->candidate.sid == candidate.sid;
         }
         if (!observation.active || !observation.editable || !observation.element_rect ||
             !contains_with_slop(*observation.element_rect, candidate.screen_x, candidate.screen_y)) return false;
@@ -396,8 +410,7 @@ namespace text_context {
       if (match != &_impl->recent.back() || !_impl->active_touches.empty() ||
           !_impl->active_mice.empty()) return false;
       if (!flushing_pane && _impl->uia) {
-        if (_impl->pending_pane) return false;
-        _impl->pending_pane = pending_pane_t {match->sid, match->token, now + kPaneGrace, observation};
+        _impl->pending_pane = pending_pane_t {match->sid, match->token, now, observation};
         return true;
       }
     }
@@ -424,44 +437,32 @@ namespace text_context {
     if (observation.element_rect && observation.element_rect->valid()) flags |= kFlagElementRect;
     if (observation.caret_rect && observation.caret_rect->valid()) flags |= kFlagCaretRect;
 
+    auto &active = _impl->active_context;
+    auto &session = _impl->sessions.at(match->sid);
     std::uint64_t activation_id;
     if (is_uia_deactivation) {
-      auto active = _impl->active_contexts.find(match->sid);
-      if (active == _impl->active_contexts.end()) return false;
-      activation_id = active->second.activation_id;
-      _impl->active_contexts.erase(active);
+      activation_id = active->activation_id;
+      active.reset();
     }
     else {
-      auto &session = _impl->sessions.at(match->sid);
       activation_id = session.next_activation++;
-      // Windows has one foreground keyboard focus. Before transferring it to
-      // another streaming session, explicitly clear the previous client's
-      // context using the candidate that established that trusted activation.
-      observation_t deactivation;
-      deactivation.source = source_e::uia;
-      for (auto active = _impl->active_contexts.begin(); active != _impl->active_contexts.end();) {
-        if (active->first == match->sid) {
-          ++active;
-          continue;
-        }
-        auto old_session = _impl->sessions.find(active->first);
-        if (old_session != _impl->sessions.end()) {
-          const auto close_flags = static_cast<std::uint16_t>(kFlagAnchorPoint | kFlagInputMatched);
-          _impl->outbox.push_back({
-            active->first,
-            encode_payload(active->second.candidate, deactivation, close_flags,
-                           old_session->second.next_revision++, active->second.activation_id),
-          });
-        }
-        active = _impl->active_contexts.erase(active);
+      if (active && active->candidate.sid != match->sid) {
+        const auto old_sid = active->candidate.sid;
+        auto &old_session = _impl->sessions.at(old_sid);
+        observation_t deactivation;
+        deactivation.source = source_e::uia;
+        _impl->outbox.push_back({
+          {old_sid, encode_payload(active->candidate, deactivation, kFlagAnchorPoint | kFlagInputMatched,
+                                   old_session.next_revision++, active->activation_id)},
+          active->activation_id,
+        });
       }
-      _impl->active_contexts[match->sid] = active_context_t {activation_id, *match};
+      active = active_context_t {activation_id, *match};
     }
 
-    auto &session = _impl->sessions.at(match->sid);
     _impl->outbox.push_back({
-      match->sid,
-      encode_payload(*match, observation, flags, session.next_revision++, activation_id),
+      {match->sid, encode_payload(*match, observation, flags, session.next_revision++, activation_id)},
+      is_uia_deactivation ? std::optional {activation_id} : std::nullopt,
     });
     return true;
   }
@@ -469,17 +470,18 @@ namespace text_context {
   void bridge_t::drain_outbound(std::deque<outbound_msg_t> &out) {
     std::lock_guard lock(_impl->mu);
     const auto now = clock_t::now();
-    if (_impl->pending_pane && now >= _impl->pending_pane->ready) {
-      auto pane = std::move(*_impl->pending_pane);
-      _impl->pending_pane.reset();
-      if (!_impl->recent.empty() && _impl->recent.back().sid == pane.sid &&
+    if (_impl->pending_pane && now - _impl->pending_pane->matched_at >= kPaneGrace) {
+      const auto &pane = *_impl->pending_pane;
+      if (now - pane.matched_at <= kMatchWindow &&
+          !_impl->recent.empty() && _impl->recent.back().sid == pane.sid &&
           _impl->recent.back().token == pane.token && _impl->observer_active &&
           _impl->agent_alive && now - _impl->last_gui_alive < kGuiAliveWindow) {
         correlate_locked(pane.observation, true);
       }
+      _impl->pending_pane.reset();
     }
-    out.insert(out.end(), std::make_move_iterator(_impl->outbox.begin()),
-               std::make_move_iterator(_impl->outbox.end()));
+    for (auto &queued : _impl->outbox) out.push_back(std::move(queued.message));
+    _impl->dispatched_context = _impl->active_context;
     _impl->outbox.clear();
   }
 
@@ -521,8 +523,14 @@ namespace text_context {
       _impl->recent.clear();
       _impl->active_touches.clear();
       _impl->active_mice.clear();
-      _impl->active_contexts.clear();
-      _impl->outbox.clear();
+      // A reset cannot retract a dispatched activation. Keep its queued
+      // close, or retain the context for a later blur or session transfer.
+      const auto &dispatched = _impl->dispatched_context;
+      std::erase_if(_impl->outbox, [&](const queued_msg_t &queued) {
+        return !dispatched || queued.message.target != dispatched->candidate.sid ||
+               queued.closes_activation != dispatched->activation_id;
+      });
+      _impl->active_context = _impl->outbox.empty() ? dispatched : std::nullopt;
     }
     if (observer_changed || !input_pane || !uia) _impl->pending_pane.reset();
     // A cached focused rectangle belongs to a specific GUI instance and only

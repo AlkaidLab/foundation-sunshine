@@ -865,3 +865,92 @@ TEST(TextContextBridge, CompactSearchNeedsAHitOnTheExpandedField) {
   }
   bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
 }
+
+TEST(TextContextBridge, PaneMatchedBeforeDeadlineSurvivesDeferredDrain) {
+  constexpr text_context::session_id sid = 0x50414e454c415445ULL;
+  auto &bridge = text_context::bridge_t::instance();
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  bridge.session_started(sid);
+  bridge.record_touch(sid, 1, 1, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 2, 1, 100, 120, 0, 0, 800, 600);
+  text_context::observation_t pane;
+  pane.agent_id = "test-agent";
+  pane.generation = 1;
+  pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+  EXPECT_TRUE(bridge.observe(pane));
+  std::this_thread::sleep_for(std::chrono::milliseconds(260));
+  std::deque<text_context::outbound_msg_t> messages;
+  bridge.drain_outbound(messages);
+  EXPECT_FALSE(bridge.observe(pane));
+  bridge.drain_outbound(messages);
+  EXPECT_EQ(messages.size(), 1u);
+  if (!messages.empty()) {
+    EXPECT_EQ(messages.front().target, sid);
+    EXPECT_EQ(read_u64(messages.front().bytes, 16), 1u);
+    EXPECT_EQ(messages.front().bytes[24], static_cast<std::uint8_t>(text_context::source_e::input_pane));
+  }
+  bridge.session_stopped(sid);
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
+TEST(TextContextBridge, ObserverResetKeepsOnlyDeactivationOfDispatchedFocus) {
+  constexpr text_context::session_id sid = 0x5245534554554941ULL;
+  auto &bridge = text_context::bridge_t::instance();
+  auto click = [&](int x) {
+    bridge.record_mouse_button(sid, false, x, 120, 0, 0, 800, 600);
+    bridge.record_mouse_button(sid, true, x, 120, 0, 0, 800, 600);
+  };
+  for (const std::string scenario : {"close later", "close queued", "replacement queued", "transfer queued", "never drained"}) {
+    SCOPED_TRACE(scenario);
+    bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+    bridge.session_started(sid);
+    text_context::observation_t editor;
+    editor.agent_id = "test-agent";
+    editor.generation = 1;
+    editor.source = text_context::source_e::uia;
+    editor.active = editor.editable = true;
+    editor.element_rect = text_context::screen_rect_t {50, 100, 200, 140};
+    click(100);
+    EXPECT_TRUE(bridge.observe(editor));
+    std::deque<text_context::outbound_msg_t> messages;
+    if (scenario != "never drained") {
+      bridge.drain_outbound(messages);
+      EXPECT_EQ(messages.size(), 1u);
+      messages.clear();
+    }
+    auto close = editor;
+    close.editable = false;
+    close.element_rect = text_context::screen_rect_t {300, 100, 400, 140};
+    if (scenario == "close queued") {
+      click(350);
+      EXPECT_TRUE(bridge.observe(close));
+    }
+    if (scenario == "replacement queued") click(120);
+    if (scenario == "transfer queued") {
+      // Both sessions start at activation 1. Only the old session's
+      // deactivation should survive the reset, not the cached activation.
+      bridge.session_started(sid + 1);
+      bridge.record_mouse_button(sid + 1, false, 100, 120, 0, 0, 800, 600);
+      bridge.record_mouse_button(sid + 1, true, 100, 120, 0, 0, 800, 600);
+    }
+    bridge.notify_gui_alive(true, true, true, true, 2, "test-agent");
+    if (scenario != "close queued" && scenario != "transfer queued") {
+      click(350);
+      close.generation = 2;
+      EXPECT_EQ(bridge.observe(close), scenario != "never drained");
+    }
+    bridge.drain_outbound(messages);
+    EXPECT_EQ(messages.size(), scenario == "never drained" ? 0u : 1u);
+    if (!messages.empty()) {
+      EXPECT_EQ(messages.front().target, sid);
+      EXPECT_EQ(read_u16(messages.front().bytes, 2) & 0x0002, 0);
+      EXPECT_EQ(read_u64(messages.front().bytes, 8), 1u);
+      EXPECT_EQ(read_u32(messages.front().bytes, 4), scenario == "replacement queued" ? 3u : 2u);
+    }
+    if (scenario == "transfer queued") bridge.session_stopped(sid + 1);
+    bridge.session_stopped(sid);
+    bridge.notify_gui_alive(false, false, false, false, 2, "test-agent");
+    bridge.notify_gui_alive(false, false, false, false, 1, "stopped-agent");
+  }
+}
