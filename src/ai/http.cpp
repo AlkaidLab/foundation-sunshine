@@ -36,8 +36,6 @@ namespace ai::http {
       const std::string key = cfg.value("apiKey", "");
       cfg.erase("apiKey");
       cfg["apiKeyConfigured"] = !key.empty();
-      // Older proxies send unknown JSON fields upstream unchanged.
-      cfg["supportsChatSession"] = true;
 
       web::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
