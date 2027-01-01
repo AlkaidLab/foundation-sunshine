@@ -502,11 +502,6 @@ namespace stream {
       return !(bool) _host;
     }
 
-    void
-    close() {
-      _host.reset();
-    }
-
     // Get session associated with address.
     // If none are found, try to find a session not yet claimed. (It will be marked by a port of value 0
     // If none of those are found, return nullptr
@@ -4473,19 +4468,21 @@ namespace stream {
     auto video_port = net::map_port(VIDEO_STREAM_PORT);
     auto audio_port = net::map_port(AUDIO_STREAM_PORT);
 
-    if (ctx.control_server.bind(address_family, control_port)) {
-      BOOST_LOG(error) << "Couldn't bind Control server to port ["sv << control_port << "], likely another process already bound to the port"sv;
+    if (ctx.control_server.bind(address_family, control_port)) return -1;
 
-      return -1;
-    }
-
+    const auto bind_addr_str = net::get_bind_address(address_family);
+    const auto family = protocol == udp::v4() ? "IPv4" : "IPv6";
     boost::system::error_code ec;
-    ctx.video_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Video server: "sv << ec.message();
-
+    const auto failed = [&](const char *channel, const char *stage, std::uint16_t port) {
+      BOOST_LOG(error) << channel << " UDP setup failed [stage=" << stage << ' ' << family
+                       << " address=" << bind_addr_str << " port=" << port << "] "
+                       << ec.category().name() << ':' << ec.value() << ' ' << ec.message();
       return -1;
-    }
+    };
+    const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
+    if (ec) return failed("Video", "parse_address", video_port);
+    ctx.video_sock.open(protocol, ec);
+    if (ec) return failed("Video", "open", video_port);
 
     // Set video socket send buffer size (SO_SENDBUF) to 1MB
     try {
@@ -4495,48 +4492,26 @@ namespace stream {
       BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
     }
 
-    auto bind_addr_str = net::get_bind_address(address_family);
-    const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Invalid bind address: "sv << bind_addr_str << " - " << ec.message();
-      return -1;
-    }
-
     ctx.video_sock.bind(udp::endpoint(bind_addr, video_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Video server to port ["sv << video_port << "]: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Video", "bind", video_port);
 
     ctx.audio_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Audio server: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Audio", "open", audio_port);
 
     ctx.audio_sock.bind(udp::endpoint(bind_addr, audio_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Audio server to port ["sv << audio_port << "]: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Audio", "bind", audio_port);
 
 #ifdef _WIN32
     // BOOST-ASIO-NATIVE-NONBLOCKING-192 (Parameters): set the mode for direct WSASendMsg
     // calls without changing asynchronous ping handling. Fail startup if either socket cannot be set.
     ctx.video_sock.native_non_blocking(true, ec);
-    if (!ec) ctx.audio_sock.native_non_blocking(true, ec);
-    if (ec) {
-      BOOST_LOG(error) << "Could not configure nonblocking media sockets: " << ec.message();
-      ctx.video_sock.close(ec);
-      ctx.audio_sock.close(ec);
-      ctx.control_server.close();
-      return -1;
-    }
+    if (ec) return failed("Video", "native_non_blocking", video_port);
+    ctx.audio_sock.native_non_blocking(true, ec);
+    if (ec) return failed("Audio", "native_non_blocking", audio_port);
 #endif
 
+    BOOST_LOG(info) << "Broadcast UDP sockets ready [" << family << " address=" << bind_addr_str
+                    << " control=" << control_port << " video=" << video_port << " audio=" << audio_port << ']';
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
     ctx.video_thread = std::thread { videoBroadcastThread, std::ref(ctx.video_sock) };
@@ -5253,7 +5228,11 @@ namespace stream {
       else {
         session.broadcast_ref = broadcast_shared.ref();
       }
-      return session.broadcast_ref ? broadcast_result_e::ready : broadcast_result_e::failed;
+      if (!session.broadcast_ref) {
+        BOOST_LOG(error) << "Broadcast initialization failed. Released UDP resources for the next connection."sv;
+        return broadcast_result_e::failed;
+      }
+      return broadcast_result_e::ready;
     }
 
     int

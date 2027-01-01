@@ -7,6 +7,7 @@
 #include "logging.h"
 #include "utility.h"
 #include <algorithm>
+#include <cerrno>
 #include <sstream>
 #include <cstring>
 #include <stdexcept>
@@ -291,14 +292,36 @@ namespace net {
     });
 
     const auto bind_addr = net::get_bind_address(af);
-    enet_address_set_host(&addr, bind_addr.c_str());
-    enet_address_set_port(&addr, port);
+    const bool ipv4 = bind_uses_ipv4(af);
+    const auto family = ipv4 ? "IPv4" : "IPv6";
+    if (enet_address_set_host(&addr, bind_addr.c_str()) != 0 || enet_address_set_port(&addr, port) != 0) {
+      BOOST_LOG(error) << "Control UDP address setup failed [" << family << " address=" << bind_addr << " port=" << port << ']';
+      return {};
+    }
 
     // Maximum of 128 clients, which should be enough for anyone
-    auto host = host_t { enet_host_create(bind_uses_ipv4(af) ? AF_INET : AF_INET6, &addr, 128, 0, 0, 0) };
+    // ENet can fail before bind or clear the socket error during cleanup.
+#ifdef _WIN32
+    WSASetLastError(0);
+#else
+    errno = 0;
+#endif
+    auto host = host_t { enet_host_create(ipv4 ? AF_INET : AF_INET6, &addr, 128, 0, 0, 0) };
+    if (!host) {
+#ifdef _WIN32
+      const int code = WSAGetLastError();
+#else
+      const int code = errno;
+#endif
+      const boost::system::error_code ec { code, boost::system::system_category() };
+      BOOST_LOG(error) << "Control UDP host creation failed [stage=enet_host_create " << family
+                       << " address=" << bind_addr << " port=" << port << "] last socket error: "
+                       << (ec ? std::to_string(code) + " " + ec.message() : "unavailable");
+      return {};
+    }
 
     // Enable opportunistic QoS tagging (automatically disables if the network appears to drop tagged packets)
-    if (host) enet_socket_set_option(host->socket, ENET_SOCKOPT_QOS, 1);
+    enet_socket_set_option(host->socket, ENET_SOCKOPT_QOS, 1);
 
     return host;
   }

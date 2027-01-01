@@ -9,6 +9,9 @@
 #include <memory>
 #include <string>
 
+#include <boost/asio/ip/udp.hpp>
+#include <enet/enet.h>
+
 #include "src/encoder_snapshot.h"
 #include "src/launch_session_manager.h"
 #include "src/rtsp.h"
@@ -116,6 +119,55 @@ TEST(RtspBroadcast, FailedStartReleasesResourcesBeforeRetry) {
   }
   EXPECT_TRUE(resource.expired());
   EXPECT_EQ(stops, 1);
+}
+
+TEST(RtspBroadcast, AudioPortConflictReleasesControlAndVideoForRetry) {
+  using boost::asio::ip::udp;
+  struct sockets_t {
+    util::safe_ptr<ENetHost, enet_host_destroy> control;
+    boost::asio::io_context io;
+    udp::socket video { io, udp::v4() };
+    udp::socket audio { io, udp::v4() };
+  };
+
+  ASSERT_EQ(enet_initialize(), 0);
+  auto cleanup = util::fail_guard([] { enet_deinitialize(); });
+  boost::asio::io_context io;
+  udp::endpoint video { boost::asio::ip::address_v4::loopback(), 0 };
+  udp::socket blocker { io, video };
+  const auto audio = blocker.local_endpoint();
+  ENetAddress control {};
+  ASSERT_EQ(enet_address_set_address(&control, video.data(), static_cast<socklen_t>(video.size())), 0);
+  auto unbound = control;
+
+  boost::system::error_code audio_error;
+  auto broadcast = safe::make_shared<sockets_t>(
+    [&](sockets_t &sockets) {
+      sockets.control.reset(enet_host_create(AF_INET, &control, 1, 1, 0, 0));
+      if (!sockets.control) return -1;
+      // Keep the OS-assigned endpoints for the second attempt.
+      control = sockets.control->address;
+      boost::system::error_code ec;
+      sockets.video.bind(video, ec);
+      if (ec) return -1;
+      video = sockets.video.local_endpoint();
+      sockets.audio.bind(audio, audio_error);
+      return audio_error ? -1 : 0;
+    },
+    [](sockets_t &) {});
+
+  EXPECT_FALSE(broadcast.ref());
+  ASSERT_EQ(audio_error, boost::asio::error::address_in_use);
+  ASSERT_FALSE(enet_address_equal(&control, &unbound));
+  ASSERT_NE(video.port(), 0);
+  auto first_control = control;
+  const auto first_video = video;
+  blocker.close();
+  auto retry = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(retry && *retry);
+  EXPECT_TRUE(enet_address_equal(&(*retry)->control->address, &first_control));
+  EXPECT_EQ((*retry)->video.local_endpoint(), first_video);
+  EXPECT_EQ((*retry)->audio.local_endpoint(), audio);
 }
 
 TEST(LaunchSessionManager, InvalidatedResumeCannotBeRequeuedByClosingSockets) {
