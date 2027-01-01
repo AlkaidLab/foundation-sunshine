@@ -16,6 +16,9 @@ namespace text_context {
   namespace {
     using clock_t = std::chrono::steady_clock;
     constexpr auto kMatchWindow = std::chrono::milliseconds(1200);
+    // Allow the GUI's 40 ms focus debounce and a second local POST. The
+    // existing control-loop drain sends the fallback without another timer.
+    constexpr auto kPaneGrace = std::chrono::milliseconds(100);
     constexpr auto kGuiAliveWindow = std::chrono::seconds(30);
     constexpr std::int32_t kHitSlopPx = 12;
     constexpr std::int64_t kDragSlopSquared = 24 * 24;
@@ -73,6 +76,13 @@ namespace text_context {
     struct active_context_t {
       std::uint64_t activation_id {};
       candidate_t candidate;
+    };
+
+    struct pending_pane_t {
+      session_id sid;
+      std::uint64_t token;
+      clock_t::time_point ready;
+      observation_t observation;
     };
 
     void put_u16(payload_t &out, std::size_t offset, std::uint16_t value) {
@@ -148,6 +158,7 @@ namespace text_context {
     std::deque<outbound_msg_t> outbox;
     std::unordered_map<session_id, active_context_t> active_contexts;
     std::optional<observation_t> current_uia;
+    std::optional<pending_pane_t> pending_pane;
     clock_t::time_point last_gui_alive {};
     bool agent_alive {false};
     bool observer_active {false};
@@ -167,13 +178,14 @@ namespace text_context {
 
   void bridge_t::session_started(session_id sid) {
     std::lock_guard lock(_impl->mu);
-    _impl->sessions.try_emplace(sid);
+    if (_impl->sessions.try_emplace(sid).second) _impl->pending_pane.reset();
     _impl->input_tracking_active.store(true, std::memory_order_relaxed);
   }
 
   void bridge_t::session_stopped(session_id sid) {
     std::lock_guard lock(_impl->mu);
     _impl->sessions.erase(sid);
+    _impl->pending_pane.reset();
     std::erase_if(_impl->active_touches, [sid](const auto &entry) { return entry.first.sid == sid; });
     _impl->active_mice.erase(sid);
     _impl->active_contexts.erase(sid);
@@ -220,6 +232,7 @@ namespace text_context {
         _impl->active_touches.begin(), _impl->active_touches.end(),
         [sid](const auto &entry) { return entry.first.sid == sid; });
       if (session_touch_count >= kMaxActiveTouchesPerSession) return;
+      _impl->pending_pane.reset();
       _impl->active_touches.emplace(key, candidate_t {
         sid, session->second.next_token++, cause_e::remote_touch, now,
         screen_x, screen_y, screen_x, screen_y, capture_global_left, capture_global_top,
@@ -269,6 +282,7 @@ namespace text_context {
     if (!release) {
       auto session = _impl->sessions.find(sid);
       if (session == _impl->sessions.end()) return;
+      _impl->pending_pane.reset();
       _impl->active_mice[sid] = candidate_t {
         sid, session->second.next_token++, cause_e::remote_mouse, clock_t::now(),
         screen_x, screen_y, screen_x, screen_y, capture_global_left, capture_global_top,
@@ -303,6 +317,7 @@ namespace text_context {
     // Drop the in-flight candidate without finalizing it: a right-click or
     // scroll during a left-button gesture must never become a text activation.
     _impl->active_mice.erase(sid);
+    _impl->pending_pane.reset();
   }
 
   bool bridge_t::observe(const observation_t &observation) {
@@ -311,7 +326,10 @@ namespace text_context {
       return false;
     }
     if (observation.generation != 0 &&
-        (!_impl->observer_active || _impl->gui_generation != observation.generation ||
+        (!_impl->observer_active || !_impl->agent_alive ||
+         clock_t::now() - _impl->last_gui_alive >= kGuiAliveWindow ||
+         (observation.source == source_e::input_pane && !_impl->input_pane) ||
+         _impl->gui_generation != observation.generation ||
          (!_impl->gui_agent_id.empty() && observation.agent_id != _impl->gui_agent_id))) {
       return false;
     }
@@ -319,12 +337,18 @@ namespace text_context {
     // level-triggered: cache its latest state so a click into an already-focused
     // editor can still be correlated without polling the HTTP endpoint.
     if (observation.source == source_e::uia) {
+      // A new focus (including a miss or deactivation) supersedes the edge.
+      _impl->pending_pane.reset();
       _impl->current_uia = observation;
+    }
+    else if (!observation.pane_visible || !observation.auto_show) {
+      _impl->pending_pane.reset();
+      return false;
     }
     return correlate_locked(observation);
   }
 
-  bool bridge_t::correlate_locked(const observation_t &observation) {
+  bool bridge_t::correlate_locked(const observation_t &observation, bool flushing_pane) {
     const auto now = clock_t::now();
     while (!_impl->recent.empty() && now - _impl->recent.front().created > kMatchWindow) {
       _impl->recent.pop_front();
@@ -338,8 +362,7 @@ namespace text_context {
     auto eligible = [&](candidate_t &candidate) {
       if (candidate.consumed || candidate.moved || now - candidate.created > kMatchWindow ||
           _impl->sessions.find(candidate.sid) == _impl->sessions.end()) return false;
-      if (observation.source == source_e::input_pane &&
-          (candidate.cause != cause_e::remote_touch || !observation.pane_visible || !observation.auto_show)) return false;
+      if (observation.source == source_e::input_pane && candidate.cause != cause_e::remote_touch) return false;
       if (observation.source == source_e::uia) {
         if (is_uia_deactivation) {
           return _impl->active_contexts.find(candidate.sid) != _impl->active_contexts.end();
@@ -356,7 +379,8 @@ namespace text_context {
         return;
       }
       matched_session = candidate.sid;
-      if (!match || candidate.created > match->created) match = &candidate;
+      // The deque records completion order even for two ups in one clock tick.
+      match = &candidate;
     };
     // Only completed gestures are eligible. In-flight touches/mice are not
     // scanned: an observation between down and a later move/cancel would
@@ -366,10 +390,30 @@ namespace text_context {
     }
     if (!match || ambiguous_session) return false;
 
+    if (observation.source == source_e::input_pane) {
+      // Without geometry an edge can only belong to the latest completed
+      // touch. Never fall through to an older tap after a UIA cache hit.
+      if (match != &_impl->recent.back() || !_impl->active_touches.empty() ||
+          !_impl->active_mice.empty()) return false;
+      if (!flushing_pane && _impl->uia) {
+        if (_impl->pending_pane) return false;
+        _impl->pending_pane = pending_pane_t {match->sid, match->token, now + kPaneGrace, observation};
+        return true;
+      }
+    }
+
     // A transient UIA focus gap may be observed while focus moves between two
     // editors. Keep the candidate available after a deactivation so the final
     // editable observation from the same click can establish a new activation.
-    if (!is_uia_deactivation) match->consumed = true;
+    if (!is_uia_deactivation) {
+      // A later activation supersedes earlier unmatched taps in this
+      // session. Otherwise a late detail or caret change can activate the
+      // same field again using an older token after the fallback was sent.
+      for (auto &candidate : _impl->recent) {
+        if (candidate.sid == match->sid) candidate.consumed = true;
+        if (&candidate == match) break;
+      }
+    }
     std::uint16_t flags = kFlagAnchorPoint | kFlagInputMatched;
     if (observation.active || observation.source == source_e::input_pane) flags |= kFlagActive;
     if (observation.editable || observation.source == source_e::input_pane) flags |= kFlagEditable;
@@ -424,6 +468,16 @@ namespace text_context {
 
   void bridge_t::drain_outbound(std::deque<outbound_msg_t> &out) {
     std::lock_guard lock(_impl->mu);
+    const auto now = clock_t::now();
+    if (_impl->pending_pane && now >= _impl->pending_pane->ready) {
+      auto pane = std::move(*_impl->pending_pane);
+      _impl->pending_pane.reset();
+      if (!_impl->recent.empty() && _impl->recent.back().sid == pane.sid &&
+          _impl->recent.back().token == pane.token && _impl->observer_active &&
+          _impl->agent_alive && now - _impl->last_gui_alive < kGuiAliveWindow) {
+        correlate_locked(pane.observation, true);
+      }
+    }
     out.insert(out.end(), std::make_move_iterator(_impl->outbox.begin()),
                std::make_move_iterator(_impl->outbox.end()));
     _impl->outbox.clear();
@@ -459,15 +513,23 @@ namespace text_context {
     }
     const bool generation_changed = _impl->gui_generation != 0 &&
                                     generation != _impl->gui_generation;
-    if (generation_changed) {
-      _impl->current_uia.reset();
+    const bool observer_changed = new_agent_instance || generation_changed || !current_agent_alive ||
+                                  !_impl->observer_active || !agent_present || !observer_active;
+    if (observer_changed) {
+      // A new observer cannot attribute its initial focus to a previous
+      // observer's input. Keep session sequence counters monotonic.
+      _impl->recent.clear();
+      _impl->active_touches.clear();
+      _impl->active_mice.clear();
+      _impl->active_contexts.clear();
+      _impl->outbox.clear();
     }
+    if (observer_changed || !input_pane || !uia) _impl->pending_pane.reset();
     // A cached focused rectangle belongs to a specific GUI instance and only
     // stays trustworthy while that instance keeps heartbeating. Drop it when
     // UIA is reported unavailable or the previous heartbeat already expired
     // (GUI restart): a fresh instance may report a different focused element.
-    const bool uia_was_available = _impl->uia && now - _impl->last_gui_alive < kGuiAliveWindow;
-    if (!uia || !uia_was_available) {
+    if (observer_changed || !uia || !_impl->uia) {
       _impl->current_uia.reset();
     }
     _impl->last_gui_alive = now;

@@ -81,7 +81,7 @@ namespace text_context {
     /// context correlation. Input paths use this as a lock-free fast path.
     bool input_tracking_active() const noexcept;
 
-    /// Returns true when the observation consumed a matching remote input.
+    /// True for a matched input, including a reserved InputPane fallback.
     bool observe(const observation_t &observation);
     void drain_outbound(std::deque<outbound_msg_t> &out);
 
@@ -101,7 +101,7 @@ namespace text_context {
   private:
     bridge_t();
     ~bridge_t();
-    bool correlate_locked(const observation_t &observation);
+    bool correlate_locked(const observation_t &observation, bool flushing_pane = false);
     struct impl_t;
     std::unique_ptr<impl_t> _impl;
   };
