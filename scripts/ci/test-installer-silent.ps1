@@ -402,7 +402,10 @@ try {
     Assert-CleanMachine
     # Spaces exercise Inno's command-line quoting. Keep logs outside the
     # installed tree so uninstall failures remain inspectable as artifacts.
-    $testRoot = Join-Path $env:TEMP ("silent installer smoke " + [Guid]::NewGuid().ToString('N'))
+    # TEMP can contain RUNNER~1. Shell links return the long path, including
+    # when Setup reads the old GUI launcher during an upgrade.
+    $tempRoot = (Get-Item -LiteralPath $env:TEMP).FullName
+    $testRoot = Join-Path $tempRoot ("silent installer smoke " + [Guid]::NewGuid().ToString('N'))
     foreach ($mode in @('SILENT', 'VERYSILENT')) {
         $app = Join-Path $testRoot $mode
         $installLog = Join-Path $EvidenceDirectory "$mode-install.log"
