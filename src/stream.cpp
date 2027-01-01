@@ -81,6 +81,7 @@ extern "C" {
   #include "usb_stream_tunnel.h"
 #endif
 #include "streaming/broadcast_send.h"
+#include "streaming/control_packet.h"
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
@@ -1241,13 +1242,16 @@ namespace stream {
 
   void
   control_server_t::iterate(std::chrono::milliseconds timeout) {
-    ENetEvent event;
+    ENetEvent event {};
     auto res = enet_host_service(_host.get(), &event, timeout.count());
 
     if (res > 0) {
+      // ENet transfers ownership on receive, even if session lookup fails.
+      net::packet_t packet { event.type == ENET_EVENT_TYPE_RECEIVE ? event.packet : nullptr };
       auto session = get_session(event.peer, event.data);
       if (!session) {
         BOOST_LOG(warning) << "Rejected connection from ["sv << platf::from_sockaddr((sockaddr *) &event.peer->address.address) << "]: it's not properly set up"sv;
+        packet.reset();
         enet_peer_disconnect_now(event.peer, 0);
 
         return;
@@ -1258,12 +1262,10 @@ namespace stream {
 
       switch (event.type) {
         case ENET_EVENT_TYPE_RECEIVE: {
-          net::packet_t packet { event.packet };
-
-          auto type = *(std::uint16_t *) packet->data;
-          std::string_view payload { (char *) packet->data + sizeof(type), packet->dataLength - sizeof(type) };
-
-          call(type, session, payload, false);
+          if (!packet) return;
+          if (auto message = streaming::parse_control_packet(packet->data, packet->dataLength)) {
+            call(message->type, session, message->payload, false);
+          }
         } break;
         case ENET_EVENT_TYPE_CONNECT:
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
@@ -2138,7 +2140,9 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
-      int32_t *stats = (int32_t *) payload.data();
+      std::int32_t stats[4];
+      if (payload.size() < sizeof(stats)) return;
+      std::memcpy(stats, payload.data(), sizeof(stats));
       auto count = stats[0];
       std::chrono::milliseconds t { stats[1] };
 
@@ -2555,14 +2559,14 @@ namespace stream {
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
-      auto tagged_cipher_length = util::endian::big(*(int32_t *) payload.data());
-      std::string_view tagged_cipher { payload.data() + sizeof(tagged_cipher_length), (size_t) tagged_cipher_length };
+      const auto tagged_cipher = streaming::parse_input_block(payload, crypto::cipher::tag_size);
+      if (!tagged_cipher) return;
 
       std::vector<uint8_t> plaintext;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.legacy_input_enc_iv;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+      if (cipher.decrypt(*tagged_cipher, plaintext, &iv)) {
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -2571,8 +2575,8 @@ namespace stream {
         return;
       }
 
-      if (tagged_cipher_length >= 16 + iv.size()) {
-        std::copy(payload.end() - 16, payload.end(), std::begin(iv));
+      if (tagged_cipher->size() >= crypto::cipher::tag_size + iv.size()) {
+        std::copy(tagged_cipher->end() - iv.size(), tagged_cipher->end(), std::begin(iv));
       }
 
       input::passthrough(session->input, std::move(plaintext));
@@ -2581,18 +2585,13 @@ namespace stream {
     server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_ENCRYPTED]"sv;
 
-      auto header = (control_encrypted_p) (payload.data() - 2);
-
-      auto length = util::endian::little(header->length);
-      auto seq = util::endian::little(header->seq);
-
-      if (length < (16 + 4 + 4)) {
+      const auto message = streaming::parse_encrypted_control(payload, crypto::cipher::tag_size + sizeof(control_header_v2));
+      if (!message) {
         BOOST_LOG(warning) << "Control: Runt packet"sv;
         return;
       }
 
-      auto tagged_cipher_length = length - 4;
-      std::string_view tagged_cipher { (char *) header->payload(), (size_t) tagged_cipher_length };
+      auto seq = message->seq;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.incoming_iv;
@@ -2618,7 +2617,7 @@ namespace stream {
       }
 
       std::vector<uint8_t> plaintext;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+      if (cipher.decrypt(message->tagged_cipher, plaintext, &iv)) {
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -2627,8 +2626,10 @@ namespace stream {
         return;
       }
 
-      auto type = *(std::uint16_t *) plaintext.data();
-      std::string_view next_payload { (char *) plaintext.data() + 4, plaintext.size() - 4 };
+      if (plaintext.size() < sizeof(control_header_v2)) return;
+      std::uint16_t type;
+      std::memcpy(&type, plaintext.data(), sizeof(type));
+      std::string_view next_payload { reinterpret_cast<const char *>(plaintext.data() + sizeof(control_header_v2)), plaintext.size() - sizeof(control_header_v2) };
 
       if (type == packetTypes[IDX_ENCRYPTED]) {
         BOOST_LOG(error) << "Bad packet type [IDX_ENCRYPTED] found"sv;
@@ -2638,7 +2639,7 @@ namespace stream {
 
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
-        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + sizeof(control_header_v2));
         input::passthrough(session->input, std::move(plaintext));
       }
       else {
