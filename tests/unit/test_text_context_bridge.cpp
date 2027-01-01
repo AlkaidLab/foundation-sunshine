@@ -894,6 +894,60 @@ TEST(TextContextBridge, PaneMatchedBeforeDeadlineSurvivesDeferredDrain) {
   bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
 }
 
+TEST(TextContextBridge, UiaHitInheritsOnlyTheReservedTapAcrossTheMatchDeadline) {
+  using namespace std::chrono_literals;
+  constexpr text_context::session_id sid = 0x5549414c415445ULL;
+  constexpr text_context::session_id mouse_sid = sid + 1;
+  auto &bridge = text_context::bridge_t::instance();
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  bridge.session_started(sid);
+  bridge.session_started(mouse_sid);
+  // The other session's mouse click has the same coordinates and token.
+  // Backdating every candidate would make the UIA hit ambiguous.
+  bridge.record_mouse_button(mouse_sid, false, 100, 120, 0, 0, 800, 600);
+  bridge.record_mouse_button(mouse_sid, true, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 1, 1, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 2, 1, 100, 120, 0, 0, 800, 600);
+  const auto up = std::chrono::steady_clock::now();
+  text_context::observation_t pane;
+  pane.agent_id = "test-agent";
+  pane.generation = 1;
+  pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+  auto editor = pane;
+  editor.source = text_context::source_e::uia;
+  editor.pane_visible = editor.auto_show = false;
+  editor.multiline = true;
+  editor.element_rect = text_context::screen_rect_t {50, 100, 200, 140};
+  editor.caret_rect = text_context::screen_rect_t {91, 105, 92, 130};
+
+  // The edge arrives inside the 1200 ms window. The detail arrives
+  // outside it, but before the reserved fallback has been drained.
+  std::this_thread::sleep_until(up + 1150ms);
+  EXPECT_TRUE(bridge.observe(pane));
+  std::this_thread::sleep_until(up + 1220ms);
+  EXPECT_TRUE(bridge.observe(editor));
+  std::deque<text_context::outbound_msg_t> messages;
+  bridge.drain_outbound(messages);
+  EXPECT_EQ(messages.size(), 1u);
+  if (!messages.empty()) {
+    const auto &bytes = messages.front().bytes;
+    EXPECT_EQ(messages.front().target, sid);
+    EXPECT_EQ(bytes[24], static_cast<std::uint8_t>(text_context::source_e::uia));
+    EXPECT_EQ(read_u64(bytes, 8), 1u);
+    EXPECT_EQ(read_u64(bytes, 16), 1u);
+    EXPECT_EQ(read_u16(bytes, 2) & 0x0068, 0x0068);
+    EXPECT_EQ(read_u32(bytes, 36), 50u);
+    EXPECT_EQ(read_u32(bytes, 52), 91u);
+  }
+  messages.clear();
+  std::this_thread::sleep_until(up + 1300ms);
+  bridge.drain_outbound(messages);
+  EXPECT_TRUE(messages.empty());
+  bridge.session_stopped(mouse_sid);
+  bridge.session_stopped(sid);
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
 TEST(TextContextBridge, ObserverResetKeepsOnlyDeactivationOfDispatchedFocus) {
   constexpr text_context::session_id sid = 0x5245534554554941ULL;
   auto &bridge = text_context::bridge_t::instance();

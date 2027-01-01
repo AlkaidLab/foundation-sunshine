@@ -346,9 +346,12 @@ namespace text_context {
     // level-triggered: cache its latest state so a click into an already-focused
     // editor can still be correlated without polling the HTTP endpoint.
     if (observation.source == source_e::uia) {
-      // A new focus (including a miss or deactivation) supersedes the edge.
-      _impl->pending_pane.reset();
       _impl->current_uia = observation;
+      // Match before retiring the reservation. A miss or deactivation
+      // still cancels the fallback, so an old edge cannot reopen the IME.
+      const bool matched = correlate_locked(observation);
+      _impl->pending_pane.reset();
+      return matched;
     }
     else if (!observation.pane_visible || !observation.auto_show) {
       _impl->pending_pane.reset();
@@ -361,20 +364,29 @@ namespace text_context {
   }
 
   bool bridge_t::correlate_locked(const observation_t &observation, bool flushing_pane) {
-    // The grace period defers delivery, not the gesture match. Revalidate
-    // ownership at drain time but judge the tap's age when the edge arrived.
-    const auto now = flushing_pane ? _impl->pending_pane->matched_at : clock_t::now();
-    while (!_impl->recent.empty() && now - _impl->recent.front().created > kMatchWindow) {
+    const auto now = clock_t::now();
+    const bool is_uia_deactivation = observation.source == source_e::uia &&
+                                     (!observation.active || !observation.editable);
+    // Only the reserved touch keeps its original match time until drain.
+    // UIA must still hit the editor, and other gestures age normally.
+    const auto &pane = _impl->pending_pane;
+    auto expired = [&](const candidate_t &candidate) {
+      const bool reserved = pane && !is_uia_deactivation &&
+                            pane->sid == candidate.sid && pane->token == candidate.token &&
+                            pane->observation.generation == observation.generation &&
+                            pane->observation.agent_id == observation.agent_id &&
+                            now - pane->matched_at <= kMatchWindow;
+      return (reserved ? pane->matched_at : now) - candidate.created > kMatchWindow;
+    };
+    while (!_impl->recent.empty() && expired(_impl->recent.front())) {
       _impl->recent.pop_front();
     }
 
-    const bool is_uia_deactivation = observation.source == source_e::uia &&
-                                     (!observation.active || !observation.editable);
     candidate_t *match = nullptr;
     std::optional<session_id> matched_session;
     bool ambiguous_session = false;
     auto eligible = [&](candidate_t &candidate) {
-      if (candidate.consumed || candidate.moved || now - candidate.created > kMatchWindow ||
+      if (candidate.consumed || candidate.moved || expired(candidate) ||
           _impl->sessions.find(candidate.sid) == _impl->sessions.end()) return false;
       if (observation.source == source_e::input_pane && candidate.cause != cause_e::remote_touch) return false;
       if (observation.source == source_e::uia) {
