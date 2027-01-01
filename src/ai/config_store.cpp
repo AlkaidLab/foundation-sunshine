@@ -6,6 +6,7 @@
 
 #include "config_store.h"
 #include "credential_store.h"
+#include "provider.h"
 #include "src/config.h"
 #include "src/file_handler.h"
 #include "src/logging.h"
@@ -109,6 +110,7 @@ namespace ai {
         std::string content = file_handler::read_file(utf8_path.c_str());
         if (!content.empty()) {
           auto persisted = nlohmann::json::parse(content);
+          if (!validProviderOptions(persisted)) persisted.erase("providerOptions");
           ai_config_cache = persisted;
 
           // Migrate legacy plaintext credentials before exposing the runtime
@@ -195,14 +197,28 @@ namespace ai {
       // 用同一把锁包住 load-modify-save，防止并发写入丢失
       std::lock_guard<std::mutex> lock(ai_config_mutex);
       auto current = loadAiConfigLocked();
+      const auto old_base = current.value("apiBase", "");
+      const auto old_provider = current.value("provider", "");
+      const auto old_protocol = current.value("compatibility", "");
       if (input.contains("enabled")) current["enabled"] = input["enabled"].get<bool>();
       if (input.contains("provider")) current["provider"] = input["provider"].get<std::string>();
       if (input.contains("apiBase")) current["apiBase"] = input["apiBase"].get<std::string>();
       if (input.contains("model")) current["model"] = input["model"].get<std::string>();
       if (input.contains("compatibility")) current["compatibility"] = input["compatibility"].get<std::string>();
       if (input.contains("system_prompt")) current["system_prompt"] = input["system_prompt"].get<std::string>();
-      if (input.contains("temperature")) current["temperature"] = input["temperature"].get<double>();
-      if (input.contains("max_tokens")) current["max_tokens"] = input["max_tokens"].get<int>();
+      if (input.contains("temperature")) {
+        const double temperature = input["temperature"].get<double>();
+        if (temperature < 0 || temperature > (isAnthropicProvider(current) ? 1 : 2)) throw std::invalid_argument("Invalid temperature");
+        current["temperature"] = temperature;
+      }
+      if (input.contains("max_tokens")) {
+        const auto &limit = input.at("max_tokens");
+        if (!limit.is_number_integer() || limit < 1 || limit > 1048576) throw std::invalid_argument("Invalid max_tokens");
+        current["max_tokens"] = limit;
+      }
+      if (input.contains("providerOptions")) current["providerOptions"] = input.at("providerOptions");
+      else if (old_provider != current.value("provider", "") || old_protocol != current.value("compatibility", "")) current.erase("providerOptions");
+      if (!validProviderOptions(current)) throw std::invalid_argument("Invalid AI provider options");
       std::string key_action = input.value("apiKeyAction", "keep");
       // Backward compatibility for older clients that only send apiKey.
       if (input.contains("apiKey") && key_action == "keep") {
@@ -212,11 +228,17 @@ namespace ai {
         }
       }
 
+      const auto new_base = current.value("apiBase", "");
+      const bool origin_changed = old_base != new_base && !sameApiOrigin(old_base, new_base);
+      if (key_action == "keep" && !current.value("apiKey", "").empty() && origin_changed) {
+        return { { "status", "error" }, { "errorCode", "api_key_origin_changed" }, { "error", "Replace or clear the API key before changing the API origin" } };
+      }
       if (key_action == "replace") {
         if (!input.contains("apiKey") || !input["apiKey"].is_string() || input["apiKey"].get_ref<const std::string &>().empty()) {
           throw std::invalid_argument("apiKeyAction=replace requires a non-empty apiKey");
         }
         const std::string key = input["apiKey"].get<std::string>();
+        if (key.find_first_of("\r\n\0", 0, 3) != std::string::npos) throw std::invalid_argument("Invalid API key");
         auto stored = credential_store::write_llm_api_key(getAiCredentialPath(), key);
         if (!stored.success) throw std::runtime_error("Failed to secure API key: " + stored.error);
         current["apiKey"] = key;
@@ -238,11 +260,20 @@ namespace ai {
       else {
         output["status"] = "error";
         output["error"] = "Failed to write config file";
-        // Credential mutations have already completed. Keep runtime behavior
-        // consistent with secure storage even if the non-secret JSON write
-        // failed; the caller still receives an error and can retry.
-        ai_config_cache = current;
-        ai_config_loaded = true;
+        // Never leave a replacement key paired with the previous host on restart.
+        if (origin_changed && key_action == "replace") {
+          const auto previous = ai_config_cache.value("apiKey", "");
+          const auto rollback = previous.empty() ? credential_store::erase_llm_api_key(getAiCredentialPath()) :
+                                                  credential_store::write_llm_api_key(getAiCredentialPath(), previous);
+          if (!rollback.success) {
+            output["error"] = "Failed to write config and restore the previous credential";
+            BOOST_LOG(error) << "Could not restore AI credential after a failed provider change";
+          }
+        }
+        else if (key_action != "keep") {
+          ai_config_cache["apiKey"] = current["apiKey"];
+          ai_config_cache["apiKeyConfigured"] = current["apiKeyConfigured"];
+        }
       }
     }
     catch (const std::exception &e) {
