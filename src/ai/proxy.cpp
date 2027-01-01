@@ -9,6 +9,7 @@
 #include "provider.h"
 #include "src/httpcommon.h"
 #include "src/logging.h"
+#include "src/uuid.h"
 #include <curl/curl.h>
 #include <map>
 
@@ -69,46 +70,32 @@ namespace ai {
       return false;
     }
 
-    processedBody = requestBody;
-    isStream = false;
-
-    try {
-      auto reqJson = nlohmann::json::parse(processedBody);
-      isStream = reqJson.value("stream", false);
-      if (!reqJson.contains("model") && !defaultModel.empty()) {
-        reqJson["model"] = defaultModel;
-        processedBody = reqJson.dump();
-      }
-    }
-    catch (...) {
-    }
-
     isAnthropic = isAnthropicProvider(cfg);
-
     targetUrl = buildAiEndpoint(apiBase, isAnthropic);
 
-    if (isAnthropic) {
-      // Anthropic 流式 SSE 格式与 OpenAI 不兼容，强制走非流式以保证响应格式一致
-      if (isStream) {
-        try {
-          auto reqJson = nlohmann::json::parse(processedBody);
-          reqJson["stream"] = false;
-          processedBody = reqJson.dump();
-        }
-        catch (...) {
-        }
-        isStream = false;
-      }
-      processedBody = convertToAnthropicFormat(processedBody, defaultModel);
-      if (!apiKey.empty()) {
-        proxyHeaders["x-api-key"] = apiKey;
-      }
-      proxyHeaders["anthropic-version"] = "2023-06-01";
+    auto reqJson = json::parse(requestBody, nullptr, false);
+    if (!reqJson.is_object()) {
+      result = { 400, R"({"error":{"message":"Expected a JSON chat request object","type":"invalid_request_error"}})", "application/json" };
+      return false;
     }
-    else {
-      if (!apiKey.empty()) {
-        proxyHeaders["Authorization"] = "Bearer " + apiKey;
-      }
+    proxyHeaders = providerHeaders(cfg);
+    const bool hasSession = applyChatSession(targetUrl, reqJson, proxyHeaders, [] { return uuid_util::uuid_t::generate().string(); });
+    const bool addModel = !reqJson.contains("model") && !defaultModel.empty();
+    if (addModel) reqJson["model"] = defaultModel;
+    isStream = reqJson.contains("stream") && reqJson["stream"] == true;
+    const bool disableStream = isAnthropic && isStream;
+    if (disableStream) {
+      // Anthropic SSE is incompatible with the OpenAI response format.
+      reqJson["stream"] = false;
+      isStream = false;
+    }
+    const auto provider = cfg.value("provider", "");
+    const bool customize = provider == "openai" || provider == "azure" || (cfg.contains("providerOptions") && !cfg["providerOptions"].empty());
+    if (customize) applyProviderOptions(cfg, reqJson);
+    processedBody = (hasSession || addModel || disableStream || customize) ? reqJson.dump() : requestBody;
+
+    if (isAnthropic) {
+      processedBody = convertToAnthropicFormat(processedBody, defaultModel);
     }
 
     BOOST_LOG(info) << "AI proxy forwarding to: " << targetUrl << (isStream ? " (stream)" : "");

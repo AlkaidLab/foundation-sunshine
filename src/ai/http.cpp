@@ -36,6 +36,8 @@ namespace ai::http {
       const std::string key = cfg.value("apiKey", "");
       cfg.erase("apiKey");
       cfg["apiKeyConfigured"] = !key.empty();
+      // Older proxies send unknown JSON fields upstream unchanged.
+      cfg["supportsChatSession"] = true;
 
       web::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "application/json");
@@ -83,18 +85,8 @@ namespace ai::http {
           json_headers());
         return;
       }
-      if (ai::isAnthropicProvider(cfg)) {
-        response->write(web::StatusCode::ok, R"({"data":[]})", json_headers());
-        return;
-      }
-
-      while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-      if (ai::hasSuffix(api_base, "/chat/completions")) {
-        api_base.resize(api_base.size() - std::string_view { "/chat/completions" }.size());
-      }
-      const std::string target_url = api_base + "/models";
-      std::map<std::string, std::string> headers;
-      if (!api_key.empty()) headers["Authorization"] = "Bearer " + api_key;
+      const auto target_url = ai::buildModelsEndpoint(cfg);
+      const auto headers = ai::providerHeaders(cfg);
 
       std::string body;
       long http_code = 0;
