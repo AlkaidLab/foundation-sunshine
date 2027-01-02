@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_stream_session_observability.cpp
- * @brief Tests for active streaming-session telemetry values.
+ * @brief Tests for streaming-session lifecycle and telemetry.
  */
 
 #include <atomic>
@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "src/process.h"
 #include "src/stream.h"
 #include "src/nvhttp/sessions.h"
 
@@ -27,6 +28,44 @@ TEST(StreamSessionObservability, NamesEveryStopReason) {
   EXPECT_STREQ(stop_reason_name(stop_reason_e::audio_ended), "audio_ended");
   EXPECT_STREQ(stop_reason_name(stop_reason_e::client_cancel), "client_cancel");
   EXPECT_STREQ(stop_reason_name(stop_reason_e::host_terminate), "host_terminate");
+}
+
+TEST(StreamSessionCancel, TrayPreservesStandaloneAppsAndNewLaunches) {
+  using proc::launch_origin_e;
+  EXPECT_FALSE(proc::can_terminate_from_tray(launch_origin_e::standalone, false));
+  EXPECT_FALSE(proc::can_terminate_from_tray(launch_origin_e::standalone, true));
+  EXPECT_FALSE(proc::can_terminate_from_tray(launch_origin_e::stream, true));
+  EXPECT_TRUE(proc::can_terminate_from_tray(launch_origin_e::stream, false));
+}
+
+TEST(StreamSessionCancel, ManualStopOverridesAutoEndInEitherOrder) {
+  using stream::session::cancel_e;
+  using stream::session::merge_cancel;
+  for (auto automatic : { cancel_e::auto_keep, cancel_e::auto_terminate }) {
+    std::atomic<cancel_e> pending { cancel_e::idle };
+    EXPECT_TRUE(merge_cancel(pending, automatic));
+    EXPECT_FALSE(merge_cancel(pending, cancel_e::tray));
+    EXPECT_EQ(pending.exchange(cancel_e::idle), cancel_e::tray);
+    EXPECT_TRUE(merge_cancel(pending, cancel_e::tray));
+    EXPECT_FALSE(merge_cancel(pending, automatic));
+    EXPECT_EQ(pending.load(), cancel_e::tray);
+    EXPECT_FALSE(merge_cancel(pending, cancel_e::client));
+    EXPECT_EQ(pending.load(), cancel_e::client);
+  }
+}
+
+TEST(StreamSessionCancel, ManualStopRacingWithSkippedAutoEndIsNeverLost) {
+  using stream::session::cancel_e;
+  using stream::session::merge_cancel;
+  std::atomic<cancel_e> pending { cancel_e::auto_keep };
+  bool posted = false;
+  std::thread manual([&] { posted = merge_cancel(pending, cancel_e::tray); });
+  const auto consumed = pending.exchange(cancel_e::idle);
+  manual.join();
+  // Either the skipped task consumes the manual request for retry, or
+  // the manual caller owns a fresh task. Never both and never neither.
+  EXPECT_EQ(consumed, posted ? cancel_e::auto_keep : cancel_e::tray);
+  EXPECT_EQ(pending.load(), posted ? cancel_e::tray : cancel_e::idle);
 }
 
 TEST(StreamSessionObservability, PreservesFirstStopReason) {

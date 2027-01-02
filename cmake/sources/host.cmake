@@ -38,7 +38,7 @@ set(SUNSHINE_HOST_SOURCES
     src/display_device/vdd_mode_list.h
     src/display_device/vdd_settings.cpp src/display_device/vdd_settings.h
     src/display_device/display_device.h
-    src/display_device/vdd_control_ioctl.h
+    src/display_device/vdd_control_ioctl.h src/display_device/vdd_idle_restart.h
 
     # src
     src/upnp.cpp src/upnp.h
@@ -81,6 +81,7 @@ set(SUNSHINE_HOST_SOURCES
     src/audio_devices.cpp src/audio_devices.h
     src/audio_sink_plan.cpp src/audio_sink_plan.h
     src/audio_sink_switch.h
+    src/mic_default_switch.h
     src/mic_mixer.cpp src/mic_mixer.h
     src/process.cpp src/process.h
     src/client_interface.cpp src/client_interface.h

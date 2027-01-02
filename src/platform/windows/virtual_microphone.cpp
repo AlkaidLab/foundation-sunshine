@@ -219,6 +219,10 @@ namespace platf::audio {
     if (s.prior_endpoints && s.selected_input.empty()) {
       s.selected_input = find_new_capture_endpoint(kProductName, *s.prior_endpoints);
     }
+    if (!s.prior_endpoints) {
+      // A short session can end before the guard's first poll.
+      (void) restore_default_endpoints(s.defaults, { kProductName });
+    }
     s.prior_endpoints.reset();
     // Restore before detach, while we can still verify ownership by exact endpoint ID.
     if (!s.selected_input.empty()) {
