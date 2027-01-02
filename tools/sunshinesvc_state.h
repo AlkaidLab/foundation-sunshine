@@ -210,6 +210,13 @@ namespace sunshinesvc {
     std::uint32_t failures_ = 0;
   };
 
+  /// Winsock WSAEACCES and WSAEADDRINUSE from a required listener at startup.
+  /// The Core writes the affected port for the Panel before exiting with this code.
+  inline constexpr bool
+  is_core_port_bind_failure(std::uint32_t exit_code) {
+    return exit_code == 10013 || exit_code == 10048;
+  }
+
   /// A core that ended without being asked, and sooner than this after it started, counts as a failure of the start (not of a stream).
   constexpr std::uint64_t CORE_STABLE_RUNTIME_MS = 60000;
   constexpr std::uint32_t CORE_RESTART_FIRST_DELAY_MS = 5000;
