@@ -72,8 +72,8 @@ namespace stream {
     /// ds5::control_extension::mask_* directions the client offered in x-ml-general.ds5Extensions.
     std::uint32_t ds5ExtensionMask = 0;
     int controlProtocolType;
-    int audioQosType;
-    int videoQosType;
+    bool audio_dscp = false;
+    bool video_dscp = false;
 
     uint32_t encryptionFlagsEnabled;
 

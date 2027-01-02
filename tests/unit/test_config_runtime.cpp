@@ -191,6 +191,31 @@ TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSettin
   EXPECT_EQ(config::parse_config(config_file.read()).at("remote_connect_peer"), "null");
 }
 
+TEST(ConfigRuntime, DscpTaggingRespectsHostAndClientSettings) {
+  temporary_clients_config_t file;
+  struct restore_t {
+    bool value = config::stream.dscp_tagging;
+    ~restore_t() { config::stream.dscp_tagging = value; }
+  } restore;
+
+  ASSERT_EQ(file.parse({ config::sunshine.config_file }), 0);
+  EXPECT_TRUE(config::stream.dscp_tagging);
+  EXPECT_FALSE(config::stream.use_dscp(0));
+  EXPECT_TRUE(config::stream.use_dscp(4));
+  EXPECT_TRUE(config::stream.use_dscp(5));
+
+  ASSERT_TRUE(config::update_full_config({ { "dscp_tagging", "disabled" } }));
+  ASSERT_EQ(file.parse({ config::sunshine.config_file }), 0);
+  EXPECT_FALSE(config::stream.use_dscp(0));
+  EXPECT_FALSE(config::stream.use_dscp(4));
+  EXPECT_FALSE(config::stream.use_dscp(5));
+
+  ASSERT_TRUE(config::update_config({ { "dscp_tagging", "enabled" } }));
+  ASSERT_EQ(file.parse({ config::sunshine.config_file }), 0);
+  EXPECT_TRUE(config::stream.use_dscp(4));
+  EXPECT_FALSE(config::stream.use_dscp(0));
+}
+
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {
   temporary_clients_config_t temporary_config;
   const auto original_amd = config::video.amd;

@@ -148,6 +148,7 @@ const portRows = computed(() => {
         <CfgChoice :config="config" k="wan_encryption_mode" :options="wanOptions" def="1" />
         <CfgExpert :config="config" k="lan_encryption_mode" control="seg" :options="lanOptions" def="0" />
         <CfgSwitch :config="config" k="fec_auto" def="disabled" />
+        <CfgSwitch :config="config" k="dscp_tagging" def="enabled" />
       </MGroup>
     </MSection>
 

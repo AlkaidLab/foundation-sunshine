@@ -643,6 +643,8 @@
     "downscaling_quality_high_quality": "Haute qualité",
     "ds4_back_as_touchpad_click": "Mapper Retour/Sélection au clic du pavé tactile",
     "ds4_back_as_touchpad_click_desc": "Lorsque vous forcez l'émulation DS4, mapper retour/sélectionner sur Touchpad Clic",
+    "dscp_tagging": "Marquage DSCP",
+    "dscp_tagging_desc": "Autoriser les clients à demander un marquage de priorité DSCP pour les paquets audio et vidéo. Si le son grésille en Wi-Fi, essayez de désactiver cette option. Sous Windows, cela désactive aussi la priorité locale des flux audio et vidéo.",
     "dsu_server_port": "Port du serveur DSU",
     "dsu_server_port_desc": "Port d'écoute du serveur DSU. Sunshine agira comme un serveur DSU pour recevoir les connexions client et envoyer les données de mouvement. Activez le serveur DSU dans votre client (Yuzu, Ryujinx, etc.) et définissez l'adresse du serveur DSU (127.0.0.1) et le port (26760)",
     "dynamic_resolution_follow_display": "Suivre les changements de résolution de l'hôte pendant le stream",

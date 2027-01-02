@@ -643,6 +643,8 @@
     "downscaling_quality_high_quality": "높은 품질",
     "ds4_back_as_touchpad_click": "지도 뒤로 가기/터치패드 클릭으로 선택",
     "ds4_back_as_touchpad_click_desc": "DS4 에뮬레이션을 강제할 때 뒤로/선택을 터치패드 클릭에 매핑합니다.",
+    "dscp_tagging": "DSCP 우선순위 표시",
+    "dscp_tagging_desc": "클라이언트가 요청하면 오디오 및 비디오 패킷에 DSCP 우선순위를 표시합니다. Wi-Fi에서 소리가 지직거리면 이 옵션을 꺼 보세요. Windows에서는 오디오 및 비디오 트래픽의 로컬 우선순위 지정도 해제됩니다.",
     "dsu_server_port": "DSU 서버 포트",
     "dsu_server_port_desc": "DSU 서버 수신 포트. Sunshine은 클라이언트 연결을 수신하고 모션 데이터를 보내는 DSU 서버 역할을 합니다. 클라이언트(Yuzu,Ryujinx 등)에서 DSU 서버를 활성화하고 DSU 서버 주소(127.0.0.1) 및 포트(26760)를 설정합니다.",
     "dynamic_resolution_follow_display": "스트림 중 호스트 해상도 변화 따르기",

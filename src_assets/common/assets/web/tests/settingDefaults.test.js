@@ -79,6 +79,7 @@ const HOST_DEFAULTS = Object.freeze({
   dynamic_resolution_follow_display: true, hdr_luminance_analysis: 'auto', nvenc_vdd_force_vsync: false,
   vdd_vulkan_hdr_bridge: true, mdns_broadcast: true, upnp: false, address_family: 'ipv4', bind_address: null,
   external_endpoints: null, port: 47989, fec_auto: false, fec_percentage: 20, fec_auto_max_percentage: 50,
+  dscp_tagging: true,
   origin_web_ui_allowed: 'lan', lan_encryption_mode: '0', wan_encryption_mode: '1', pair_max_attempts: 10,
   ping_timeout: 10000, close_verify_safe: false, file_apps: 'apps.json', credentials_file: 'sunshine_state.json',
   file_state: 'sunshine_state.json', log_path: 'sunshine.log', pkey: null, cert: null, adapter_name: null, capture: null,

@@ -643,6 +643,8 @@
     "downscaling_quality_high_quality": "高质量",
     "ds4_back_as_touchpad_click": "映射回/选择触摸板点击",
     "ds4_back_as_touchpad_click_desc": "强制使用 DS4 模拟时，将“返回”/“选择”映射到触摸板点击",
+    "dscp_tagging": "DSCP 优先级标记",
+    "dscp_tagging_desc": "允许客户端请求为音视频数据包添加 DSCP 优先级标记。如果使用 Wi-Fi 时出现爆音，可尝试关闭。Windows 上关闭此项也会取消音视频流量的本地优先级。",
     "dsu_server_port": "DSU服务器端口",
     "dsu_server_port_desc": "DSU服务器的监听端口。Sunshine将作为DSU服务器接收客户端连接并发送运动数据。在你的客户端(Yuzu,Ryujinx等)中启用DSU服务器并设置DSU服务器地址(127.0.0.1)和端口(26760)",
     "dynamic_resolution_follow_display": "串流中跟随主机分辨率变化",

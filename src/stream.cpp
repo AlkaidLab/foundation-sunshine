@@ -3884,7 +3884,7 @@ namespace stream {
 #ifdef _WIN32
           auto address = session->video.peer.address();
           auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
-            platf::qos_data_type_e::video, session->config.videoQosType != 0);
+            platf::qos_data_type_e::video, session->config.video_dscp);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
             // qWAVE always has a valid QoS flow during the port transition.
@@ -3892,7 +3892,7 @@ namespace stream {
             session->video.qos = std::move(refreshed_qos);
             previous_qos.reset();
           }
-          else if (session->config.videoQosType != 0) {
+          else if (session->config.video_dscp) {
             BOOST_LOG(warning) << "endpoint_auto_refresh: video destination changed to " << port
                                << " without a refreshed qWAVE flow";
           }
@@ -4354,7 +4354,7 @@ namespace stream {
 #ifdef _WIN32
           auto address = session->audio.peer.address();
           auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
-            platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+            platf::qos_data_type_e::audio, session->config.audio_dscp);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
             // qWAVE always has a valid QoS flow during the port transition.
@@ -4362,7 +4362,7 @@ namespace stream {
             session->audio.qos = std::move(refreshed_qos);
             previous_qos.reset();
           }
-          else if (session->config.audioQosType != 0) {
+          else if (session->config.audio_dscp) {
             BOOST_LOG(warning) << "endpoint_auto_refresh: audio destination changed to " << port
                                << " without a refreshed qWAVE flow";
           }
@@ -4746,10 +4746,10 @@ namespace stream {
       ref->message_queue_queue->raise(socket_e::video, av_session_id_t { session->video.ping_payload }, nullptr, nullptr);
     });
 
-    // Enable local prioritization and QoS tagging on video traffic if requested by the client
+    // Platforms that support local priority without DSCP still need this call.
     auto address = session->video.peer.address();
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address,
-      session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
+      session->video.peer.port(), platf::qos_data_type_e::video, session->config.video_dscp);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
     BOOST_LOG(debug) << "stream.cpp: session->config.monitor.display_name = [" << (session->config.monitor.display_name.empty() ? "<empty>" : session->config.monitor.display_name) << "]";
@@ -4790,10 +4790,10 @@ namespace stream {
       ref->message_queue_queue->raise(socket_e::audio, av_session_id_t { session->audio.ping_payload }, nullptr, nullptr);
     });
 
-    // Enable local prioritization and QoS tagging on audio traffic if requested by the client
+    // Platforms that support local priority without DSCP still need this call.
     auto address = session->audio.peer.address();
     session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address,
-      session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+      session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audio_dscp);
 
     if (session->config.audio.codec == audio::CODEC_MAT_LIVE) {
       auto shutdown = session->mail->event<bool>(mail::shutdown);
