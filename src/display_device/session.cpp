@@ -1269,8 +1269,10 @@ namespace display_device {
   }
 
   void
-  session_t::restore_state_if_no_session_starting() {
+  session_t::restore_state_if_no_session_starting(bool configured_only) {
     std::lock_guard lock { mutex };
+    // An idle tray click must not run startup cleanup on a manually created VDD.
+    if (configured_only && !current_use_vdd.has_value()) return;
 #ifdef _WIN32
     if (privacy_.acquire()) {
       if (!rotations.restore_finished(w_utils::rotation_by_id)) retry_rotations();

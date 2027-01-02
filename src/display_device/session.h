@@ -171,7 +171,7 @@ namespace display_device {
      * @see restore_state for the description.
      */
     void
-    restore_state_if_no_session_starting();
+    restore_state_if_no_session_starting(bool configured_only = false);
 
     /**
      * @brief Complete a display restore that was deferred while a session was starting,

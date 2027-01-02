@@ -29,6 +29,7 @@
   #include "src/platform/run_command.h"
 #endif
 #include "src/process.h"
+#include "src/stream.h"
 #include "src/thread_pool.h"
 #include "tray_state.h"
 
@@ -477,6 +478,11 @@ namespace tray_http {
 #else
         return action_error("The big screen is a Windows component");
 #endif
+      }
+
+      if (action == "end_stream") {
+        stream::session::request_global_cancel("Tray end stream", stream::session::cancel_e::tray);
+        return action_success("Session termination requested");
       }
 
       if (action == "clear_app") {

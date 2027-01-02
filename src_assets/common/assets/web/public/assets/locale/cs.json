@@ -643,6 +643,8 @@
     "downscaling_quality_high_quality": "Vysoká kvalita",
     "ds4_back_as_touchpad_click": "Mapa zpátky/Vyberte pro klepnutí na Touchpad",
     "ds4_back_as_touchpad_click_desc": "Při vynucení emulace DS4 mapa zpět/Vyberte na Touchpad kliknutí",
+    "dscp_tagging": "Značení DSCP",
+    "dscp_tagging_desc": "Na žádost klienta hostitel označí zvuk a video, aby jim kompatibilní směrovače mohly při vytížení sítě dát přednost. Pokud zvuk přes Wi-Fi praská nebo se přerušuje, zkuste volbu vypnout. Ve Windows tím vypnete i místní upřednostnění zvuku a videa.",
     "dsu_server_port": "Port serveru DSU",
     "dsu_server_port_desc": "Naslouchací port serveru DSU. Sunshine bude fungovat jako server DSU pro příjem připojení klientů a odesílání dat o pohybu. Povolte server DSU ve svém klientovi (Yuzu, Ryujinx atd.) a nastavte adresu serveru DSU (127.0.0.1) a port (26760)",
     "dynamic_resolution_follow_display": "Sledovat změny rozlišení hostitele během streamu",

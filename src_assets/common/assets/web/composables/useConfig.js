@@ -129,6 +129,7 @@ const DEFAULT_TABS = [
       fec_percentage: 20,
       fec_auto: 'disabled',
       fec_auto_max_percentage: 50,
+      dscp_tagging: 'enabled',
       client_fingerprint_remote_rules: true,
       client_fingerprint_rules_url: '',
       client_fingerprint_rules_refresh_hours: 24,
@@ -521,6 +522,7 @@ export function useConfig() {
     configData.amd_hevc_gop_size = parseHevcGopSize(configData.amd_hevc_gop_size) ?? -1
     configData.dynamic_resolution_follow_display = normalizeEnabledDisabledValue(configData.dynamic_resolution_follow_display)
     configData.fec_auto = normalizeEnabledDisabledValue(configData.fec_auto)
+    configData.dscp_tagging = normalizeEnabledDisabledValue(configData.dscp_tagging)
     configData.mat_live = normalizeEnabledDisabledValue(configData.mat_live)
     configData.network_bypass_proxy = normalizeExactEnabledValue(configData.network_bypass_proxy)
     configData.network_external_check = normalizeExactEnabledValue(configData.network_external_check)

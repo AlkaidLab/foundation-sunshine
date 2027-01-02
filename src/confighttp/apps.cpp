@@ -609,7 +609,7 @@ namespace confighttp::apps {
         const auto app = std::find_if(apps.begin(), apps.end(), [&](const auto &entry) { return entry.id == id; });
         auto session = std::make_shared<rtsp_stream::launch_session_t>();
         session->client_name = "Big Screen";
-        const auto error = app == apps.end() ? 404 : proc::proc.execute_if_idle(*app, std::move(session));
+        const auto error = app == apps.end() ? 404 : proc::proc.execute_if_idle(*app, std::move(session), proc::launch_origin_e::standalone);
         if (error != 0) {
           outputTree.put("status", false);
           outputTree.put("error", error == 409 ? "Another application is already running" : "Failed to launch application");
