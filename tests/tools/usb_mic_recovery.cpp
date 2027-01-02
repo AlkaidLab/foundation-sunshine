@@ -61,7 +61,7 @@ namespace platf {
     std::optional<std::vector<default_endpoint>> capture_default_endpoints() { return std::nullopt; }
     // Keep the recovery harness independent of Windows default input selection.
     std::optional<std::set<std::wstring>> snapshot_capture_ids() { return std::nullopt; }
-    std::wstring find_new_capture_endpoint(std::wstring_view, const std::set<std::wstring> &) { return {}; }
+    std::wstring find_virtual_mic_endpoint(std::wstring_view, const std::optional<std::set<std::wstring>> &) { return {}; }
     bool switch_capture_defaults(const std::vector<default_endpoint> &, const std::wstring &, bool) { return false; }
     bool restore_default_endpoints(const std::vector<default_endpoint> &, std::initializer_list<std::wstring_view>,
       const std::set<std::wstring> *) { return false; }

@@ -321,9 +321,10 @@ namespace platf {
   usbip_device_transport::impl::attempt_result
   usbip_device_transport::impl::bring_up(std::chrono::milliseconds budget, std::stop_token stop) {
     remote_usb::usbip_host_controller_config config;
-    // A cancelled attach may require a compensating detach and one final
-    // cleanup attempt in stop(). Leave time for both before the join watchdog.
-    if (stop.stop_possible()) config.detach_timeout = 2s;
+    // The first recovery tears down the original controller, created before
+    // it had a stop token. Bound every detach, including cleanup retries by
+    // stop() and the destructor, within the session join watchdog budget.
+    config.detach_timeout = 2s;
     host = std::make_unique<remote_usb::usbip_host_controller>(std::move(config));
     if (const auto waited = wait_device_node_gone(identity.vendor_id, identity.product_id, 3000ms, stop); waited > 200ms) {
       BOOST_LOG(info) << "waited " << waited.count() << " ms for the previous device node to go";
