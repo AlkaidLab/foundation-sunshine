@@ -1,10 +1,10 @@
 {
   "gui": {
     "repository": "AlkaidLab/foundation-panel",
-    "tag": "v2027.101.200654",
-    "commit": "cca11e3e3267a0534014dd58e0c45d11f184a0b9",
+    "tag": "v2027.102.44256",
+    "commit": "837cab58a82b896026384bc62c5ece569d741a53",
     "asset": "sunshine-gui-windows-x64.zip",
-    "sha256": "C0AA1FCD1C50FB748EC25BB8C362687E9727209E7290306F4DC6611C5C2E9D51"
+    "sha256": "12F0A4199A35F02BDE9A512A12C594E35C3BE1BCDFC882C4F1A01BFF2BAAFAC9"
   },
   "strict_easytier": {
     "repository": "AlkaidLab/EasyTier",
