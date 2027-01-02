@@ -180,7 +180,7 @@ namespace platf::audio {
         if (s.guard_wake.wait_for(lock, delay, [&s] { return s.guard_cancel; })) return;
         lock.unlock();
         if (s.make_default_input) {
-          s.selected_input = find_new_capture_endpoint(kProductName, *s.prior_endpoints);
+          s.selected_input = find_virtual_mic_endpoint(kProductName, s.prior_endpoints);
           if (!s.selected_input.empty()) {
             if (!switch_capture_defaults(s.defaults, s.selected_input, false)) {
               BOOST_LOG(warning) << "Could not select the USB microphone for all default recording roles"sv;
@@ -216,7 +216,8 @@ namespace platf::audio {
       std::lock_guard lock(registry_mutex);
       if (registered_session == this) registered_session = nullptr;
     }
-    if (!s.up.exchange(false) && !s.transport && !s.host_lock && !s.guard.joinable()) return;
+    const bool was_running = s.up.exchange(false);
+    if (!was_running && !s.transport && !s.host_lock && !s.guard.joinable()) return;
     s.phase = 3;
     {
       std::lock_guard lock(s.guard_mutex);
@@ -224,9 +225,10 @@ namespace platf::audio {
     }
     s.guard_wake.notify_all();
     if (s.guard.joinable()) s.guard.join();
-    // A short session may end before the first poll, after Windows promoted the new mic.
-    if (s.prior_endpoints && s.selected_input.empty()) {
-      s.selected_input = find_new_capture_endpoint(kProductName, *s.prior_endpoints);
+    // Even when the initial snapshot failed, Windows may have promoted
+    // the mic. In that case only an exact USB container match can restore it.
+    if (s.make_default_input && s.selected_input.empty() && (was_running || s.prior_endpoints)) {
+      s.selected_input = find_virtual_mic_endpoint(kProductName, s.prior_endpoints);
     }
     if (!s.make_default_input) {
       // A short session can end before the guard's first poll.

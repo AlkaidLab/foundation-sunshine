@@ -98,7 +98,11 @@ parse and build), `paced_reply_queue` (`paced_reply_queue.h`, formerly
   With `usb_mic_default_input = true`, a live session instead selects the new capture
   endpoint once for each saved role still using its original input. It restores
   those roles before detach only when they still point at this exact endpoint.
-  This includes roles Windows moved automatically. Self-tests keep the original guard.
+  This includes roles Windows moved automatically. A reused endpoint ID must
+  match the USB container of the virtual microphone's device instance. If the
+  initial endpoint snapshot failed, the host skips active selection and only
+  restores roles on a verified container match at shutdown. Self-tests keep
+  the original guard.
 
 ## Backend values and codes
 

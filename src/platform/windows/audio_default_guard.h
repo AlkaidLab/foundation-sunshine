@@ -42,9 +42,14 @@ namespace platf::audio {
   std::optional<std::set<std::wstring>>
   snapshot_capture_ids();
 
-  /** Find a newly published, active recording endpoint by exact USB adapter name. */
+  /** A reused ID or a missing snapshot requires independent USB identity evidence. */
+  inline bool
+  matches_session_mic(const std::optional<std::set<std::wstring>> &before, const std::wstring &id, bool same_usb_device) {
+    return !id.empty() && (same_usb_device || (before && !before->contains(id)));
+  }
+
   std::wstring
-  find_new_capture_endpoint(std::wstring_view adapter, const std::set<std::wstring> &existing);
+  find_virtual_mic_endpoint(std::wstring_view adapter, const std::optional<std::set<std::wstring>> &before);
 
   /** Each role has its own original device. Never replace a subsequent manual selection. */
   template <class Current, class Set>

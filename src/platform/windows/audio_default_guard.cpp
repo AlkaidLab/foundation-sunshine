@@ -3,6 +3,7 @@
  * @brief Record and restore the default audio endpoints around a virtual device.
  */
 #include "audio_default_guard.h"
+#include "src/virtual_usb/uac1_microphone.h"
 
 #include <audioclient.h>
 #include <endpointvolume.h>
@@ -79,6 +80,37 @@ namespace platf::audio {
 
     using Microsoft::WRL::ComPtr;
 
+    // A crash can leave the old import in the snapshot. Windows may reuse its
+    // endpoint ID after the sweep because the microphone has a stable serial.
+    bool
+    same_microphone_container(IPropertyStore *store) {
+      wchar_t instance[MAX_DEVICE_ID_LEN];
+      const auto length = swprintf(instance, MAX_DEVICE_ID_LEN, L"USB\\VID_%04X&PID_%04X\\%hs",
+        static_cast<unsigned>(virtual_usb::kVirtualMicrophoneVendorId),
+        static_cast<unsigned>(virtual_usb::kVirtualMicrophoneProductId),
+        virtual_usb::kVirtualMicrophoneSerialString);
+      DEVINST node {};
+      if (length <= 0 || length >= MAX_DEVICE_ID_LEN ||
+          CM_Locate_DevNodeW(&node, instance, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return false;
+
+      // DEVPKEY_Device_ContainerId and PKEY_Device_ContainerId share a key.
+      constexpr DEVPROPKEY container_key { { 0x8c7ed206, 0x3f8a, 0x4827, { 0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c } }, 2 };
+      constexpr GUID system_container { 0, 0, 0, { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } };
+      DEVPROPTYPE type {};
+      GUID usb {};
+      ULONG size = sizeof(usb);
+      if (CM_Get_DevNode_PropertyW(node, &container_key, &type, reinterpret_cast<PBYTE>(&usb), &size, 0) != CR_SUCCESS ||
+          type != DEVPROP_TYPE_GUID || size != sizeof(usb) || usb == GUID {} || usb == system_container) return false;
+
+      const PROPERTYKEY endpoint_key { container_key.fmtid, container_key.pid };
+      PROPVARIANT value;
+      PropVariantInit(&value);
+      const bool same = SUCCEEDED(store->GetValue(endpoint_key, &value)) &&
+                        value.vt == VT_CLSID && value.puuid && *value.puuid == usb;
+      PropVariantClear(&value);
+      return same;
+    }
+
     ComPtr<IMMDeviceCollection>
     active_capture_devices(UINT &count) {
       ComPtr<IMMDeviceEnumerator> enumerator;
@@ -109,7 +141,7 @@ namespace platf::audio {
   }
 
   std::wstring
-  find_new_capture_endpoint(std::wstring_view adapter, const std::set<std::wstring> &existing) {
+  find_virtual_mic_endpoint(std::wstring_view adapter, const std::optional<std::set<std::wstring>> &before) {
     com_scope com;
     if (!com.usable() || adapter.empty()) return {};
     UINT count = 0;
@@ -122,7 +154,6 @@ namespace platf::audio {
       if (FAILED(devices->Item(i, &device))) return {};
       const auto id = endpoint_id(device.Get());
       if (id.empty()) return {};
-      if (existing.contains(id)) continue;
       ComPtr<IPropertyStore> store;
       if (FAILED(device->OpenPropertyStore(STGM_READ, &store))) return {};
       PROPVARIANT name;
@@ -132,6 +163,8 @@ namespace platf::audio {
       PropVariantClear(&name);
       if (FAILED(hr)) return {};
       if (!ours) continue;
+      const bool needs_identity = !before || before->contains(id);
+      if (!matches_session_mic(before, id, needs_identity && same_microphone_container(store.Get()))) continue;
       if (!match.empty()) return {};  // Ambiguous: leave selection to the user.
       match = id;
     }

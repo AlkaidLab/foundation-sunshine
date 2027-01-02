@@ -38,6 +38,24 @@ namespace {
     }
   };
 
+  TEST_F(UsbMicDefaults, ReusedEndpointRequiresUsbIdentity) {
+    const std::optional<std::set<std::wstring>> before { { mic } };
+    EXPECT_FALSE(matches_session_mic(before, mic, false));
+    EXPECT_TRUE(matches_session_mic(before, mic, true));
+    EXPECT_TRUE(matches_session_mic(before, L"new", false));
+  }
+
+  TEST_F(UsbMicDefaults, MissingSnapshotOnlyRestoresVerifiedMicRoles) {
+    EXPECT_FALSE(matches_session_mic(std::nullopt, mic, false));
+    ASSERT_TRUE(matches_session_mic(std::nullopt, mic, true));
+    inputs[eConsole] = mic;
+    inputs[eCommunications] = L"manual";
+    EXPECT_TRUE(apply(true));
+    EXPECT_EQ(inputs[eConsole], L"desk");
+    EXPECT_EQ(inputs[eCommunications], L"manual");
+    EXPECT_EQ(writes, 1);
+  }
+
   TEST_F(UsbMicDefaults, RestoresEachRoleAndIgnoresPlayback) {
     auto before = inputs;
     ASSERT_TRUE(apply(false));
