@@ -13,6 +13,7 @@ if(NOT Python3_Interpreter_FOUND)
     "Python 3 is required to verify third-party license texts before packaging")
 endif()
 set(_third_party_license_pins
+    VBCABLE_ASSET_NAME VBCABLE_SHA256
     VIGEMBUS_VERSION VIGEMBUS_ASSET_NAME
     USBIP_VERSION USBIP_ASSET_NAME
     NEFCON_VERSION
@@ -209,6 +210,9 @@ endif()
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vsink/"
         DESTINATION "scripts"
         COMPONENT vsink)
+if(VBCABLE_AVAILABLE)
+  install(FILES "${VBCABLE_ARCHIVE}" DESTINATION "scripts/vbcable" COMPONENT vsink)
+endif()
 # VDD: scripts & shared config from source tree, driver binaries from download cache
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vdd/install-vdd.bat"
               "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vdd/vdd-device-helper.ps1"
