@@ -264,6 +264,17 @@ namespace display_device {
   set_hdr_states(const hdr_state_map_t &states);
 
   /**
+   * @brief Set HDR states, always writing one device even if it already matches.
+   * @param states A map of HDR states to set.
+   * @param force_commit_device_id Device whose state must be written even when
+   *        it already reads as the target (a freshly created VDD, whose read
+   *        state may lag the actual one). Empty means no forced write.
+   * @returns True if HDR states were set, false otherwise.
+   */
+  bool
+  set_hdr_states(const hdr_state_map_t &states, const std::string &force_commit_device_id);
+
+  /**
    * @brief Get the active (current) topology.
    * @returns A list representing the current topology.
    *          Empty list can also be returned if an error has occurred.

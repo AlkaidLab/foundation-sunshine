@@ -281,6 +281,22 @@ namespace display_device::w_utils {
   get_hdr_state(const DISPLAYCONFIG_PATH_INFO &path);
 
   /**
+   * @brief Get HDR states, distinguishing a failed query from unsupported HDR.
+   * @param device_ids A list of devices to get the HDR states for.
+   * @returns The states of the HDR-capable devices, or an empty optional when
+   *          any query fails or a device has no active path. Devices that
+   *          explicitly do not support HDR are omitted, and `unknown` never
+   *          appears in the returned map.
+   *
+   * Unlike get_current_hdr_states(), whose `unknown` conflates a failed
+   * query with unsupported HDR, callers that retry on failure must use this
+   * so an HDR-only request is not dropped as "already matching" and
+   * `unknown` is never persisted as a restore baseline.
+   */
+  boost::optional<hdr_state_map_t>
+  get_current_hdr_states_checked(const std::unordered_set<std::string> &device_ids);
+
+  /**
    * @brief Set the HDR state for the path.
    * @param path Path to set HDR state for.
    * @param enable Specify whether to enable or disable HDR state.

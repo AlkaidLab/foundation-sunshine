@@ -6,6 +6,7 @@
 
 // local includes
 #include "color_profile.h"
+#include "settings_hdr.h"
 #include "settings_restore.h"
 #include "src/audio.h"
 #include "src/config.h"
@@ -491,47 +492,6 @@ namespace display_device {
     }
 
     /**
-     * @brief Compute the new HDR states based on the information we have.
-     * @param change_hdr_state HDR state value from the configuration.
-     * @param original_hdr_states Original HDR states (the ones before our first modification or from current topology)
-     *                            that we use as a base we will apply changes to.
-     * @param metadata The current metadata that we are evaluating.
-     * @return New HDR states for the topology.
-     */
-    hdr_state_map_t
-    determine_new_hdr_states(const boost::optional<bool> &change_hdr_state, const hdr_state_map_t &original_hdr_states, const topology_metadata_t &metadata) {
-      hdr_state_map_t new_states { original_hdr_states };
-
-      if (change_hdr_state) {
-        const hdr_state_e final_state { *change_hdr_state ? hdr_state_e::enabled : hdr_state_e::disabled };
-        const auto try_update_new_state = [&new_states, final_state](const std::string &device_id) {
-          const auto current_state { new_states[device_id] };
-          if (current_state == hdr_state_e::unknown) {
-            return;
-          }
-
-          new_states[device_id] = final_state;
-        };
-
-        if (metadata.primary_device_requested) {
-          // No device has been specified, so if they're all are primary devices
-          // we need to apply the HDR state change to all duplicates
-          for (const auto &device_id : metadata.duplicated_devices) {
-            try_update_new_state(device_id);
-          }
-        }
-        else {
-          // Even if we have duplicate devices, their HDR states may differ
-          // and since the device was specified, let's apply the HDR state
-          // only to the specified device.
-          try_update_new_state(metadata.duplicated_devices.front());
-        }
-      }
-
-      return new_states;
-    }
-
-    /**
      * @brief Modify the display HDR states based on the configuration and previously configured display HDR states.
      *
      * The function performs the necessary steps for changing the display HDR states if needed.
@@ -587,7 +547,7 @@ namespace display_device {
         }
 
         BOOST_LOG(info) << "Changing hdr states to: " << to_string(new_hdr_states);
-        if (!blank_hdr_states(new_hdr_states, metadata.newly_enabled_devices) || !set_hdr_states(new_hdr_states)) {
+        if (!blank_hdr_states(new_hdr_states, metadata.newly_enabled_devices) || !set_hdr_states(new_hdr_states, force_commit_device_id)) {
           // Error already logged
           return boost::none;
         }
@@ -957,58 +917,176 @@ namespace display_device {
   }
 
   namespace {
-    struct active_mode_t {
+    struct active_display_t {
       topology_pair_t topology;
-      device_display_mode_map_t original;
-      device_display_mode_map_t requested;
+      topology_metadata_t metadata;
+      bool mode_requested { false };
+      device_display_mode_map_t original_modes;
+      device_display_mode_map_t requested_modes;
+      bool hdr_requested { false };
+      hdr_state_map_t original_hdr_states;
+      hdr_state_map_t target_hdr_states;
     };
 
-    std::optional<active_mode_t>
-    read_active_mode(const parsed_config_t &config) {
+    std::optional<active_display_t>
+    read_active_display(const parsed_config_t &config) {
       const auto topology = get_current_topology_metadata(config.device_id);
       if (!topology || topology->metadata.duplicated_devices.empty()) return std::nullopt;
 
-      // A clone group shares a source resolution. Leave all other sources alone.
-      const auto &group = topology->metadata.duplicated_devices;
-      const std::unordered_set<std::string> ids(group.begin(), group.end());
-      auto original = get_current_display_modes(ids);
-      if (original.size() != ids.size()) return std::nullopt;
-      auto requested = determine_new_display_modes(config.resolution, config.refresh_rate, original, topology->metadata);
-      return active_mode_t { topology->pair, std::move(original), std::move(requested) };
+      active_display_t active {};
+      active.topology = topology->pair;
+      active.metadata = topology->metadata;
+
+      if (config.resolution || config.refresh_rate) {
+        active.mode_requested = true;
+        // A clone group shares a source resolution. Leave all other sources alone.
+        const auto &group = active.metadata.duplicated_devices;
+        const std::unordered_set<std::string> ids(group.begin(), group.end());
+        active.original_modes = get_current_display_modes(ids);
+        if (active.original_modes.size() != ids.size()) return std::nullopt;
+        active.requested_modes = determine_new_display_modes(config.resolution, config.refresh_rate, active.original_modes, active.metadata);
+      }
+
+      if (config.change_hdr_state) {
+        active.hdr_requested = true;
+        // Only the target clone group is read: determine_new_hdr_states()
+        // never changes other displays, so an unrelated display's failed
+        // HDR query must not block this group's mode/HDR request, and other
+        // displays' restore baselines are saved by the full-config path.
+        // Checked read: a failed query is unavailable (deferred retry),
+        // while a display without HDR support is simply omitted. Treating
+        // the old `unknown` as a match would drop an HDR-only request and
+        // could persist `unknown` as the restore baseline.
+        const auto &group = active.metadata.duplicated_devices;
+        const std::unordered_set<std::string> group_ids(group.begin(), group.end());
+        const auto hdr_states = w_utils::get_current_hdr_states_checked(group_ids);
+        if (!hdr_states) return std::nullopt;
+        active.original_hdr_states = *hdr_states;
+        active.target_hdr_states = determine_new_hdr_states(config.change_hdr_state, active.original_hdr_states, active.metadata);
+      }
+
+      return active;
+    }
+
+    bool
+    active_display_mode_needed(const active_display_t &active) {
+      return active.mode_requested && !display_modes_match(active.original_modes, active.requested_modes);
+    }
+
+    bool
+    active_display_hdr_needed(const active_display_t &active) {
+      return active.hdr_requested && active.original_hdr_states != active.target_hdr_states;
     }
   }  // namespace
 
   std::optional<bool>
-  settings_t::active_mode_change_needed(const parsed_config_t &config) const {
-    if (!config.resolution && !config.refresh_rate) return false;
-    const auto mode = read_active_mode(config);
-    if (!mode) return std::nullopt;
-    return !display_modes_match(mode->original, mode->requested);
+  settings_t::active_mode_change_needed(const parsed_config_t &config, bool force_commit_vdd_hdr) const {
+    if (!config.resolution && !config.refresh_rate && !config.change_hdr_state) return false;
+    const auto active = read_active_display(config);
+    if (!active) return std::nullopt;
+    if (active_display_mode_needed(*active)) return true;
+    // A fresh VDD without HDR support has nothing to force-commit.
+    if (force_commit_vdd_hdr && config.change_hdr_state && active->original_hdr_states.contains(config.device_id)) return true;
+    return active_display_hdr_needed(*active);
   }
 
   std::optional<bool>
-  settings_t::apply_active_display_mode(const parsed_config_t &config) {
+  settings_t::apply_active_display_mode(const parsed_config_t &config, bool force_commit_vdd_hdr) {
     // Re-read after capture drains, since Windows may have changed the mode.
-    auto mode = read_active_mode(config);
-    if (!mode) return std::nullopt;
-    auto &[topology, original, requested] = *mode;
-    if (display_modes_match(original, requested)) return true;
+    const auto active = read_active_display(config);
+    if (!active) return std::nullopt;
 
-    // Preserve the first physical mode across retries and subsequent reconfigurations.
-    filter_persisted_modes(original, topology.modified, config::video.vdd_keep_enabled, is_vdd_entry);
-    if (!original.empty()) {
+    const std::string force_commit_device_id { force_commit_vdd_hdr ? config.device_id : std::string {} };
+    const bool mode_needed = active_display_mode_needed(*active);
+    const bool hdr_needed = active_display_hdr_needed(*active) ||
+                            (force_commit_vdd_hdr && active->hdr_requested && active->original_hdr_states.contains(config.device_id));
+    if (!mode_needed && !hdr_needed) return true;
+
+    const auto ensure_persistent_data = [this, &active]() {
       if (!persistent_data) {
         persistent_data = std::make_unique<persistent_data_t>();
-        persistent_data->topology = topology;
+        persistent_data->topology = active->topology;
       }
-      persistent_data->original_modes.insert(original.begin(), original.end());
-      if (!save_settings(filepath, *persistent_data)) {
-        return std::nullopt;
+    };
+
+    bool data_changed { false };
+    if (mode_needed) {
+      // Preserve the first physical mode across retries and subsequent reconfigurations.
+      auto original_modes { active->original_modes };
+      filter_persisted_modes(original_modes, active->topology.modified, config::video.vdd_keep_enabled, is_vdd_entry);
+      if (!original_modes.empty()) {
+        ensure_persistent_data();
+        persistent_data->original_modes.insert(original_modes.begin(), original_modes.end());
+        data_changed = true;
       }
     }
 
-    BOOST_LOG(info) << "[Display Deferred Retry] Applying active display modes: " << to_string(requested);
-    return set_display_modes(requested);
+    if (active->hdr_requested) {
+      // Preserve the first HDR state across retries and subsequent reconfigurations.
+      // Never persist `unknown`: it cannot be restored on disconnect, and
+      // keeping it would block a later readable state from becoming the baseline.
+      auto original_hdr_states { persistent_data ? persistent_data->original_hdr_states : hdr_state_map_t {} };
+      std::erase_if(original_hdr_states, [](const auto &entry) {
+        return entry.second == hdr_state_e::unknown;
+      });
+      for (const auto &[device_id, state] : active->original_hdr_states) {
+        if (state != hdr_state_e::unknown) {
+          original_hdr_states.try_emplace(device_id, state);
+        }
+      }
+      std::erase_if(original_hdr_states, is_vdd_entry);
+      if (!original_hdr_states.empty() ||
+          (persistent_data && persistent_data->original_hdr_states != original_hdr_states)) {
+        ensure_persistent_data();
+        persistent_data->original_hdr_states = std::move(original_hdr_states);
+        data_changed = true;
+      }
+    }
+
+    if (data_changed && !save_settings(filepath, *persistent_data)) {
+      return std::nullopt;
+    }
+
+    if (mode_needed) {
+      BOOST_LOG(info) << "[Display Deferred Retry] Applying active display modes: " << to_string(active->requested_modes);
+      if (!set_display_modes(active->requested_modes)) {
+        return false;
+      }
+    }
+
+    if (active->hdr_requested) {
+      if (mode_needed) {
+        BOOST_LOG(info) << "检测到HDR切换操作，等待其他显示器操作稳定...";
+        if (!wait_for_display_stability(active->metadata)) {
+          BOOST_LOG(warning) << "显示器稳定检查未完全通过，但继续执行HDR切换";
+        }
+      }
+
+      // Re-read after the mode change; Windows may report a different HDR state now.
+      // Same group scope as read_active_display(): unrelated displays are
+      // neither written nor baselined by this path.
+      const auto &group = active->metadata.duplicated_devices;
+      const std::unordered_set<std::string> group_ids(group.begin(), group.end());
+      const auto checked_hdr_states = w_utils::get_current_hdr_states_checked(group_ids);
+      if (!checked_hdr_states) {
+        // Once the mode write above has happened, this attempt must report a
+        // value so the gate bumps its generation and the encoder picks up the
+        // new desktop size. Only a failure before any write may stay empty
+        // and consume a deferred retry instead.
+        return mode_needed ? std::optional<bool> { false } : std::nullopt;
+      }
+      const auto &current_hdr_states { *checked_hdr_states };
+      const auto target_hdr_states { determine_new_hdr_states(config.change_hdr_state, current_hdr_states, active->metadata) };
+      const auto states_to_commit { changed_hdr_states(current_hdr_states, target_hdr_states, force_commit_device_id) };
+      if (!states_to_commit.empty()) {
+        BOOST_LOG(info) << "[Display Deferred Retry] Applying active HDR states: " << to_string(states_to_commit);
+        if (!blank_hdr_states(states_to_commit, active->metadata.newly_enabled_devices) || !set_hdr_states(states_to_commit, force_commit_device_id)) {
+          return false;
+        }
+      }
+    }
+
+    return true;
   }
 
   settings_t::apply_result_t

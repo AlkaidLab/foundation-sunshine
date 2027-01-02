@@ -155,7 +155,10 @@ namespace display_device {
       };
 
       if (result.success) {
-        restore(data.original_hdr_states, set_hdr_states, "the HDR states");
+        // Explicit wrapper: set_hdr_states is overloaded, so passing the
+        // bare name would leave the generic lambda's setter ambiguous.
+        // Restore never force-commits.
+        restore(data.original_hdr_states, [](const hdr_state_map_t &states) { return set_hdr_states(states); }, "the HDR states");
         restore(data.original_modes, set_display_modes, "the display modes");
         // The primary was captured on the working layout. Restore it there if active.
         auto &primary = data.original_primary_display;

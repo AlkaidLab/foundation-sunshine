@@ -590,6 +590,43 @@ namespace display_device::w_utils {
     return state.supported ? state.enabled ? hdr_state_e::enabled : hdr_state_e::disabled : hdr_state_e::unknown;
   }
 
+  boost::optional<hdr_state_map_t>
+  get_current_hdr_states_checked(const std::unordered_set<std::string> &device_ids) {
+    if (device_ids.empty()) {
+      BOOST_LOG(error) << "Device id set is empty!";
+      return boost::none;
+    }
+
+    const auto display_data { query_display_config(ACTIVE_ONLY_DEVICES) };
+    if (!display_data) {
+      // Error already logged
+      return boost::none;
+    }
+
+    hdr_state_map_t states;
+    for (const auto &device_id : device_ids) {
+      const auto path { get_active_path(device_id, display_data->paths) };
+      if (!path || !is_active(*path)) {
+        BOOST_LOG(error) << "Failed to find active device for " << device_id << "!";
+        return boost::none;
+      }
+
+      const auto state = hdr_state_api::query(path->targetInfo, DisplayConfigGetDeviceInfo);
+      if (state.status != ERROR_SUCCESS) {
+        BOOST_LOG(error) << get_error_string(state.status) << " failed to get HDR state for " << device_id << "!";
+        return boost::none;
+      }
+
+      // Explicitly unsupported displays are omitted rather than reported as
+      // `unknown`, so callers can tell them apart from the failures above.
+      if (state.supported) {
+        states[device_id] = state.enabled ? hdr_state_e::enabled : hdr_state_e::disabled;
+      }
+    }
+
+    return states;
+  }
+
   bool
   set_hdr_state(const DISPLAYCONFIG_PATH_INFO &path, bool enable) {
     const LONG result = hdr_state_api::set(path.targetInfo, enable, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo);
