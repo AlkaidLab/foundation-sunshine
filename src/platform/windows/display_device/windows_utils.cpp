@@ -14,6 +14,7 @@
 
 // local includes
 #include "display_scale_steps.h"
+#include "rotation_path.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -27,6 +28,7 @@
 
 // Keep Win32-dependent helpers after the host headers above.
 #include "hdr_state_api.h"
+#include "rotation_mode.h"
 
 namespace display_device::w_utils {
 
@@ -950,6 +952,20 @@ namespace display_device::w_utils {
     return const_cast<DISPLAYCONFIG_PATH_INFO *>(get_active_path(device_id, const_cast<const std::vector<DISPLAYCONFIG_PATH_INFO> &>(paths)));
   }
 
+  std::string
+  rotation_device_id(const std::string &display_name) {
+    if (display_name.empty()) return {};
+    const auto data = query_display_config(ACTIVE_ONLY_DEVICES);
+    if (!data) return {};
+    for (const auto &path : data->paths) {
+      if (!boost::iequals(get_display_name(path), display_name)) continue;
+      if (!unique_rotation_source(path, data->paths)) return {};
+      const auto info = get_device_info_for_valid_path(path, ACTIVE_ONLY_DEVICES);
+      return info ? info->device_id : std::string {};
+    }
+    return {};
+  }
+
   bool
   is_user_session_locked() {
     const auto locked = platf::query_session_locked();
@@ -1054,72 +1070,58 @@ namespace display_device::w_utils {
     return is_rdp;
   }
 
+  boost::optional<display_rotation_t>
+  read_display_rotation(const std::string &display_name, const std::string &device_id) {
+    if (display_name.empty() && device_id.empty()) return boost::none;
+    const auto data = query_display_config(ACTIVE_ONLY_DEVICES);
+    if (!data) return boost::none;
+
+    display_rotation_t display;
+    bool complete = true;
+    for (const auto &path : data->paths) {
+      const auto info = get_device_info_for_valid_path(path, ACTIVE_ONLY_DEVICES);
+      if (!info) {
+        complete = false;
+        continue;
+      }
+      const auto source = get_display_name(path);
+      if (device_id.empty() ? !boost::iequals(source, display_name) : info->device_id != device_id) continue;
+      if (!unique_rotation_source(path, data->paths)) return boost::none;
+      display.device_id = info->device_id;
+      display.name = platf::from_utf8(source);
+      break;
+    }
+    if (display.device_id.empty()) {
+      if (!device_id.empty() && rotation_target_departed(complete, platf::query_session_locked())) return display;
+      return boost::none;
+    }
+
+    auto &dm = display.mode;
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(display.name.c_str(), ENUM_CURRENT_SETTINGS, &dm) ||
+        !(dm.dmFields & DM_DISPLAYORIENTATION) || dm.dmDisplayOrientation > DMDO_270) {
+      BOOST_LOG(warning) << "Could not read display orientation for " << display.device_id;
+      return boost::none;
+    }
+    return display;
+  }
+
   bool
-  rotate_display(int angle, const std::string &display_name) {
-    // Validate angle: 0, 90, 180, 270
-    if (angle != 0 && angle != 90 && angle != 180 && angle != 270) {
-      BOOST_LOG(error) << "Invalid rotation angle: " << angle << ". Must be 0, 90, 180, or 270";
+  display_rotation_t::apply(int degrees) const {
+    const LONG result = apply_temporary_rotation(name.c_str(), mode, degrees,
+      [this](const wchar_t *source, DEVMODEW *dm, HWND window, DWORD flags, void *param) -> LONG {
+        // CDS_TEST may race a hotplug or the requesting session stopping.
+        if (flags != CDS_TEST && (rotation_device_id(platf::to_utf8(name)) != device_id || (owner && !owner->load()))) {
+          stale = true;
+          return DISP_CHANGE_FAILED;
+        }
+        return ChangeDisplaySettingsExW(source, dm, window, flags, param);
+      });
+    if (result != DISP_CHANGE_SUCCESSFUL) {
+      BOOST_LOG(error) << "Failed to rotate " << device_id << " to " << degrees << " degrees: " << result;
       return false;
     }
-
-    // Convert angle to Windows display orientation
-    static const DWORD angle_to_orientation[] = { DMDO_DEFAULT, DMDO_90, DMDO_180, DMDO_270 };
-    DWORD new_orientation = angle_to_orientation[angle / 90];
-
-    // Convert display name to wide string
-    std::wstring wdisplay_name;
-    LPCWSTR device_name = nullptr;
-    if (!display_name.empty()) {
-      wdisplay_name = std::wstring(display_name.begin(), display_name.end());
-      device_name = wdisplay_name.c_str();
-    }
-
-    const std::string target = display_name.empty() ? "primary display" : display_name;
-
-    // Get current display settings
-    DEVMODEW dm = {};
-    dm.dmSize = sizeof(DEVMODEW);
-    
-    if (!EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, &dm)) {
-      BOOST_LOG(error) << "Failed to get current display settings for " << target
-                       << ", error: " << GetLastError();
-      return false;
-    }
-
-    BOOST_LOG(debug) << "Current display settings: " 
-                     << dm.dmPelsWidth << "x" << dm.dmPelsHeight 
-                     << ", orientation: " << dm.dmDisplayOrientation;
-
-    DWORD current_orientation = dm.dmDisplayOrientation;
-
-    // Swap width/height if transitioning between landscape and portrait
-    bool current_is_portrait = (current_orientation == DMDO_90 || current_orientation == DMDO_270);
-    bool new_is_portrait = (new_orientation == DMDO_90 || new_orientation == DMDO_270);
-    
-    if (current_is_portrait != new_is_portrait) {
-      std::swap(dm.dmPelsWidth, dm.dmPelsHeight);
-      BOOST_LOG(debug) << "Swapping dimensions to: " << dm.dmPelsWidth << "x" << dm.dmPelsHeight;
-    }
-
-    dm.dmDisplayOrientation = new_orientation;
-    dm.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
-
-    // Test if settings are valid
-    if (ChangeDisplaySettingsExW(device_name, &dm, nullptr, CDS_TEST, nullptr) != DISP_CHANGE_SUCCESSFUL) {
-      BOOST_LOG(error) << "Display rotation test failed for " << target;
-      return false;
-    }
-
-    // Apply settings
-    LONG result = ChangeDisplaySettingsExW(device_name, &dm, nullptr, CDS_UPDATEREGISTRY, nullptr);
-
-    if (result == DISP_CHANGE_SUCCESSFUL) {
-      BOOST_LOG(info) << "Display rotation changed to " << angle << " degrees for " << target;
-      return true;
-    }
-
-    BOOST_LOG(error) << "Failed to change display rotation for " << target 
-                     << ": error code " << result;
-    return false;
+    BOOST_LOG(info) << "Temporary display rotation changed to " << degrees << " degrees for " << device_id;
+    return true;
   }
 }  // namespace display_device::w_utils

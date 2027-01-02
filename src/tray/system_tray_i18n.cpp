@@ -48,6 +48,8 @@ namespace system_tray_i18n {
   const std::string KEY_RESET_DISPLAY_DEVICE_CONFIG = "reset_display_device_config";
   const std::string KEY_RESET_DISPLAY_CONFIRM_TITLE = "reset_display_confirm_title";
   const std::string KEY_RESET_DISPLAY_CONFIRM_MSG = "reset_display_confirm_msg";
+  const std::string KEY_RESET_DISPLAY_PENDING = "reset_display_pending";
+  const std::string KEY_RESET_DISPLAY_BLOCKED = "reset_display_blocked";
   const std::string KEY_RESTART = "restart";
   const std::string KEY_QUIT = "quit";
   
@@ -121,6 +123,8 @@ namespace system_tray_i18n {
     { KEY_CLOSE_APP_CONFIRM_MSG, "This operation will clear streaming state, may terminate the streaming application, and clean up related processes and state. Do you want to continue?" },
     { KEY_RESET_DISPLAY_DEVICE_CONFIG, "Reset Display" },
     { KEY_RESET_DISPLAY_CONFIRM_TITLE, "Reset Display" },
+    { KEY_RESET_DISPLAY_PENDING, "Reset requested. Waiting for the original display layout to be restored." },
+    { KEY_RESET_DISPLAY_BLOCKED, "Cannot suspend the current display rotation. Unlock the host and try again." },
     { KEY_RESET_DISPLAY_CONFIRM_MSG, "Are you sure you want to reset display device memory? This action cannot be undone." },
     { KEY_RESTART, "Restart" },
     { KEY_QUIT, "Quit" },
@@ -192,6 +196,8 @@ namespace system_tray_i18n {
     { KEY_CLOSE_APP_CONFIRM_MSG, "此操作将会清理串流状态，可能会终止串流应用，并清理相关进程和状态。是否继续？" },
     { KEY_RESET_DISPLAY_DEVICE_CONFIG, "重置显示器" },
     { KEY_RESET_DISPLAY_CONFIRM_TITLE, "重置显示器" },
+    { KEY_RESET_DISPLAY_PENDING, "已请求重置，正在等待恢复原来的显示器布局。" },
+    { KEY_RESET_DISPLAY_BLOCKED, "无法暂停当前屏幕旋转。请解锁主机后重试。" },
     { KEY_RESET_DISPLAY_CONFIRM_MSG, "确定要重置显示器设备记忆吗？此操作无法撤销。" },
     { KEY_RESTART, "重新启动" },
     { KEY_QUIT, "退出" },
@@ -262,6 +268,8 @@ namespace system_tray_i18n {
     { KEY_CLOSE_APP_CONFIRM_MSG, "この操作はストリーミング状態をクリアし、ストリーミングアプリケーションを終了する可能性があり、関連するプロセスと状態をクリーンアップします。続行しますか？" },
     { KEY_RESET_DISPLAY_DEVICE_CONFIG, "ディスプレイをリセット" },
     { KEY_RESET_DISPLAY_CONFIRM_TITLE, "ディスプレイをリセット" },
+    { KEY_RESET_DISPLAY_PENDING, "リセットを受け付けました。元のディスプレイ配置の復元を待っています。" },
+    { KEY_RESET_DISPLAY_BLOCKED, "画面の回転を一時停止できません。ホストのロックを解除して、もう一度お試しください。" },
     { KEY_RESET_DISPLAY_CONFIRM_MSG, "ディスプレイデバイスのメモリをリセットしてもよろしいですか？この操作は元に戻せません。" },
     { KEY_RESTART, "再起動" },
     { KEY_QUIT, "終了" },

@@ -93,6 +93,7 @@ import { useUpdateStatus } from '../composables/useUpdateStatus.js'
 import { hostData } from '../composables/hostData.js'
 import { openExternalUrl } from '../utils/helpers.js'
 import { apiFetch } from '../utils/apiFetch.js'
+import { displayResetMessage } from '../utils/displayReset.js'
 import { saveThroughDialog } from '../utils/saveDialog.js'
 
 // 诊断与日志. The same page the control panel shows. A row exists when this product can do it: sign-out is a browser session, the panel log is not here.
@@ -190,7 +191,9 @@ const noteText = (ok, yes, no) => (ok === true ? yes : ok === false ? { text: no
 const notes = computed(() => ({
   downloadLogs: downloadError.value || '',
   restart: restartPressed.value ? t('troubleshooting.restart_sunshine_success') : '',
-  resetDisplay: noteText(resetDisplayDeviceStatus.value, t('troubleshooting.reset_display_device_success_windows'), t('troubleshooting.reset_display_device_error_windows')),
+  resetDisplay: resetDisplayDeviceStatus.value
+    ? { text: t(displayResetMessage[resetDisplayDeviceStatus.value]), tone: resetDisplayDeviceStatus.value === 'error' ? 'error' : 'info' }
+    : '',
   forceClose: noteText(closeAppStatus.value, t('troubleshooting.force_close_success'), t('troubleshooting.force_close_error')),
   boom: boomPressed.value ? t('troubleshooting.boom_sunshine_success') : '',
 }))

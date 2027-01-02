@@ -2327,6 +2327,7 @@
     "reopen_setup_wizard_error": "重新開啟新手引導失敗",
     "reset_display_device_desc_windows": "如果 Sunshine 在嘗試還原已變更的顯示器裝置設定時卡住，您可以重設設定並手動還原顯示器狀態。\n這可能因各種原因發生：裝置不再可用、已插入不同連接埠等。",
     "reset_display_device_error_windows": "重設持續性時發生錯誤！",
+    "reset_display_device_pending_windows": "已要求重設，正在等待還原原本的顯示器配置。",
     "reset_display_device_success_windows": "成功重設持續性！",
     "reset_display_device_windows": "重設顯示器記憶體",
     "restart_sunshine": "重新啟動 Sunshine",

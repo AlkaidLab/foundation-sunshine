@@ -631,7 +631,7 @@ namespace display_device {
      * ```
      */
     bool
-    try_revert_settings(settings_t::persistent_data_t &data, bool &data_modified, bool skip_vdd_destroy = false) {
+    try_revert_settings(settings_t::persistent_data_t &data, bool &data_modified, bool skip_vdd_destroy, bool allow_modes) {
       try {
         nlohmann::json json_data = data;
         BOOST_LOG(debug) << "Reverting persistent display settings from:\n"
@@ -747,7 +747,7 @@ namespace display_device {
         }
       }
 
-      auto result = restore_display_settings(data, restore_topology, data_modified);
+      auto result = restore_display_settings(data, restore_topology, data_modified, allow_modes);
       // Fix HDR states for newly enabled devices
       if (!result.newly_enabled_devices.empty()) {
         const auto current_hdr_states = get_current_hdr_states(get_device_ids_from_topology(result.active_topology));
@@ -1282,6 +1282,11 @@ namespace display_device {
 
   bool
   settings_t::revert_settings(revert_reason_e reason, bool skip_vdd_destroy) {
+    return revert_settings(reason, skip_vdd_destroy, true);
+  }
+
+  bool
+  settings_t::revert_settings(revert_reason_e reason, bool skip_vdd_destroy, bool allow_modes) {
     static const char *reason_strs[] = { "串流结束", "拓扑切换", "配置清理", "重置持久化" };
     const char *reason_str = reason_strs[static_cast<int>(reason)];
     BOOST_LOG(info) << "正在恢复显示设备设置 (原因: " << reason_str << ")";
@@ -1302,7 +1307,7 @@ namespace display_device {
         if (live.empty()) return false;
         persistent_data->topology.modified = live;
       }
-      bool success = try_revert_settings(*persistent_data, data_updated, skip_vdd_destroy);
+      bool success = try_revert_settings(*persistent_data, data_updated, skip_vdd_destroy, allow_modes);
       if (!success) {
         if (data_updated) {
           save_settings(filepath, *persistent_data);  // Best effort; retain remaining restore state for retry.

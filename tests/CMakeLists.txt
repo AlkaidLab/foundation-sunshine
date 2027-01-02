@@ -489,6 +489,12 @@ target_link_libraries(vdd_unreachable_unit_tests PRIVATE gtest_main sunshine_pro
 set_target_properties(vdd_unreachable_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME vdd_unreachable_unit_tests COMMAND vdd_unreachable_unit_tests)
 
+add_executable(stream_rotation_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_stream_rotation.cpp)
+target_include_directories(stream_rotation_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(stream_rotation_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
+set_target_properties(stream_rotation_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME stream_rotation_unit_tests COMMAND stream_rotation_unit_tests)
+
 add_executable(current_capture_target_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_current_capture_target.cpp)
 target_include_directories(current_capture_target_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(current_capture_target_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
@@ -1741,6 +1747,7 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/usbip/external_readonly_
         ${CMAKE_SOURCE_DIR}/tests/unit/test_config_upgrade.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/config_runtime_stubs.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_current_capture_target.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_stream_rotation.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_default_apps.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_encoder_snapshot.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_log_retention.cpp

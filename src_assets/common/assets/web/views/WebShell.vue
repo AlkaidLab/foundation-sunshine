@@ -98,6 +98,7 @@ import { openExternalUrl } from '../utils/helpers.js'
 import { rowKeywords } from 'foundation-ui/settings/index.js'
 import { hostData } from '../composables/hostData.js'
 import { apiFetch, apiJson } from '../utils/apiFetch.js'
+import { displayResetMessage, resetDisplay } from '../utils/displayReset.js'
 import { hasOpened, lazyPane } from '../utils/lazyPane.js'
 import { createFramedBack } from '../utils/framedBack.js'
 
@@ -619,7 +620,7 @@ const actionHandlers = computed(() => ({
   addApp: () => { nav.go('apps'); pending.value = 'addApp' },
   scanGames: () => { nav.go('apps'); pending.value = 'scanGames' },
   stopApp: async () => snackDone(await postOk('/api/apps/close'), 'troubleshooting.force_close_success', 'troubleshooting.force_close_error'),
-  ...(hostPlatform.value === 'windows' ? { resetDisplay: async () => snackDone(await postOk('/api/reset-display-device-persistence'), 'troubleshooting.reset_display_device_success_windows', 'troubleshooting.reset_display_device_error_windows') } : {}),
+  ...(hostPlatform.value === 'windows' ? { resetDisplay: async () => useNotify().snack(t(displayResetMessage[await resetDisplay()])) } : {}),
   doctor: () => jumpNav.go('doctor', { autostart: true }),
   resetSettings: () => jumpNav.go('reset'),
   // 反馈: the form of MErrorHost, which this shell mounts (an embedded frame has no such shell); 帮助与关于 has the same row

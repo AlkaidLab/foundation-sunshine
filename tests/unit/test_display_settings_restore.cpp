@@ -165,6 +165,31 @@ namespace display_device {
     EXPECT_EQ(display_api.current_topology, monitor_only);
   }
 
+  TEST_F(DisplaySettingsRestore, UnsafeModeWriteDoesNotBlockPrivacyLayoutAndCanRetry) {
+    display_api.current_topology = dummy_only;
+    display_restore_state_t saved { { monitor_only, dummy_only }, {}, { { "dummy", mode } }, {}, "monitor" };
+    bool modified = false;
+    EXPECT_FALSE(restore_display_settings(saved, saved.topology, modified, false).success);
+    EXPECT_EQ(display_api.current_topology, monitor_only);
+    EXPECT_EQ(display_api.primary_writes, (std::vector<std::string> { "monitor" }));
+    EXPECT_TRUE(display_api.mode_writes.empty());
+    ASSERT_TRUE(saved.original_modes.contains("dummy"));
+    ASSERT_TRUE(restore_display_settings(saved, saved.topology, modified, true).success);
+    EXPECT_TRUE(display_api.mode_writes.contains("dummy"));
+    EXPECT_TRUE(saved.original_modes.empty());
+    EXPECT_EQ(display_api.current_topology, monitor_only);
+  }
+
+  TEST_F(DisplaySettingsRestore, UnsafeModeOnlyRestoreKeepsTheBaseline) {
+    display_api.current_topology = monitor_only;
+    display_restore_state_t saved { { monitor_only, monitor_only }, {}, { { "monitor", mode } }, {}, {} };
+    bool modified = false;
+    EXPECT_FALSE(restore_display_settings(saved, saved.topology, modified, false).success);
+    EXPECT_FALSE(modified);
+    EXPECT_TRUE(display_api.mode_writes.empty());
+    EXPECT_TRUE(saved.original_modes.contains("monitor"));
+  }
+
   TEST_F(DisplaySettingsRestore, RestoresWorkingPrimaryBeforeReturningToInitialLayout) {
     const active_topology_t working { { "dummy" }, { "monitor" }, { "stream" } };
     display_api.current_topology = working;

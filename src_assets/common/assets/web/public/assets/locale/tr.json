@@ -2329,6 +2329,7 @@
     "reopen_setup_wizard_error": "Kurulum sihirbazını yeniden açma hatası",
     "reset_display_device_desc_windows": "Sunshine değiştirilen görüntü cihazı ayarlarını geri yüklerken takılırsa, ayarları sıfırlayabilir ve görüntü durumunu manuel olarak geri yüklemeye devam edebilirsiniz.\nBu, çeşitli nedenlerle olabilir: cihaz artık mevcut değil, farklı bir porta takılmış vb.",
     "reset_display_device_error_windows": "Persistencji sıfırlama hatası!",
+    "reset_display_device_pending_windows": "Sıfırlama istendi. Özgün ekran düzeninin geri yüklenmesi bekleniyor.",
     "reset_display_device_success_windows": "Persistencji sıfırlama başarılı!",
     "reset_display_device_windows": "Ekran belleğini sıfırla",
     "restart_sunshine": "Sunshine'ı yeniden başlat",

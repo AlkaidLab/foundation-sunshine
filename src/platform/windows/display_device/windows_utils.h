@@ -2,6 +2,8 @@
 
 // the most stupid windows include (because it needs to be first...)
 #include <windows.h>
+#include <atomic>
+#include <memory>
 
 // local includes
 #include "src/display_device/display_device.h"
@@ -523,6 +525,10 @@ namespace display_device::w_utils {
   bool
   is_user_session_locked();
 
+  // Only a source with exactly one active path can be rotated independently.
+  std::string
+  rotation_device_id(const std::string &display_name);
+
   /**
    * @brief Check whether it is already known that the CCD API will fail to set settings.
    * @returns True if we already known we don't have access (for now), false otherwise.
@@ -550,18 +556,29 @@ namespace display_device::w_utils {
   bool
   is_current_session_rdp();
 
-  /**
-   * @brief Rotate the display to the specified angle.
-   * @param angle Rotation angle in degrees. Must be 0, 90, 180, or 270.
-   * @param display_name Optional display name. If empty, rotates the primary display.
-   * @returns True if rotation was successful, false otherwise.
-   *
-   * EXAMPLES:
-   * ```cpp
-   * const bool success = rotate_display(90, "");
-   * const bool success2 = rotate_display(180, "\\\\.\\DISPLAY1");
-   * ```
-   */
-  bool
-  rotate_display(int angle, const std::string &display_name);
+  struct display_rotation_t {
+    std::string device_id;
+    std::wstring name;
+    DEVMODEW mode {};
+    std::shared_ptr<const std::atomic_bool> owner;
+    mutable bool stale = false;
+
+    int
+    angle() const {
+      return static_cast<int>(mode.dmDisplayOrientation) * 90;
+    }
+
+    bool
+    apply(int degrees) const;
+  };
+
+  // Resolve an active source by name for a request, or strictly by device ID for cleanup.
+  // No value means retry. An empty device ID means the old target is no longer active.
+  boost::optional<display_rotation_t>
+  read_display_rotation(const std::string &display_name, const std::string &device_id);
+
+  inline auto
+  rotation_by_id(const std::string &id) {
+    return read_display_rotation({}, id);
+  }
 }  // namespace display_device::w_utils

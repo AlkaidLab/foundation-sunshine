@@ -4,6 +4,7 @@ import { requestLogTail } from './useLogs.js'
 import { createLogTail } from 'foundation-ui/diagnostics'
 import { hostData } from './hostData.js'
 import { apiFetch, apiJson } from '../utils/apiFetch.js'
+import { resetDisplay } from '../utils/displayReset.js'
 
 const LOG_REFRESH_INTERVAL = 5000
 const STATUS_RESET_DELAY = 5000
@@ -135,13 +136,8 @@ export function useTroubleshooting({ fetchLogs = requestLogTail } = {}) {
 
   const resetDisplayDevicePersistence = () =>
     withPressedState(resetDisplayDevicePressed, async () => {
-      try {
-        const data = await apiJson('/api/reset-display-device-persistence', { method: 'POST' })
-        resetDisplayDeviceStatus.value = data.status.toString() === 'true'
-        createStatusResetter(resetDisplayDeviceStatus)
-      } catch {
-        resetDisplayDeviceStatus.value = false
-      }
+      resetDisplayDeviceStatus.value = await resetDisplay()
+      createStatusResetter(resetDisplayDeviceStatus)
     })
 
   const copyLogs = async () => {
