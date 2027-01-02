@@ -628,7 +628,7 @@ namespace platf {
           // unless NVENC is selected manually by the user
           if (mem_type == mem_type_e::cuda && !card.is_nvidia()) {
             BOOST_LOG(debug) << file << " is not a CUDA device"sv;
-            if (config::video.encoder != "nvenc") {
+            if (!::video::configured_encoder_is_nvenc()) {
               continue;
             }
           }
@@ -1653,7 +1653,7 @@ namespace platf {
       // unless NVENC is selected manually by the user
       if (hwdevice_type == mem_type_e::cuda && !card.is_nvidia()) {
         BOOST_LOG(debug) << file << " is not a CUDA device"sv;
-        if (config::video.encoder == "nvenc") {
+        if (::video::configured_encoder_is_nvenc()) {
           BOOST_LOG(warning) << "Using NVENC with your display connected to a different GPU may not work properly!"sv;
         }
         else {
