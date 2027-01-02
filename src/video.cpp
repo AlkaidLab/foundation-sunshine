@@ -2115,9 +2115,19 @@ namespace video {
   }
 
   void
+  clear_capture_target(const config_t &config) {
+    if (config.capture_target) config.capture_target->clear();
+  }
+
+  void
   publish_capture_target(const config_t &config, const platf::display_t &disp) {
     if (config.capture_target) {
-      config.capture_target->set(disp.captured_display_name());
+      const auto name = disp.captured_display_name();
+#ifdef _WIN32
+      config.capture_target->set(name, display_device::w_utils::rotation_device_id(name));
+#else
+      config.capture_target->set(name);
+#endif
     }
   }
 
@@ -2217,6 +2227,10 @@ namespace video {
     if (!disp) {
       return;
     }
+    auto clear_targets = [&]() {
+      for (auto &ctx : capture_ctxs) clear_capture_target(ctx.config);
+    };
+    auto unpublish = util::fail_guard([&]() { clear_targets(); });
     publish_capture_target(config, *disp);
     active_display_event->raise(target_display_name);
     display_wp = disp;
@@ -2225,7 +2239,7 @@ namespace video {
     std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
     std::shared_ptr<platf::img_t> latest_captured_img;
 
-    auto append_pending_capture_contexts = [&](const std::shared_ptr<platf::img_t> &initial_img = {}) -> bool {
+    auto append_pending_capture_contexts = [&](const std::shared_ptr<platf::img_t> &initial_img = {}, bool publish = true) -> bool {
       while (capture_ctx_queue->peek()) {
         auto capture_ctx = capture_ctx_queue->pop();
         if (!capture_ctx) {
@@ -2235,7 +2249,7 @@ namespace video {
         // 同一个捕获线程中的会话共享当前显示器。手动切换显示器后加入的会话
         // 必须继承当前目标，避免后续重新初始化跳回它启动时选择的显示器。
         capture_ctx->config.display_name = logical_display_name;
-        publish_capture_target(capture_ctx->config, *disp);
+        if (publish) publish_capture_target(capture_ctx->config, *disp);
         if (initial_img) {
           // 锁屏或静态桌面可能长时间没有新的 Desktop Duplication 帧。
           // 新会话必须先取得当前画面，不能一直编码初始化用的黑色占位帧。
@@ -2355,6 +2369,7 @@ namespace video {
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
         KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
           if (!capture_ctx->images->running()) {
+            clear_capture_target(capture_ctx->config);
             capture_ctx = capture_ctxs.erase(capture_ctx);
 
             continue;
@@ -2407,6 +2422,8 @@ namespace video {
 
       switch (status) {
         case platf::capture_e::reinit: {
+          // Stop accepting requests for the old display before releasing it.
+          clear_targets();
           reinit_event.raise(true);
           // Replace any queued image with a wake-up marker. The encoder must
           // release the old display even if its next repeat is far away.
@@ -2434,7 +2451,7 @@ namespace video {
 
           // 等待旧显示器释放期间，最后一个旧会话可能退出，同时新会话已经加入队列。
           // 先接入新上下文；若仍无会话则安全结束捕获线程，不能访问空容器的 front()。
-          if (!append_pending_capture_contexts() || capture_ctxs.empty()) {
+          if (!append_pending_capture_contexts({}, false) || capture_ctxs.empty()) {
             return;
           }
 
@@ -4391,6 +4408,9 @@ namespace video {
 
     std::shared_ptr<platf::display_t> disp;
 
+    auto unpublish = util::fail_guard([&]() {
+      for (auto &ctx : synced_session_ctxs) clear_capture_target(ctx->config);
+    });
     auto switch_display_event = mail::man->event<int>(mail::switch_display);
     auto active_display_event = mail::man->event<std::string>(mail::active_display);
     std::string active_logical_display_name;
@@ -4508,6 +4528,7 @@ namespace video {
         KITTY_WHILE_LOOP(auto pos = std::begin(synced_sessions), pos != std::end(synced_sessions), {
           auto ctx = pos->ctx;
           if (ctx->shutdown_event->peek()) {
+            clear_capture_target(ctx->config);
             // Let waiting thread know it can delete shutdown_event
             ctx->join_event->raise(true);
 

@@ -4974,6 +4974,7 @@ namespace stream {
       if (!session.lifecycle.request_stop(reason)) {
         return;
       }
+      // Never wait for a display operation on the shared control thread.
       session.display_request_alive->store(false);
 
       BOOST_LOG(info) << "Stopping streaming session "sv << session.launch_session_id
@@ -5009,7 +5010,7 @@ namespace stream {
           if (session) {
             sessions.push_back({ session->client_cert_uuid,
               session->lifecycle.state() == state_e::RUNNING,
-              session->control_only, session->config.monitor.capture_target });
+              session->control_only, session->config.monitor.capture_target, session->display_request_alive });
           }
         }
       }
@@ -5102,6 +5103,9 @@ namespace stream {
       if (!session.control_only) {
         BOOST_LOG(debug) << "Waiting for video to end..."sv;
         session.videoThread.join();
+        // Drain any write already committed before stop, outside the control
+        // server's session list lock and before display cleanup.
+        if (const auto &target = session.config.monitor.capture_target) target->clear();
         BOOST_LOG(debug) << "Waiting for audio to end..."sv;
         enter(streaming::join_stage_e::audio_thread);
         session.audioThread.join();

@@ -14,6 +14,7 @@
 
 // local includes
 #include "display_scale_steps.h"
+#include "rotation_path.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -948,6 +949,20 @@ namespace display_device::w_utils {
   DISPLAYCONFIG_PATH_INFO *
   get_active_path(const std::string &device_id, std::vector<DISPLAYCONFIG_PATH_INFO> &paths) {
     return const_cast<DISPLAYCONFIG_PATH_INFO *>(get_active_path(device_id, const_cast<const std::vector<DISPLAYCONFIG_PATH_INFO> &>(paths)));
+  }
+
+  std::string
+  rotation_device_id(const std::string &display_name) {
+    if (display_name.empty()) return {};
+    const auto data = query_display_config(ACTIVE_ONLY_DEVICES);
+    if (!data) return {};
+    for (const auto &path : data->paths) {
+      if (!boost::iequals(get_display_name(path), display_name)) continue;
+      if (!unique_rotation_source(path, data->paths)) return {};
+      const auto info = get_device_info_for_valid_path(path, ACTIVE_ONLY_DEVICES);
+      return info ? info->device_id : std::string {};
+    }
+    return {};
   }
 
   bool
