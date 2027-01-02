@@ -117,39 +117,24 @@ namespace platf::audio {
       return -1;
     }
 
-    // 对于麦克风重定向，我们需要使用虚拟音频输出设备
+    // A client microphone must never be rendered to the host's default speakers.
+    // Live streams and the self-test require the same active VB-CABLE pair.
+    const match_fields_list_t cable { { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } };
+    const auto render = find_device_id(cable);
+    const auto capture = find_capture_device_id(cable);
+    if (!render || !capture) {
+      BOOST_LOG(warning) << "Microphone redirection requires active VB-Cable render and capture endpoints";
+      return -1;
+    }
+
     device_t device;
-
-    // 查找已安装的虚拟音频设备；安装由控制面板组件管理负责。
-    // 检查 VB-Cable 输出设备，客户端麦克风数据写入这一端。
-    auto vb_matched = find_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-    if (vb_matched) {
-      hr = device_enum->GetDevice(vb_matched->second.c_str(), &device);
-      if (SUCCEEDED(hr) && device) {
-        BOOST_LOG(info) << "Using VB-Audio Virtual Cable for client mic redirection";
-      }
-    }
-
-    // 检查 VB-Cable 输入设备是否存在，主机应用从这一端录音。
-    const bool using_cable = vb_matched && SUCCEEDED(hr) && device;
-    const auto vb_capture = find_capture_device_id({ { match_field_e::adapter_friendly_name, L"VB-Audio Virtual Cable" } });
-    if (test_mode && (!using_cable || !vb_capture)) {
-      BOOST_LOG(warning) << "Microphone route test requires active VB-Cable render and capture endpoints";
-      return -1;
-    }
-
-    // 最后尝试使用默认的扬声器设备
-    if (!test_mode && (FAILED(hr) || !device)) {
-      hr = device_enum->GetDefaultAudioEndpoint(eRender, eConsole, &device);
-      if (SUCCEEDED(hr) && device) {
-        BOOST_LOG(info) << "Using default console audio output device for client mic redirection";
-      }
-    }
-
+    hr = device_enum->GetDevice(render->second.c_str(), &device);
     if (FAILED(hr) || !device) {
-      BOOST_LOG(error) << "No suitable audio output device available for client mic redirection";
+      BOOST_LOG(error) << "Failed to open VB-Cable render endpoint: [0x" << util::hex(hr).to_string_view() << "]";
       return -1;
     }
+
+    BOOST_LOG(info) << "Using VB-Audio Virtual Cable for client mic redirection";
 
     // 激活 IAudioClient
     auto status = device->Activate(
@@ -231,9 +216,9 @@ namespace platf::audio {
     }
 
     // 写入器初始化成功后才交给音频控制器设置默认录音设备，避免初始化失败时留下已切换的默认设备。
-    if (!test_mode && using_cable && vb_capture) {
-      capture_id = vb_capture->second;
-      avoid_vb_cable_playback(vb_matched->second);
+    if (!test_mode) {
+      capture_id = capture->second;
+      avoid_vb_cable_playback(render->second);
     }
 
     // 设置MMCSS优先级
