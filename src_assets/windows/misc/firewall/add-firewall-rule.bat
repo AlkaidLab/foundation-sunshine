@@ -15,12 +15,12 @@ set "RULE_NAME=Sunshine"
 rem Each program is handed over in PROGRAM_BIN. As a call argument the path
 rem would be expanded a second time, and a % in it would name another program.
 set "FAILED=0"
-call :AddProgramRules
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0firewall-rules.ps1" -Program "%PROGRAM_BIN%" -Action apply
 if errorlevel 1 set "FAILED=1"
 
 if exist "%EASYTIER_PROGRAM_BIN%" (
     set "PROGRAM_BIN=%EASYTIER_PROGRAM_BIN%"
-    call :AddProgramRules
+    call :AddEasyTierRules
     if errorlevel 1 set "FAILED=1"
 ) else (
     echo EasyTier runtime not found. Skipping its firewall rule.
@@ -29,7 +29,7 @@ if exist "%EASYTIER_PROGRAM_BIN%" (
 > "%~dp0result-firewall.txt" echo %FAILED%
 exit /b %FAILED%
 
-:AddProgramRules
+:AddEasyTierRules
 rem Reuse only equivalent rules for this program. If inspection fails,
 rem add rules so the firewall component does not leave the program blocked.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0firewall-rules.ps1" -Program "%PROGRAM_BIN%" -Action inspect
