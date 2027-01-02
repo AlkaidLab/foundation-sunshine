@@ -34,6 +34,7 @@ namespace display_device::vdd_ioctl {
    */
   enum class frame_channel_status {
     supported,
+    access_denied,  ///< Opening the control device was denied.
     unsupported,
     interface_missing,
     failed,

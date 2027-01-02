@@ -159,6 +159,7 @@ namespace display_device::vdd_ioctl {
        */
       enum class open_result {
         success,
+        access_denied,
         interface_missing,  ///< No registered interface yet -- driver too old / not installed.
         failed,             ///< Interface enumerated but `CreateFileW` failed -- driver is there but unhappy.
       };
@@ -187,8 +188,9 @@ namespace display_device::vdd_ioctl {
         if (m_handle == INVALID_HANDLE_VALUE) {
           // Interface was enumerated (path resolved) but the kernel still
           // refused to give us a handle. Propagate the failure.
-          BOOST_LOG(warning) << "vdd_ioctl: CreateFileW failed (err=" << GetLastError() << ")";
-          return open_result::failed;
+          const DWORD err = GetLastError();
+          BOOST_LOG(warning) << "vdd_ioctl: CreateFileW failed (err=" << err << ")";
+          return err == ERROR_ACCESS_DENIED ? open_result::access_denied : open_result::failed;
         }
         return open_result::success;
       }
@@ -332,6 +334,7 @@ namespace display_device::vdd_ioctl {
         break;
       case device_handle::open_result::interface_missing:
         return result::interface_missing;
+      case device_handle::open_result::access_denied:
       case device_handle::open_result::failed:
         return result::failed;
     }
@@ -436,6 +439,8 @@ namespace display_device::vdd_ioctl {
         break;
       case device_handle::open_result::interface_missing:
         return frame_channel_status::interface_missing;
+      case device_handle::open_result::access_denied:
+        return frame_channel_status::access_denied;
       case device_handle::open_result::failed:
         return frame_channel_status::failed;
     }
@@ -500,6 +505,7 @@ namespace display_device::vdd_ioctl {
         break;
       case device_handle::open_result::interface_missing:
         return frame_channel_open_status::interface_missing;
+      case device_handle::open_result::access_denied:
       case device_handle::open_result::failed:
         return frame_channel_open_status::failed;
     }

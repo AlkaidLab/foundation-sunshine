@@ -94,6 +94,7 @@ namespace platf::dxgi::vdd_frame_channel {
     forced_legacy,
     caps_unsupported,
     caps_failed,
+    caps_access_denied,
     open_unsupported,
     open_not_ready,
     open_failed,
@@ -121,6 +122,12 @@ namespace platf::dxgi::vdd_frame_channel {
     int index = -1;
     producer_match match = producer_match::unavailable;
   };
+
+  // A mapping with incomplete metadata can still become ready after a mode switch.
+  inline bool
+  skip_legacy_wait(channel_selection probe, unsigned int missing, unsigned int total) {
+    return probe == channel_selection::caps_access_denied && total != 0 && missing == total;
+  }
 
   enum class pending_cursor_action {
     wait_for_events,
@@ -207,6 +214,8 @@ namespace platf::dxgi::vdd_frame_channel {
         return "forced_legacy";
       case channel_selection::caps_unsupported:
         return "caps_unsupported";
+      case channel_selection::caps_access_denied:
+        return "caps_access_denied";
       case channel_selection::caps_failed:
         return "caps_failed";
       case channel_selection::open_unsupported:

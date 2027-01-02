@@ -129,6 +129,8 @@ namespace platf::dxgi {
       case display_device::vdd_ioctl::frame_channel_status::interface_missing:
         BOOST_LOG(debug) << "[vdd_capture] VDD IOCTL control interface missing; using hardened legacy named channel"sv;
         return vdd_frame_channel::channel_selection::caps_unsupported;
+      case display_device::vdd_ioctl::frame_channel_status::access_denied:
+        return vdd_frame_channel::channel_selection::caps_access_denied;
       case display_device::vdd_ioctl::frame_channel_status::failed:
         BOOST_LOG(warning) << "[vdd_capture] sealed frame-channel capability probe failed; using hardened legacy named channel"sv;
         return vdd_frame_channel::channel_selection::caps_failed;
@@ -1171,6 +1173,7 @@ namespace platf::dxgi {
     int exact = -1;
     int only_valid = -1;
     int valid_count = 0;
+    unsigned int missing_mappings = 0;
     unsigned int only_valid_width = 0;
     unsigned int only_valid_height = 0;
   };
@@ -1190,7 +1193,10 @@ namespace platf::dxgi {
     for (unsigned int i = 0; i < max_probe; ++i) {
       std::wstring meta_name = L"Global\\ZakoVDD_Meta_" + std::to_wstring(i);
       HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, meta_name.c_str());
-      if (!h) continue;
+      if (!h) {
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) ++result.missing_mappings;
+        continue;
+      }
       void *p = MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(SharedFrameMetadata));
       if (!p) {
         CloseHandle(h);
@@ -1292,15 +1298,22 @@ namespace platf::dxgi {
   // Prefer an exact producer match. A sole mismatched producer is returned as
   // an explicit mismatch so the caller can fail over to DDX without waiting.
   static vdd_frame_channel::producer_selection
-  resolve_vdd_monitor_index(unsigned int target_w,
+  resolve_vdd_monitor_index(vdd_frame_channel::channel_selection probe,
+                            unsigned int target_w,
                             unsigned int target_h,
                             unsigned int max_probe = 16,
                             std::optional<std::chrono::steady_clock::time_point> deadline_override = std::nullopt) {
     vdd_probe_result_t last_result;
     const auto deadline = deadline_override.value_or(std::chrono::steady_clock::now() + vdd_producer_discovery_window);
 
+    bool first_scan = true;
     for (;;) {
       last_result = probe_vdd_monitor_index(target_w, target_h, max_probe);
+      if (first_scan && vdd_frame_channel::skip_legacy_wait(probe, last_result.missing_mappings, max_probe)) {
+        BOOST_LOG(info) << "[vdd] Control device access denied and no legacy mappings found; requesting DDX fallback"sv;
+        return {};
+      }
+      first_scan = false;
       const auto selection = vdd_frame_channel::select_producer(
         last_result.exact,
         last_result.only_valid,
@@ -1342,6 +1355,7 @@ namespace platf::dxgi {
 
   static vdd_frame_channel::producer_selection
   resolve_sealed_vdd_monitor_index(ID3D11Device *d3d_device,
+                                   vdd_frame_channel::channel_selection &probe,
                                    unsigned int target_w,
                                    unsigned int target_h,
                                    unsigned int max_probe = 16,
@@ -1352,7 +1366,8 @@ namespace platf::dxgi {
     }
 
     display_device::vdd_ioctl::frame_channel_caps sealed_caps {};
-    if (probe_sealed_frame_channel(sealed_caps) != vdd_frame_channel::channel_selection::unknown) {
+    probe = probe_sealed_frame_channel(sealed_caps);
+    if (probe != vdd_frame_channel::channel_selection::unknown) {
       return {};
     }
 
@@ -1419,9 +1434,10 @@ namespace platf::dxgi {
       vdd_frame_channel_mode_env_override().value_or(vdd_frame_channel::channel_mode::auto_probe);
     const auto producer_discovery_deadline = std::chrono::steady_clock::now() + vdd_producer_discovery_window;
 
+    auto probe = vdd_frame_channel::channel_selection::forced_legacy;
     vdd_frame_channel::producer_selection producer_selection;
     if (frame_channel_mode != vdd_frame_channel::channel_mode::legacy_named) {
-      producer_selection = resolve_sealed_vdd_monitor_index(device.get(), target_w, target_h, 16, producer_discovery_deadline);
+      producer_selection = resolve_sealed_vdd_monitor_index(device.get(), probe, target_w, target_h, 16, producer_discovery_deadline);
       if (producer_selection.match == vdd_frame_channel::producer_match::sole_mismatch) {
         BOOST_LOG(warning) << "[vdd] sealed producer resolution differs from the selected desktop; requesting DDX fallback"sv;
         return -1;
@@ -1440,7 +1456,7 @@ namespace platf::dxgi {
     }
 
     if (producer_selection.match == vdd_frame_channel::producer_match::unavailable) {
-      producer_selection = resolve_vdd_monitor_index(target_w, target_h, 16, producer_discovery_deadline);
+      producer_selection = resolve_vdd_monitor_index(probe, target_w, target_h, 16, producer_discovery_deadline);
     }
     if (producer_selection.match == vdd_frame_channel::producer_match::sole_mismatch) {
       BOOST_LOG(warning) << "[vdd] legacy producer resolution differs from the selected desktop; requesting DDX fallback"sv;
