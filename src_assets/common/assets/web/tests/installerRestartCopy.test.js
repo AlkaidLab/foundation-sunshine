@@ -73,7 +73,7 @@ test('the virtual mouse installer is never offered or run on Windows 10', () => 
 
 test('the installer closes itself a moment after the Panel was started, and keeps the window when the Panel did not start', () => {
   const click = installerShell.slice(installerShell.indexOf('S.v.panel_failed = !launch_panel();'), installerShell.indexOf('restart_windows();  // the weak button'))
-  assert.match(click, /if \(!S\.v\.panel_failed\) SetTimer\(S\.window, kCloseTimer, kCloseAfterLaunchMs, nullptr\);/)
+  assert.match(click, /S\.v\.opening = !S\.v\.panel_failed && SetTimer\(S\.window, kCloseTimer, kCloseAfterLaunchMs, nullptr\) != 0;[\s\S]*?go\(pg::done\);/)
   const timer = installerShell.slice(installerShell.indexOf('case WM_TIMER:'), installerShell.indexOf('case WM_DPICHANGED'))
   assert.match(timer, /wparam == kCloseTimer[\s\S]*KillTimer\(window, kCloseTimer\);[\s\S]*S\.v\.page == pg::done && !S\.v\.panel_failed\) DestroyWindow\(window\)/)
   assert.match(installerShell, /case WM_DESTROY:\s*KillTimer\(window, kTimer\);\s*KillTimer\(window, kCloseTimer\);/)

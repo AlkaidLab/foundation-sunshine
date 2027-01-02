@@ -19,12 +19,12 @@ BEGIN
     BEGIN
         BLOCK "040904E4"
         BEGIN
-            VALUE "CompanyName",      "LizardByte\0"
-            VALUE "FileDescription",  "Sunshine\0"
+            VALUE "CompanyName",      "AlkaidLab\0"
+            VALUE "FileDescription",  "Foundation Sunshine\0"
             VALUE "FileVersion",      "@PROJECT_VERSION@\0"
             VALUE "InternalName",     "Sunshine\0"
-            VALUE "LegalCopyright",   "https://raw.githubusercontent.com/LizardByte/Sunshine/master/LICENSE\0"
-            VALUE "ProductName",      "Sunshine\0"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 AlkaidLab and Foundation Sunshine contributors\0"
+            VALUE "ProductName",      "Foundation Sunshine\0"
             VALUE "ProductVersion",   "@PROJECT_VERSION@\0"
 @BUILD_INFO_RC_PRIVATE_BUILD@
             /* Build identity (cmake/prep/build_info.cmake): custom String keys the panel reads with VerQueryValueW. */

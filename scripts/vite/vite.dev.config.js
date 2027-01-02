@@ -20,6 +20,11 @@ function htmlExtensionMiddleware(htmlFiles) {
   return (req, res, next) => {
     if (req.method !== 'GET') return next()
     const url = req.url.split('?')[0]
+    // Match Sunshine's shared WebShell entry without changing the browser route.
+    if (url === '/remote-connect' || url === '/remote-connect/' || url === '/remote-connect.html') {
+      req.url = '/pin.html' + req.url.slice(url.length)
+      return next()
+    }
     if (url.endsWith('/') || url.includes('.')) return next()
     const page = url.replace(/^\//, '')
     if (htmlFiles.includes(page)) {
@@ -296,7 +301,7 @@ export default defineConfig(({ mode }) => {
       ],
     },
     plugins: [
-      vue(),
+      vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }),
       mkcert(),
       ViteEjsPlugin({
         header,
@@ -311,6 +316,14 @@ export default defineConfig(({ mode }) => {
         name: 'html-extension-middleware',
         configureServer(server) {
           server.middlewares.use(htmlExtensionMiddleware(htmlPages))
+          server.middlewares.use((req, _res, next) => {
+            const poster = req.url?.match(/^\/(privacy-screen\/(?:(?:do-not-disturb|minimal)\/)?[a-z-]+\.jpg)$/)?.[1]
+            if (poster) {
+              const source = new URL(`../../src_assets/windows/assets/${poster}`, import.meta.url)
+              req.url = `/@fs/${fileURLToPath(source).replaceAll('\\', '/')}`
+            }
+            next()
+          })
         },
       },
     ],

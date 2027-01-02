@@ -25,6 +25,7 @@
 #include "src/logging_severity.h"
 
 #include "src/remote_usb/remote_usb_host_controller.h"
+#include "dualsense_pipe.h"
 
 namespace remote_usb {
 
@@ -89,6 +90,12 @@ namespace remote_usb {
               self->finish();
               return;
             }
+            self->authorization_ = self->current_authorization();
+            if (self->authorization_.expired()) {
+              self->finish();
+              return;
+            }
+            self->watch_revocation();
             self->read_handshake();
           });
       }
@@ -109,6 +116,54 @@ namespace remote_usb {
       }
 
     private:
+      client_session::authorization_ref_t
+      current_authorization() {
+        try {
+          std::unique_ptr<X509, decltype(&X509_free)> cert(
+#if OPENSSL_VERSION_MAJOR >= 3
+            SSL_get1_peer_certificate(stream_.native_handle()),
+#else
+            SSL_get_peer_certificate(stream_.native_handle()),
+#endif
+            X509_free);
+          if (cert) {
+            const auto &socket = stream_.next_layer();
+            return config_.authorization_for_cert(cert.get(), socket.local_endpoint().address(), socket.remote_endpoint().address());
+          }
+        }
+        catch (const std::exception &) {
+          // A connection that has lost its endpoint cannot be authorized.
+        }
+        return {};
+      }
+
+      void
+      watch_revocation() {
+        revocation_timer_.expires_after(std::chrono::seconds(1));
+        revocation_timer_.async_wait([weak = weak_from_this()](boost::system::error_code error) {
+          const auto self = weak.lock();
+          if (error || !self || self->done()) return;
+          if (self->authorization_.expired() || self->current_authorization().expired()) {
+            self->finish();
+          }
+          else {
+            if (self->pipe_ && self->ready_sent_ && !self->pipe_->passthrough) {
+              try {
+                self->pipe_->expire(dualsense_pipe::C::now());
+                self->flush_device(false);
+                self->flush_device(true);
+              }
+              catch (const std::exception &ex) {
+                BOOST_LOG(warning) << "Remote USB fallback failed: " << ex.what();
+                self->finish();
+                return;
+              }
+            }
+            self->watch_revocation();
+          }
+        });
+      }
+
       /** Kill the session unless forwarding has been established in time. */
       void
       arm_startup_deadline() {
@@ -141,6 +196,10 @@ namespace remote_usb {
 
       void
       handle_handshake_line() {
+        if (authorization_.expired() || current_authorization().expired()) {
+          finish();
+          return;
+        }
         /* async_read_until only completes after the delimiter, so the
          * newline is always present here; overflow is rejected by the
          * bounded dynamic_buffer's read error path instead. */
@@ -155,6 +214,9 @@ namespace remote_usb {
           op = request.value("op", std::string {});
           token = request.value("token", std::string {});
           busid = request.value("busid", std::string {});
+          if (request.contains("dualsense_v1") && request["dualsense_v1"] == true) {
+            pipe_ = std::make_unique<dualsense_pipe>();
+          }
         }
         catch (const std::exception &) {
           reply_error("malformed handshake");
@@ -301,6 +363,12 @@ namespace remote_usb {
               self->reply_error("usbip attach did not connect");
               return;
             }
+            // Preserve socket defaults and the byte-stream relay for legacy clients.
+            if (self->pipe_ && self->handshake_.empty()) {
+              boost::system::error_code ignored;
+              socket.set_option(tcp::no_delay(true), ignored);
+              self->stream_.next_layer().set_option(tcp::no_delay(true), ignored);
+            }
             self->local_ = std::make_unique<tcp::socket>(std::move(socket));
             self->raw_stream_ = true;
             asio::async_write(self->stream_, asio::buffer(self->ready_line_),
@@ -316,14 +384,94 @@ namespace remote_usb {
                 if (self->binding_) {
                   self->startup_timer_.cancel();
                 }
+                if (self->pipe_ && self->handshake_.empty()) {
+                  BOOST_LOG(info) << "Remote USB DualSense pipeline negotiated";
+                  self->read_device(true);
+                  self->read_device(false);
+                  return;
+                }
                 self->flush_handshake_tail();
                 self->pump_local_to_remote();
               });
           });
       }
 
+      std::unique_ptr<dualsense_pipe> pipe_;
+      bool writingWin = false, writingPad = false;
+      bool readingWin = false, readingPad = false;
+      void
+      flush_device(bool win) {
+        auto &q = win ? pipe_->toWin : pipe_->toPad;
+        auto &busy = win ? writingWin : writingPad;
+        if (busy || finished_.load()) return;
+        if (!win) pipe_->prepare_device_write(dualsense_pipe::C::now());
+        if (q.empty()) return;
+        busy = true;
+        auto self = shared_from_this();
+        auto done = [self, win](boost::system::error_code e, std::size_t) {
+          if (self->finished_.load()) return;
+          if (e || self->authorization_.expired()) {
+            self->finish();
+            return;
+          }
+          (win ? self->pipe_->toWin : self->pipe_->toPad).pop_front();
+          (win ? self->writingWin : self->writingPad) = false;
+          try {
+            self->flush_device(win);
+            // Expiring queued playback can generate failures for Windows.
+            if (!win) self->flush_device(true);
+            // Resume only the source of this output, after its queue drains.
+            if (self->pipe_->passthrough) self->read_device(!win);
+          }
+          catch (const std::exception &ex) {
+            BOOST_LOG(info) << "DualSense tunnel stopped " << ex.what();
+            self->finish();
+          }
+        };
+        if (win)
+          asio::async_write(*local_, asio::buffer(q.front()), done);
+        else
+          asio::async_write(stream_, asio::buffer(q.front()), done);
+      }
+      void
+      read_device(bool local) {
+        auto &reading = local ? readingWin : readingPad;
+        if (reading || finished_.load() || !pipe_->can_read(local)) return;
+        reading = true;
+        auto self = shared_from_this();
+        auto done = [self, local](boost::system::error_code e, std::size_t n) {
+          if (self->finished_.load()) return;
+          if (e || self->authorization_.expired()) {
+            self->finish();
+            return;
+          }
+          (local ? self->readingWin : self->readingPad) = false;
+          try {
+            const bool broken = self->pipe_->broken;
+            self->pipe_->feed(local, local ? self->local_buffer_.data() : self->remote_buffer_.data(), n);
+            if (!broken && self->pipe_->broken) {
+              BOOST_LOG(warning) << "Remote USB DualSense playback failed, disabling early completion";
+            }
+            self->flush_device(false);
+            self->flush_device(true);
+            self->read_device(local);
+          }
+          catch (const std::exception &ex) {
+            BOOST_LOG(info) << "DualSense tunnel stopped " << ex.what();
+            self->finish();
+          }
+        };
+        if (local)
+          local_->async_read_some(asio::buffer(local_buffer_), done);
+        else
+          stream_.async_read_some(asio::buffer(remote_buffer_), done);
+      }
       void
       flush_handshake_tail() {
+        if (authorization_.expired()) {
+          finish();
+          return;
+        }
         if (handshake_.empty()) {
           pump_remote_to_local();
           return;
@@ -347,7 +495,7 @@ namespace remote_usb {
         stream_.async_read_some(asio::buffer(remote_buffer_),
           [self](boost::system::error_code error, std::size_t bytes) {
             if (self->finished_.load()) return;
-            if (error) {
+            if (error || self->authorization_.expired()) {
               self->finish();
               return;
             }
@@ -370,7 +518,7 @@ namespace remote_usb {
         local_->async_read_some(asio::buffer(local_buffer_),
           [self](boost::system::error_code error, std::size_t bytes) {
             if (self->finished_.load()) return;
-            if (error) {
+            if (error || self->authorization_.expired()) {
               self->finish();
               return;
             }
@@ -418,6 +566,7 @@ namespace remote_usb {
         }
         boost::system::error_code ignored;
         startup_timer_.cancel();
+        revocation_timer_.cancel();
         local_acceptor_.close(ignored);
         if (attach_operation_ != 0) {
           controller_.cancel(attach_operation_);
@@ -480,6 +629,8 @@ namespace remote_usb {
       std::string handshake_;
       const std::string ready_line_ { "{\"op\":\"ready\"}\n" };
       asio::steady_timer startup_timer_;
+      asio::steady_timer revocation_timer_ { stream_.get_executor() };
+      client_session::authorization_ref_t authorization_;
       std::array<std::uint8_t, 64 * 1024> remote_buffer_ {};
       std::array<std::uint8_t, 64 * 1024> local_buffer_ {};
       std::atomic_bool finished_ { false };
@@ -580,8 +731,8 @@ namespace remote_usb {
 
   bool
   reverse_tunnel_service::start(reverse_tunnel_config config) {
-    if (!config.verify_client_cert || config.max_sessions == 0) {
-      BOOST_LOG(warning) << "Remote USB tunnel requires a verifier and a positive session limit";
+    if (!config.verify_client_cert || !config.authorization_for_cert || config.max_sessions == 0) {
+      BOOST_LOG(warning) << "Remote USB tunnel requires client authorization and a positive session limit";
       return false;
     }
     if (config.session_token.empty()) {

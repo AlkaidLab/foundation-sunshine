@@ -12,3 +12,5 @@ execute_process(
 if(_strip_result)
     message(FATAL_ERROR "pe_symbols.py failed on the CPack staging tree (${_strip_result})")
 endif()
+set(SUNSHINE_PACKAGE_ROOT "${CPACK_TEMPORARY_DIRECTORY}")
+include("@CMAKE_CURRENT_BINARY_DIR@/verify-strict-easytier-package.cmake")

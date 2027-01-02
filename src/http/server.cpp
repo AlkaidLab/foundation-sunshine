@@ -192,7 +192,7 @@ namespace web::detail {
     std::string certificate, key, ca;
     ServerConfig config;
     Dispatch dispatch;
-    std::function<int(SSL *)> verify;
+    std::function<PeerVerification(SSL *)> verify;
     std::function<std::string(X509 *)> identity;
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error;
     net::io_context io;
@@ -249,9 +249,10 @@ namespace web::detail {
     std::string certificate_sha256;
     tcp::endpoint remote, local;
     std::atomic_bool closed { false };
+    std::atomic_bool read_ended { false };
     bool streaming = false, probe_pending = false, finishing = false;
     net::steady_timer response_timer;
-    std::array<char, 1> probe {};
+    std::array<char, 1024> probe {};
     struct Write {
       std::string bytes;
       Completion callback;
@@ -311,12 +312,15 @@ namespace web::detail {
       std::lock_guard lock(owner->sessions_mutex);
       owner->sessions.erase(this);
     }
-    bool
+    PeerVerification
     verify_peer() {
       if constexpr (Tls) {
-        if (owner->verify && !owner->verify(stream.native_handle())) return false;
         client_uuid.clear();
         certificate_sha256.clear();
+        if (owner->verify) {
+          const auto verification = owner->verify(stream.native_handle());
+          if (verification != PeerVerification::allowed) return verification;
+        }
         std::unique_ptr<X509, decltype(&X509_free)> cert(
 #if OPENSSL_VERSION_MAJOR >= 3
           SSL_get1_peer_certificate(stream.native_handle()),
@@ -326,6 +330,11 @@ namespace web::detail {
           X509_free);
         if (cert) {
           if (owner->identity) client_uuid = owner->identity(cert.get());
+          if (owner->verify && owner->identity && client_uuid.empty()) {
+            // The pairing can change between verification and identity lookup.
+            const auto verification = owner->verify(stream.native_handle());
+            return verification == PeerVerification::disabled ? verification : PeerVerification::denied;
+          }
           unsigned char digest[EVP_MAX_MD_SIZE];
           unsigned length = 0;
           if (X509_digest(cert.get(), EVP_sha256(), digest, &length)) {
@@ -336,9 +345,9 @@ namespace web::detail {
             }
           }
         }
-        if (owner->verify && owner->identity && client_uuid.empty()) return false;
+        if (owner->verify && owner->identity && client_uuid.empty()) return PeerVerification::denied;
       }
-      return true;
+      return PeerVerification::allowed;
     }
     // Own the session in the coroutine frame, rather than capturing a raw
     // this pointer or the short-lived closure of a coroutine lambda.
@@ -358,8 +367,9 @@ namespace web::detail {
             self->close(ec);
             co_return;
           }
-          if (!self->verify_peer()) {
-            self->deliver(false);
+          const auto verification = self->verify_peer();
+          if (verification != PeerVerification::allowed) {
+            self->deliver(verification);
             co_return;
           }
         }
@@ -381,6 +391,10 @@ namespace web::detail {
       }
       if (header_bytes > limit || (self->parser->content_length() && *self->parser->content_length() > limit - header_bytes)) {
         self->reject(413);
+        co_return;
+      }
+      if (!valid_request_target(self->parser->get().target())) {
+        self->reject(400);
         co_return;
       }
       self->parser->body_limit(limit - header_bytes);
@@ -408,10 +422,6 @@ namespace web::detail {
       const auto &message = self->parser->get();
       self->request->method = message.method_string();
       const std::string target(message.target());
-      if (target.empty() || target.front() != '/' || target.find('#') != std::string::npos) {
-        self->reject(400);
-        co_return;
-      }
       const auto query = target.find('?');
       self->request->path = target.substr(0, query);
       self->request->query_string = query == std::string::npos ? "" : target.substr(query + 1);
@@ -424,16 +434,18 @@ namespace web::detail {
       // Reuse the current pairing policy before admitting any new request.
       if constexpr (Tls) {
         if (self->owner->verify) {
-          if (!self->verify_peer()) {
+          const auto verification = self->verify_peer();
+          if (verification != PeerVerification::allowed) {
             self->request->client_uuid.clear();
-            self->deliver(false);
+            self->request->certificate_sha256.clear();
+            self->deliver(verification);
             co_return;
           }
           self->request->client_uuid = self->client_uuid;
           self->request->certificate_sha256 = self->certificate_sha256;
         }
       }
-      self->deliver(true);
+      self->deliver(PeerVerification::allowed);
     }
     void
     launch_request(bool handshake) {
@@ -466,7 +478,7 @@ namespace web::detail {
       http::async_write(stream, *response, [self, response](error_code ec, auto) { if (ec) self->close(ec); else self->finish(); });
     }
     void
-    deliver(bool verified) {
+    deliver(PeerVerification verification) {
       if (owner->stopping || closed) return close();
       beast::get_lowest_layer(stream).expires_never();
       auto self = this->shared_from_this();
@@ -488,10 +500,12 @@ namespace web::detail {
           }
           if (!accepted) write->complete(net::error::operation_aborted);
         },
-        [self] {
+        [self](bool deferred) {
           std::lock_guard lock(self->owner->setup_mutex);
-          if (!self->closed && !self->owner->stopping) net::post(self->stream.get_executor(), [self] { self->begin_stream(); });
+          if (!self->closed && !self->owner->stopping)
+            net::post(self->stream.get_executor(), [self, deferred] { self->begin_stream(deferred); });
         },
+        [self] { return bool(self->read_ended); },
         [self] { return bool(self->closed) || bool(self->owner->stopping); },
         [self] {
           std::lock_guard lock(self->owner->setup_mutex);
@@ -506,25 +520,38 @@ namespace web::detail {
         }
       };
       try {
-        owner->dispatch(request, std::move(channel), verified);
+        owner->dispatch(request, std::move(channel), verification);
       }
       catch (...) {
         close(net::error::operation_aborted);
       }
     }
     void
-    begin_stream() {
+    begin_stream(bool deferred) {
       if (closed || streaming) return;
       streaming = true;
-      response_timer.cancel();
-      if (buffer.size()) return close();  // SSE does not admit pipelined requests.
+      response_timer.cancel();  // Long-lived responses enforce their own deadline.
+      if (!deferred && buffer.size()) return close();  // SSE does not admit pipelined input.
       beast::get_lowest_layer(stream).expires_never();
+      // The first deferred reply will close the connection. Never dispatch
+      // pipelined input, but do not discard the reply just because it arrived.
+      const auto limit = owner->config.header_limit;
+      if (buffer.size() < limit) probe_peer(deferred, limit - buffer.size());
+    }
+    void
+    probe_peer(bool deferred, std::size_t remaining) {
       probe_pending = true;
       auto self = this->shared_from_this();
-      stream.async_read_some(net::buffer(probe), [self](error_code ec, auto) {
+      stream.async_read_some(net::buffer(probe, remaining), [self, deferred, remaining](error_code ec, std::size_t bytes) {
         self->probe_pending = false;
         if (self->finishing && !self->closed)
           self->shutdown();
+        else if (deferred && !ec && !self->closed) {
+          // Bound the amount discarded while waiting for the operator.
+          if (bytes && bytes < remaining) self->probe_peer(true, remaining - bytes);
+        }
+        else if (deferred && !Tls && ec == net::error::eof)
+          self->read_ended = true;  // The peer can still read our response.
         else
           self->close(ec ? ec : net::error::operation_aborted);
       });
@@ -683,7 +710,7 @@ namespace web::detail {
   ServerRuntime::stop() { impl->stop(); }
   void
   ServerRuntime::start(ServerConfig config, Dispatch dispatch, std::function<void(unsigned short)> ready,
-    std::function<int(SSL *)> verify, std::function<std::string(X509 *)> identity,
+    std::function<PeerVerification(SSL *)> verify, std::function<std::string(X509 *)> identity,
     std::function<void(std::shared_ptr<Request>, const error_code &)> on_error) {
     {
       std::lock_guard lock(impl->setup_mutex);

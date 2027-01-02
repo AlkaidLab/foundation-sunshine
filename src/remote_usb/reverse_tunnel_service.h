@@ -23,9 +23,11 @@
 #include <memory>
 #include <string>
 
+#include <boost/asio/ip/address.hpp>
 #include <openssl/ssl.h>
 
 #include "remote_usb_host_controller.h"
+#include "src/client_session_revocation.h"
 
 namespace remote_usb {
 
@@ -42,6 +44,8 @@ namespace remote_usb {
      *  Moonlight client; injected by the caller so this module never
      *  depends on the HTTP layer's pairing state. */
     std::function<bool(X509 *)> verify_client_cert;
+    // Bind the pairing to the actual USB connection's local and peer addresses.
+    std::function<client_session::authorization_ref_t(X509 *, const boost::asio::ip::address &, const boost::asio::ip::address &)> authorization_for_cert;
     /** Claims the forwarding slot for one busid (one tunnel per device);
      *  wired by the service itself. Returns false when already claimed. */
     std::function<bool(const std::string &)> acquire_device_slot;

@@ -369,7 +369,7 @@ $env:MOONLIGHT_FILE_MAPPING_SMOKE_LENGTH="4096"
 为了不依赖完整串流 UI，moonlight-qt 还提供独立 smoke CLI：
 
 ```powershell
-cd C:\Users\mohaha\source\repos\moonlight-qt
+cd C:\Users\example\source\repos\moonlight-qt
 mkdir build-filemapping-smoke
 cd build-filemapping-smoke
 cmd /c 'call "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\Tools\VsDevCmd.bat" -arch=x64 && C:\Qt\6.8.2\msvc2022_64\bin\qmake.exe ..\filemapping-smoke\filemapping-smoke.pro -spec win32-msvc CONFIG+=debug && nmake'
@@ -378,7 +378,7 @@ cmd /c 'call "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\To
 运行：
 
 ```powershell
-$env:PATH="C:\Qt\6.8.2\msvc2022_64\bin;C:\Users\mohaha\source\repos\moonlight-qt\libs\windows\lib\x64;$env:PATH"
+$env:PATH="C:\Qt\6.8.2\msvc2022_64\bin;C:\Users\example\source\repos\moonlight-qt\libs\windows\lib\x64;$env:PATH"
 .\debug\moonlight-filemapping-smoke.exe `
   --host 127.0.0.1 `
   --https-port 47984 `

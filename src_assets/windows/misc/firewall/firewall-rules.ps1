@@ -2,7 +2,7 @@
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]
 param(
   [Parameter(Mandatory)][string]$Program,
-  [Parameter(Mandatory)][ValidateSet('apply', 'remove')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('apply', 'remove', 'inspect', 'deduplicate')][string]$Action,
   [string]$ConfigPath
 )
 
@@ -216,7 +216,24 @@ function Get-RulePlan($Options) {
   }
 }
 
-function Get-LegacyRuleNames([object[]]$Rules, [hashtable]$Ports) {
+function Get-RuleFingerprint([object[]]$Objects) {
+  $parts = @()
+  foreach ($item in $Objects) {
+    if ($null -eq $item -or $null -eq $item.CimInstanceProperties) {
+      throw 'Could not inspect all firewall rule properties.'
+    }
+    $fields = [ordered]@{}
+    foreach ($property in @($item.CimInstanceProperties | Sort-Object Name)) {
+      # These are unique identifiers, not firewall conditions or metadata.
+      if ($property.Name -in @('InstanceID', 'CreationClassName')) { continue }
+      $fields[$property.Name] = $property.Value
+    }
+    $parts += ,$fields
+  }
+  return (ConvertTo-Json -InputObject $parts -Depth 10 -Compress)
+}
+
+function Get-LegacyRuleNames([object[]]$Rules, [hashtable]$Ports, [hashtable]$Applications) {
   $old = @($Rules | Where-Object {
     $_.DisplayName -ieq 'Sunshine' -and $_.Name -match '^\{[0-9a-fA-F-]{36}\}$' -and
       $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and
@@ -236,6 +253,7 @@ function Get-LegacyRuleNames([object[]]$Rules, [hashtable]$Ports) {
   $services = Get-FilterIndex 'Get-NetFirewallServiceFilter' $idSet
   $security = Get-FilterIndex 'Get-NetFirewallSecurityFilter' $idSet
 
+  $seen = [Collections.Generic.HashSet[string]]::new()
   foreach ($rule in $old) {
     $id = [string]$rule.Name
     if (-not $Ports.ContainsKey($id) -or -not $addresses.ContainsKey($id) -or
@@ -259,6 +277,10 @@ function Get-LegacyRuleNames([object[]]$Rules, [hashtable]$Ports) {
         $securityFilter.Authentication -ne 'NotRequired' -or $securityFilter.Encryption -ne 'NotRequired' -or
         $securityFilter.LocalUser -ne 'Any' -or $securityFilter.RemoteUser -ne 'Any' -or
         $securityFilter.RemoteMachine -ne 'Any' -or $securityFilter.OverrideBlockRules) { continue }
+    if ($Action -eq 'deduplicate') {
+      $fingerprint = Get-RuleFingerprint @($rule, $Applications[$id], $port, $address, $interfaces[$id], $interfaceTypes[$id], $services[$id], $securityFilter)
+      if ($seen.Add($fingerprint)) { continue }
+    }
     $id
   }
 }
@@ -293,7 +315,7 @@ try {
   try {
     foreach ($application in @(Get-NetFirewallApplicationFilter -Program $Program -PolicyStore PersistentStore -ErrorAction Stop)) {
       if ($application.Program -ieq $Program -and (Test-Empty $application.Package)) {
-        $ids[[string]$application.InstanceID] = $true
+        $ids[[string]$application.InstanceID] = $application
       }
     }
   } catch {
@@ -307,7 +329,22 @@ try {
   $owned = @($rules | Where-Object { $_.Group -eq $managedGroup -and $_.Name.StartsWith($prefix) } |
     ForEach-Object { $_.Name })
   $ports = Get-FilterIndex 'Get-NetFirewallPortFilter' $ids
-  $legacy = @(Get-LegacyRuleNames $rules $ports)
+  $legacy = @(Get-LegacyRuleNames $rules $ports $ids)
+  # The bundled EasyTier runtime keeps its program rules, separate from Sunshine's port plan.
+  if ($Action -eq 'inspect') {
+    $mask = 0
+    foreach ($id in $legacy) {
+      if ($ports[$id].Protocol -eq 'TCP') { $mask = $mask -bor 1 }
+      if ($ports[$id].Protocol -eq 'UDP') { $mask = $mask -bor 2 }
+    }
+    exit (10 + $mask)
+  }
+  if ($Action -eq 'deduplicate') {
+    if ($legacy.Count -gt 0 -and $PSCmdlet.ShouldProcess($Program, 'Remove duplicate firewall rules')) {
+      Remove-NetFirewallRule -Name $legacy -PolicyStore PersistentStore -ErrorAction Stop
+    }
+    exit 0
+  }
   $keep = @()
 
   if ($Action -eq 'apply') {

@@ -67,3 +67,13 @@ test('a chosen device size shows in the row even when it is the default (medium,
   assert.match(pin, /merged\.deviceSizeSet = !!merged\.deviceSize\n\s+if \(!merged\.deviceSize\)/)
   assert.match(pin, /deviceSizeSet: _sizeSet/, 'the flag is not saved with the client')
 })
+
+test('both the client list and the invitation show the code to distinguish same-named devices', () => {
+  const view = readFileSync(new URL('../views/Pin.vue', import.meta.url), 'utf8')
+  const sheet = readFileSync(new URL('../components/PairingSheet.vue', import.meta.url), 'utf8')
+  const card = readFileSync(new URL('../components/RemoteApprovalCard.vue', import.meta.url), 'utf8')
+  const code = /<bdi[^>]*data-redact="pin"[^>]*>\{\{ client\.remoteEnrollment\.code \}\}<\/bdi>/
+  assert.match(view, code)
+  assert.match(sheet, /<RemoteApprovalCard v-for="client in inviteApprovals"/)
+  assert.match(card, code)
+})

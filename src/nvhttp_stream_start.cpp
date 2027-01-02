@@ -17,6 +17,9 @@
 #include "display_device/parsed_config.h"
 #include "display_device/session.h"
 #include "display_device/vdd_capability.h"
+#ifdef _WIN32
+  #include "display_device/vdd_ioctl.h"
+#endif
 #include "hdr/session_target.h"
 #include "logging.h"
 #include "telemetry/telemetry.h"
@@ -132,6 +135,8 @@ namespace nvhttp::stream_start {
           return "VDD_CREATE_FAILED";
         case result_e::parse_fail:
           return "DISPLAY_CONFIG_PARSE_FAILED";
+        case result_e::privacy_screen_fail:
+          return "DISPLAY_PRIVACY_SCREEN_UNAVAILABLE";
         case result_e::topology_fail:
           return "DISPLAY_TOPOLOGY_FAILED";
         case result_e::primary_display_fail:
@@ -157,7 +162,7 @@ namespace nvhttp::stream_start {
       const std::string status_message = display_result.message.empty() ?
                                            "Sunshine could not apply the requested display configuration." :
                                            display_result.message;
-      const std::string hint = display_result.hint.empty() ?
+      const std::string hint = display_result.hint.empty() && display_result.result != display_device::session_t::configure_result_t::result_e::privacy_screen_fail ?
                                  "Set display, VDD, resolution, refresh rate, and HDR options to Auto, then try again." :
                                  display_result.hint;
 
@@ -297,6 +302,10 @@ namespace nvhttp::stream_start {
      */
     bool
     vdd_fallback_allowed(const display_device::display_intent_t &intent) {
+      // A recovery from a physical-display request must not enable local input isolation.
+      if (config::video.vdd_privacy_screen && intent.device_prep == display_device::parsed_config_t::device_prep_e::ensure_only_display) {
+        return false;
+      }
       if (intent.target == display_device::display_intent_t::target_e::vdd) {
         BOOST_LOG(debug) << "Skipping automatic VDD fallback: the requested VDD is what just failed";
         return false;
@@ -307,6 +316,9 @@ namespace nvhttp::stream_start {
         return false;
       }
 
+#ifdef _WIN32
+      if (!display_device::vdd_ioctl::wait_for_idle_restart()) return false;
+#endif
       const auto state = display_device::vdd_capability::query_state();
       if (state != display_device::vdd_capability::state_e::ready) {
         BOOST_LOG(info) << "Skipping automatic VDD fallback, driver state: "
@@ -337,6 +349,13 @@ namespace nvhttp::stream_start {
         return true;
       }
 
+#ifdef _WIN32
+      if (!display_device::vdd_ioctl::wait_for_idle_restart()) {
+        set_sunshine_error(tree, 503, "The virtual display driver is restarting.",
+          "VDD_DRIVER_RESTARTING", "Reconnect in a moment.", "retry", "display", "vdd_preflight", true);
+        return false;
+      }
+#endif
       const auto detail = display_device::vdd_capability::query_detail();
       const auto state = detail.state;
       using state_e = display_device::vdd_capability::state_e;
@@ -396,6 +415,7 @@ namespace nvhttp::stream_start {
       // launch_session_t is not copy-assignable because RTSP cipher state is
       // move-only, so copy only the launch fields needed for display probing.
       recovery_session.id = launch_session.id;
+      recovery_session.display_request_alive = launch_session.display_request_alive;
       recovery_session.gcm_key = launch_session.gcm_key;
       recovery_session.iv = launch_session.iv;
       recovery_session.av_ping_payload = launch_session.av_ping_payload;
@@ -718,9 +738,28 @@ namespace nvhttp::stream_start {
     // Display configuration can change the active capture target, so probe
     // encoders only after the display stack has settled.
     const auto display_started = std::chrono::steady_clock::now();
-    auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure);
+    auto display_result = display_device::session_t::get().configure_display(config::video, launch_session, is_reconfigure, &intent);
     telemetry::stream_stage(use_vdd ? "vdd_create" : "display_prepare", std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - display_started).count());
     auto outcome = classify_configure_result(display_result.result);
+
+#ifdef _WIN32
+    if (launch_session.physical_screen_mode == display_device::physical_screen_mode_e::off || intent.privacy_artwork) {
+      if (outcome != configure_outcome_e::ok || !display_result.privacy_lease) {
+        if (display_result.cleanup_on_failure) display_device::session_t::get().restore_state();
+        set_display_config_error(tree, display_result);
+        return false;
+      }
+      const video::probe_target_t protected_display { display_result.privacy_display_id, video::probe_target_policy_e::exact };
+      if (video::probe_encoders(protected_display)) {
+        set_video_probe_error(tree);
+        display_result.privacy_lease.reset();
+        display_device::session_t::get().restore_state();
+        return false;
+      }
+      launch_session.privacy_lease = std::move(display_result.privacy_lease);
+      return true;
+    }
+#endif
 
     auto_recovery_result_t recovery_result;
     const auto probe_target = make_probe_target(intent);

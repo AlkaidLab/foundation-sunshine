@@ -161,16 +161,11 @@ set "autostart_choice=Y"
 set /p autostart_choice="%AUTOSTART_UNINSTALL_PROMPT% "
 if /i "!autostart_choice!"=="Y" (
     call :LogInfo "%INFO_AUTOSTART_UNINSTALL%..."
-    set "SHORTCUT_PATH=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Sunshine_portable.lnk"
-    if exist "!SHORTCUT_PATH!" (
-        del "!SHORTCUT_PATH!"
-        if !errorLevel! equ 0 (
-            call :LogSuccess "%SUCCESS_AUTOSTART_UNINSTALL%"
-        ) else (
-            call :LogWarning "%WARNING_AUTOSTART_UNINSTALL%"
-        )
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\portable-autostart.ps1" -Action Remove -InstallRoot "%SUNSHINE_ROOT%."
+    if !errorLevel! equ 0 (
+        call :LogSuccess "%SUCCESS_AUTOSTART_UNINSTALL%"
     ) else (
-        call :LogInfo "%INFO_AUTOSTART_NOT_FOUND%"
+        call :LogWarning "%WARNING_AUTOSTART_UNINSTALL%"
     )
 ) else (
     call :LogInfo "%INFO_AUTOSTART_SKIP%"

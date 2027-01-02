@@ -67,9 +67,9 @@ RGB→PQ/P010 编码阶段产生 PQ 码流（HLG 会话不激活滤镜，rtsp.cp
 
 ### 3.3 信号
 
-8.4 会话 colorspace = bt2020hlg、10-bit，走现有 HLG 编码路径；
-HDR10+/Vivid SEI：8.4 时 HDR10+ 需 PQ 不再并行发送（Dual Carry 决策仅适用 8.1/PQ），
-Vivid HLG 可保留（vivid_hlg 枚举已存在，若分析器可用）。
+8.4 会话 colorspace = bt2020hlg、10-bit，走现有 HLG 编码路径，动态元数据写入 Dolby Vision RPU。
+HDR Vivid HLG 并行发送保留：客户端同时上报了 HDR Vivid HLG 能力位时，Vivid SEI 与 RPU 共存；
+未上报该能力位时只写 RPU。
 
 ## 4. 客户端侧（moonlight-common-c fork + moonlight-vplus）
 
@@ -93,9 +93,9 @@ Vivid HLG 可保留（vivid_hlg 枚举已存在，若分析器可用）。
 | 1 | 主机协商层 + 单测（优先级/矛盾上报/RTX HDR 互斥/旧客户端兼容） | CI 绿 |
 | 2 | 主机编码注入 + 全量 test_sunshine | CI 绿 |
 | 3 | common-c + vplus 客户端 | 编译 + 探测日志 |
-| 4 | 真机端到端：仅 8.4 设备点亮，logcat `negotiated:5` + DV 解码器路由生效；8.1 设备回归不受影响 | 里程碑 |
+| 4 | 真机端到端：仅 8.4 设备点亮，DV 解码器路由生效；8.1 设备回归不受影响 | 里程碑 |
 
-### Phase 0 结论（2026-09-01，Go ✅）
+### Phase 0 结论
 
 用现有写入器（golden 配置：peak 1000/min 1/cll 800/fall 320/l5 16,16 + L1 9,3200,1500，
 scene_refresh 两变体）生成 RPU bin，dovi_tool 2.3.3 验证：
@@ -118,8 +118,8 @@ scene_refresh 两变体）生成 RPU bin，dovi_tool 2.3.3 验证：
   拒绝 8.4，HLG 会话直落**无动态元数据的普通 HLG**（HDR10+ 需 PQ，无中转），
   行为保守不炸。
 - **旧主机 + 新客户端**：新客户端报 1<<4 位，旧主机 mask off，协商行为同现状。
-- **真机覆盖**：Phase 4 需要一台"仅支持 8.4"的目标设备做正例；8.1 设备回归只需现有
-  OPPO PKJ110 / Sony 电视。
+- **真机覆盖**：Phase 4 需要一台"仅支持 8.4"的目标设备做正例；8.1 设备回归用
+  现有设备即可。
 
 ## 7. 首发规格
 

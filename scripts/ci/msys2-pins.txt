@@ -7,17 +7,23 @@
 # The weekly watch (.github/workflows/msys2-toolchain-watch.yml) opens an issue when the repository carries a newer
 # MAJOR version (openssl also on a newer MINOR). Resolved from the repository database
 # https://repo.msys2.org/mingw/ucrt64/ucrt64.db on 2026-11-16; opus stays at 1.6.1-1, the version the build was last
-# verified with.
+# verified with. GCC and its exact-version runtime dependencies were refreshed together on 2026-12-23.
 mingw-w64-ucrt-x86_64-MinHook 1.3.4-2 mingw-w64-ucrt-x86_64-MinHook-1.3.4-2-any.pkg.tar.zst cbbf2e6134530f94cd246ffef882f97936bfba9d32213d53376f73def2f6499c
 mingw-w64-ucrt-x86_64-binutils 2.47-4 mingw-w64-ucrt-x86_64-binutils-2.47-4-any.pkg.tar.zst c18a40b871bfddb5da030f015003479ca85625afde1cb89f7313945e6151397d
+mingw-w64-ucrt-x86_64-cc-libs 16.2.0-8 mingw-w64-ucrt-x86_64-cc-libs-16.2.0-8-any.pkg.tar.zst 6c8823be8eb5631d68eeb38d7101942a5dfef5822dd2b1c92116f75c4bd08727
 mingw-w64-ucrt-x86_64-ccache 4.14.2-1 mingw-w64-ucrt-x86_64-ccache-4.14.2-1-any.pkg.tar.zst 11975b14475262e85daaca6d26579fa017c05ad8957bec41140d5dc9286a0392
 mingw-w64-ucrt-x86_64-cmake 4.5.0-1 mingw-w64-ucrt-x86_64-cmake-4.5.0-1-any.pkg.tar.zst 146cfea017827e0203c23fe8317442fa052650bbb59f8d40427e37687cd38222
 mingw-w64-ucrt-x86_64-cppwinrt 3.0.260818.1-3 mingw-w64-ucrt-x86_64-cppwinrt-3.0.260818.1-3-any.pkg.tar.zst 017ce6a005a3dc6bf607d799b1707aab9100edde270d1ec21dfa4518fa625cd9
 mingw-w64-ucrt-x86_64-crt 14.0.0.r598.ge3d18511f-1 mingw-w64-ucrt-x86_64-crt-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst e863d0d1c5cef1269738f23dcc155b9b0d161d198b93d9d5aa481cb3a2f2cf53
 mingw-w64-ucrt-x86_64-curl-winssl 8.23.0-3 mingw-w64-ucrt-x86_64-curl-winssl-8.23.0-3-any.pkg.tar.zst d2c2c134fcf0df4cde02dc6345b9e23aa2709d9a2b3574f237c2412825fa0e72
-mingw-w64-ucrt-x86_64-gcc 16.2.0-7 mingw-w64-ucrt-x86_64-gcc-16.2.0-7-any.pkg.tar.zst c7c5ac5a7413e9a3b5afa367288568058dcecce8fdd690059c5bbfa07def01b9
-mingw-w64-ucrt-x86_64-gcc-libs 16.2.0-7 mingw-w64-ucrt-x86_64-gcc-libs-16.2.0-7-any.pkg.tar.zst 6bbbd0cf94d8dbfae242d87f540d6a69623208cb1c63183cace0e9e1bb702786
+mingw-w64-ucrt-x86_64-gcc 16.2.0-8 mingw-w64-ucrt-x86_64-gcc-16.2.0-8-any.pkg.tar.zst b2c6512797a4c1f359c9aef077225b9584f2db0bc481e0c86e8df830bbf3e77f
+mingw-w64-ucrt-x86_64-gcc-libs 16.2.0-8 mingw-w64-ucrt-x86_64-gcc-libs-16.2.0-8-any.pkg.tar.zst 28fec0a613e70b347af895977a7009d50280c1953b9c9326720d3094699d1f3c
 mingw-w64-ucrt-x86_64-headers 14.0.0.r598.ge3d18511f-1 mingw-w64-ucrt-x86_64-headers-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst b3cec87298555a7c6694bd4d421d586d08a1cb47bc5bc76e79602cbf4421d3c9
+mingw-w64-ucrt-x86_64-libatomic 16.2.0-8 mingw-w64-ucrt-x86_64-libatomic-16.2.0-8-any.pkg.tar.zst 630c778fba831e51d0f615f9c1d74ac0cb661c7eb4b74369ac74126a75c920a1
+mingw-w64-ucrt-x86_64-libgcc 16.2.0-8 mingw-w64-ucrt-x86_64-libgcc-16.2.0-8-any.pkg.tar.zst 433e7e569d38ceae215c996aa60ed3c0a554c83e021799d942895ab2bf47f517
+mingw-w64-ucrt-x86_64-libgomp 16.2.0-8 mingw-w64-ucrt-x86_64-libgomp-16.2.0-8-any.pkg.tar.zst 6b0b0fd93348bdfcb2d297599751c9f196fe620d95bfb784f7b45d4168fc9a3b
+mingw-w64-ucrt-x86_64-libquadmath 16.2.0-8 mingw-w64-ucrt-x86_64-libquadmath-16.2.0-8-any.pkg.tar.zst 7c924a69b43c38ef2f0fc82bf210934968738769a992643e392ed1b62ded13cf
+mingw-w64-ucrt-x86_64-libstdc++ 16.2.0-8 mingw-w64-ucrt-x86_64-libstdc++-16.2.0-8-any.pkg.tar.zst 6da2ca3989e0f9c35ba9e7caad102a4d616d579985c68dd0f03169c950a524af
 mingw-w64-ucrt-x86_64-libvpl 2.17.0-1 mingw-w64-ucrt-x86_64-libvpl-2.17.0-1-any.pkg.tar.zst ae9c80f22fa62e533fbef09d4650e1152588e905b9a42b8f7ae4a2c12c27ae77
 mingw-w64-ucrt-x86_64-libwinpthread 14.0.0.r598.ge3d18511f-1 mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r598.ge3d18511f-1-any.pkg.tar.zst c35d6be83d141c8cfbb61f1637dd4b53aac8f5562d766aa26d0741c40bad4e4d
 mingw-w64-ucrt-x86_64-make 4.4.1-6 mingw-w64-ucrt-x86_64-make-4.4.1-6-any.pkg.tar.zst 15be75b9081ea2cf8f91bce1c0b9d2ab37c908ee22339e541355b0c76e282999

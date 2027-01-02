@@ -17,6 +17,7 @@ extern "C" {
 namespace pyrowave {
   namespace {
     constexpr std::size_t default_packet_boundary = LI_PYROWAVE_MAX_PACKET_SIZE;
+    constexpr std::size_t native_sequence_header_bytes = 8;
 
     bool
     validate_metadata(const std::vector<std::uint8_t> &metadata) noexcept {
@@ -55,18 +56,19 @@ namespace pyrowave {
   public:
     [[nodiscard]] packetization_result_t
     packetize(const encoded_frame_t &frame, const packetization_request_t &request) noexcept override {
-      return packetize_borrowed(frame, frame.bitstream.view(), request);
+      return packetize_borrowed(frame, frame.bitstream.view(), request, nullptr);
     }
 
     [[nodiscard]] packetization_result_t
     packetize_borrowed(const encoded_frame_t &frame, std::span<const std::uint8_t> input,
-                       const packetization_request_t &request) noexcept override {
+                       const packetization_request_t &request, const packetization_feed_t *feed) noexcept override {
       const auto frame_valid = frame.frame_id != 0 && frame.kind == frame_kind_e::intra &&
                                !input.empty() && validate(frame.deadline);
       const auto request_valid = validate(request);
       const auto metadata_length = request.metadata.size();
       const auto metadata_valid = validate_metadata(request.metadata);
       if (!frame_valid || !request_valid || !metadata_valid ||
+          (feed && (!feed->resume || feed->ready_bytes > input.size() || !request.block_aware_fec)) ||
           metadata_length > LI_PYROWAVE_MAX_METADATA_SIZE ||
           metadata_length > std::numeric_limits<std::uint16_t>::max()) {
         BOOST_LOG(warning) << "[PyroWavePacketizer] rejected invalid frame/request"
@@ -186,7 +188,21 @@ namespace pyrowave {
         }
 
         std::vector<std::uint8_t> scratch;
+        // Publish only whole DATA packets that include bytes of the picture.
+        std::size_t resume_at = 0;
+        if (feed && feed->ready_bytes < input.size()) {
+          const auto ready_packets = (metadata_length + feed->ready_bytes) / payload_boundary;
+          if (ready_packets * payload_boundary > metadata_length + native_sequence_header_bytes) {
+            resume_at = ready_packets;
+          }
+        }
         for (std::size_t index = 0; index < data_block_count; ++index) {
+          if (feed && index == resume_at) {
+            const std::span<const std::uint8_t> prefix = index ? std::span<const std::uint8_t>(*storage) : std::span<const std::uint8_t>{};
+            if (!feed->resume(prefix)) {
+              return failure(failure_e::packetization_failed);
+            }
+          }
           const auto offset = index * payload_boundary;
           const auto source_payload_size = std::min(payload_boundary, protected_size - offset);
           const auto payload_size = request.block_aware_fec ? payload_boundary : source_payload_size;

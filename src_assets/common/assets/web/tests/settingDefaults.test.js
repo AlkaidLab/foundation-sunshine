@@ -48,7 +48,7 @@ const BEHAVIOR_DEFAULT_KEYS = new Set([
 ])
 
 const NO_POPUP_DEFAULT_LABEL_KEYS = new Set([
-  'ffmpeg_auto', 'nvenc_preset_4', 'qsv_preset_medium', 'sw_preset_superfast', 'wan_encryption_mode_1',
+  'ffmpeg_auto', 'qsv_preset_medium', 'sw_preset_superfast', 'wan_encryption_mode_1',
 ])
 
 const STATIC_DEFAULT_KEYS = new Set([
@@ -64,7 +64,7 @@ const STATIC_DEFAULT_KEYS = new Set([
 // receives no property. The visible Web UI uses an empty option for that state.
 const HOST_DEFAULTS = Object.freeze({
   locale: 'en', sunshine_name: null, min_log_level: 2, sleep_mode: '0', notify_pre_releases: false, pin_prompt: 'fullscreen', system_tray: true,
-  stop_on_last_video_session: false, launch_splash: true, controller: true, gamepad: 'auto', usb_forwarding_enabled: false,
+  stop_on_last_video_session: false, stop_and_terminate_on_last_video_session: false, launch_splash: true, controller: true, gamepad: 'auto', usb_forwarding_enabled: false,
   usb_wired_streaming_enabled: false,
   usb_forwarding_port: 0, ds4_back_as_touchpad_click: true, motion_as_ds4: true, touchpad_as_ds4: true,
   enable_dsu_server: false, dsu_server_port: 26760, back_button_timeout: -1, keyboard: true, key_repeat_delay: 500,
@@ -74,15 +74,17 @@ const HOST_DEFAULTS = Object.freeze({
   install_steam_audio_drivers: true, stream_audio: true, mat_live: false, stream_mic: true, max_bitrate: 0,
   output_name: null, vdd_keep_enabled: false, vdd_headless_create: false, vdd_reuse: false, variable_refresh_rate: false,
   minimum_fps_target: 0, microphone_redirect_backend: 'auto', display_device_prep: 'no_operation', resolution_change: 'automatic',
+  vdd_privacy_screen: false, vdd_privacy_image: 'privacy-screen/sunrise.jpg',
   manual_resolution: null, refresh_rate_change: 'automatic', manual_refresh_rate: null, hdr_prep: 'automatic',
   dynamic_resolution_follow_display: true, hdr_luminance_analysis: 'auto', nvenc_vdd_force_vsync: false,
   vdd_vulkan_hdr_bridge: true, mdns_broadcast: true, upnp: false, address_family: 'ipv4', bind_address: null,
   external_endpoints: null, port: 47989, fec_auto: false, fec_percentage: 20, fec_auto_max_percentage: 50,
+  dscp_tagging: true,
   origin_web_ui_allowed: 'lan', lan_encryption_mode: '0', wan_encryption_mode: '1', pair_max_attempts: 10,
   ping_timeout: 10000, close_verify_safe: false, file_apps: 'apps.json', credentials_file: 'sunshine_state.json',
   file_state: 'sunshine_state.json', log_path: 'sunshine.log', pkey: null, cert: null, adapter_name: null, capture: null,
   encoder: null, hevc_mode: 0, av1_mode: 0, capture_target: 'display', window_title: null, wgc_disable_secure_desktop: false,
-  capture_compute_shader: 'auto', nvenc_preset: 4, nvenc_frame_budget_guard: true, nvenc_twopass: 'quarter_res',
+  capture_compute_shader: 'auto', nvenc_preset: 1, nvenc_frame_budget_guard: false, nvenc_twopass: 'quarter_res',
   nvenc_spatial_aq: true, nvenc_rate_control: 'cbr', nvenc_target_quality: 0, nvenc_vbv_increase: 0,
   nvenc_realtime_hags: true, nvenc_split_encode: 'driver_decides', nvenc_manage_driver_settings: true,
   nvenc_latency_over_power: true, nvenc_opengl_vulkan_on_dxgi: true, nvenc_cuda_array_input: false, nvenc_h264_cavlc: false,
@@ -132,7 +134,8 @@ for (const path of vueFiles) {
 
 // These source assertions make the table fail when a host default is moved without a matching UI audit.
 test('host-default table is anchored to the current C++ defaults', () => {
-  assert.match(NVENC_HEADER, /int quality_preset = 4;/)
+  assert.match(NVENC_HEADER, /int quality_preset = 1;/)
+  assert.match(NVENC_HEADER, /bool frame_budget_guard = false;/)
   assert.match(NVENC_HEADER, /bool adaptive_quantization = true;/)
   assert.match(CONFIG_CPP, /true,\s*\/\/ dynamic_resolution_follow_display/)
   assert.match(CONFIG_CPP, /"fullscreen",\s*\/\/ pin_prompt/)
@@ -194,9 +197,9 @@ test('sentinel defaults use the same wording in the control and popup', () => {
   assert.match(CFG_EXPERT_VUE, /t\(offText\.value === 'auto' \? '_common\.auto' : '_common\.disabled'\)/)
 })
 
-test('preset default control uses the host NVENC P4 default', () => {
-  assert.match(NVIDIA_VUE, /<CfgSteps[^>]*k="nvenc_preset"[^>]*def="4"/)
-  assert.match(NVENC_HEADER, /int quality_preset = 4;/)
+test('preset default control uses the host NVENC P1 default', () => {
+  assert.match(NVIDIA_VUE, /<CfgSteps[^>]*k="nvenc_preset"[^>]*def="1"/)
+  assert.match(NVENC_HEADER, /int quality_preset = 1;/)
 })
 
 test('audited locale text keeps CJK punctuation tight and Latin spacing singular', () => {

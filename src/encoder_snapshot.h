@@ -32,6 +32,23 @@ namespace encoder_snapshot {
       return value;
     }
 
+    // A shared capture worker cannot switch encoders while sessions still use it.
+    // A reservation during ANNOUNCE and the worker it starts share this lifetime.
+    std::shared_ptr<const T>
+    acquire_capture() {
+      std::lock_guard lock { mutex };
+      if (auto running = capture.lock()) {
+        return running;
+      }
+      if (!value) return {};
+      // Give capture its own control block. Probe/diagnostic readers of value
+      // must not keep a retired worker's generation alive for the next session.
+      auto owner = std::make_shared<std::shared_ptr<const T>>(value);
+      std::shared_ptr<const T> selected { owner, value.get() };
+      capture = selected;
+      return selected;
+    }
+
     void
     publish(std::shared_ptr<const T> next) {
       if (!next) {
@@ -44,6 +61,7 @@ namespace encoder_snapshot {
   private:
     mutable std::mutex mutex;
     std::shared_ptr<const T> value;
+    std::weak_ptr<const T> capture;
   };
 
   /** Everything the probe's answer depends on. Two fingerprints are the same when every part is; an empty `gpus` means the platform cannot tell. */

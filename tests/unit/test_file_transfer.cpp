@@ -79,7 +79,7 @@ namespace {
         output += bytes;
         if (completion) completion(web::error_code {});
       };
-      channel.begin_stream = [] {};
+      channel.begin_stream = [](bool) {};
       channel.closed = [] { return false; };
       channel.abort = [] {};
       channel.send_file = [&file](auto) { file = true; };

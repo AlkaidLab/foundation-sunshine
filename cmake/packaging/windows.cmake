@@ -13,6 +13,7 @@ if(NOT Python3_Interpreter_FOUND)
     "Python 3 is required to verify third-party license texts before packaging")
 endif()
 set(_third_party_license_pins
+    VBCABLE_ASSET_NAME VBCABLE_SHA256
     VIGEMBUS_VERSION VIGEMBUS_ASSET_NAME
     USBIP_VERSION USBIP_ASSET_NAME
     NEFCON_VERSION
@@ -50,6 +51,15 @@ install(FILES "${CMAKE_SOURCE_DIR}/NOTICE"
         COMPONENT application)
 
 install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
+configure_file("${CMAKE_MODULE_PATH}/packaging/verify-strict-easytier-package.cmake.in"
+    "${CMAKE_BINARY_DIR}/verify-strict-easytier-package.cmake" @ONLY)
+if(SUNSHINE_BUNDLED_STRICT_EASYTIER)
+  install(FILES "${SUNSHINE_STRICT_EASYTIER_DIR}/easytier-core.exe"
+                "${SUNSHINE_STRICT_EASYTIER_DIR}/wintun.dll"
+          DESTINATION "tools/foundation-easytier" COMPONENT application)
+  install(FILES ${SUNSHINE_STRICT_EASYTIER_LICENSES}
+          DESTINATION "licenses/easytier-strict" COMPONENT application)
+endif()
 install(FILES "${sunshine_webp_SOURCE_DIR}/COPYING"
         DESTINATION "licenses/libwebp" RENAME "LICENSE.txt" COMPONENT application)
 install(FILES "${sunshine_webp_SOURCE_DIR}/PATENTS"
@@ -131,10 +141,15 @@ install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/migration/"
         COMPONENT assets)
 # Portable initialization and uninstall scripts and language files
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install_portable.bat"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/启动说明.txt"
+              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/Startup Guide.txt"
         DESTINATION "."
         COMPONENT application)
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/uninstall_portable.bat"
         DESTINATION "."
+        COMPONENT application)
+install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/portable-autostart.ps1"
+        DESTINATION "scripts"
         COMPONENT application)
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/shell/remove-shell-menus.ps1"
         DESTINATION "scripts"
@@ -195,6 +210,9 @@ endif()
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vsink/"
         DESTINATION "scripts"
         COMPONENT vsink)
+if(VBCABLE_AVAILABLE)
+  install(FILES "${VBCABLE_ARCHIVE}" DESTINATION "scripts/vbcable" COMPONENT vsink)
+endif()
 # VDD: scripts & shared config from source tree, driver binaries from download cache
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vdd/install-vdd.bat"
               "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/vdd/vdd-device-helper.ps1"

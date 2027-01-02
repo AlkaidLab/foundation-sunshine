@@ -1,0 +1,26 @@
+name: Direct3D shader tests
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'src_assets/windows/assets/shaders/directx/**'
+      - 'scripts/ci/test-linear-shaders.ps1'
+      - '.github/workflows/direct3d-shader-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linear-conversion:
+    name: Linear conversion shaders (FXC)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Compile shaders and verify X3571 diagnostics
+        shell: pwsh
+        run: ./scripts/ci/test-linear-shaders.ps1

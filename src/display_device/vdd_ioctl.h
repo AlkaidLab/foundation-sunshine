@@ -135,6 +135,11 @@ namespace display_device::vdd_ioctl {
    */
   bool ping();
 
+  // Only after display restoration. Recheck stream ownership after claiming
+  // the maintenance slot. A slow installer cannot hold up teardown indefinitely.
+  void restart_idle_adapter(bool (*busy)()) noexcept;
+  bool wait_for_idle_restart() noexcept;
+
   /**
    * @brief Probe whether the installed driver supports the v2 sealed frame
    *        channel negotiation IOCTL.

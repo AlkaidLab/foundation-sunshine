@@ -241,10 +241,10 @@ namespace nvhttp::display_scale {
 
 #ifdef _WIN32
     try {
-      const auto args = request->parse_query_string();
+      const auto args = request->parse_query_string_ci();
       const auto display_name_it = args.find("display_name");
       const auto device_id_it = args.find("device_id");
-      // parse_query_string() already percent-decodes query values.
+      // parse_query_string_ci() already percent-decodes query values.
       const std::string display_name = display_name_it != args.end() ? display_name_it->second : std::string {};
       const std::string device_id = device_id_it != args.end() ? device_id_it->second : std::string {};
 

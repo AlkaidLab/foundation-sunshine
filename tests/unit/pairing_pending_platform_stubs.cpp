@@ -4,6 +4,7 @@
  */
 #include "test_temp_paths.h"
 #include "src/config.h"
+#include "src/remote_connect/service.h"
 #include "src/platform/common.h"
 #include "src/platform/windows/nvprefs/nvprefs_interface.h"
 
@@ -42,6 +43,12 @@ namespace platf {
   HANDLE
   retrieve_interactive_users_token(bool) {
     return nullptr;
+  }
+
+  bool
+  query_local_credential_owner(bool &system, HANDLE &token) {
+    system = false;
+    return OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != FALSE;
   }
 #endif
 
@@ -95,3 +102,24 @@ namespace nvprefs {
   }
 
 }  // namespace nvprefs
+
+std::recursive_mutex &
+remote_connect::paired_enrollment_mutex() {
+  static std::recursive_mutex mutex;
+  return mutex;
+}
+
+std::optional<remote_connect::lan_access::tunnel_scope_t>
+remote_connect::tunnel_scope() {
+  return std::nullopt;
+}
+
+namespace test_support {
+  std::string active_pairing_invite;
+}
+
+std::string
+remote_connect::pairing_invite_id(const remote_connect::connection_source_t &source) {
+  std::lock_guard lock { paired_enrollment_mutex() };
+  return source.kind == source_kind_e::overlay ? test_support::active_pairing_invite : std::string {};
+}

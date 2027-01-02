@@ -5,6 +5,7 @@
 #include <src/file_mapping/file_mapping_ws.h>
 #include <src/file_mapping/file_mapping_rpc.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -159,6 +160,28 @@ TEST(FileMappingWsSessionCore, RejectsUnpairedHelloUuid) {
   EXPECT_TRUE(result.close);
 }
 
+TEST(FileMappingWsSessionCore, RejectsSuccessfulAuthorizationWithExpiredDeadline) {
+  const auto deadline = std::chrono::steady_clock::now() - std::chrono::seconds { 1 };
+  bool authorized = false;
+  file_mapping_ws::session_core_t session {
+    "host",
+    "client-uuid",
+    [&](std::string_view) {
+      authorized = true;
+      return true;
+    }
+  };
+  const auto hello = file_mapping::rpc::make_hello(file_mapping::rpc::endpoint_e::client, "client-uuid", {});
+
+  const auto result = session.handle_text(hello.dump(), deadline);
+  EXPECT_TRUE(authorized);
+  EXPECT_FALSE(result.ok);
+  EXPECT_TRUE(result.close);
+  EXPECT_FALSE(result.reply);
+  EXPECT_EQ(result.error, "file mapping authentication timed out");
+  EXPECT_EQ(session.state(), file_mapping_ws::session_state_e::awaiting_hello);
+}
+
 TEST(FileMappingWsSessionCore, ClosesWhenHelloMappingProviderThrows) {
   file_mapping::operations::execution_context_t context;
   context.mapping_provider = []() -> std::vector<file_mapping::mapping_t> {
@@ -183,12 +206,14 @@ TEST(FileMappingWsSessionCore, RejectsHostHelloEndpoint) {
   EXPECT_TRUE(result.close);
 }
 
+#if defined(_WIN32) || defined(__linux__)
 TEST(FileMappingWsSessionCore, HandlesControlAfterHello) {
   temp_ws_mapping_t tree;
   file_mapping::mapping_t mapping;
   mapping.id = "host-downloads";
   mapping.name = "Host Downloads";
   mapping.local_root = tree.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
 
   file_mapping::operations::execution_context_t context;
   context.mappings.push_back(std::move(mapping));
@@ -226,6 +251,7 @@ TEST(FileMappingWsSessionCore, CancelsKnownJob) {
   mapping.id = "host-downloads";
   mapping.name = "Host Downloads";
   mapping.local_root = tree.root;
+  mapping.root_id = file_mapping::inspect_root(mapping).id;
 
   file_mapping::operations::execution_context_t context;
   context.mappings.push_back(std::move(mapping));
@@ -246,6 +272,7 @@ TEST(FileMappingWsSessionCore, CancelsKnownJob) {
   EXPECT_EQ(cancel_reply["type"].get<std::string>(), "result");
   EXPECT_EQ(cancel_reply["job_id"].get<std::string>(), reply["job_id"].get<std::string>());
 }
+#endif
 
 TEST(FileMappingWsSessionCore, HandlesBinaryAfterHello) {
   file_mapping_ws::session_core_t session;

@@ -34,6 +34,7 @@ namespace telemetry {
     try {
       const auto hour = deps_.now_ms() / 3'600'000;
       std::lock_guard lock { log_mutex_ };
+      if (!consent_now().errors) return;
       auto &window = log_windows_[std::string { component }];
       if (window.hour != hour && window.hour >= 0 && (window.fatal | window.error | window.warning) == 0) window.hour = hour;
       if (window.hour < 0) window.hour = hour;

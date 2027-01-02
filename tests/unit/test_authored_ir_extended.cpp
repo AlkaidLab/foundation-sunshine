@@ -16,7 +16,9 @@ namespace {
   parsed(const std::optional<std::vector<std::uint8_t>> &wire) {
     frame_t frame {};
     EXPECT_TRUE(wire.has_value());
-    if (wire) EXPECT_TRUE(processDs5HapticsIrExtendedStreamPacket(wire->data(), static_cast<int>(wire->size()), capture_extended, &frame));
+    if (wire) {
+      EXPECT_TRUE(processDs5HapticsIrExtendedStreamPacket(wire->data(), static_cast<int>(wire->size()), capture_extended, &frame));
+    }
     return frame;
   }
   std::vector<std::uint8_t>

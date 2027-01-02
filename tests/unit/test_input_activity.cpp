@@ -162,3 +162,20 @@ TEST_F(InputActivityTest, RejectsTruncatedPacketsBeforeReadingEventFields) {
   bytes.resize(sizeof(header) - 1);
   EXPECT_FALSE(tracker.evaluate(reinterpret_cast<PNV_INPUT_HEADER>(bytes.data()), bytes.size()));
 }
+
+TEST_F(InputActivityTest, RevisesCursorShapeWhenSameIdHasNewPixels) {
+  cursor_channel::set_session_enabled(session_id, true);
+  cursor_channel::publish_shape(true, 7, 1, 1, 0, 0, { 0, 0, 0, 255 });
+
+  cursor_channel::snapshot_t first;
+  ASSERT_TRUE(cursor_channel::copy_latest(0, first));
+  ASSERT_TRUE(first.has_shape);
+
+  cursor_channel::publish_shape(true, 7, 1, 1, 0, 0, { 255, 0, 0, 255 });
+
+  cursor_channel::snapshot_t second;
+  ASSERT_TRUE(cursor_channel::copy_latest(first.revision, second));
+  EXPECT_EQ(second.shape_id, first.shape_id);
+  EXPECT_GT(second.shape_revision, first.shape_revision);
+  EXPECT_NE(second.bgra, first.bgra);
+}

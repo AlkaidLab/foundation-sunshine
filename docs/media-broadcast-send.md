@@ -64,7 +64,7 @@ on the wire. Linux keeps its existing GSO/`sendmmsg` path and macOS keeps
 its `sendmsg` path.
 
 Primary source records, reviewed 2026-11-20, are in
-[`source-index.tsv`](../authority/source-index.tsv). The Windows behavior
+[`source-index.tsv`](authority/source-index.tsv). The Windows behavior
 uses MS-WSASENDMSG-20261120 (Return value, Remarks),
 MS-SO-SOCKET-20261120 (SO_SNDTIMEO), MS-OVERLAPPED-IO-20261120 (Overview),
 MS-SENDTO-20261120 (Remarks), MS-UDP-OPTIONS-20261120 (UDP_SEND_MSG_SIZE),

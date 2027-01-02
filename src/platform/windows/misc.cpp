@@ -42,6 +42,7 @@
 #define NTDDI_VERSION NTDDI_WIN10
 #include <Shlwapi.h>
 
+#include "src/remote_connect/windows_service_job.h"
 #include "misc.h"
 
 #include "src/config.h"
@@ -268,13 +269,18 @@ namespace platf {
       &AdministratorsGroup);
     if (ret) {
       if (!CheckTokenMembership(user_token, AdministratorsGroup, &ret)) {
+        // Capture the error before the log statement. BOOST_LOG allocates and formats
+        // the record internally, which resets the thread's last-error value before it
+        // is finally streamed, so reading GetLastError() inline always reported 0.
+        const DWORD last_error = GetLastError();
         ret = false;
-        BOOST_LOG(error) << "Failed to verify token membership for administrative access: " << GetLastError();
+        BOOST_LOG(error) << "Failed to verify token membership for administrative access: " << last_error;
       }
       FreeSid(AdministratorsGroup);
     }
     else {
-      BOOST_LOG(error) << "Unable to allocate SID to check administrative access: " << GetLastError();
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(error) << "Unable to allocate SID to check administrative access: " << last_error;
     }
 
     return ret;
@@ -416,7 +422,9 @@ namespace platf {
     // Elevation - Limited: User is an admin, has UAC enabled.
     // Elevation - Full:    User is an admin, has UAC disabled.
     if (!GetTokenInformation(userToken, TokenElevationType, &elevationType, sizeof(TOKEN_ELEVATION_TYPE), &dwSize)) {
-      BOOST_LOG(debug) << "Retrieving token information failed: " << GetLastError();
+      // Capture before logging: BOOST_LOG may reset the thread's last-error value.
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(debug) << "Retrieving token information failed: " << last_error;
       CloseHandle(userToken);
       return nullptr;
     }
@@ -435,7 +443,9 @@ namespace platf {
       // Retrieve the administrator token that is linked to the limited token
       if (!GetTokenInformation(userToken, TokenLinkedToken, reinterpret_cast<void *>(&linkedToken), sizeof(TOKEN_LINKED_TOKEN), &dwSize)) {
         // If the retrieval failed, log an error message and return null
-        BOOST_LOG(error) << "Retrieving linked token information failed: " << GetLastError();
+        // Capture before logging: BOOST_LOG may reset the thread's last-error value.
+        const DWORD last_error = GetLastError();
+        BOOST_LOG(error) << "Retrieving linked token information failed: " << last_error;
         CloseHandle(userToken);
 
         // There is no scenario where this should be hit, except for an actual error.
@@ -459,6 +469,54 @@ namespace platf {
   HANDLE
   retrieve_interactive_users_token(bool elevated) {
     return retrieve_user_token(elevated, config_session_binding::user_token_purpose_e::gui);
+  }
+
+  bool
+  query_local_credential_owner(bool &system, HANDLE &token) {
+    token = nullptr;
+    HANDLE process_token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &process_token)) return false;
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size;
+    if (!GetTokenInformation(process_token, TokenUser, buffer, sizeof(buffer), &size)) {
+      CloseHandle(process_token);
+      return false;
+    }
+    system = IsWellKnownSid(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, WinLocalSystemSid);
+    if (!system) {
+      token = process_token;
+      return true;
+    }
+    CloseHandle(process_token);
+    const auto selection = find_active_user_session_id();
+    if (selection.query_failed) return false;
+    if (selection.session_id == 0xffffffffu) return true;
+    return WTSQueryUserToken(selection.session_id, &token) != FALSE;
+  }
+
+  std::wstring
+  user_wallpaper_setting(std::wstring &owner) {
+    owner.clear();
+    bool system = false;
+    HANDLE token = nullptr;
+    if (!query_local_credential_owner(system, token) || !token) return {};
+    const auto close = util::fail_guard([&]() { CloseHandle(token); });
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size)) return {};
+    LPWSTR sid = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(buffer)->User.Sid, &sid)) return {};
+    const auto free_sid = util::fail_guard([&]() { LocalFree(sid); });
+    owner = sid;
+    const auto key = owner + L"\\Control Panel\\Desktop";
+    wchar_t path[MAX_PATH] {};
+    size = sizeof(path);
+    if (RegGetValueW(HKEY_USERS, key.c_str(), L"Wallpaper", RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) return {};
+    // Do not probe network paths on behalf of an asset request.
+    if (path[1] != L':' || path[2] != L'\\') return {};
+    wchar_t drive[] { path[0], L':', L'\\', 0 };
+    if (GetDriveTypeW(drive) != DRIVE_FIXED) return {};
+    return path;
   }
 
   bool
@@ -511,7 +569,9 @@ namespace platf {
     // Allocate memory for the SID structure
     SystemSid = LocalAlloc(LMEM_FIXED, dwSize);
     if (SystemSid == nullptr) {
-      BOOST_LOG(error) << "Failed to allocate memory for the SID structure: " << GetLastError();
+      // Capture before logging: BOOST_LOG may reset the thread's last-error value.
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(error) << "Failed to allocate memory for the SID structure: " << last_error;
       return false;
     }
 
@@ -520,12 +580,14 @@ namespace platf {
     if (ret) {
       // Check if the current process token contains this SID
       if (!CheckTokenMembership(nullptr, SystemSid, &ret)) {
-        BOOST_LOG(error) << "Failed to check token membership: " << GetLastError();
+        const DWORD last_error = GetLastError();
+        BOOST_LOG(error) << "Failed to check token membership: " << last_error;
         ret = false;
       }
     }
     else {
-      BOOST_LOG(error) << "Failed to create a SID for the local system account. This may happen if the system is out of memory or if the SID buffer is too small: " << GetLastError();
+      const DWORD last_error = GetLastError();
+      BOOST_LOG(error) << "Failed to create a SID for the local system account. This may happen if the system is out of memory or if the SID buffer is too small: " << last_error;
     }
 
     // Free the memory allocated for the SID structure
@@ -673,8 +735,9 @@ namespace platf {
 
   LPPROC_THREAD_ATTRIBUTE_LIST
   allocate_proc_thread_attr_list(DWORD attribute_count) {
-    SIZE_T size;
+    SIZE_T size = 0;
     InitializeProcThreadAttributeList(NULL, attribute_count, 0, &size);
+    if (size == 0) return nullptr;
 
     auto list = (LPPROC_THREAD_ATTRIBUTE_LIST) HeapAlloc(GetProcessHeap(), 0, size);
     if (list == NULL) {
@@ -774,15 +837,13 @@ namespace platf {
 
   /**
    * @brief Create a `STARTUPINFOEXW` structure for launching a process.
+   * @param startup_info The caller owns this storage for the lifetime of the attribute list.
    * @param file A pointer to a `FILE` object that will be used as the standard output and error for the new process, or null if not needed.
-   * @param job A job object handle to insert the new process into. This pointer must remain valid for the life of this startup info!
+   * @param job A job object handle to insert the new process into. This pointer must remain valid for the life of this startup info.
    * @param ec A reference to a `std::error_code` object that will store any error that occurred during the creation of the structure.
-   * @return A structure that contains information about how to launch the new process.
    */
-  STARTUPINFOEXW
-  create_startup_info(FILE *file, HANDLE *job, std::error_code &ec) {
-    // Initialize a zeroed-out STARTUPINFOEXW structure and set its size
-    STARTUPINFOEXW startup_info = {};
+  void
+  create_startup_info(STARTUPINFOEXW &startup_info, FILE *file, HANDLE *job, std::error_code &ec, std::size_t job_count = 1) {
     startup_info.StartupInfo.cb = sizeof(startup_info);
 
     // Allocate a process attribute list with space for 2 elements
@@ -790,7 +851,7 @@ namespace platf {
     if (startup_info.lpAttributeList == NULL) {
       // If the allocation failed, set ec to an appropriate error code and return the structure
       ec = std::make_error_code(std::errc::not_enough_memory);
-      return startup_info;
+      return;
     }
 
     if (file) {
@@ -808,13 +869,16 @@ namespace platf {
       //
       // Note: The value we point to here must be valid for the lifetime of the attribute list,
       // so we need to point into the STARTUPINFO instead of our log_file_variable on the stack.
-      UpdateProcThreadAttribute(startup_info.lpAttributeList,
-        0,
-        PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        &startup_info.StartupInfo.hStdOutput,
-        sizeof(startup_info.StartupInfo.hStdOutput),
-        NULL,
-        NULL);
+      if (!UpdateProcThreadAttribute(startup_info.lpAttributeList,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            &startup_info.StartupInfo.hStdOutput,
+            sizeof(startup_info.StartupInfo.hStdOutput),
+            nullptr,
+            nullptr)) {
+        ec = {static_cast<int>(GetLastError()), std::system_category()};
+        return;
+      }
     }
 
     if (job) {
@@ -822,16 +886,16 @@ namespace platf {
       //
       // Note: The value we point to here must be valid for the lifetime of the attribute list,
       // so we take a HANDLE* instead of just a HANDLE to use the caller's stack storage.
-      UpdateProcThreadAttribute(startup_info.lpAttributeList,
-        0,
-        PROC_THREAD_ATTRIBUTE_JOB_LIST,
-        job,
-        sizeof(*job),
-        NULL,
-        NULL);
+      if (!UpdateProcThreadAttribute(startup_info.lpAttributeList,
+            0,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            job,
+            sizeof(*job) * job_count,
+            nullptr,
+            nullptr)) {
+        ec = {static_cast<int>(GetLastError()), std::system_category()};
+      }
     }
-
-    return startup_info;
   }
 
   bool
@@ -1240,6 +1304,30 @@ namespace platf {
     return cmd_string;
   }
 
+  // Validate the primary token used by the verified runtime. A failure to
+  // identify the account must not fall back to launching as LocalSystem.
+  static bool
+  token_is_non_system_administrator(HANDLE token) {
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size) ||
+        IsWellKnownSid(reinterpret_cast<const TOKEN_USER *>(buffer)->User.Sid, WinLocalSystemSid)) {
+      return false;
+    }
+
+    // A limited administrator token has the group deny-only.
+    HANDLE impersonation_token = nullptr;
+    if (!DuplicateToken(token, SecurityIdentification, &impersonation_token)) return false;
+    const auto close = util::fail_guard([&]() { CloseHandle(impersonation_token); });
+    return IsUserAdmin(impersonation_token);
+  }
+
+  static bp::child
+  launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
+                 const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
+                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job = nullptr,
+                 PROCESS_INFORMATION *suspended = nullptr);
+
   /**
    * @brief Run a command on the users profile.
    *
@@ -1257,6 +1345,35 @@ namespace platf {
    */
   bp::child
   run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+    const HANDLE job = group ? group->native_handle() : nullptr;
+    if (group && (!job || job == INVALID_HANDLE_VALUE)) {
+      ec = std::make_error_code(std::errc::invalid_argument);
+      return {};
+    }
+    return launch_command(elevated, interactive, cmd, working_dir, env, file, ec, job, {}, elevated_command_token_e::user_session);
+  }
+
+  suspended_job_process_t
+  create_suspended_elevated_process_in_job(const std::filesystem::path &application, const std::string &cmd,
+                                          boost::filesystem::path &working_dir, const bp::environment &env,
+                                          std::error_code &ec, HANDLE job, elevated_command_token_e token_source, HANDLE parent_job) {
+    if (!application.is_absolute() || !job || job == INVALID_HANDLE_VALUE ||
+        (token_source == elevated_command_token_e::system_session && !parent_job)) {
+      ec = std::make_error_code(std::errc::invalid_argument);
+      return {};
+    }
+    PROCESS_INFORMATION info {};
+    launch_command(true, false, cmd, working_dir, env, nullptr, ec, job, application, token_source, parent_job, &info);
+    return {info.hProcess, info.hThread};
+  }
+
+  static bp::child
+  launch_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir,
+                 const bp::environment &env, FILE *file, std::error_code &ec, HANDLE job,
+                 const std::filesystem::path &application, elevated_command_token_e token_source, HANDLE parent_job,
+                 PROCESS_INFORMATION *suspended) {
+    const bool exact = !application.empty();
+    const auto *application_name = exact ? application.c_str() : nullptr;
     std::wstring start_dir = working_dir.wstring();
 
     // Validate lpCurrentDirectory before CreateProcessW for an actionable log entry.
@@ -1276,26 +1393,22 @@ namespace platf {
       }
     }
 
-    HANDLE job = group ? group->native_handle() : nullptr;
-    STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
-    PROCESS_INFORMATION process_info;
+    STARTUPINFOEXW startup_info {};
+    HANDLE jobs[] {parent_job ? parent_job : job, job};
+    create_startup_info(startup_info, file, job ? jobs : nullptr, ec, parent_job ? 2 : 1);
+    auto attr_list_free = util::fail_guard([list = startup_info.lpAttributeList]() {
+      if (list) free_proc_thread_attr_list(list);
+    });
+    if (ec) return {};
+    PROCESS_INFORMATION process_info {};
 
     // Clone the environment to create a local copy. Boost.Process (bp) shares the environment with all spawned processes.
     // Since we're going to modify the 'env' variable by merging user-specific environment variables into it,
     // we make a clone to prevent side effects to the shared environment.
     bp::environment cloned_env = env;
 
-    if (ec) {
-      // In the event that startup_info failed, return a blank child process.
-      return bp::child();
-    }
-
-    // Use RAII to ensure the attribute list is freed when we're done with it
-    auto attr_list_free = util::fail_guard([list = startup_info.lpAttributeList]() {
-      free_proc_thread_attr_list(list);
-    });
-
     DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
+    if (suspended) creation_flags |= CREATE_SUSPENDED;
 
     // Create a new console for interactive processes and use no console for non-interactive processes
     creation_flags |= interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
@@ -1313,10 +1426,11 @@ namespace platf {
 
     // Temporarily prepend the specified working directory to PATH to ensure CreateProcess()
     // will (preferentially) find binaries that reside in the working directory.
-    sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
+    if (!exact) sunshine_wenv[path_var_name].assign(start_dir + L";" + old_path_val);
 
     // Restore the old PATH value for our process when we're done here
     auto restore_path = util::fail_guard([&]() {
+      if (exact) return;
       if (old_path_val.empty()) {
         sunshine_wenv[path_var_name].clear();
       }
@@ -1325,8 +1439,54 @@ namespace platf {
       }
     });
 
-    BOOL ret;
-    if (is_running_as_system()) {
+    BOOL ret = FALSE;
+    DWORD launch_error = ERROR_SUCCESS;
+    if (token_source == elevated_command_token_e::system_session) {
+      using remote_connect::windows_service_job::handle_t;
+      using remote_connect::windows_service_job::process_environment_name;
+      std::array<wchar_t, 16> pid_text {};
+      const auto length = GetEnvironmentVariableW(process_environment_name, pid_text.data(), static_cast<DWORD>(pid_text.size()));
+      if (!is_running_as_system() || !length || length >= pid_text.size()) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+      wchar_t *end = nullptr;
+      const auto pid = std::wcstoul(pid_text.data(), &end, 10);
+      DWORD session = 0;
+      if (!pid || *end || !ProcessIdToSessionId(pid, &session) || session != 0) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+
+      const auto report_error = [&ec](std::string_view operation) {
+        ec = {static_cast<int>(GetLastError()), std::system_category()};
+        if (!ec) ec = std::make_error_code(std::errc::permission_denied);
+        BOOST_LOG(warning) << operation << " for the background process: " << ec.value();
+      };
+      handle_t service(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
+      HANDLE current = nullptr;
+      HANDLE token = nullptr;
+      alignas(TOKEN_USER) std::array<std::byte, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> user {};
+      DWORD user_size = 0;
+      if (!service || !OpenProcessToken(service.get(), TOKEN_QUERY | TOKEN_DUPLICATE, &current)) {
+        report_error("Opening the service token");
+      } else if (!GetTokenInformation(current, TokenUser, user.data(), static_cast<DWORD>(user.size()), &user_size) ||
+                 !IsWellKnownSid(reinterpret_cast<const TOKEN_USER *>(user.data())->User.Sid, WinLocalSystemSid)) {
+        ec = std::make_error_code(std::errc::permission_denied);
+      } else if (!DuplicateTokenEx(current, TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY,
+                                   nullptr, SecurityImpersonation, TokenPrimary, &token)) {
+        report_error("DuplicateTokenEx");
+      } else {
+        auto env_block = create_environment_block(cloned_env);
+        auto wcmd = from_utf8(cmd);
+        ret = CreateProcessAsUserW(token, application_name, wcmd.data(), nullptr, nullptr, FALSE, creation_flags,
+                                   env_block.data(), start_dir.c_str(), &startup_info.StartupInfo, &process_info);
+        if (!ret) report_error("CreateProcessAsUserW");
+      }
+      if (token) CloseHandle(token);
+      if (current) CloseHandle(current);
+      if (ec) return {};
+    } else if (token_source == elevated_command_token_e::user_session && is_running_as_system()) {
       // Duplicate the current user's token
       HANDLE user_token = retrieve_users_token(elevated);
       if (!user_token) {
@@ -1340,8 +1500,13 @@ namespace platf {
         CloseHandle(user_token);
       });
 
+      if (exact && !token_is_non_system_administrator(user_token)) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+
       // Populate env with user-specific environment variables
-      if (!merge_user_environment_block(cloned_env, user_token)) {
+      if (!exact && !merge_user_environment_block(cloned_env, user_token)) {
         ec = std::make_error_code(std::errc::not_enough_memory);
         return bp::child();
       }
@@ -1350,11 +1515,11 @@ namespace platf {
       ec = impersonate_current_user(user_token, [&]() {
         std::wstring env_block = create_environment_block(cloned_env);
         // Expand environment variables in the command using cloned_env (which contains SUNSHINE_* vars)
-        std::string expanded_cmd = expand_env_vars_in_cmd(cmd, cloned_env);
-        std::wstring wcmd = resolve_command_string(expanded_cmd, start_dir, user_token, creation_flags);
+        std::wstring wcmd = exact ? from_utf8(cmd) :
+                                    resolve_command_string(expand_env_vars_in_cmd(cmd, cloned_env), start_dir, user_token, creation_flags);
         ret = CreateProcessAsUserW(user_token,
-          NULL,
-          (LPWSTR) wcmd.c_str(),
+          application_name,
+          wcmd.data(),
           NULL,
           NULL,
           !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES),
@@ -1363,6 +1528,7 @@ namespace platf {
           start_dir.empty() ? NULL : start_dir.c_str(),
           (LPSTARTUPINFOW) &startup_info,
           &process_info);
+        if (!ret) launch_error = GetLastError();
       });
     }
     // Otherwise, launch the process using CreateProcessW()
@@ -1378,18 +1544,23 @@ namespace platf {
         CloseHandle(process_token);
       });
 
+      if (exact && !token_is_non_system_administrator(process_token)) {
+        ec = std::make_error_code(std::errc::permission_denied);
+        return {};
+      }
+
       // Populate env with user-specific environment variables
-      if (!merge_user_environment_block(cloned_env, process_token)) {
+      if (!exact && !merge_user_environment_block(cloned_env, process_token)) {
         ec = std::make_error_code(std::errc::not_enough_memory);
         return bp::child();
       }
 
       std::wstring env_block = create_environment_block(cloned_env);
       // Expand environment variables in the command using cloned_env (which contains SUNSHINE_* vars)
-      std::string expanded_cmd = expand_env_vars_in_cmd(cmd, cloned_env);
-      std::wstring wcmd = resolve_command_string(expanded_cmd, start_dir, NULL, creation_flags);
-      ret = CreateProcessW(NULL,
-        (LPWSTR) wcmd.c_str(),
+      std::wstring wcmd = exact ? from_utf8(cmd) :
+                                  resolve_command_string(expand_env_vars_in_cmd(cmd, cloned_env), start_dir, NULL, creation_flags);
+      ret = CreateProcessW(application_name,
+        wcmd.data(),
         NULL,
         NULL,
         !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES),
@@ -1398,8 +1569,14 @@ namespace platf {
         start_dir.empty() ? NULL : start_dir.c_str(),
         (LPSTARTUPINFOW) &startup_info,
         &process_info);
+      if (!ret) launch_error = GetLastError();
     }
 
+    if (ret && suspended) {
+      *suspended = process_info;
+      return {};
+    }
+    if (!ret && launch_error != ERROR_SUCCESS) SetLastError(launch_error);
     // Use the results of the launch to create a bp::child object
     return create_boost_child_from_results(ret, cmd, ec, process_info);
   }

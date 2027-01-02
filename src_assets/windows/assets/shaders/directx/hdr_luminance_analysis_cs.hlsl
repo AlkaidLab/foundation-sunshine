@@ -9,15 +9,9 @@
  *   converted PQ/HLG P010 plane views. Full-frame inputs are partitioned into
  *   disjoint cells so extrema and the average cover every active picture pixel.
  *
- * Output: Per-group scalar reductions in a structured buffer, plus a frame-global
- *   histogram accumulated by atomics. The PQ-domain sum is accumulated per pixel
- *   rather than taken from the histogram: the histogram is populated from one
- *   representative sample per cell, which describes the distribution the percentiles
- *   read but is not an exact mean.
- *   Each thread group (16x16 = 256 threads) processes one tile, writes
- *   {min, max, sum, sum of PQ, count} of maxRGB values to the output buffer, and folds
- *   its local PQ-domain histogram into the global one with one atomic per occupied bin.
- *   A second-pass shader reduces the per-tile scalars to one result.
+ * Output: Per-group scalar reductions. For full-frame inputs this pass also builds
+ *   the global PQ histogram from each pixel. For snapshots the P010 converter
+ *   has already accumulated those votes. Pass 2 reduces the per-tile scalars.
  *
  * Histogram: 256 uniform bins in normalized PQ signal space.
  *   HDR Vivid variance is P90-P10 in PQ space; PQ-domain bins retain useful
@@ -32,15 +26,8 @@
 // scRGB to nits conversion factor
 static const float SCRGB_NITS_PER_UNIT = 80.0;
 
-// Histogram parameters
-static const uint HISTOGRAM_BINS = 256;
-
 // Input texture (scRGB FP16)
 Texture2D<float4> inputTexture : register(t0);
-
-// Per-cell average PQ-coded maxRGB, written alongside the cell statistics above.
-// Only bound on the snapshot path; the full-frame fallback below computes its own.
-Texture2D<float> cellPqAverage : register(t1);
 
 cbuffer AnalysisParams : register(b0) {
     uint analysisWidth;
@@ -66,8 +53,9 @@ RWStructuredBuffer<GroupResult> groupResults : register(u0);
 
 // Frame-global 256-bin histogram. Each group folds its local histogram in with one
 // atomic per *occupied* bin, so pass 2 never has to merge per-tile histograms.
-// Cleared by the host before every dispatch.
+// Cleared once per sample before its first histogram writer.
 RWBuffer<uint> globalHistogram : register(u1);
+#include "include/hdr_analysis_histogram.hlsl"
 
 // Shared memory for intra-group parallel reduction
 groupshared float gs_min[256];
@@ -75,7 +63,6 @@ groupshared float gs_max[256];
 groupshared float gs_sum[256];
 groupshared float gs_sum_pq[256];
 groupshared uint  gs_count[256];
-groupshared uint  gs_histogram[HISTOGRAM_BINS];
 
 float HdrAnalysisMaxRgbNits(float3 sc_rgb)
 {
@@ -92,15 +79,15 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
              uint  GIndex : SV_GroupIndex)
 {
     // Initialize shared histogram bins (one bin per thread).
-    if (GIndex < HISTOGRAM_BINS) {
-        gs_histogram[GIndex] = 0;
+    if (inputMode != 1) {
+        hdr_histogram_bins[GIndex] = 0;
+        GroupMemoryBarrierWithGroupSync();
     }
 
     float minMaxRGB_nits = 10000.0;
     float maxMaxRGB_nits = 0.0;
     float sumMaxRGB_nits = 0.0;
     float sumMaxRGB_pq = 0.0;
-    float representativeMaxRGB_nits = 0.0;
     uint pixelCount = 0;
     bool valid = (DTid.x < analysisWidth && DTid.y < analysisHeight);
 
@@ -117,13 +104,12 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
             // A downscaled VPE output can be smaller than the allocated analysis grid.
             valid = false;
         } else if (inputMode == 1) {
-            // R/G/B/A = cell min/max/average/representative maxRGB nits.
+            // R/G/B/A = cell min/max/mean maxRGB nits and mean PQ(maxRGB).
             float4 cellStats = inputTexture.Load(int3(analysisPosition, 0));
             minMaxRGB_nits = cellStats.r;
             maxMaxRGB_nits = cellStats.g;
             sumMaxRGB_nits = cellStats.b * pixelCount;
-            sumMaxRGB_pq = cellPqAverage.Load(int3(analysisPosition, 0)) * pixelCount;
-            representativeMaxRGB_nits = cellStats.a;
+            sumMaxRGB_pq = cellStats.a * pixelCount;
         } else {
             // Full-frame fallback: scan a disjoint integer partition. The union of
             // all cells covers every source pixel exactly once, including non-integer
@@ -134,12 +120,11 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
                     minMaxRGB_nits = min(minMaxRGB_nits, maxrgb_nits);
                     maxMaxRGB_nits = max(maxMaxRGB_nits, maxrgb_nits);
                     sumMaxRGB_nits += maxrgb_nits;
-                    sumMaxRGB_pq += NitsToPQ(maxrgb_nits.xxx).x;
+                    float pq = NitsToPQ(maxrgb_nits.xxx).x;
+                    sumMaxRGB_pq += pq;
+                    AddHdrHistogramSample(pq);
                 }
             }
-
-            uint2 representativePosition = (cellBegin + cellEnd - 1) / 2;
-            representativeMaxRGB_nits = LoadAnalysisMaxRgbNits(representativePosition);
         }
     }
 
@@ -149,15 +134,6 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
     gs_sum[GIndex] = valid ? sumMaxRGB_nits : 0.0;
     gs_sum_pq[GIndex] = valid ? sumMaxRGB_pq : 0.0;
     gs_count[GIndex] = valid ? pixelCount : 0u;
-
-    GroupMemoryBarrierWithGroupSync();
-
-    // Accumulate into shared histogram using atomic add
-    if (valid) {
-        float maxRGB_pq = NitsToPQ(representativeMaxRGB_nits.xxx).x;
-        uint bin = min((uint)(maxRGB_pq * HISTOGRAM_BINS), HISTOGRAM_BINS - 1);
-        InterlockedAdd(gs_histogram[bin], pixelCount);
-    }
 
     GroupMemoryBarrierWithGroupSync();
 
@@ -190,10 +166,5 @@ void main_cs(uint3 DTid : SV_DispatchThreadID,
         groupResults[groupIndex] = result;
     }
 
-    // Fold this tile's histogram into the frame-global one. Only occupied bins need an
-    // atomic: a 16x16 tile usually spans a handful of bins, not all 128, so in practice
-    // this is a few atomics per group rather than one per bin.
-    if (GIndex < HISTOGRAM_BINS && gs_histogram[GIndex] != 0) {
-        InterlockedAdd(globalHistogram[GIndex], gs_histogram[GIndex]);
-    }
+    if (inputMode != 1) MergeHdrHistogramBin(GIndex);
 }

@@ -29,12 +29,16 @@
 #ifdef _WIN32
   #include <aclapi.h>
   #include <windows.h>
+  #include <wtsapi32.h>
 #else
+  #include <cerrno>
+  #include <fcntl.h>
   #include <sys/stat.h>
+  #include <unistd.h>
 #endif
 
 #include <chrono>
-#include <condition_variable>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -60,10 +64,14 @@ namespace confighttp::local_auth_token {
     };
 
     std::mutex monitor_mutex;
-    std::condition_variable monitor_condition;
+    HANDLE monitor_wake = nullptr;  // protected by token_mutex; closed after join
     bool monitor_stop = false;
     std::thread monitor_thread;
     user_identity_t current_identity;
+    constexpr auto identity_interval = std::chrono::seconds(3);
+    std::chrono::steady_clock::time_point confirmed_at;
+    std::atomic_uint64_t session_generation {0};
+    std::uint64_t confirmed_generation = 0;
 #endif
 
     std::filesystem::path
@@ -133,20 +141,9 @@ namespace confighttp::local_auth_token {
       // Resolve its interactive user through WTS; user-mode uses its own SID
       // [ds5-ms-wts-active-20261107] [ds5-ms-wts-query-20261107]
       // [ds5-ms-token-user-20261107].
-      identity.system = platf::is_running_as_system();
       HANDLE token = nullptr;
-      if (identity.system) {
-        token = platf::retrieve_interactive_users_token(false);
-        if (!token) {
-          // A service can start before an interactive user logs on. In that state
-          // the DACL intentionally contains only SYSTEM and Administrators.
-          identity.sid.clear();
-          return true;
-        }
-      }
-      else if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-        return false;
-      }
+      if (!platf::query_local_credential_owner(identity.system, token)) return false;
+      if (!token) return identity.system;  // confirmed sign-in screen: SYSTEM/admin ACL
 
       const bool ok = sid_from_token(token, identity.sid);
       CloseHandle(token);
@@ -244,24 +241,16 @@ namespace confighttp::local_auth_token {
     bool
     write_token_file(const std::filesystem::path &path, const std::string &token) {
       const auto temporary = temporary_path(path);
-      {
-        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-        if (!output) return false;
-        output.write(token.data(), static_cast<std::streamsize>(token.size()));
-        output.flush();
-        if (!output) {
-          std::error_code ignored;
-          std::filesystem::remove(temporary, ignored);
-          return false;
-        }
+      const int fd = ::open(temporary.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, S_IRUSR | S_IWUSR);
+      if (fd < 0) return false;
+      std::size_t offset = 0;
+      while (offset < token.size()) {
+        const auto count = ::write(fd, token.data() + offset, token.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        offset += static_cast<std::size_t>(count);
       }
-
-      std::error_code permission_error;
-      std::filesystem::permissions(temporary,
-        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-        std::filesystem::perm_options::replace,
-        permission_error);
-      if (permission_error) {
+      if (::close(fd) != 0 || offset != token.size()) {
         std::error_code ignored;
         std::filesystem::remove(temporary, ignored);
         return false;
@@ -274,7 +263,7 @@ namespace confighttp::local_auth_token {
         std::filesystem::remove(temporary, ignored);
         return false;
       }
-      return ::chmod(path.c_str(), S_IRUSR | S_IWUSR) == 0;
+      return true;
     }
 #endif
   }  // namespace
@@ -300,23 +289,72 @@ namespace confighttp::local_auth_token {
       return true;
     }
 
-    void
-    refresh_user_identity() {
+    // token_mutex serializes identity checks, publication and authentication.
+    bool
+    refresh_identity_locked() {
+      const auto generation = session_generation.load();
+      const auto started = std::chrono::steady_clock::now();
       user_identity_t identity;
       if (!query_user_identity(identity)) {
-        std::lock_guard lock(token_mutex);
+        if (!current_token.empty()) BOOST_LOG(warning) << "Local Web UI identity could not be confirmed; revoking local access";
         current_token.clear();
-        BOOST_LOG(error) << "Could not determine the Windows token file user; local API access is disabled";
-        return;
+        return false;
       }
+      if (generation != session_generation.load()) return false;
+      if (current_token.empty() || !same_identity(identity, current_identity)) {
+        current_token.clear();
+        if (!rotate_token_locked(identity)) return false;
+      }
+      confirmed_at = started;
+      confirmed_generation = generation;
+      return generation == session_generation.load();
+    }
 
-      std::lock_guard lock(token_mutex);
-      if (!current_token.empty() && same_identity(identity, current_identity)) {
-        return;
+    LRESULT CALLBACK
+    token_window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+      if (message == WM_WTSSESSION_CHANGE) {
+        ++session_generation;
+        return 0;
       }
-      current_token.clear();
-      if (!rotate_token_locked(identity)) {
-        BOOST_LOG(error) << "Could not rotate the local Web UI token after the interactive user changed";
+      return DefWindowProcW(window, message, wparam, lparam);
+    }
+
+    void
+    monitor_identity(HANDLE wake) {
+      WNDCLASSW wc {};
+      wc.lpfnWndProc = token_window_proc;
+      wc.hInstance = GetModuleHandleW(nullptr);
+      wc.lpszClassName = L"SunshineLocalCredentialMonitor";
+      ATOM atom = 0;
+      HWND window = nullptr;
+      bool subscribed = false;
+      auto cleanup = util::fail_guard([&] {
+        if (subscribed) WTSUnRegisterSessionNotification(window);
+        if (window) DestroyWindow(window);
+        if (atom) UnregisterClassW(wc.lpszClassName, wc.hInstance);
+      });
+      bool check = true;
+      for (;;) {
+        if (!atom) atom = RegisterClassW(&wc);
+        if (!window && atom) window = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+        if (window && !subscribed) subscribed = WTSRegisterSessionNotification(window, NOTIFY_FOR_ALL_SESSIONS) != FALSE;
+        DWORD timeout = INFINITE;
+        {
+          std::lock_guard lock(token_mutex);
+          if (monitor_stop) return;
+          if (check || current_token.empty() || confirmed_generation != session_generation.load()) refresh_identity_locked();
+          if (!current_token.empty() && !current_identity.system) return;
+          if (!subscribed || current_token.empty()) timeout = static_cast<DWORD>(std::chrono::milliseconds(identity_interval).count());
+        }
+        const auto result = MsgWaitForMultipleObjectsEx(1, &wake, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        check = result == WAIT_TIMEOUT || result == WAIT_OBJECT_0;
+        if (result == WAIT_FAILED) {
+          BOOST_LOG(error) << "Local credential notification wait failed: " << GetLastError();
+          if (WaitForSingleObject(wake, 3000) == WAIT_FAILED) return;
+          check = true;
+        }
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
       }
     }
   }  // namespace
@@ -326,13 +364,10 @@ namespace confighttp::local_auth_token {
   initialize() {
     std::lock_guard lock(token_mutex);
 #ifdef _WIN32
-    user_identity_t identity;
-    if (!query_user_identity(identity)) {
-      current_token.clear();
-      BOOST_LOG(error) << "Could not determine the Windows token file user";
-      return false;
-    }
-#endif
+    monitor_stop = false;
+    current_token.clear();
+    return refresh_identity_locked();
+#else
     const auto random = crypto::rand(token_bytes);
     if (random.size() != token_bytes) {
       current_token.clear();
@@ -344,23 +379,15 @@ namespace confighttp::local_auth_token {
     const auto path = token_path();
     std::error_code directory_error;
     std::filesystem::create_directories(path.parent_path(), directory_error);
-    if (directory_error ||
-#ifdef _WIN32
-        !write_token_file(path, token, identity)
-#else
-        !write_token_file(path, token)
-#endif
-    ) {
+    if (directory_error || !write_token_file(path, token)) {
       current_token.clear();
       BOOST_LOG(error) << "Could not publish the local Web UI token file";
       return false;
     }
 
     current_token = token;
-#ifdef _WIN32
-    current_identity = std::move(identity);
-#endif
     return true;
+#endif
   }
 
   bool
@@ -380,34 +407,51 @@ namespace confighttp::local_auth_token {
 #ifdef _WIN32
     std::lock_guard lock(monitor_mutex);
     if (monitor_thread.joinable()) return;
-    monitor_stop = false;
-    monitor_thread = std::thread([] {
-      std::unique_lock lock(monitor_mutex);
-      while (!monitor_condition.wait_for(lock, std::chrono::seconds(3), [] { return monitor_stop; })) {
-        lock.unlock();
-        refresh_user_identity();
-        lock.lock();
-      }
-    });
+    std::lock_guard state_lock(token_mutex);
+    if (monitor_stop || (!current_token.empty() && !current_identity.system)) return;
+    monitor_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!monitor_wake) {
+      current_token.clear();
+      BOOST_LOG(error) << "Unable to start local credential monitor: " << GetLastError();
+      return;
+    }
+    monitor_thread = std::thread(monitor_identity, monitor_wake);
 #endif
   }
 
   void
   stop_monitor() {
 #ifdef _WIN32
+    std::lock_guard lifecycle_lock(monitor_mutex);
     {
-      std::lock_guard lock(monitor_mutex);
+      std::lock_guard lock(token_mutex);
       monitor_stop = true;
+      current_token.clear();
+      if (monitor_wake) SetEvent(monitor_wake);
     }
-    monitor_condition.notify_all();
     if (monitor_thread.joinable()) monitor_thread.join();
+    std::lock_guard lock(token_mutex);
+    if (monitor_wake) CloseHandle(monitor_wake);
+    monitor_wake = nullptr;
 #endif
   }
 
   bool
   matches(const std::string_view candidate) {
     std::lock_guard lock(token_mutex);
-    return !current_token.empty() && candidate.size() == current_token.size() &&
-           CRYPTO_memcmp(candidate.data(), current_token.data(), current_token.size()) == 0;
+    const auto equal = [&] {
+      return !current_token.empty() && candidate.size() == current_token.size() &&
+             CRYPTO_memcmp(candidate.data(), current_token.data(), current_token.size()) == 0;
+    };
+#ifdef _WIN32
+    if (monitor_stop || !equal()) return false;
+    if (!current_identity.system || (confirmed_generation == session_generation.load() &&
+          std::chrono::steady_clock::now() - confirmed_at < identity_interval)) return true;
+    if (!refresh_identity_locked()) {
+      if (monitor_wake) SetEvent(monitor_wake);
+      return false;
+    }
+#endif
+    return equal();
   }
 }  // namespace confighttp::local_auth_token

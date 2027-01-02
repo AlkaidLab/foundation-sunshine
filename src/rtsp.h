@@ -4,16 +4,21 @@
  */
 #pragma once
 
+#include "video_bit_depth.h"
+
 #include <chrono>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <boost/function.hpp>
 #include <boost/process/v1.hpp>
 
 #include "crypto.h"
+#include "display_device/physical_screen_mode.h"
 #include "hdr/client_display_capabilities.h"
 #include "image_enhancement/config.h"
 #include "launch_session_manager.h"
@@ -74,6 +79,10 @@ namespace rtsp_stream {
     // Shared with the active stream after RTSP allocation; released on failure/expiry.
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
+    std::shared_ptr<std::atomic_bool> privacy_lease;
+    // One per launch, even when the same client reconnects. Deferred display
+    // requests observe this weakly across the RTSP handoff to the video stream.
+    std::shared_ptr<std::atomic_bool> display_request_alive = std::make_shared<std::atomic_bool>(true);
 
     bool host_audio;
     std::string unique_id;
@@ -83,6 +92,16 @@ namespace rtsp_stream {
     int fps;
     int gcmap;
     int appid;
+    // Snapshot captured by the process owner, enforced only for opt-in recovery.
+    std::string app_instance;
+    bool require_same_instance = false;
+    // Rollback follows the ordinary display preparation across same-instance retries.
+    bool owns_resume_display = false;
+
+    bool matches_instance(int running_id, const std::string &instance) const {
+      return !require_same_instance ||
+             (running_id > 0 && running_id == appid && !instance.empty() && instance == app_instance);
+    }
     int surround_info;
     std::string surround_params;
     bool continuous_audio;
@@ -90,6 +109,7 @@ namespace rtsp_stream {
     bool enable_sops;
     bool enable_mic { false };
     bool use_vdd;
+    display_device::physical_screen_mode_e physical_screen_mode { display_device::physical_screen_mode_e::follow_host };
     int custom_screen_mode;
 
     // Client-declared intent to use the on-screen touch keyboard during the
@@ -151,6 +171,13 @@ namespace rtsp_stream {
     /// One-shot dynamic HDR negotiation result (hdr::to_wire value and
     /// fallback reason name, empty when none), echoed in the first ANNOUNCE
     /// 200 response and its idempotent retries alike.
+    video::depth::selection_t negotiated_depth {};
+
+    template <class Reserve>
+    video::depth::selection_t select_depth(std::string_view request, int codec, int chroma, Reserve reserve) const {
+      if (control_only) return {8, request == "10" ? "pipeline-unsupported" : nullptr};
+      return video::depth::select(request, codec, chroma, reserve);
+    }
     int negotiated_dynamic_hdr_format { 0 };
     std::string negotiated_dynamic_hdr_fallback;
     bool mat_live_described { false };
@@ -202,6 +229,21 @@ namespace rtsp_stream {
    */
   bool
   session_starting_or_active();
+
+  /**
+   * @brief Check whether an NVHTTP launch or resume is being prepared, or a ticket awaits its RTSP handshake:
+   *        such a stream owns the display from its first display step.
+   */
+  bool
+  session_starting();
+
+  /// Includes stopped sessions still joining and deciding whether to restore the display.
+  bool
+  session_busy();
+
+  /// Recheck deferred display restoration on the task pool, off the RTSP loop.
+  void
+  restore_deferred_display_state_async() noexcept;
 
   /**
    * @brief Terminates all streaming sessions on the RTSP execution context.

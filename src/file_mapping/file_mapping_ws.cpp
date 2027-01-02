@@ -108,7 +108,9 @@ namespace file_mapping_ws {
   }
 
   inbound_result_t
-  session_core_t::handle_text(std::string_view text) {
+  session_core_t::handle_text(
+    std::string_view text,
+    std::optional<std::chrono::steady_clock::time_point> authentication_deadline) {
     if (state_ == session_state_e::closed) {
       return inbound_fail("session is closed", true);
     }
@@ -122,7 +124,7 @@ namespace file_mapping_ws {
       if (parsed.type != file_mapping::rpc::message_type_e::hello) {
         return inbound_fail("first control message must be hello", true);
       }
-      return handle_hello(parsed.body);
+      return handle_hello(parsed.body, authentication_deadline);
     }
 
     if (parsed.type == file_mapping::rpc::message_type_e::job_status) {
@@ -258,7 +260,9 @@ namespace file_mapping_ws {
   }
 
   inbound_result_t
-  session_core_t::handle_hello(const nlohmann::json &body) {
+  session_core_t::handle_hello(
+    const nlohmann::json &body,
+    std::optional<std::chrono::steady_clock::time_point> authentication_deadline) {
     if (!body.contains("endpoint") || !body["endpoint"].is_string()) {
       return inbound_fail("hello missing endpoint", true);
     }
@@ -283,6 +287,10 @@ namespace file_mapping_ws {
       return inbound_fail("hello client_uuid is not paired", true);
     }
 
+    // A synchronous authorizer can hold the I/O thread past the timer's expiry.
+    if (authentication_deadline && std::chrono::steady_clock::now() >= *authentication_deadline) {
+      return inbound_fail("file mapping authentication timed out", true);
+    }
     state_ = session_state_e::ready;
     operations_context_.peer_uuid = peer_uuid_;
 
@@ -295,7 +303,9 @@ namespace file_mapping_ws {
       reply["mappings"] = nlohmann::json::array();
       for (const auto &mapping : current_mappings(operations_context_)) {
         if (mapping.clients.empty() || std::find(mapping.clients.begin(), mapping.clients.end(), peer_uuid_) != mapping.clients.end()) {
-          reply["mappings"].push_back(file_mapping::operations::mapping_to_json(mapping));
+          if (file_mapping::inspect_root(mapping).status == "ready") {
+            reply["mappings"].push_back(file_mapping::operations::mapping_to_json(mapping));
+          }
         }
       }
       return { true, false, {}, text_frame(std::move(reply)) };
@@ -327,6 +337,9 @@ namespace file_mapping_ws {
     }
     if (config.max_write_queue_frames == 0) {
       return fail("max write queue frame count must be non-zero");
+    }
+    if (config.authentication_timeout <= std::chrono::milliseconds::zero()) {
+      return fail("authentication timeout must be positive");
     }
 
     return { true, {} };

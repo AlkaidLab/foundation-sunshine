@@ -59,6 +59,7 @@ namespace confighttp::runtime {
         response_json["status_code"] = 200;
         response_json["status_message"] = "Success";
         response_json["total_sessions"] = sessions_info.size();
+        response_json["local_runtime_allowed"] = is_local(request);
 
         json sessions_array = json::array();
 
@@ -96,7 +97,7 @@ namespace confighttp::runtime {
 
         BOOST_LOG(verbose) << "Config API: Runtime sessions info requested, returned " << sessions_info.size() << " sessions";
 
-        response->write(response_json.dump());
+        write_json(response, web::StatusCode::ok, response_json);
         response->close_connection_after_response = true;
       }
       catch (const std::exception &e) {

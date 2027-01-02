@@ -23,6 +23,7 @@
 #include "dsu_server.h"
 #include "keylayout.h"
 #include "misc.h"
+#include "privacy_screen.h"
 #include "src/config.h"
 #include "src/ds5/tuning_runtime.h"
 #include "src/globals.h"
@@ -555,16 +556,23 @@ namespace platf {
   }
 
   static int
-  selected_gamepad_mode(std::string_view client_gamepad) {
-    return gamepad_selection::select(
-      effective_gamepad_mode(), client_gamepad, config::input.client_gamepad_override, 0, 0);
-  }
-
-  static int
   selected_gamepad_mode(std::string_view client_gamepad, const gamepad_arrival_t &metadata) {
+    const auto app_mode = current_gamepad_mode.load(std::memory_order_relaxed);
+    if (app_mode != 0 && app_mode != gamepad_selection::automatic) {
+      return app_mode;
+    }
+    const auto identity_mode = ::ds5::tuning::runtime::identity_gamepad_mode();
+    if (identity_mode != 0) {
+      return static_cast<int>(identity_mode);
+    }
     return gamepad_selection::select(
       effective_gamepad_mode(), client_gamepad, config::input.client_gamepad_override,
       metadata.type, metadata.capabilities);
+  }
+
+  static int
+  selected_gamepad_mode(std::string_view client_gamepad) {
+    return selected_gamepad_mode(client_gamepad, gamepad_arrival_t { .type = 0, .capabilities = 0 });
   }
 
   struct input_raw_t {
@@ -754,10 +762,17 @@ namespace platf {
     send_input(i);
   }
 
+  static bool
+  use_virtual_mouse(const input_raw_t &raw) {
+    // Virtual HID reports look like physical mouse input to the Windows hook.
+    return raw.vmouse_dev && raw.vmouse_dev->is_available() &&
+           current_mouse_mode.load(std::memory_order_relaxed) != 2 && !privacy_screen::active();
+  }
+
   void
   move_mouse(input_t &input, int deltaX, int deltaY) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       raw.vmouse_dev->move((int16_t) deltaX, (int16_t) deltaY);
       return;
     }
@@ -791,7 +806,7 @@ namespace platf {
   void
   button_mouse(input_t &input, int button, bool release) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       uint8_t mask = 0;
       switch (button) {
         case 1:
@@ -843,7 +858,7 @@ namespace platf {
   void
   scroll(input_t &input, int distance) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       // HID wheel uses notch units; distance is in WHEEL_DELTA (120) units.
       // Accumulate sub-notch deltas for high-resolution scrolling support.
       raw.vmouse_vscroll_accum += distance;
@@ -879,7 +894,7 @@ namespace platf {
   void
   hscroll(input_t &input, int distance) {
     auto &raw = *(input_raw_t *) input.get();
-    if (current_mouse_mode.load(std::memory_order_relaxed) != 2 && raw.vmouse_dev && raw.vmouse_dev->is_available()) {
+    if (use_virtual_mouse(raw)) {
       raw.vmouse_hscroll_accum += distance;
       while (raw.vmouse_hscroll_accum <= -WHEEL_DELTA ||
              raw.vmouse_hscroll_accum >= WHEEL_DELTA) {
@@ -2058,26 +2073,27 @@ namespace platf {
     // Component files may have been installed while Sunshine stayed running.
     // Refresh once per allocation; the input packet hot path reads only the cache.
     const bool ds5_available = raw->ds5_native != nullptr;
-    // Client-declared preference (Sunshine /launch extension) outranks the
-    // per-app and global host-side selection while client_gamepad_override is on.
+    // Client-declared preference outranks automatic selection, but not an explicit per-app type.
     const bool client_declared = !client_gamepad.empty() && config::input.client_gamepad_override;
     auto gamepad_mode = selected_gamepad_mode(client_gamepad, metadata);
-    const auto per_app_override = !client_declared && current_gamepad_mode.load(std::memory_order_relaxed) != 0;
+    const auto per_app_mode = current_gamepad_mode.load(std::memory_order_relaxed);
+    const bool per_app_forced = per_app_mode != 0 && per_app_mode != gamepad_selection::automatic;
+    const auto per_app_override = !client_declared && per_app_mode != 0;
     const bool client_ds5_capability = !client_declared && client_gamepad.empty() &&
                                        config::input.client_gamepad_override && metadata.type == LI_CTYPE_PS &&
                                        ((metadata.capabilities & LI_CCAP_DS5_HAPTICS_PCM) != 0 ||
                                          gamepad_selection::is_dualsense_arrival(metadata.type, metadata.capabilities));
-    const char *selection_source = client_declared       ? "client selection" :
+    const char *selection_source = per_app_forced        ? "per-app selection" :
+                                   client_declared       ? "client selection" :
                                    client_ds5_capability ? "client DS5 capability" :
                                                            (per_app_override ? "per-app selection" : "global selection");
-    if (const auto identity_mode = ::ds5::tuning::runtime::identity_gamepad_mode(); identity_mode != 0) {
-      gamepad_mode = static_cast<int>(identity_mode);
+    if (!per_app_forced && ::ds5::tuning::runtime::identity_gamepad_mode() != 0) {
       selection_source = "identity profile";
     }
 
     if (gamepad_mode == 4 && !ds5_available) {
       BOOST_LOG(warning) << "DualSense request unavailable ("sv << selection_source
-                         << "); DS4 fallback remains active"sv;
+                         << "), falling back to automatic gamepad selection"sv;
       gamepad_mode = 1;
     }
 
@@ -2093,7 +2109,7 @@ namespace platf {
         return 0;
       }
       BOOST_LOG(warning) << "DualSense allocation failed for "sv << selection_source
-                         << "; DS4 fallback remains active"sv;
+                         << ", falling back to automatic gamepad selection"sv;
       gamepad_mode = 1;
     }
 

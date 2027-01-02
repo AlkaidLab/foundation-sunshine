@@ -23,6 +23,66 @@ location by modifying the configuration file.
 Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
 editing the `conf` file in a text editor. Use the examples as reference.
 
+### Remote connection
+
+Edit `remote_connect/remote-connect.json` in Sunshine's application data directory,
+beside `remote-host-key.json`. Sunshine creates the file with restricted access. EasyTier is
+disabled by default. Set a Sunshine Web UI username and password before enabling it.
+
+The following example shows a new host with one saved node. Replace the example address with
+your own secure-mode EasyTier server. On an existing host, keep the generated identity fields.
+
+~~~json
+{
+  "version": 1,
+  "providers": {
+    "easytier": {
+      "enabled": false,
+      "virtual_ip": "",
+      "network_name": "",
+      "network_secret": "",
+      "peer": "udp://server.example:11010",
+      "profile": "",
+      "custom_peer": "udp://server.example:11010",
+      "custom_backup_peers": [],
+      "saved_peers": ["udp://server.example:11010"],
+      "peer_names": {"udp://server.example:11010": "Home node"},
+      "disabled_clients": []
+    }
+  }
+}
+~~~
+
+Sunshine generates `virtual_ip`, `network_name`, and `network_secret` for the host's network.
+To turn off remote access, set `enabled` to `false` and keep those values. If the host key exists
+and the network identity is missing, restore the configuration from a private backup. Sunshine
+rejects incomplete identity changes, including attempts to clear these fields during a reload.
+
+The Web UI accepts `host:port` for UDP and normalizes addresses when you save them. If you edit
+the file by hand, Sunshine rejects addresses that are not already in canonical form. Use
+`udp://host:port` or `tcp://host:port` with a lowercase scheme, a lowercase ASCII domain name
+without a trailing dot (Punycode for internationalized names), and a port from 1 to 65535
+without leading zeros. For IPv6, enclose the address in brackets. When in doubt, save the node
+in the Web UI and copy the exact address from `saved_peers`.
+
+Save up to 128 addresses in `saved_peers`. Optional names in `peer_names` appear only on the host.
+Choose one saved address as the primary node in `custom_peer` and up to two other saved addresses
+in `custom_backup_peers`. Bind at least one node before enabling EasyTier.
+
+Keep the legacy fields `peer` and `profile`. When you change node bindings in the Web UI, Sunshine
+copies the primary address to `peer` for older hosts. If you edit `custom_peer` by hand, update
+`peer` to match, including when clearing the address. Restarting Sunshine or applying the file
+leaves `peer` unchanged, so an older host could use the previous node after a rollback.
+
+Sunshine imports `peer` when reading files that predate the node list. It writes version 2
+when `disabled_clients` lists paused devices or a network reset is pending.
+
+After editing, restart Sunshine or apply the saved settings with an authenticated WebUI POST to
+`/api/remote-connect/apply` (JSON body `{}`). Changing the bound nodes restarts EasyTier and may
+briefly disconnect remote clients. Renaming a node or editing an unbound node keeps the connection
+running. Command-line overrides apply only to the current process. Back up the file privately and
+keep it out of support logs. Sunshine stores the host key and device authorizations separately.
+
 ### Windows capture session
 
 The GUI independently selects the active interactive user, preferring the console and falling back
@@ -339,7 +399,7 @@ provide the desktop of a separate RDP session.
 ### telemetry_consent
 
 <table>
-    <tr><td>Description</td><td>Usage statistics: counts of what is used and numbers about how streams perform, sent to the developers' own server (api.alkaidlab.com). What is sent and what is never sent: <a href="privacy_telemetry.md">privacy_telemetry.md</a>. Changed in the control panel or the Web UI under About › Privacy; the change takes effect at once.</td></tr>
+    <tr><td>Description</td><td>Usage statistics: counts of what is used and numbers about how streams perform, sent to the developers' own server (api.example.com). What is sent and what is never sent: <a href="privacy_telemetry.md">privacy_telemetry.md</a>. Changed in the control panel or the Web UI under About › Privacy; the change takes effect at once.</td></tr>
     <tr><td>Default</td><td><code>on</code></td></tr>
     <tr><td>Example</td><td><code>telemetry_consent = off</code></td></tr>
 </table>
@@ -356,7 +416,7 @@ provide the desktop of a separate RDP session.
 
 <table>
     <tr><td>Description</td><td>The server the statistics and error reports go to (for a test server). Batches are posted to <code>&lt;endpoint&gt;/v1/events</code>.</td></tr>
-    <tr><td>Default</td><td><code>https://api.alkaidlab.com</code></td></tr>
+    <tr><td>Default</td><td><code>https://api.example.com</code></td></tr>
     <tr><td>Example</td><td><code>telemetry_endpoint = http://127.0.0.1:8787</code></td></tr>
 </table>
 
@@ -1800,6 +1860,17 @@ provide the desktop of a separate RDP session.
     </tr>
 </table>
 
+### [dscp_tagging](https://localhost:47990/config/#dscp_tagging)
+
+Allow clients to request DSCP priority tags for audio and video packets. Enabled by default.
+If a router handles tagged traffic poorly, disabling this option may reduce audio crackling or stuttering on Wi-Fi.
+On Windows, disabling DSCP also disables local traffic prioritization for audio and video.
+Control traffic is unaffected. Restart Sunshine after changing this setting.
+
+```ini
+dscp_tagging = disabled
+```
+
 ### [ping_timeout](https://localhost:47990/config/#ping_timeout)
 
 <table>
@@ -1977,6 +2048,7 @@ provide the desktop of a separate RDP session.
         <td>Description</td>
         <td colspan="2">
             Percentage of error correcting packets per data packet in each video frame.
+            With automatic FEC disabled and the client following the host, setting this value to 0 disables video RS parity packets.
             @warning{Higher values can correct for more network packet loss,
             but at the cost of increasing bandwidth usage.}
         </td>
@@ -1989,7 +2061,7 @@ provide the desktop of a separate RDP session.
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1-255</td>
+        <td colspan="2">0-255</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2248,19 +2320,19 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            4
+            1
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            nvenc_preset = 4
+            nvenc_preset = 1
             @endcode</td>
     </tr>
     <tr>
         <td rowspan="7">Choices</td>
         <td>1</td>
-        <td>P1 (fastest)</td>
+        <td>P1 (fastest, default)</td>
     </tr>
     <tr>
         <td>2</td>
@@ -2272,7 +2344,7 @@ provide the desktop of a separate RDP session.
     </tr>
     <tr>
         <td>4</td>
-        <td>P4 (default)</td>
+        <td>P4</td>
     </tr>
     <tr>
         <td>5</td>
@@ -2314,7 +2386,11 @@ provide the desktop of a separate RDP session.
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="3">Choices</td>
+        <td rowspan="4">Choices</td>
+        <td>auto</td>
+        <td>Native NVENC uses one pass for HEVC and AV1 with CBR or VBR from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.</td>
+    </tr>
+    <tr>
         <td>disabled</td>
         <td>One pass (fastest)</td>
     </tr>
@@ -2334,10 +2410,7 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Automatically lowers the performance preset when its estimated encode time would not fit within a fixed
-            fraction of the frame interval (for example, 4K 120fps clamps the default P4 down to P1 on a single-NVENC
-            GPU). This keeps encoding from falling behind the stream regardless of the configured preset.
-            Estimates are calibrated on recent high-end GPUs with a conservative margin.
+            At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
             @note{This option only applies when using NVENC [encoder](#encoderhttpslocalhost47990configencoder).}
             @note{The effective preset of the latest session is reported in the @code{active_nvenc_frame_budget}@endcode
             field of the config API, and clamping is logged at warning level.}
@@ -2346,7 +2419,7 @@ provide the desktop of a separate RDP session.
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            enabled
+            disabled
             @endcode</td>
     </tr>
     <tr>

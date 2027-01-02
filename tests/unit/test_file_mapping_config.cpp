@@ -54,11 +54,12 @@ TEST(FileMappingConfig, RejectsInvalidJson) {
   EXPECT_FALSE(result.warnings.empty());
 }
 
-TEST(FileMappingConfig, SkipsMissingDirectories) {
+TEST(FileMappingConfig, PreservesMissingDirectoriesForRepair) {
   auto result = file_mapping_config::parse_mappings_json(
     R"([{"id":"missing","path":"Z:/this/path/should/not/exist"}])");
 
-  EXPECT_TRUE(result.mappings.empty());
+  ASSERT_EQ(result.mappings.size(), 1);
+  EXPECT_EQ(file_mapping::inspect_root(result.mappings.front()).status, "missing");
   EXPECT_FALSE(result.warnings.empty());
 }
 

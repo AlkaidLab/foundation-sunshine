@@ -7,20 +7,27 @@
  * (crashing with 0xC0000005 on CI). Running them in their own process keeps
  * the coverage without a subprocess or cross-suite state leakage.
  */
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
+
+#ifdef _WIN32
+  #include <windows.h>
+#endif
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
 #include "src/config.h"
 #include "src/display_device/display_device.h"
+#include "src/doctor/doctor.h"
 #include "src/globals.h"
 #include "src/platform/common.h"
 
@@ -74,6 +81,29 @@ namespace {
   };
 }  // namespace
 
+TEST(ConfigRuntime, ArtworkPathSurvivesFullAndPartialSavesAndClientUpdates) {
+  temporary_clients_config_t file;
+  const std::string path = R"(C:\我的图片\串流 背景 #1.jpg)";
+  ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path } }));
+  EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
+  ASSERT_TRUE(config::update_config({ { "sunshine_name", "edited" } }));
+  EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
+  ASSERT_TRUE(config::save_clients_config("[]"));
+  EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
+  ASSERT_TRUE(config::update_config({ { "vdd_privacy_image", "privacy-screen/sunrise.jpg" } }));
+  EXPECT_NE(file.read().find("vdd_privacy_image = privacy-screen/sunrise.jpg"), std::string::npos);
+}
+
+TEST(ConfigRuntime, BracketPrefixedArtworkPathSurvivesConfigReload) {
+  temporary_clients_config_t file;
+  for (const auto *path : { "[poster].jpg", "[poster.jpg" }) {
+    ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path }, { "wan_encryption_mode", "2" } }));
+    const auto parsed = config::parse_config(file.read());
+    EXPECT_EQ(parsed.at("vdd_privacy_image"), path);
+    EXPECT_EQ(parsed.at("wan_encryption_mode"), "2");
+  }
+}
+
 TEST(ConfigRuntime, FullSettingsSaveDropsReadOnlyStatusAndKeepsWidgetToken) {
   temporary_clients_config_t temporary_config;
   ASSERT_TRUE(config::update_config({ { "widget_token", "local-token" } }));
@@ -106,6 +136,84 @@ TEST(ConfigRuntime, FullSettingsSaveRemovesReadOnlyStatusAlreadyOnDisk) {
   EXPECT_EQ(saved.at("sunshine_name"), "retained");
   EXPECT_FALSE(saved.contains("windows_build"));
   EXPECT_FALSE(saved.contains("widget_token_configured"));
+}
+
+TEST(ConfigRuntime, FullSettingsSavePreservesPanelShares) {
+  temporary_clients_config_t config_file;
+  ASSERT_TRUE(config::update_config({ { "file_mappings", "existing" }, { "file_mapping_port", "48025" } }));
+  ASSERT_TRUE(config::update_full_config({ { "file_mappings", "other" } }));
+  const auto saved = config_file.read();
+  const auto values = config::parse_config(saved);
+  EXPECT_EQ(values.at("file_mappings"), "existing");
+  EXPECT_EQ(values.at("file_mapping_port"), "48025");
+  EXPECT_FALSE(config::update_full_config({ { "adapter_name", "gpu\nfile_mappings = other" } }));
+  EXPECT_EQ(config_file.read(), saved);
+}
+
+TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
+  temporary_clients_config_t config_file;
+  const std::map<std::string, std::string> local_settings {
+    { "remote_connect_enabled", "false" },
+    { "remote_connect_profile", "legacy-profile" },
+    { "remote_connect_virtual_ip", "100.110.0.1" },
+    { "remote_connect_network_name", "local-network" },
+    { "remote_connect_network_secret", "fixture-only" },
+  };
+  {
+    std::ofstream legacy(config::sunshine.config_file, std::ios::app);
+    for (const auto &[key, value] : local_settings) {
+      legacy << key << " = " << value << "\n";
+    }
+  }
+  ASSERT_TRUE(config::update_full_config({
+    { "sunshine_name", "updated" },
+    { "remote_connect_network_name", "different-name" },
+    { "remote_connect_profile", "different-profile" },
+    { "remote_connect_peer", "udp://fixture.invalid:11010" },
+  }));
+  const auto saved = config::parse_config(config_file.read());
+  EXPECT_EQ(saved.at("sunshine_name"), "updated");
+  for (const auto &[key, value] : local_settings) EXPECT_EQ(saved.at(key), value);
+  EXPECT_FALSE(saved.contains("remote_connect_peer"));
+}
+
+TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSetting) {
+  temporary_clients_config_t config_file;
+  std::ofstream(config::sunshine.config_file, std::ios::app) << "remote_connect_peer = null\n";
+  ASSERT_TRUE(config::update_config({ { "sunshine_name", "updated" } }));
+  const auto saved = config::parse_config(config_file.read());
+  EXPECT_EQ(saved.at("sunshine_name"), "updated");
+  EXPECT_EQ(saved.at("remote_connect_peer"), "null");
+
+  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "" } }));
+  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "stale" } }));
+  ASSERT_TRUE(config::update_full_config({ { "remote_connect_peer", "stale" } }));
+  EXPECT_EQ(config::parse_config(config_file.read()).at("remote_connect_peer"), "null");
+}
+
+TEST(ConfigRuntime, DscpTaggingRespectsHostAndClientSettings) {
+  temporary_clients_config_t file;
+  struct restore_t {
+    bool value = config::stream.dscp_tagging;
+    ~restore_t() { config::stream.dscp_tagging = value; }
+  } restore;
+
+  ASSERT_EQ(file.parse({ config::sunshine.config_file }), 0);
+  EXPECT_TRUE(config::stream.dscp_tagging);
+  EXPECT_FALSE(config::stream.use_dscp(0));
+  EXPECT_TRUE(config::stream.use_dscp(4));
+  EXPECT_TRUE(config::stream.use_dscp(5));
+
+  ASSERT_TRUE(config::update_full_config({ { "dscp_tagging", "disabled" } }));
+  ASSERT_EQ(file.parse({ config::sunshine.config_file }), 0);
+  EXPECT_FALSE(config::stream.use_dscp(0));
+  EXPECT_FALSE(config::stream.use_dscp(4));
+  EXPECT_FALSE(config::stream.use_dscp(5));
+
+  ASSERT_TRUE(config::update_config({ { "dscp_tagging", "enabled" } }));
+  ASSERT_EQ(file.parse({ config::sunshine.config_file }), 0);
+  EXPECT_TRUE(config::stream.use_dscp(4));
+  EXPECT_FALSE(config::stream.use_dscp(0));
 }
 
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {
@@ -288,4 +396,29 @@ TEST(ConfigRuntime, CalibrationSaveUnderOverrideKeepsThePersistedList) {
   // Reload without the override.
   ASSERT_EQ(temporary_config.parse({}), 0);
   EXPECT_EQ(nlohmann::json::parse(config::get_clients_config()), persisted);
+}
+
+TEST(ConfigRuntime, SavedTelemetryAndGuideStateAreRecognizedAtStartup) {
+  temporary_clients_config_t temporary_config;
+  const std::map<std::string, std::string> settings {
+    { "telemetry_consent", "off" },
+    { "telemetry_errors", "off" },
+    { "guide_closed", "2026.1124" },
+    { "guide_done", "intro,account" },
+    { "guide_finished", "false" },
+    { "guide_active", "phone@1795478400" },
+    { "setup_wizard_completed", "true" },
+    { "telemetry_error", "off" },  // misspelled key
+  };
+  ASSERT_TRUE(config::update_full_config(settings));
+  ASSERT_EQ(temporary_config.parse({ config::sunshine.config_file }), 0);
+  const auto snapshot = config::get_config_snapshot();
+  ASSERT_TRUE(snapshot);
+  EXPECT_EQ(*snapshot, settings);
+
+  const auto problems = doctor::config_problems();
+  for (const auto &[key, _] : settings) {
+    const auto message = "Unrecognized configurable option [" + key + "]";
+    EXPECT_EQ(std::ranges::find(problems, message) != problems.end(), key == "telemetry_error") << key;
+  }
 }

@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <cstddef>
 #include <functional>
@@ -16,6 +17,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "file_mapping_operations.h"
+#include "src/client_session_revocation.h"
 
 namespace file_mapping_ws {
   static constexpr std::uint16_t kDefaultPort = 0;
@@ -43,17 +45,21 @@ namespace file_mapping_ws {
     binary
   };
 
+  using client_authorization_provider_t = std::function<client_session::authorization_ref_t(std::string_view)>;
+
   struct transport_config_t {
     std::string bind_address = "0.0.0.0";
     std::uint16_t port = kDefaultPort;
     std::string certificate_file;
     std::string private_key_file;
+    client_authorization_provider_t authorization_for_client;
     bool require_client_certificate = true;
     std::uint32_t max_control_frame_bytes = kDefaultMaxControlFrameBytes;
     std::uint32_t max_binary_frame_bytes = kDefaultMaxBinaryFrameBytes;
     std::size_t max_active_sessions = kDefaultMaxActiveSessions;
     std::size_t max_write_queue_frames = kDefaultMaxWriteQueueFrames;
     std::size_t max_session_jobs = kDefaultMaxSessionJobs;
+    std::chrono::milliseconds authentication_timeout { 10000 };
   };
 
   struct validation_result_t {
@@ -94,11 +100,17 @@ namespace file_mapping_ws {
     session_state_e state() const;
     const std::string &peer_uuid() const;
 
-    inbound_result_t handle_text(std::string_view text);
+    inbound_result_t
+    handle_text(
+      std::string_view text,
+      std::optional<std::chrono::steady_clock::time_point> authentication_deadline = std::nullopt);
     inbound_result_t handle_binary(const std::uint8_t *data, std::size_t size);
 
   private:
-    inbound_result_t handle_hello(const nlohmann::json &body);
+    inbound_result_t
+    handle_hello(
+      const nlohmann::json &body,
+      std::optional<std::chrono::steady_clock::time_point> authentication_deadline);
     inbound_result_t handle_job_status(const nlohmann::json &body);
     inbound_result_t handle_cancel(const nlohmann::json &body);
     inbound_result_t handle_operation(file_mapping::rpc::parse_result_t parsed);

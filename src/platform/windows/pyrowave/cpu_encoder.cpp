@@ -189,7 +189,6 @@ namespace platf::pyrowave_windows {
 
       void request_idr_frame() override {}
       void request_normal_frame() override {}
-      void invalidate_ref_frames(int64_t, int64_t) override {}
       bool
       set_bitrate(int bitrate_kbps) override {
         if (bitrate_kbps <= 0) return false;
@@ -356,11 +355,13 @@ namespace platf::pyrowave_windows {
     const pyrowave_rate_control rate_control {
       .maximum_bitstream_size = session->frame_budget()
     };
+    const auto begin = video::recovery_clock::now();
     const auto encode_result = pyrowave_encoder_encode_cpu(session->encoder(), &buffer, &rate_control);
     if (encode_result != PYROWAVE_SUCCESS) {
       return session->report_encode_failure(frame_number, "pyrowave-cpu-encode", static_cast<int>(encode_result));
     }
 
+    base_session.recovery.submitted(frame_number, begin);
     std::size_t packet_count = 0;
     const auto count_result = pyrowave_encoder_compute_num_packets(
       session->encoder(), session->packet_boundary(), &packet_count);
@@ -420,6 +421,7 @@ namespace platf::pyrowave_windows {
         publish_result.blocks,
         true);
     }
+    base_session.recovery.output(frame_number, true, false, video::recovery_clock::now());
     perf::record_encoded_frame(base_session.perf_session_id);
     return 0;
   }

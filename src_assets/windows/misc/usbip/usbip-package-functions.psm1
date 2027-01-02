@@ -49,6 +49,15 @@ function Remove-UsbipLegacy([string]$Root, [string]$HostRoot, [switch]$Confirmed
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
     if ($process.ExitCode -notin 0, 3010) { throw "Upstream USB/IP uninstall failed: $($process.ExitCode)" }
     $script:NeedsRestart = $true
+    # usbip-replace-inno-relaunch-20261130: unins000.exe relaunches itself from a
+    # temp copy and the first process can exit while the real uninstall is still
+    # running, so the registration can outlive Start-Process -Wait. Give the
+    # uninstaller time to finish before treating a remaining entry as an error.
+    $deadline = (Get-Date).AddSeconds(90)
+    while (@(Get-UsbipLegacyEntries).Count -ne 0 -and (Get-Date) -lt $deadline) {
+      Start-Sleep -Milliseconds 500
+    }
+    if (@(Get-UsbipLegacyEntries).Count -ne 0) { throw "Upstream USB/IP registration remains after the uninstaller exited $($process.ExitCode); replacement was not attempted" }
   }
   if (@(Get-UsbipLegacyEntries).Count -ne 0) { throw 'Upstream USB/IP registration remains; replacement was not attempted' }
 }
@@ -161,19 +170,19 @@ function Remove-UsbipPackage([string]$Root, [switch]$KeepFiles) {
   $failures = @()
   # Each cleanup stage runs even if an earlier one failed; preserve recovery
   # tools and the receipt until all OS removal steps have succeeded.
-  try { Set-UsbipDetachTask $Root -Remove } catch { $failures += $_ }
+  try { Set-UsbipDetachTask $Root -Remove } catch { $failures += "detach task: $($_.Exception.Message)" }
   try {
     if ((Test-Path -LiteralPath (Join-Path $Root 'devnode.exe')) -and @(Get-UsbipNodes -IncludeAbsent).Count -gt 0) {
       Invoke-UsbipCommand (Join-Path $Root 'devnode.exe') @('remove', $script:HardwareId, 'root')
     }
-  } catch { $failures += $_ }
+  } catch { $failures += "controller removal: $($_.Exception.Message)" }
   try {
     foreach ($package in @(Get-UsbipOemPackages)) {
       try { Invoke-UsbipCommand "$env:SystemRoot\System32\pnputil.exe" @('/delete-driver', $package.Driver, '/uninstall', '/force') }
-      catch { $failures += $_ }
+      catch { $failures += "driver removal: $($_.Exception.Message)" }
     }
-  } catch { $failures += $_ }
-  if ($failures.Count -ne 0) { throw "USB/IP cleanup incomplete ($($failures.Count) failed steps); recovery files retained" }
+  } catch { $failures += "driver enumeration: $($_.Exception.Message)" }
+  if ($failures.Count -ne 0) { throw "USB/IP cleanup incomplete ($($failures.Count) failed steps); recovery files retained: $($failures -join '; ')" }
   if (Test-Path -LiteralPath $script:RecordKey) { Remove-Item -LiteralPath $script:RecordKey -Recurse -Force }
   if (-not $KeepFiles) { Remove-UsbipFiles $Root }
 }
@@ -193,6 +202,23 @@ function Remove-UsbipFiles([string]$Root) {
   }
 }
 
+function Get-UsbipHardwareIds([string]$InstanceId) {
+  $key = 'DEVPKEY_Device_HardwareIds'
+  $result = @(Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName $key -ErrorAction Stop)
+  if ($result.Count -ne 1 -or $result[0].InstanceId -ne $InstanceId -or $result[0].KeyName -ne $key) {
+    throw "Unexpected hardware ID response for $InstanceId"
+  }
+  $property = $result[0]
+  $data = $property.PSObject.Properties['Data']
+  # Windows can report a successful Empty property with no Data member.
+  # An unreadable node must still fail readiness and preserve recovery files.
+  if ([string]$property.Type -eq 'Empty' -and $null -eq $data) { return }
+  if ([string]$property.Type -ne 'StringList' -or $null -eq $data -or $null -eq $data.Value) {
+    throw "Invalid hardware ID property for $InstanceId"
+  }
+  $data.Value
+}
+
 function Get-UsbipNodes([switch]$IncludeAbsent) {
   # usbip-slim-ms-pnp-property-20261117: hardware IDs are device properties,
   # not instance IDs. Upstream creates ROOT\USB instances; later repairs may
@@ -202,7 +228,7 @@ function Get-UsbipNodes([switch]$IncludeAbsent) {
   # root node behind. Omit the switch to include absent nodes.
   $devices = if ($IncludeAbsent) { Get-PnpDevice -ErrorAction Stop } else { Get-PnpDevice -PresentOnly -ErrorAction Stop }
   foreach ($device in @($devices | Where-Object { $_.InstanceId -like 'ROOT\*' })) {
-    $ids = @(Get-PnpDeviceProperty -InstanceId $device.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction Stop).Data
+    $ids = @(Get-UsbipHardwareIds $device.InstanceId)
     if ($ids -contains $script:HardwareId) { $device }
   }
 }

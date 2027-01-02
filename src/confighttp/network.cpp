@@ -36,6 +36,12 @@ namespace confighttp::network {
       return cache;
     }
 
+    bool
+    refresh_requested(const web::CaseInsensitiveMultimap &query) {
+      const auto found = query.find("refresh");
+      return found != query.end() && (found->second == "1" || found->second == "true");
+    }
+
     std::int64_t
     now_s() {
       return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -119,32 +125,39 @@ namespace confighttp::network {
     return options;
   }
 
+  std::optional<probe_request_t>
+  probe_for_request(const web::Request &request) {
+    const auto query = request.parse_query_string_ci();
+    if (query.count("test") > 1 || query.count("refresh") > 1) return std::nullopt;
+
+    const auto test = query.find("test");
+    if (test == query.end()) {
+      const bool refresh = refresh_requested(query);
+      return probe_request_t { configured_probe(refresh), refresh };
+    }
+
+    // An explicit test must never authorize a probe of the saved addresses.
+    auto addresses = reachability::test_endpoints_option(test->second);
+    if (addresses.empty()) return std::nullopt;
+    auto options = configured_probe(true);
+    options.external_endpoints = std::move(addresses);
+    options.external_ip.clear();
+    return probe_request_t { std::move(options), true };
+  }
+
   namespace {
     void
     getReachability(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
 
-      bool refresh = false;
-      const auto query = request->parse_query_string();
-      const auto found = query.find("refresh");
-      if (found != query.end()) refresh = found->second == "1" || found->second == "true";
-
-      // `refresh=1` is the person asking for a new check, and so is a `test` address: only these may ask the outside service.
-      // `test`: addresses to try without saving them. They replace the configured ones for this run only (the cache key holds the addresses, so
-      // the next plain read is not answered with this run), and the run is never served from the cache.
-      auto options = configured_probe(refresh || query.find("test") != query.end());
-      const auto test = query.find("test");
-      if (test != query.end()) {
-        const auto addresses = reachability::test_endpoints_option(test->second);
-        if (!addresses.empty()) {
-          options.external_endpoints = addresses;
-          options.external_ip.clear();
-          refresh = true;
-        }
+      const auto probe = probe_for_request(*request);
+      if (!probe) {
+        write_json_error(response, web::StatusCode::bad_request, "invalid_probe_query");
+        return;
       }
 
       try {
-        const auto snapshot = reachability::probe(options, refresh);
+        const auto snapshot = reachability::probe(probe->options, probe->refresh);
         BOOST_LOG(debug) << "Reachability check: public="sv << reachability::to_string(snapshot.public_reachability.verdict)
                          << ", mesh="sv << reachability::to_string(snapshot.mesh.verdict);
         write_json(response, web::StatusCode::ok, reachability::to_json(snapshot));
@@ -154,18 +167,11 @@ namespace confighttp::network {
       }
     }
 
-    bool
-    refresh_requested(req_https_t &request) {
-      const auto query = request->parse_query_string();
-      const auto found = query.find("refresh");
-      return found != query.end() && (found->second == "1" || found->second == "true");
-    }
-
     /// GET /api/network/overview: interfaces, STUN public addresses, NAT mapping and the reachability facts.
     void
     getOverview(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
-      const bool refresh = refresh_requested(request);
+      const bool refresh = refresh_requested(request->parse_query_string_ci());
 
       try {
         // Built-in servers in the order of the host's region (its locale or its time zone).
@@ -234,8 +240,12 @@ namespace confighttp::network {
     void
     getCheck(resp_https_t response, req_https_t request) {
       if (!authenticate(response, request)) return;
-      const auto query = request->parse_query_string();
+      const auto query = request->parse_query_string_ci();
       const auto id = query.find("id");
+      if (id != query.end() && (id->second.empty() || query.count("id") > 1)) {
+        write_json_error(response, web::StatusCode::bad_request, "invalid_id");
+        return;
+      }
       const auto run = network_check::find(id == query.end() ? std::string {} : id->second);
       if (!run) {
         write_json_error(response, web::StatusCode::not_found, "no_run");

@@ -110,7 +110,11 @@ namespace nvenc {
     if (encoder) destroy_encoder();
     auto fail_guard = util::fail_guard([this] { destroy_encoder(); });
     dynamic_metadata.configure(
-      video::hdr_metadata::formats_for(sunshine_colorspace, client_config.videoFormat));
+      video::hdr_metadata::negotiated_formats_for(
+        sunshine_colorspace,
+        client_config.videoFormat,
+        client_config.dynamic_hdr_format,
+        client_config.dynamic_hdr_additional_payloads));
 
     auto colorspace = nvenc_colorspace_from_sunshine_colorspace(sunshine_colorspace);
     auto buffer_format = nvenc_format_from_sunshine_format(sunshine_buffer_format);
@@ -245,16 +249,17 @@ namespace nvenc {
     // efficiency. When the configured preset cannot fit within a fixed fraction
     // of the frame interval, lower it so encoding keeps up with the stream
     // (e.g. 4K120 clamps P4 down to P2/P1 on a single-NVENC GPU).
-    // Multi-engine throughput only counts when split-frame encoding may engage;
-    // an explicit disable pins every frame to a single engine.
+    init_params.enableWeightedPrediction = config.weighted_prediction && get_encoder_cap(NV_ENC_CAPS_SUPPORT_WEIGHTED_PREDICTION);
     const int num_nvenc_engines = std::max(1, get_encoder_cap(NV_ENC_CAPS_NUM_ENCODER_ENGINES));
-    const int budget_engines = config.split_frame_encoding != nvenc_split_frame_encoding::disabled ? num_nvenc_engines : 1;
+    // Older headers cannot override the driver's implicit split policy.
+    const auto split_mode = NVENC_INT_VERSION >= 1202 ? config.split_frame_encoding : nvenc_split_frame_encoding::driver_decides;
     const auto budget_verdict = nvenc::evaluate_frame_budget(config.quality_preset,
       encoder_params.width,
       encoder_params.height,
       client_config.get_effective_framerate(),
-      budget_engines,
-      config.frame_budget_guard);
+      num_nvenc_engines,
+      config.frame_budget_guard,
+      { video_format, split_mode, init_params.enableWeightedPrediction != 0 });
     if (budget_verdict.clamped) {
       auto f = stat_trackers::two_digits_after_decimal();
       BOOST_LOG(warning) << "NvEnc: frame budget guard clamped preset P" << budget_verdict.configured_preset
@@ -272,7 +277,6 @@ namespace nvenc {
     init_params.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init_params.enablePTD = 1;
     init_params.enableEncodeAsync = async_event_handle ? 1 : 0;
-    init_params.enableWeightedPrediction = config.weighted_prediction && get_encoder_cap(NV_ENC_CAPS_SUPPORT_WEIGHTED_PREDICTION);
 
     init_params.encodeWidth = encoder_params.width;
     init_params.darWidth = encoder_params.width;
@@ -371,9 +375,10 @@ namespace nvenc {
     
     enc_config.rcParams.zeroReorderDelay = 1;
     enc_config.rcParams.lowDelayKeyFrameScale = 1;
-    enc_config.rcParams.multiPass = config.two_pass == nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
-                                    config.two_pass == nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                            NV_ENC_MULTI_PASS_DISABLED;
+    const auto pass_mode = nvenc::resolve_two_pass(config.two_pass, video_format, budget_verdict.fps);
+    enc_config.rcParams.multiPass = pass_mode == nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
+                                    pass_mode == nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                      NV_ENC_MULTI_PASS_DISABLED;
 
     // Configure lookahead
     bool lookahead_supported = get_encoder_cap(NV_ENC_CAPS_SUPPORT_LOOKAHEAD) != 0;
@@ -738,6 +743,7 @@ namespace nvenc {
         extra += " cbr";
       }
       if (enc_config.rcParams.multiPass != NV_ENC_MULTI_PASS_DISABLED) extra += " two-pass";
+      else if (config.two_pass == nvenc_two_pass::automatic) extra += " single-pass (auto)";
       if (config.vbv_percentage_increase > 0 && get_encoder_cap(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
         extra += " vbv+" + std::to_string(config.vbv_percentage_increase);
       }
@@ -923,6 +929,7 @@ namespace nvenc {
       // This can happen with B-frame reordering or lookahead. Return empty frame to signal
       // the caller should continue without treating this as an error.
       BOOST_LOG(debug) << "NvEnc: frame " << frame_index << " buffered (need more input)";
+      encoder_state.last_encoded_frame_index = frame_index;
       return { {}, frame_index, false, false };
     }
     if (nvenc_failed(encode_status)) {
@@ -949,13 +956,8 @@ namespace nvenc {
       { data_pointer, data_pointer + lock_bitstream.bitstreamSizeInBytes },
       lock_bitstream.outputTimeStamp,
       lock_bitstream.pictureType == NV_ENC_PIC_TYPE_IDR,
-      encoder_state.rfi_needs_confirmation,
+      false,
     };
-
-    if (encoder_state.rfi_needs_confirmation) {
-      // Invalidation request has been fulfilled, and video network packet will be marked as such
-      encoder_state.rfi_needs_confirmation = false;
-    }
 
     encoder_state.last_encoded_frame_index = frame_index;
 
@@ -972,46 +974,28 @@ namespace nvenc {
     return encoded_frame;
   }
 
-  bool
+  video::rfi_result_e
   nvenc_base::invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) {
-    if (!encoder || !encoder_params.rfi) return false;
+    using result = video::rfi_result_e;
+    if (!encoder || !encoder_params.rfi) return result::unsupported;
+    if (last_frame < first_frame || first_frame > encoder_state.last_encoded_frame_index) return result::invalid_range;
 
-    if (first_frame >= encoder_state.last_rfi_range.first &&
-        last_frame <= encoder_state.last_rfi_range.second) {
-      BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame << " already done";
-      return true;
-    }
-
-    encoder_state.rfi_needs_confirmation = true;
-
-    if (last_frame < first_frame) {
-      BOOST_LOG(error) << "NvEnc: invaid rfi request " << first_frame << "-" << last_frame << ", generating IDR";
-      return false;
-    }
-
-    BOOST_LOG(debug) << "NvEnc: rfi request " << first_frame << "-" << last_frame
-                     << " expanding to last encoded frame " << encoder_state.last_encoded_frame_index;
+    // The decoder discards dependent frames up to the recovery packet.
     last_frame = encoder_state.last_encoded_frame_index;
-
-    encoder_state.last_rfi_range = { first_frame, last_frame };
-
-    if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) {
-      BOOST_LOG(debug) << "NvEnc: rfi request too large, generating IDR";
-      return false;
-    }
+    if (last_frame - first_frame + 1 >= encoder_params.ref_frames_in_dpb) return result::dpb_limit;
 
     for (auto i = first_frame; i <= last_frame; i++) {
       if (nvenc_failed(nvenc->nvEncInvalidateRefFrames(encoder, i))) {
-        BOOST_LOG(error) << "NvEnc: NvEncInvalidateRefFrames() " << i << " failed: " << last_nvenc_error_string;
-        return false;
+        BOOST_LOG(debug) << "NvEnc: NvEncInvalidateRefFrames() " << i << " failed: " << last_nvenc_error_string;
+        return result::driver_error;
       }
     }
-
-    return true;
+    return result::recovery;
   }
 
   bool
-  nvenc_base::set_bitrate(int bitrate_kbps) {
+  nvenc_base::set_bitrate(int bitrate_kbps, bool &requested_idr) {
+    requested_idr = false;
     if (!encoder) {
       BOOST_LOG(warning) << "NvEnc: 编码器未初始化，无法设置码率";
       return false;
@@ -1072,6 +1056,7 @@ namespace nvenc {
     }
 
     // 更新当前配置
+    requested_idr = reconfigure_params.forceIDR != 0;
     current_enc_config.rcParams.averageBitRate = bitrate_kbps * 1000;
     current_enc_config.rcParams.maxBitRate = bitrate_kbps * 1000;
     if (is_hevc) {

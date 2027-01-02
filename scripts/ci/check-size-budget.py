@@ -17,13 +17,14 @@ import zipfile
 DEFAULT_BUDGET = pathlib.Path(__file__).with_name("size-budget.json")
 
 
-def load_budget(path):
+def load_budget(path, strict_easytier=False):
     with open(path, encoding="utf-8") as handle:
         data = json.load(handle)
-    limit = data.get("installer_max_bytes")
+    key = "installer_strict_easytier_max_bytes" if strict_easytier else "installer_max_bytes"
+    limit = data.get(key)
     # bool is an int in Python: a stray `true` must not pass as a one byte limit
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-        raise ValueError(f"{path}: installer_max_bytes 必须是正整数")
+        raise ValueError(f"{path}: {key} 必须是正整数")
     fraction = data.get("warn_fraction", 0.9)
     if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 < fraction <= 1:
         raise ValueError(f"{path}: warn_fraction 必须在 0 到 1 之间")
@@ -73,6 +74,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--budget", default=str(DEFAULT_BUDGET))
     parser.add_argument("--installer", required=True)
+    parser.add_argument("--verified-strict-easytier", action="store_true", help="安装器已打包校验通过的严格直连组件")
     parser.add_argument("--measure", action="append", default=[], metavar="名称=路径", help="只记录大小的文件，可重复")
     parser.add_argument("--measure-zip", action="append", default=[], metavar="名称=压缩包::成员", help="只记录压缩包内某个文件解压后的大小，可重复")
     parser.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"), help="追加 markdown 的文件")
@@ -83,7 +85,7 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
 
     try:
-        limit, fraction = load_budget(args.budget)
+        limit, fraction = load_budget(args.budget, strict_easytier=args.verified_strict_easytier)
     except (OSError, ValueError) as error:
         print(f"::error::读不到体积上限配置：{error}")
         return 2

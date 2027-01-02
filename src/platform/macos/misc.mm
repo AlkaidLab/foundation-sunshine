@@ -393,8 +393,8 @@ namespace platf {
     msg.msg_control = cmbuf.buf;
     msg.msg_controllen = sizeof(cmbuf.buf);
 
-    auto pktinfo_cm = CMSG_FIRSTHDR(&msg);
-    if (send_info.source_address.is_v6()) {
+    auto pktinfo_cm = send_info.source_address.is_unspecified() ? nullptr : CMSG_FIRSTHDR(&msg);
+    if (pktinfo_cm && send_info.source_address.is_v6()) {
       struct in6_pktinfo pktInfo {};
 
       struct sockaddr_in6 saddr_v6 = to_sockaddr(send_info.source_address.to_v6(), 0);
@@ -408,7 +408,7 @@ namespace platf {
       pktinfo_cm->cmsg_len = CMSG_LEN(sizeof(pktInfo));
       memcpy(CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
     }
-    else {
+    else if (pktinfo_cm) {
       struct in_pktinfo pktInfo {};
 
       struct sockaddr_in saddr_v4 = to_sockaddr(send_info.source_address.to_v4(), 0);
@@ -437,6 +437,7 @@ namespace platf {
     msg.msg_iov = iovs;
     msg.msg_iovlen = iovlen;
 
+    msg.msg_control = cmbuflen ? cmbuf.buf : nullptr;
     msg.msg_controllen = cmbuflen;
 
     auto bytes_sent = sendmsg(sockfd, &msg, 0);

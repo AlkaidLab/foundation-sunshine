@@ -121,6 +121,11 @@ try {
   Add-TestRule @{ Name = $custom; Program = $program; LocalPort = '47990'; RemoteAddress = '10.0.0.3' }
   Add-TestRule @{ Name = $other; Program = (Join-Path $fixture 'other/sunshine.exe') }
 
+  # The bundled EasyTier executable still uses the installer's program-rule path.
+  & $ruleScript -Program $program -Action inspect
+  Assert-True ($LASTEXITCODE -eq 13) 'Program rule inspection missed an existing TCP or UDP rule.'
+  Assert-True ($firewallFixture.Rules.ContainsKey($legacyTcp) -and $firewallFixture.Rules.ContainsKey($legacyUdp)) 'Inspection changed the rules.'
+
   & $ruleScript -Program $program -Action apply -ConfigPath $config
   Assert-True ($LASTEXITCODE -eq 0) 'Fresh default policy failed.'
   $defaultRules = @(Get-OwnedRule)

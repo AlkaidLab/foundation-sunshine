@@ -524,7 +524,8 @@ namespace ui {
     done };
   enum class fail_kind { generic,
     driver,
-    service };
+    service,
+    old_nsis };
 
   constexpr int kGroups = 4;
   enum detail { d_none,

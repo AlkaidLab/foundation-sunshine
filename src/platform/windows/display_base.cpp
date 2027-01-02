@@ -29,6 +29,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 } D3DKMT_GPU_PREFERENCE_QUERY_STATE;
 
 #include "display.h"
+#include "vdd_capture_policy.h"
 #include "display_device/windows_utils.h"
 #include "misc.h"
 #include "src/config.h"
@@ -48,6 +49,53 @@ namespace platf::dxgi {
 
   namespace {
     std::atomic<std::uint64_t> next_capture_source_generation { 1 };
+
+    std::optional<bool>
+    query_advanced_color_enabled(const std::wstring &device_name) {
+      UINT32 path_count = 0;
+      UINT32 mode_count = 0;
+      for (int attempt = 0; attempt < 3; ++attempt) {
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS ||
+            path_count == 0) {
+          return std::nullopt;
+        }
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+        const auto status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+          &mode_count, modes.data(), nullptr);
+        if (status == ERROR_INSUFFICIENT_BUFFER) {
+          continue;
+        }
+        if (status != ERROR_SUCCESS) {
+          return std::nullopt;
+        }
+        paths.resize(path_count);
+        for (const auto &path : paths) {
+          DISPLAYCONFIG_SOURCE_DEVICE_NAME source_name {};
+          source_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+          source_name.header.size = sizeof(source_name);
+          source_name.header.adapterId = path.sourceInfo.adapterId;
+          source_name.header.id = path.sourceInfo.id;
+          if (DisplayConfigGetDeviceInfo(&source_name.header) != ERROR_SUCCESS ||
+              _wcsicmp(device_name.c_str(), source_name.viewGdiDeviceName) != 0) {
+            continue;
+          }
+          DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color_info {};
+          color_info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+          color_info.header.size = sizeof(color_info);
+          color_info.header.adapterId = path.targetInfo.adapterId;
+          color_info.header.id = path.targetInfo.id;
+          if (DisplayConfigGetDeviceInfo(&color_info.header) == ERROR_SUCCESS) {
+            // This flag intentionally covers both SDR ACM and HDR. Do not use
+            // it as an HDR-only flag: both use linear scRGB FP16 composition.
+            return color_info.advancedColorEnabled != 0;
+          }
+          return std::nullopt;
+        }
+        return std::nullopt;
+      }
+      return std::nullopt;
+    }
   }
 
   /**
@@ -342,6 +390,12 @@ namespace platf::dxgi {
     sleep_overshoot_logger.reset();
 
     while (true) {
+      // Check independently of FrameReady, including on a static lock screen.
+      if (streaming::display_mode_gate.pending()) {
+        BOOST_LOG(info) << "[Display Deferred Retry] Releasing capture before mode change";
+        return capture_e::reinit;
+      }
+
       // This will return false if the HDR state changes or for any number of other
       // display or GPU changes. We should reinit to examine the updated state of
       // the display subsystem. It is recommended to call this once per frame.
@@ -356,6 +410,11 @@ namespace platf::dxgi {
         if (is_hdr()) {
           SS_HDR_METADATA current_metadata;
           if (get_hdr_metadata(current_metadata)) {
+            if (hlg_baseline.changed(current_metadata.maxDisplayLuminance)) {
+              BOOST_LOG(info) << "HLG capture peak changed since encoder setup, reinitializing capture at "
+                              << current_metadata.maxDisplayLuminance << " nits";
+              return capture_e::reinit;
+            }
             if (!cached_hdr_metadata) {
               // First check, cache the metadata
               cached_hdr_metadata = current_metadata;
@@ -637,11 +696,11 @@ namespace platf::dxgi {
     }
 
     auto adapter_name = from_utf8(config::video.adapter_name);
-    const bool is_rdp_session = !is_running_as_system_user && display_device::w_utils::is_current_session_rdp();
-    auto output_name = is_rdp_session ? std::wstring {} : from_utf8(display_name);
+    const bool is_rdp_session = display_device::w_utils::is_current_session_rdp();
+    auto output_name = is_rdp_session && !is_running_as_system_user ? std::wstring {} : from_utf8(display_name);
     display_device_name.clear();
 
-    if (is_rdp_session) {
+    if (is_rdp_session && output_name.empty()) {
       BOOST_LOG(info) << "[Display Init] RDP session detected - using first available RDP virtual display";
     }
     else {
@@ -695,12 +754,12 @@ namespace platf::dxgi {
           DXGI_OUTPUT_DESC desc;
           output_tmp->GetDesc(&desc);
 
-          if (!is_rdp_session && !output_name.empty() && desc.DeviceName != output_name) {
+          if (!output_name.empty() && desc.DeviceName != output_name) {
             continue;
           }
 
-          const bool output_accepted = is_rdp_session ||
-                                       (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false));
+          const bool output_accepted = (is_rdp_session && !is_running_as_system_user) ||
+                                       ((is_rdp_session || desc.AttachedToDesktop) && test_dxgi_duplication(adapter_tmp, output_tmp, false));
 
           if (output_accepted) {
             BOOST_LOG(is_rdp_session ? info : debug) << "[Display Init] Selected display: " << to_utf8(desc.DeviceName);
@@ -914,22 +973,14 @@ namespace platf::dxgi {
         << ", Bits: "sv << desc1.BitsPerColor
         << ", Luminance: "sv << desc1.MinLuminance << '/' << desc1.MaxLuminance << '/' << desc1.MaxFullFrameLuminance << " nits"sv;
 
-      // Determine if the captured frames are in linear gamma (need shader conversion).
-      //
-      // The DXGI_COLOR_SPACE_TYPE from the output descriptor tells us the gamma:
-      //   - G10 (gamma 1.0, linear):  scRGB / Windows ACM → data is linear light
-      //   - G2084 (PQ):               HDR mode → DWM outputs scRGB linear, shader applies PQ curve
-      //   - G22 (gamma ~2.2, sRGB):   normal SDR → data already has sRGB gamma
-      //
-      // When capture_linear_gamma is true, the pixel shader must apply a transfer function
-      // (sRGB, PQ, or HLG depending on the encoding colorspace) to convert from linear light.
-      // When false, the captured frames already carry sRGB gamma and should be used as-is.
-      capture_linear_gamma = (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 ||
-                              desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+      // The output descriptor describes display signaling, not the captured
+      // framebuffer. SDR ACM still reports G22 while DWM composes linear FP16.
+      const auto advanced_color = query_advanced_color_enabled(display_device_name);
+      capture_linear_gamma = capture_gamma_is_linear(desc1.ColorSpace, advanced_color.value_or(false));
+      BOOST_LOG(info) << "Windows Advanced Color: "sv
+                      << (advanced_color ? (*advanced_color ? "enabled" : "disabled") : "unavailable");
       BOOST_LOG(info) << "Capture gamma: "sv
-                      << (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? "linear (HDR/PQ)" :
-                          capture_linear_gamma ? "linear (G10, scRGB/ACM)" :
-                                                 "sRGB (G22)");
+                      << (capture_linear_gamma ? "linear scRGB (FP16 input)" : "sRGB (G22)");
     }
 
     if (!timer || !*timer) {
@@ -938,6 +989,7 @@ namespace platf::dxgi {
     }
 
     // Initialize HDR metadata cache for change detection
+    hlg_baseline.reset();
     cached_hdr_metadata.reset();
     last_hdr_check_time = std::chrono::steady_clock::now();
 
@@ -1305,33 +1357,45 @@ namespace platf {
       return nullptr;
     };
 
-    // Build list of capture methods to try
+    // Build list of capture methods to try.
     std::vector<std::string> try_types;
-
     const auto capture_backend = config.capture_backend_override.empty() ? config::video.capture : config.capture_backend_override;
+
+    // Only try direct capture for the actual, unambiguous virtual output.
+    // Automatic encoder/diagnostic probes keep the existing DDX/WGC order.
+    const bool direct_target =
+      (capture_backend == "vdd" || (capture_backend.empty() && config.allow_vdd_autoselect)) &&
+      hwdevice_type == mem_type_e::dxgi && config::video.capture_target != "window" &&
+      (is_running_as_system_user || !display_device::w_utils::is_current_session_rdp()) &&
+      dxgi::vdd_capture_policy::is_direct_target(display_device::enum_available_devices(), display_name, ZAKO_NAME);
 
     if (capture_backend.empty()) {
       if (is_running_as_system_user) {
-        // WGC is not available in service mode
         try_types = { "ddx" };
-        BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+        if (!direct_target) {
+          BOOST_LOG(info) << "Running in service mode, using DDX capture (WGC not available in services)"sv;
+        }
       }
       else {
         try_types = { "ddx", "wgc" };
       }
     }
     else if (capture_backend == "wgc" && is_running_as_system_user) {
-      // WGC explicitly requested but unavailable in service mode
       BOOST_LOG(warning) << "WGC capture is not available in service mode. Automatically switching to DDX capture."sv;
       try_types = { "ddx" };
     }
     else if (capture_backend == "vdd") {
-      // Direct VDD capture is preferred, but DDX remains a safe last resort
-      // when the producer cannot represent the selected desktop mode.
-      try_types = { "vdd", "ddx" };
+      try_types = { "ddx" };
+      if (!direct_target) {
+        BOOST_LOG(info) << "Zako Direct is not applicable to the selected capture target; using DDX"sv;
+      }
     }
     else {
       try_types = { capture_backend };
+    }
+
+    if (direct_target) {
+      try_types.insert(try_types.begin(), "vdd");
     }
 
     for (const auto &type : try_types) {
@@ -1443,19 +1507,19 @@ namespace platf {
 
         // Don't include the display in the list if we can't actually capture it
         // In RDP sessions, accept any enumerated output since virtual displays may not report attachment status correctly
-        bool is_rdp = !is_running_as_system_user && display_device::w_utils::is_current_session_rdp();
+        bool is_rdp = display_device::w_utils::is_current_session_rdp();
 
         bool can_capture = false;
 
-        if (is_rdp) {
+        if (is_rdp && !is_running_as_system_user) {
           // In RDP, accept any enumerated output regardless of AttachedToDesktop status
           // Virtual displays may not report this correctly
           can_capture = true;
           BOOST_LOG(debug) << "[Display] RDP session: accepting enumerated display (AttachedToDesktop="
                            << (desc.AttachedToDesktop ? "yes" : "no") << "): " << device_name;
         }
-        else if (desc.AttachedToDesktop) {
-          // Normal session: test DXGI Desktop Duplication only for desktop-attached outputs
+        else if (is_rdp || desc.AttachedToDesktop) {
+          // Test capture for desktop-attached outputs and SYSTEM RDP outputs.
           can_capture = dxgi::test_dxgi_duplication(adapter, output, true);
           if (can_capture) {
             BOOST_LOG(debug) << "[Display] Desktop Duplication test passed: " << device_name;

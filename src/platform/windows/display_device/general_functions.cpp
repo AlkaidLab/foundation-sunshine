@@ -137,15 +137,14 @@ namespace display_device {
     }
 
     // Get the current origin point of the device (the one that we want to make primary)
+    const auto target_path { w_utils::get_active_path(device_id, display_data->paths) };
+    if (!target_path) {
+      BOOST_LOG(error) << "Failed to find device for " << device_id << "!";
+      return false;
+    }
     POINTL origin;
     {
-      const auto path { w_utils::get_active_path(device_id, display_data->paths) };
-      if (!path) {
-        BOOST_LOG(error) << "Failed to find device for " << device_id << "!";
-        return false;
-      }
-
-      const auto source_mode { w_utils::get_source_mode(w_utils::get_source_index(*path, display_data->modes), display_data->modes) };
+      const auto source_mode { w_utils::get_source_mode(w_utils::get_source_index(*target_path, display_data->modes), display_data->modes) };
       if (!source_mode) {
         BOOST_LOG(error) << "Active device does not have a source mode: " << device_id << "!";
         return false;
@@ -185,8 +184,24 @@ namespace display_device {
       modified_modes.insert(*source_index);
     }
 
-    const UINT32 flags { SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE };
-    const LONG result { SetDisplayConfig(display_data->paths.size(), display_data->paths.data(), display_data->modes.size(), display_data->modes.data(), flags) };
+    const auto apply = [&]() {
+      const UINT32 flags { SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_VIRTUAL_MODE_AWARE };
+      return SetDisplayConfig(display_data->paths.size(), display_data->paths.data(), display_data->modes.size(), display_data->modes.data(), flags);
+    };
+    LONG result { apply() };
+    if (result == ERROR_GEN_FAILURE || result == ERROR_BAD_CONFIGURATION) {
+      // A virtual display that has just switched modes can report a desktop size that no longer
+      // matches its signal timing, and Windows then rejects the queried layout as it is. Let
+      // Windows derive the timing for the new primary again instead of failing the stream.
+      if (target_path->targetInfo.refreshRate.Numerator && target_path->targetInfo.refreshRate.Denominator) {
+        // Derive the signal timing only. Keep the source dimensions and the
+        // explicit path refresh rate binding for this and all other outputs.
+        w_utils::set_target_index(*target_path, boost::none);
+        w_utils::set_desktop_index(*target_path, boost::none);
+        BOOST_LOG(warning) << w_utils::get_error_string(result) << " setting " << device_id << " as primary; retrying with a derived mode";
+        result = apply();
+      }
+    }
     if (result != ERROR_SUCCESS) {
       BOOST_LOG(error) << w_utils::get_error_string(result) << " failed to set primary mode for " << device_id << "!";
       return false;

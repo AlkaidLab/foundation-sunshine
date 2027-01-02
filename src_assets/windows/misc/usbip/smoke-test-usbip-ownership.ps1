@@ -100,8 +100,62 @@ try {
     $passed++
     Write-Host "PASS ownership/$($fixture.name): $($result.ownership) ($($result.reason)) compatible=$($result.compatible) replaceable=$($result.replaceable) confirmed=$($confirmed.ownership)"
   }
-  # Leftovers with no registration at all (another tool's usbip-win2, removed by its own uninstaller) are external and cannot be
-  # installed over; the reason must say that nothing is registered, not that the version is wrong.
+  # Files left behind with no registration or driver services do not count as an installed USB/IP transport.
+  $orphanRoot = Join-Path $scratch 'orphan-files/USBip'
+  $orphanHost = Join-Path $scratch 'orphan-files/host'
+  New-Item -ItemType Directory -Force (Join-Path $orphanRoot 'include'), (Join-Path $orphanRoot 'lib'), $orphanHost | Out-Null
+  foreach ($name in 'usbip.exe', 'payload.json', 'devnode.exe', 'wusbip.exe') {
+    [IO.File]::WriteAllText((Join-Path $orphanRoot $name), 'leftover')
+  }
+  & $module {
+    $script:UsbipUninstallBases = @('fixture-registry')
+    function script:Test-Path {
+      param($LiteralPath, $PathType, $ErrorAction)
+      if ($LiteralPath -like 'fixture-registry*' -or $LiteralPath -like 'HKLM:*') { return $false }
+      if ($PathType) { return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -PathType $PathType -ErrorAction Stop }
+      Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -ErrorAction Stop
+    }
+  }
+  $orphan = Get-UsbipOwnership $orphanRoot $orphanHost
+  if ($orphan.ownership -ne 'absent' -or $orphan.reason -ne 'not-installed') { throw "Loose files were mistaken for an installation: $($orphan | ConvertTo-Json -Compress)" }
+  $passed++
+  Write-Host 'PASS ownership/orphan-files-are-not-installed'
+
+  # Windows keeps a service key after its device is uninstalled but drops Type and Start, and marks a service that is
+  # deleted on the next restart with DeleteFlag. Neither can load a driver, so with nothing registered the transport is
+  # absent; a service that can still load keeps the external verdict.
+  foreach ($service in 'remnant', 'remnant-marked-for-deletion', 'loadable') {
+    & $module {
+      param($Service)
+      # Module functions resolve variables through the module and global scopes only, never the scope that runs this
+      # suite, so the case travels in a module variable like the fixture values above.
+      $script:ServiceKeyCase = $Service
+      function script:Test-Path {
+        param($LiteralPath, $PathType, $ErrorAction)
+        if ($LiteralPath -eq 'HKLM:\SYSTEM\CurrentControlSet\Services\usbip2_ude') { return $true }
+        if ($LiteralPath -like 'fixture-registry*' -or $LiteralPath -like 'HKLM:*') { return $false }
+        if ($PathType) { return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -PathType $PathType -ErrorAction Stop }
+        Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -ErrorAction Stop
+      }
+      function script:Get-ItemProperty {
+        param($LiteralPath, $ErrorAction)
+        $record = [pscustomobject]@{ ImagePath = 'C:\Windows\System32\DriverStore\FileRepository\usbip2_ude.sys' }
+        if ($script:ServiceKeyCase -ne 'remnant') {
+          $record | Add-Member -NotePropertyName Type -NotePropertyValue 1
+          $record | Add-Member -NotePropertyName Start -NotePropertyValue 3
+        }
+        if ($script:ServiceKeyCase -eq 'remnant-marked-for-deletion') { $record | Add-Member -NotePropertyName DeleteFlag -NotePropertyValue 1 }
+        $record
+      }
+    } $service
+    $remnant = Get-UsbipOwnership $orphanRoot $orphanHost
+    $expected = if ($service -eq 'loadable') { 'external' } else { 'absent' }
+    if ($remnant.ownership -ne $expected) { throw "Service key ${service}: expected $expected, got $($remnant | ConvertTo-Json -Compress)" }
+    $passed++
+    Write-Host "PASS ownership/service-key-${service}: $($remnant.ownership) ($($remnant.reason))"
+  }
+
+  # Driver-service leftovers with no app registration remain external; Installed apps has nothing to uninstall.
   $inventory = [pscustomobject]@{ Present = $true; Entries = @(); Receipt = $null; Extras = $false; LegacyPayload = $false; Root = 'C:\fixture\USBip'; Proof = $null }
   $orphan = Resolve-UsbipOwnership $inventory
   if ($orphan.ownership -ne 'external' -or $orphan.compatible -or $orphan.reason -ne 'no-registration' -or $orphan.replaceable) { throw "Leftovers without a registration: $($orphan | ConvertTo-Json -Compress)" }

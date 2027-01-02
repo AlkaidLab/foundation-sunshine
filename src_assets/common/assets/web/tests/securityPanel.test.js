@@ -14,7 +14,8 @@ test('a signed-out panel re-enters the account and returns to the security page'
 
 test('the host says the panel is signed in and local: its session answer honours the local credential, and the password route renames the account', () => {
   // GET /api/auth/session: the local token (loopback, no forwarding header) is authenticated and local, and the account is named
-  assert.match(host, /local_auth_token::matches\(\*local_token\.value\) && credentials_exist\(\)\) \{[\s\S]{0,400}body\["authenticated"\] = true;\s*body\["local"\] = true;\s*body\["username"\] = snapshot\.username;/)
+  assert.ok(host.includes('return is_local(request) && token.valid && token.value && local_auth_token::matches(*token.value);'))
+  assert.match(host, /has_local_panel_credential\(request\) && credentials_exist\(\)\) \{[\s\S]{0,400}body\["authenticated"\] = true;\s*body\["local"\] = true;\s*body\["username"\] = snapshot\.username;/)
   // POST /api/auth/password: the current password is verified in every case; a new user name is optional and keeps the password when no new one is given
   assert.match(host, /const bool renames = has_new_username && !new_username\.empty\(\) && new_username != snapshot\.username;/)
   assert.match(host, /save_credentials_locked\(renames \? new_username : snapshot\.username, new_password\)/)

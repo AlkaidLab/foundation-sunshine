@@ -263,18 +263,9 @@ TEST(NvhttpPairing, BeastTlsUsesStoredPairedCertificateAndCarriesUuidAcrossReque
     }
   } listener { directory };
   listener.server.config.address = "127.0.0.1";
-  listener.server.verify = [](SSL *ssl) {
-    crypto::x509_t cert {
-#if OPENSSL_VERSION_MAJOR >= 3
-      SSL_get1_peer_certificate(ssl)
-#else
-      SSL_get_peer_certificate(ssl)
-#endif
-    };
-    return nvhttp::pairing::verify_client_certificate(cert.get(), true) == nullptr;
-  };
+  listener.server.verify = [](SSL *ssl) { return nvhttp::pairing::verify_https_peer(ssl, true); };
   listener.server.identify = nvhttp::pairing::client_uuid_for_cert;
-  listener.server.on_verify_failed = [](auto response, auto) {
+  listener.server.on_verify_failed = [](auto response, auto, auto) {
     response->write(web::StatusCode::forbidden, "<root status_code=\"401\"/>", { { "Content-Type", "application/xml" } });
   };
   listener.server.resource["^/identity$"]["GET"] = [](auto response, auto request) { response->write(request->client_uuid); };
@@ -365,7 +356,7 @@ TEST(NvhttpApps, StreamsLargeAssetOverTlsAndPreservesNotFoundAndBadArguments) {
   } listener { directory };
   listener.server.config.address = "127.0.0.1";
   listener.server.config.max_response_buffer_size = 64 * 1024;
-  listener.server.verify = [](SSL *) { return 1; };
+  listener.server.verify = [](SSL *) { return web::PeerVerification::allowed; };
   listener.server.identify = [](X509 *) { return "asset-test-client"; };
   listener.server.resource["^/appasset$"]["GET"] = nvhttp::apps::asset;
   std::promise<unsigned short> ready;
