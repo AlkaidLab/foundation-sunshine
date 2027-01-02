@@ -397,7 +397,15 @@ namespace web::detail {
         self->reject(400);
         co_return;
       }
-      self->parser->body_limit(limit - header_bytes);
+      auto body_limit = limit - header_bytes;
+      if (self->parser->get().target().starts_with("/api/v1/file-drop/")) {
+        body_limit = std::min<std::size_t>(body_limit, 256 * 1024);
+        if (self->parser->content_length().value_or(0) > body_limit) {
+          self->reject(413);
+          co_return;
+        }
+      }
+      self->parser->body_limit(body_limit);
       self->request->header_read_time = std::chrono::system_clock::now();
       const auto expect = self->parser->get()[http::field::expect];
       if (!expect.empty() && !beast::iequals(expect, "100-continue")) {

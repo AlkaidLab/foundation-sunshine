@@ -54,6 +54,7 @@
 #include "file_mapping/file_mapping_http.h"
 #include "file_mapping/service.h"
 #include "file_transfer/file_transfer_http.h"
+#include "file_transfer/file_drop.h"
 #include "globals.h"
 #include "hdr/session_target.h"
 #include "http_util.h"
@@ -1493,6 +1494,13 @@ namespace nvhttp {
     https_server.resource["^/api/v1/clipboard/blob/([A-Za-z0-9_\\-]{1,128})$"]["GET"] = clipboard_api::get_blob;
     // Files copied with clipboard sync: downloads and chunk answers (src/file_transfer).
     file_transfer_http::register_paired_routes(https_server);
+#ifdef _WIN32
+    auto drop = [](auto resp, auto req) { file_drop::device(resp, *req); };
+    https_server.resource["^/api/v1/file-drop/capability$"]["GET"] = drop;
+    https_server.resource["^/api/v1/file-drop/jobs$"]["POST"] = drop;
+    https_server.resource["^/api/v1/file-drop/jobs/([a-f0-9]{32})$"]["GET"] = drop;
+    https_server.resource["^/api/v1/file-drop/jobs/([a-f0-9]{32})/cancel$"]["POST"] = drop;
+#endif
 
     https_server.resource["^/api/v1/file-mapping/capability$"]["GET"] =
       [&](resp_https_t resp, req_https_t req) {

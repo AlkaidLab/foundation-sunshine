@@ -29,6 +29,7 @@
 #include "src/confighttp/ui_layout.h"
 #include "src/file_mapping/config_http.h"
 #include "src/file_transfer/file_transfer_http.h"
+#include "src/file_transfer/file_drop.h"
 #include "src/network.h"
 #include "src/text_context/http.h"
 #include "src/tray/tray_http.h"
@@ -72,6 +73,15 @@ namespace confighttp {
       [](file_transfer_http::resp_https_t resp, file_transfer_http::req_https_t req) {
         return authenticate(std::move(resp), std::move(req));
       });
+#ifdef _WIN32
+    server.resource["^/api/v1/file-drop/agent$"]["POST"] = [](resp_https_t resp, req_https_t req) {
+      if (!has_local_panel_credential(req)) {
+        resp->write(web::StatusCode::forbidden);
+        return;
+      }
+      file_drop::panel(resp, *req);
+    };
+#endif
     text_context::http::register_routes(server,
       [](text_context::http::resp_https_t resp, text_context::http::req_https_t req) {
         const auto address = net::addr_to_normalized_string(req->remote_endpoint().address());

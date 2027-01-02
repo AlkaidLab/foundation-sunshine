@@ -26,6 +26,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -80,6 +81,17 @@ namespace file_transfer_pull {
   std::size_t
   pending_count();
 
+  struct drop_pull_t {
+    std::atomic_bool cancelled { false };
+    std::atomic_bool delivered { false };
+    std::string client;
+  };
+  using drop_ptr = std::shared_ptr<drop_pull_t>;
+  void
+  cancel_drop(const drop_ptr &pull);
+  void
+  pull_chunk(std::shared_ptr<web::detail::ResponseBuffer> response, uint64_t sid, std::string id, uint32_t index, uint64_t offset, uint64_t length, drop_ptr drop);
+
   /// The agent's request. path_match: [1] sid, [2] offer id, [3] index; query: offset, length.
   /// Answers later, from another thread, when the chunk arrives or the ticket times out.
   void
@@ -98,5 +110,5 @@ namespace file_transfer_pull {
 
   /// The kind 5 frame that asks a client for a chunk (version 1 clipboard framing).
   std::vector<std::uint8_t>
-  make_pull_frame(std::string_view ticket, std::string_view id, std::uint32_t index, std::uint64_t offset, std::uint64_t length);
+  make_pull_frame(std::string_view ticket, std::string_view id, std::uint32_t index, std::uint64_t offset, std::uint64_t length, bool drop = false);
 }  // namespace file_transfer_pull

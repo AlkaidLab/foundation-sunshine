@@ -3,6 +3,7 @@
  * @brief See file_transfer_pull.h.
  */
 #include "file_transfer_pull.h"
+#include "file_drop.h"
 
 #include <charconv>
 #include <condition_variable>
@@ -38,6 +39,7 @@ namespace file_transfer_pull {
       std::string client_uuid;
       std::uint64_t length = 0;
       clock_t::time_point deadline;
+      drop_ptr drop;
     };
 
     std::mutex g_mu;
@@ -129,6 +131,7 @@ namespace file_transfer_pull {
           cv_.wait_for(lk, 500ms);
           if (stop_) break;
           lk.unlock();
+          file_drop::expire();
           expire(clock_t::now());
           lk.lock();
         }
@@ -189,6 +192,7 @@ namespace file_transfer_pull {
 
   void
   session_stopped(std::uint64_t sid) {
+    file_drop::stopped(sid);
     std::vector<pending_t> ended;
     {
       std::lock_guard lk(g_mu);
@@ -223,23 +227,24 @@ namespace file_transfer_pull {
   }
 
   std::vector<std::uint8_t>
-  make_pull_frame(std::string_view ticket, std::string_view id, std::uint32_t index, std::uint64_t offset, std::uint64_t length) {
-    const auto json = nlohmann::json {
+  make_pull_frame(std::string_view ticket, std::string_view id, std::uint32_t index, std::uint64_t offset, std::uint64_t length, bool drop) {
+    auto json = nlohmann::json {
       { "ticket", ticket },
       { "id", id },
       { "index", index },
       { "offset", offset },
       { "length", length },
-    }
-                        .dump();
+    };
+    if (drop) json["purpose"] = "drop";
+    const auto payload = json.dump();
     std::vector<std::uint8_t> frame;
-    frame.reserve(10 + json.size());
+    frame.reserve(10 + payload.size());
     frame.push_back(1);  // wire version
     frame.push_back(kKindPull);
     for (int i = 0; i < 4; ++i) frame.push_back(0);  // token
-    const auto size = static_cast<std::uint32_t>(json.size());
+    const auto size = static_cast<std::uint32_t>(payload.size());
     for (int i = 0; i < 4; ++i) frame.push_back(static_cast<std::uint8_t>(size >> (8 * i)));
-    frame.insert(frame.end(), json.begin(), json.end());
+    frame.insert(frame.end(), payload.begin(), payload.end());
     return frame;
   }
 
@@ -271,6 +276,25 @@ namespace file_transfer_pull {
       return;
     }
 
+    pull_chunk(response, sid, id, index, offset, length, {});
+  }
+
+  void
+  cancel_drop(const drop_ptr &pull) {
+    if (!pull) return;
+    pull->cancelled = true;
+    std::lock_guard lk(g_mu);
+    for (auto it = g_pending.begin(); it != g_pending.end(); ++it) {
+      if (it->second.drop == pull) {
+        reply_error(*it->second.response, web::StatusCode::gone, "cancelled");
+        g_pending.erase(it);
+        break;
+      }
+    }
+  }
+
+  void
+  pull_chunk(response_ptr response, uint64_t sid, std::string id, uint32_t index, uint64_t offset, uint64_t length, drop_ptr drop) {
     std::string ticket;
     hooks_t hooks;
     {
@@ -278,19 +302,19 @@ namespace file_transfer_pull {
       hooks = hooks_locked();
     }
     const auto client = hooks.session_client(sid);
-    if (!client) {
+    if (!client || (drop && drop->client != *client)) {
       reply_error(*response, web::StatusCode::gone, "no_session");
       return;
     }
     {
       std::lock_guard lk(g_mu);
-      if (g_pending.size() >= kMaxPending) {
+      if (g_pending.size() >= kMaxPending || (drop && (drop->cancelled || g_pending.size() >= kMaxPending / 2))) {
         reply_error(*response, web::StatusCode::service_unavailable, "busy");
         return;
       }
       ticket = make_ticket();
       const auto timeout = hooks.chunk_timeout.count() > 0 ? chunk_deadline(length, hooks.chunk_timeout) : chunk_deadline(length);
-      g_pending.emplace(ticket, pending_t { response, sid, *client, length, clock_t::now() + timeout });
+      g_pending.emplace(ticket, pending_t { response, sid, *client, length, clock_t::now() + timeout, drop });
     }
     ensure_reaper();
     // A stop may have finished between the first lookup and registration. Check
@@ -308,7 +332,7 @@ namespace file_transfer_pull {
       if (cancelled) reply_error(*cancelled, web::StatusCode::gone, "no_session");
       return;
     }
-    hooks.send(sid, make_pull_frame(ticket, id, index, offset, length));
+    if (!drop || !drop->cancelled) hooks.send(sid, make_pull_frame(ticket, id, index, offset, length, !!drop));
   }
 
   void
@@ -356,6 +380,15 @@ namespace file_transfer_pull {
     }
 
     const auto body = request.content.string();
+    if (pending.drop) {
+      file_drop::expire();
+      if (pending.drop->cancelled || body.size() != pending.length) {
+        reply_error(*pending.response, web::StatusCode::bad_gateway, "invalid_chunk");
+        reply_error(response, web::StatusCode::gone, "invalid_chunk");
+        return;
+      }
+      pending.drop->delivered = true;
+    }
     if (body.size() > pending.length) {
       reply_error(*pending.response, web::StatusCode::bad_gateway, "too_long");
       reply_error(response, web::StatusCode::payload_too_large, "too_long");
