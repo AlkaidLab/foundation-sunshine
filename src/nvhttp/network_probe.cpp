@@ -161,7 +161,7 @@ namespace nvhttp::network_probe {
         return;
       }
 
-      const auto args = request->parse_query_string();
+      const auto args = request->parse_query_string_ci();
       const auto bytes_it = args.find("bytes");
       const auto nonce_it = args.find("nonce");
       std::size_t bytes = 0;

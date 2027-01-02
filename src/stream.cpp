@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <queue>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -57,6 +58,7 @@ extern "C" {
 #include "client_fingerprint.h"
 #include "config.h"
 #include "crash/crash.h"
+#include "crash/crash_context.h"
 #include "display_device/display_device.h"
 #include "display_device/session.h"
 #include "ds5/control_extension.h"
@@ -79,6 +81,7 @@ extern "C" {
   #include "usb_stream_tunnel.h"
 #endif
 #include "streaming/broadcast_send.h"
+#include "streaming/control_packet.h"
 #include "streaming/control_sessions.h"
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
@@ -192,16 +195,7 @@ namespace stream {
   }
 
   namespace {
-    // Pending global cancel state: a cancel is accepted while idle, and an
-    // explicit /cancel arriving while one is pending merges into it. The
-    // terminate intent is sticky: once any accepted request wants the app
-    // terminated, the in-flight cancel ends the app too.
-    enum cancel_state_e : int {
-      cancel_idle = 0,
-      cancel_stop = 1,
-      cancel_stop_and_terminate = 2,
-    };
-    boost::atomic<int> global_cancel_state { cancel_idle };
+    std::atomic<session::cancel_e> global_cancel_state { session::cancel_e::idle };
 
     std::uint32_t
     read_dynamic_param_u32(std::string_view payload, std::size_t offset) {
@@ -509,11 +503,6 @@ namespace stream {
       return !(bool) _host;
     }
 
-    void
-    close() {
-      _host.reset();
-    }
-
     // Get session associated with address.
     // If none are found, try to find a session not yet claimed. (It will be marked by a port of value 0
     // If none of those are found, return nullptr
@@ -694,8 +683,7 @@ namespace stream {
       std::optional<crypto::cipher::gcm_t> cipher;
       std::uint64_t gcm_iv_counter;
 
-      safe::mail_raw_t::event_t<bool> idr_events;
-      safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;
+      video::recovery_requests_t recovery;
       safe::mail_raw_t::event_t<video::dynamic_param_t> dynamic_param_change_events;  // 新增：动态参数调整事件
 
       std::unique_ptr<platf::deinit_t> qos;
@@ -746,10 +734,12 @@ namespace stream {
       std::uint64_t cursor_revision = 0;
       bool cursor_shape_sent = false;
       std::uint32_t cursor_shape_id = 0;
+      std::uint64_t cursor_shape_revision = 0;
       bool cursor_visibility_sent = false;
       bool cursor_visible = false;
       std::uint64_t cursor_failed_revision = 0;
       std::uint32_t cursor_send_failures = 0;
+      std::chrono::steady_clock::time_point cursor_retry_after {};
 
       // Last lock state delivered to a client that negotiated ML_FF_HOST_SESSION_STATE.
       std::optional<bool> host_session_locked_sent;
@@ -787,7 +777,14 @@ namespace stream {
     hdr::target_source_e hdr_target_source { hdr::target_source_e::safe_defaults };
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
+    std::stop_source video_stop;
     safe::signal_t controlEnd;
+
+    void
+    signal_shutdown() {
+      shutdown_event->raise(true);
+      video_stop.request_stop();
+    }
 
     // 标识这是仅控制流会话（只作为输入设备，不传输视频/音频）
     bool control_only { false };
@@ -1241,33 +1238,41 @@ namespace stream {
 
   void
   control_server_t::iterate(std::chrono::milliseconds timeout) {
-    ENetEvent event;
+    ENetEvent event {};
     auto res = enet_host_service(_host.get(), &event, timeout.count());
 
     if (res > 0) {
+      // ENet transfers ownership on receive, even if session lookup fails.
+      net::packet_t packet { event.type == ENET_EVENT_TYPE_RECEIVE ? event.packet : nullptr };
       auto session = get_session(event.peer, event.data);
       if (!session) {
         BOOST_LOG(warning) << "Rejected connection from ["sv << platf::from_sockaddr((sockaddr *) &event.peer->address.address) << "]: it's not properly set up"sv;
+        packet.reset();
         enet_peer_disconnect_now(event.peer, 0);
 
         return;
       }
 
-      session->pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+      const auto ping_timeout = config::stream.ping_timeout;
+      session->pingTimeout = std::chrono::steady_clock::now() + ping_timeout;
       session->last_control_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
 
       switch (event.type) {
         case ENET_EVENT_TYPE_RECEIVE: {
-          net::packet_t packet { event.packet };
-
-          auto type = *(std::uint16_t *) packet->data;
-          std::string_view payload { (char *) packet->data + sizeof(type), packet->dataLength - sizeof(type) };
-
-          call(type, session, payload, false);
+          if (!packet) return;
+          if (auto message = streaming::parse_control_packet(packet->data, packet->dataLength)) {
+            call(message->type, session, message->payload, false);
+          }
         } break;
-        case ENET_EVENT_TYPE_CONNECT:
+        case ENET_EVENT_TYPE_CONNECT: {
+          // ENet times out unacknowledged reliable sends independently of inbound
+          // activity. Extend both bounds without shortening either ENet default.
+          const auto timeout_ms = static_cast<enet_uint32>(std::max(0ms, ping_timeout).count());
+          enet_peer_timeout(event.peer, 0,
+            std::max<enet_uint32>(ENET_PEER_TIMEOUT_MINIMUM, timeout_ms),
+            std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, timeout_ms));
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
-          break;
+        } break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
           // No more clients to send video data to ^_^
@@ -1278,6 +1283,40 @@ namespace stream {
       }
     }
   }
+
+#ifdef SUNSHINE_TESTS
+  // Exercise session matching and the real CONNECT handler on a private loopback port.
+  std::optional<std::array<std::uint32_t, 3>>
+  test_accepted_peer_timeout() {
+    auto session = std::make_unique<session_t>();
+    session->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+    session->control.connect_data = 0x5E551D01;
+
+    control_server_t server;
+    if (server.bind(net::IPV4, 0)) return std::nullopt;
+    {
+      auto lock = server._sessions.lock();
+      server._sessions->push_back(session.get());
+    }
+
+    net::host_t client { enet_host_create(AF_INET, nullptr, 1, 1, 0, 0) };
+    if (!client || !enet_host_connect(client.get(), &server._host->address, 1, session->control.connect_data)) {
+      return std::nullopt;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      ENetEvent event {};
+      if (enet_host_service(client.get(), &event, 10) < 0) return std::nullopt;
+      net::packet_t packet { event.type == ENET_EVENT_TYPE_RECEIVE ? event.packet : nullptr };
+      server.iterate(10ms);
+      if (const auto peer = session->control.peer) {
+        return std::array<std::uint32_t, 3> { peer->timeoutMinimum, peer->timeoutMaximum, peer->timeoutLimit };
+      }
+    }
+    return std::nullopt;
+  }
+#endif
 
   namespace fec {
     using rs_t = util::safe_ptr<reed_solomon, [](reed_solomon *rs) { reed_solomon_release(rs); }>;
@@ -2138,7 +2177,9 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
-      int32_t *stats = (int32_t *) payload.data();
+      std::int32_t stats[4];
+      if (payload.size() < sizeof(stats)) return;
+      std::memcpy(stats, payload.data(), sizeof(stats));
       auto count = stats[0];
       std::chrono::milliseconds t { stats[1] };
 
@@ -2157,7 +2198,7 @@ namespace stream {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
       telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::idr_requests);
-      session->video.idr_events->raise(true);
+      session->video.recovery.request_idr(video::idr_source_e::client);
     });
 
     auto handle_resolution_change = [](session_t *session, int new_width, int new_height) {
@@ -2254,7 +2295,7 @@ namespace stream {
         return;
       }
 
-      session->video.idr_events->raise(true);
+      session->video.recovery.request_idr(video::idr_source_e::display);
 
       BOOST_LOG(info) << "Dynamic display configuration applied: " << new_width << "x" << new_height
                       << (is_rotation ? " (rotation detected)" : "");
@@ -2282,23 +2323,33 @@ namespace stream {
     server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
       if (!session->video.ccfb) return;
       const auto now = std::chrono::steady_clock::now();
-      const bool debug_enabled = config::sunshine.min_log_level <= debug.default_severity();
-      const auto log_interval = debug_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
-      const auto stats = session->video.ccfb->feedback(payload, now, log_interval);
-      if (!stats) return;
-      BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
-                       << " covered=" << stats->covered << " received=" << stats->received
-                       << " parity_received=" << stats->parity_received << " CE=" << stats->ce
-                       << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
-      const auto log_span = [&](const char *kind, const auto &span) {
-        if (span) BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
-                                   << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
-                                   << " spread_ms=" << span->rx_ms - span->tx_ms;
-      };
-      log_span("peak_regular_frame", stats->peak_regular);
-      log_span("peak_IDR", stats->peak_idr);
-      if (!debug_enabled) return;
-      const auto observation = session->video.ccfb->observe(now);
+      const bool verbose_enabled = config::sunshine.min_log_level <= verbose.default_severity();
+      // Keep routine debug summaries sparse; verbose restores the detailed cadence.
+      const auto stats_interval = verbose_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
+      bool matched_feedback = false;
+      const auto stats = session->video.ccfb->feedback(payload, now, stats_interval, &matched_feedback);
+      if (stats) {
+        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
+                         << " covered=" << stats->covered << " received=" << stats->received
+                         << " parity_received=" << stats->parity_received << " CE=" << stats->ce
+                         << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
+        const auto log_span = [&](const char *kind, const auto &span) {
+          if (span) {
+            BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
+                             << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
+                             << " spread_ms=" << span->rx_ms - span->tx_ms;
+          }
+        };
+        log_span("peak_regular_frame", stats->peak_regular);
+        log_span("peak_IDR", stats->peak_idr);
+      }
+      if (!verbose_enabled || !matched_feedback) {
+        return;
+      }
+      const auto observation = session->video.ccfb->observe_if_due(now);
+      if (!observation) {
+        return;
+      }
       const auto sample_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
       const auto log_cohort = [&](const char *kind, const auto &cohort) {
         const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
@@ -2309,13 +2360,13 @@ namespace stream {
                          << " submitted_kbps=" << (cohort.retained ? cohort.submitted_bytes * 8.0 / interval_ms : -1.0)
                          << " confirmed_kbps=" << (cohort.retained ? cohort.confirmed_bytes * 8.0 / interval_ms : -1.0);
       };
-      log_cohort("earlier", observation.earlier);
-      log_cohort("recent", observation.recent);
+      log_cohort("earlier", observation->earlier);
+      log_cohort("recent", observation->recent);
       BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id
                        << " sample_ms=" << sample_ms
-                       << " newest_covered_submit_age_ms=" << observation.newest_covered_submit_age_ms.value_or(-1.0)
-                       << " relative_delay_change_available=" << observation.relative_delay_change_ms.has_value()
-                       << " relative_delay_change_ms=" << observation.relative_delay_change_ms.value_or(0.0);
+                       << " newest_covered_submit_age_ms=" << observation->newest_covered_submit_age_ms.value_or(-1.0)
+                       << " relative_delay_change_available=" << observation->relative_delay_change_ms.has_value()
+                       << " relative_delay_change_ms=" << observation->relative_delay_change_ms.value_or(0.0);
     });
 
     server->map(0x5510, [](session_t *session, const std::string_view &payload) {
@@ -2482,17 +2533,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
-      auto frames = (std::int64_t *) payload.data();
-      auto firstFrame = frames[0];
-      auto lastFrame = frames[1];
-
-      BOOST_LOG(debug)
-        << "type [IDX_INVALIDATE_REF_FRAMES]"sv << std::endl
-        << "firstFrame [" << firstFrame << ']' << std::endl
-        << "lastFrame [" << lastFrame << ']';
-
+      std::int64_t frames[2];
+      if (payload.size() < sizeof(frames)) return;
+      std::memcpy(frames, payload.data(), sizeof(frames));
       telemetry::hooks::count(session->launch_session_id, telemetry::hooks::counter_e::rfi_requests);
-      session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
+      session->video.recovery.invalidate(frames[0], frames[1]);
     });
 
     server->map(packetTypes[IDX_CLIPBOARD], [](session_t *session, const std::string_view &payload) {
@@ -2538,9 +2583,11 @@ namespace stream {
       session->control.local_cursor_mode = enable;
       session->control.cursor_revision = 0;
       session->control.cursor_shape_sent = false;
+      session->control.cursor_shape_revision = 0;
       session->control.cursor_visibility_sent = false;
       session->control.cursor_failed_revision = 0;
       session->control.cursor_send_failures = 0;
+      session->control.cursor_retry_after = {};
       cursor_channel::set_session_enabled(session->launch_session_id, enable);
       BOOST_LOG(info) << "Local cursor mode "sv << (enable ? "enabled"sv : "disabled"sv)
                       << " for session "sv << session->launch_session_id;
@@ -2549,14 +2596,14 @@ namespace stream {
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
-      auto tagged_cipher_length = util::endian::big(*(int32_t *) payload.data());
-      std::string_view tagged_cipher { payload.data() + sizeof(tagged_cipher_length), (size_t) tagged_cipher_length };
+      const auto tagged_cipher = streaming::parse_input_block(payload, crypto::cipher::tag_size);
+      if (!tagged_cipher) return;
 
       std::vector<uint8_t> plaintext;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.legacy_input_enc_iv;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+      if (cipher.decrypt(*tagged_cipher, plaintext, &iv)) {
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -2565,8 +2612,8 @@ namespace stream {
         return;
       }
 
-      if (tagged_cipher_length >= 16 + iv.size()) {
-        std::copy(payload.end() - 16, payload.end(), std::begin(iv));
+      if (tagged_cipher->size() >= crypto::cipher::tag_size + iv.size()) {
+        std::copy(tagged_cipher->end() - iv.size(), tagged_cipher->end(), std::begin(iv));
       }
 
       input::passthrough(session->input, std::move(plaintext));
@@ -2575,18 +2622,13 @@ namespace stream {
     server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_ENCRYPTED]"sv;
 
-      auto header = (control_encrypted_p) (payload.data() - 2);
-
-      auto length = util::endian::little(header->length);
-      auto seq = util::endian::little(header->seq);
-
-      if (length < (16 + 4 + 4)) {
+      const auto message = streaming::parse_encrypted_control(payload, crypto::cipher::tag_size + sizeof(control_header_v2));
+      if (!message) {
         BOOST_LOG(warning) << "Control: Runt packet"sv;
         return;
       }
 
-      auto tagged_cipher_length = length - 4;
-      std::string_view tagged_cipher { (char *) header->payload(), (size_t) tagged_cipher_length };
+      auto seq = message->seq;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.incoming_iv;
@@ -2612,7 +2654,7 @@ namespace stream {
       }
 
       std::vector<uint8_t> plaintext;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+      if (cipher.decrypt(message->tagged_cipher, plaintext, &iv)) {
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -2621,8 +2663,10 @@ namespace stream {
         return;
       }
 
-      auto type = *(std::uint16_t *) plaintext.data();
-      std::string_view next_payload { (char *) plaintext.data() + 4, plaintext.size() - 4 };
+      if (plaintext.size() < sizeof(control_header_v2)) return;
+      std::uint16_t type;
+      std::memcpy(&type, plaintext.data(), sizeof(type));
+      std::string_view next_payload { reinterpret_cast<const char *>(plaintext.data() + sizeof(control_header_v2)), plaintext.size() - sizeof(control_header_v2) };
 
       if (type == packetTypes[IDX_ENCRYPTED]) {
         BOOST_LOG(error) << "Bad packet type [IDX_ENCRYPTED] found"sv;
@@ -2632,7 +2676,7 @@ namespace stream {
 
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
-        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + sizeof(control_header_v2));
         input::passthrough(session->input, std::move(plaintext));
       }
       else {
@@ -2770,7 +2814,8 @@ namespace stream {
                 const bool include_shape =
                   cursor.has_shape &&
                   (!session->control.cursor_shape_sent ||
-                    session->control.cursor_shape_id != cursor.shape_id);
+                    session->control.cursor_shape_id != cursor.shape_id ||
+                    session->control.cursor_shape_revision != cursor.shape_revision);
                 const bool visibility_changed =
                   !session->control.cursor_visibility_sent ||
                   session->control.cursor_visible != cursor.visible;
@@ -2778,17 +2823,25 @@ namespace stream {
                   !cursor.has_shape &&
                   session->control.cursor_shape_sent &&
                   session->control.cursor_shape_id != cursor.shape_id;
+                const bool update_required = include_shape || visibility_changed;
+                if (update_required && session->control.cursor_failed_revision != cursor.revision) {
+                  session->control.cursor_failed_revision = cursor.revision;
+                  session->control.cursor_send_failures = 0;
+                  session->control.cursor_retry_after = {};
+                }
 
-                if ((include_shape || visibility_changed) &&
+                if (update_required && now >= session->control.cursor_retry_after &&
                     send_cursor_update(session, cursor, include_shape) == 0) {
                   session->control.cursor_revision = cursor.revision;
                   session->control.cursor_failed_revision = 0;
                   session->control.cursor_send_failures = 0;
+                  session->control.cursor_retry_after = {};
                   session->control.cursor_visibility_sent = true;
                   session->control.cursor_visible = cursor.visible;
                   if (include_shape) {
                     session->control.cursor_shape_sent = true;
                     session->control.cursor_shape_id = cursor.shape_id;
+                    session->control.cursor_shape_revision = cursor.shape_revision;
                   }
                 }
                 else if (!include_shape && !visibility_changed) {
@@ -2796,22 +2849,19 @@ namespace stream {
                     session->control.cursor_revision = cursor.revision;
                     session->control.cursor_failed_revision = 0;
                     session->control.cursor_send_failures = 0;
+                    session->control.cursor_retry_after = {};
                   }
                 }
-                else {
-                  if (session->control.cursor_failed_revision != cursor.revision) {
-                    session->control.cursor_failed_revision = cursor.revision;
-                    session->control.cursor_send_failures = 0;
+                else if (now >= session->control.cursor_retry_after) {
+                  if (session->control.cursor_send_failures == 2) {
+                    BOOST_LOG(warning) << "Local cursor revision "sv << cursor.revision
+                                       << " is still pending after repeated send failures"sv;
                   }
-
-                  if (++session->control.cursor_send_failures >= 3) {
-                    BOOST_LOG(warning) << "Dropping local cursor revision "sv
-                                       << cursor.revision
-                                       << " after repeated send failures"sv;
-                    session->control.cursor_revision = cursor.revision;
-                    session->control.cursor_failed_revision = 0;
-                    session->control.cursor_send_failures = 0;
-                  }
+                  const auto retry_exponent = std::min(session->control.cursor_send_failures, 4u);
+                  session->control.cursor_retry_after =
+                    now + std::chrono::milliseconds { 25u << retry_exponent };
+                  session->control.cursor_send_failures =
+                    std::min(session->control.cursor_send_failures + 1u, 4u);
                 }
               }
             }
@@ -2915,7 +2965,7 @@ namespace stream {
         }
       }
 
-      session->shutdown_event->raise(true);
+      session->signal_shutdown();
       session->controlEnd.raise(true);
     }
 
@@ -3835,7 +3885,7 @@ namespace stream {
 #ifdef _WIN32
           auto address = session->video.peer.address();
           auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
-            platf::qos_data_type_e::video, session->config.videoQosType != 0);
+            platf::qos_data_type_e::video, session->config.video_dscp);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
             // qWAVE always has a valid QoS flow during the port transition.
@@ -3843,7 +3893,7 @@ namespace stream {
             session->video.qos = std::move(refreshed_qos);
             previous_qos.reset();
           }
-          else if (session->config.videoQosType != 0) {
+          else if (session->config.video_dscp) {
             BOOST_LOG(warning) << "endpoint_auto_refresh: video destination changed to " << port
                                << " without a refreshed qWAVE flow";
           }
@@ -4174,7 +4224,7 @@ namespace stream {
                 }
                 else {
                   if (!session->video.direct_usb_waiting_idr.exchange(true, std::memory_order_acq_rel)) {
-                    session->video.idr_events->raise(true);
+                    session->video.recovery.request_idr(video::idr_source_e::usb);
                   }
                   direct_usb_frame_failed = true;
                   if (!session->video.direct_usb->active()) {
@@ -4305,7 +4355,7 @@ namespace stream {
 #ifdef _WIN32
           auto address = session->audio.peer.address();
           auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
-            platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+            platf::qos_data_type_e::audio, session->config.audio_dscp);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
             // qWAVE always has a valid QoS flow during the port transition.
@@ -4313,7 +4363,7 @@ namespace stream {
             session->audio.qos = std::move(refreshed_qos);
             previous_qos.reset();
           }
-          else if (session->config.audioQosType != 0) {
+          else if (session->config.audio_dscp) {
             BOOST_LOG(warning) << "endpoint_auto_refresh: audio destination changed to " << port
                                << " without a refreshed qWAVE flow";
           }
@@ -4460,19 +4510,21 @@ namespace stream {
     auto video_port = net::map_port(VIDEO_STREAM_PORT);
     auto audio_port = net::map_port(AUDIO_STREAM_PORT);
 
-    if (ctx.control_server.bind(address_family, control_port)) {
-      BOOST_LOG(error) << "Couldn't bind Control server to port ["sv << control_port << "], likely another process already bound to the port"sv;
+    if (ctx.control_server.bind(address_family, control_port)) return -1;
 
-      return -1;
-    }
-
+    const auto bind_addr_str = net::get_bind_address(address_family);
+    const auto family = protocol == udp::v4() ? "IPv4" : "IPv6";
     boost::system::error_code ec;
-    ctx.video_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Video server: "sv << ec.message();
-
+    const auto failed = [&](const char *channel, const char *stage, std::uint16_t port) {
+      BOOST_LOG(error) << channel << " UDP setup failed [stage=" << stage << ' ' << family
+                       << " address=" << bind_addr_str << " port=" << port << "] "
+                       << ec.category().name() << ':' << ec.value() << ' ' << ec.message();
       return -1;
-    }
+    };
+    const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
+    if (ec) return failed("Video", "parse_address", video_port);
+    ctx.video_sock.open(protocol, ec);
+    if (ec) return failed("Video", "open", video_port);
 
     // Set video socket send buffer size (SO_SENDBUF) to 1MB
     try {
@@ -4482,48 +4534,26 @@ namespace stream {
       BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
     }
 
-    auto bind_addr_str = net::get_bind_address(address_family);
-    const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Invalid bind address: "sv << bind_addr_str << " - " << ec.message();
-      return -1;
-    }
-
     ctx.video_sock.bind(udp::endpoint(bind_addr, video_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Video server to port ["sv << video_port << "]: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Video", "bind", video_port);
 
     ctx.audio_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Audio server: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Audio", "open", audio_port);
 
     ctx.audio_sock.bind(udp::endpoint(bind_addr, audio_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Audio server to port ["sv << audio_port << "]: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Audio", "bind", audio_port);
 
 #ifdef _WIN32
     // BOOST-ASIO-NATIVE-NONBLOCKING-192 (Parameters): set the mode for direct WSASendMsg
     // calls without changing asynchronous ping handling. Fail startup if either socket cannot be set.
     ctx.video_sock.native_non_blocking(true, ec);
-    if (!ec) ctx.audio_sock.native_non_blocking(true, ec);
-    if (ec) {
-      BOOST_LOG(error) << "Could not configure nonblocking media sockets: " << ec.message();
-      ctx.video_sock.close(ec);
-      ctx.audio_sock.close(ec);
-      ctx.control_server.close();
-      return -1;
-    }
+    if (ec) return failed("Video", "native_non_blocking", video_port);
+    ctx.audio_sock.native_non_blocking(true, ec);
+    if (ec) return failed("Audio", "native_non_blocking", audio_port);
 #endif
 
+    BOOST_LOG(info) << "Broadcast UDP sockets ready [" << family << " address=" << bind_addr_str
+                    << " control=" << control_port << " video=" << video_port << " audio=" << audio_port << ']';
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
     ctx.video_thread = std::thread { videoBroadcastThread, std::ref(ctx.video_sock) };
@@ -4665,6 +4695,10 @@ namespace stream {
       }
 
       // Update connection details.
+      if (type == socket_e::video && net::normalize_address(recv_peer.address()) != net::normalize_address(peer.address())) {
+        // A validated cross-IP video endpoint need not use the RTSP route.
+        telemetry::video_peer_changed(session->launch_session_id);
+      }
       peer = recv_peer;
       validated = true;
       return 0;
@@ -4713,10 +4747,10 @@ namespace stream {
       ref->message_queue_queue->raise(socket_e::video, av_session_id_t { session->video.ping_payload }, nullptr, nullptr);
     });
 
-    // Enable local prioritization and QoS tagging on video traffic if requested by the client
+    // Platforms that support local priority without DSCP still need this call.
     auto address = session->video.peer.address();
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address,
-      session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
+      session->video.peer.port(), platf::qos_data_type_e::video, session->config.video_dscp);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
     BOOST_LOG(debug) << "stream.cpp: session->config.monitor.display_name = [" << (session->config.monitor.display_name.empty() ? "<empty>" : session->config.monitor.display_name) << "]";
@@ -4727,8 +4761,8 @@ namespace stream {
         (session->use_vdd || video_config.display_name == VDD_NAME || display_device::get_display_friendly_name(video_config.display_name) == ZAKO_NAME)) video_config.display_name = VDD_NAME;
 #endif
     video_config.perf_session_id = session->launch_session_id;
-    video::capture(session->mail, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
-      session->config.packetsize);
+    video::capture(session->mail, session->video.recovery, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
+      session->config.packetsize, session->video_stop.get_token());
   }
 
   void
@@ -4757,10 +4791,10 @@ namespace stream {
       ref->message_queue_queue->raise(socket_e::audio, av_session_id_t { session->audio.ping_payload }, nullptr, nullptr);
     });
 
-    // Enable local prioritization and QoS tagging on audio traffic if requested by the client
+    // Platforms that support local priority without DSCP still need this call.
     auto address = session->audio.peer.address();
     session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address,
-      session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+      session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audio_dscp);
 
     if (session->config.audio.codec == audio::CODEC_MAT_LIVE) {
       auto shutdown = session->mail->event<bool>(mail::shutdown);
@@ -4841,36 +4875,72 @@ namespace stream {
       return video_session_count() > 0;
     }
 
+    bool
+    merge_cancel(std::atomic<cancel_e> &pending, cancel_e request) {
+      auto current = pending.load();
+      while (current < request) {
+        if (pending.compare_exchange_weak(current, request)) return current == cancel_e::idle;
+      }
+      return false;
+    }
+
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
-      const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
-      int expected = cancel_idle;
-      if (global_cancel_state.compare_exchange_strong(expected, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
+    request_global_cancel(std::string_view source, cancel_e request) {
+      if (merge_cancel(global_cancel_state, request)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
-          [require_no_video_session]() {
-            const bool cancel = !require_no_video_session ||
-                                (video_session_count() == 0 && rtsp_stream::pending_session_count() == 0);
+          []() {
+            // A launch or resume supersedes automatic cancellation only.
+            const bool cancel = global_cancel_state.load() >= cancel_e::tray ||
+                                (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
             return cancel;
           },
-          [](bool termination_started) {
+          [request](bool termination_started) {
+            const auto intent = global_cancel_state.exchange(cancel_e::idle);
             if (!termination_started) {
-              // The cancel was superseded (for example by a client resuming);
-              // release the slot so later requests are accepted.
-              global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
+              // A manual request can arrive after the automatic predicate
+              // declined but before the exchange. Repost it without the condition.
+              if (request < cancel_e::tray && intent >= cancel_e::tray) {
+                request_global_cancel("Manual cancel after skipped auto-end"sv, intent);
+              }
               return;
             }
 
             try {
-              // Consume the merged intent: an explicit /cancel that arrived
-              // while this cancel was pending upgrades the slot to terminate.
-              if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
-                if (proc::proc.running() > 0) {
+              if (intent == cancel_e::tray) {
+                // A standalone app may have been streamed via /resume. End
+                // its stream without closing it or leaving the tray paused.
+                if (!proc::proc.terminate_stream_app()) {
+                  const auto state = tray_state::get();
+                  if (state.status == tray_state::status_e::paused && !rtsp_stream::session_starting_or_active()) {
+                    tray_state::set_idle(state.app_name);
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+                    system_tray::update_tray_stopped(state.app_name);
+#endif
+                  }
+                }
+              }
+              else if (intent != cancel_e::auto_keep) {
+                // A launch or resume that began after the cancel was decided keeps its application.
+                if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
+                }
+              }
+              else {
+                // The auto-end keeps the application running: the stream itself is over,
+                // so the status shows ended instead of the paused state the session end
+                // left behind. A client may still resume the running application.
+                // A session that started after the cancel was decided (a resume) keeps its own streaming status.
+                if (proc::proc.running() > 0 &&
+                    video_session_count() == 0 && rtsp_stream::pending_session_count() == 0) {
+                  tray_state::set_idle(proc::proc.get_last_run_app_name());
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+                  system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
+#endif
                 }
               }
             }
@@ -4882,7 +4952,7 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state();
+              display_device::session_t::get().restore_state_if_no_session_starting(intent == cancel_e::tray);
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -4895,10 +4965,6 @@ namespace stream {
           });
       }
       else {
-        // Merge into the in-flight cancel; upgrading to terminate is sticky.
-        if (terminate_app && expected == cancel_stop) {
-          global_cancel_state.compare_exchange_strong(expected, cancel_stop_and_terminate, boost::memory_order_acq_rel, boost::memory_order_acquire);
-        }
         BOOST_LOG(debug) << "Global app cancel is already in progress"sv;
       }
     }
@@ -4918,7 +4984,7 @@ namespace stream {
 #ifdef _WIN32
       if (session.video.direct_usb) session.video.direct_usb->close();
 #endif
-      session.shutdown_event->raise(true);
+      session.signal_shutdown();
     }
 
     bool
@@ -5076,6 +5142,7 @@ namespace stream {
 
         // If this is the last non-control-only session, invoke the platform callbacks
         if (unregister_video_session() == 0) {
+          crash::context::notify_last_video_stream_ended();
           launch_splash::end();  // the stream ended: a splash that is still up goes with it
           bool restore_display_state { true };
           if (proc::proc.running()) {
@@ -5096,7 +5163,12 @@ namespace stream {
 
           if (restore_display_state) {
             enter(streaming::join_stage_e::display_restore);
-            display_device::session_t::get().restore_state();
+            display_device::session_t::get().restore_state_if_no_session_starting();
+          }
+          else {
+            // The paused application keeps the streaming layout, so a restore deferred by an earlier
+            // cancel must not undo it once another ticket expires.
+            display_device::session_t::get().cancel_deferred_restore();
           }
 
           enter(streaming::join_stage_e::platform_stop);
@@ -5105,8 +5177,11 @@ namespace stream {
           if (config::stream.stop_on_last_video_session &&
               stop_reason != stop_reason_e::client_cancel &&
               stop_reason != stop_reason_e::host_terminate) {
-            request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session);
+            // An app without a process of its own, like the Desktop entry, has nothing to keep,
+            // so ending its stream ends it as well.
+            const bool terminate = config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running();
+            request_global_cancel("Automatic cancel after the last video session ended"sv,
+              terminate ? cancel_e::auto_terminate : cancel_e::auto_keep);
           }
         }
       }
@@ -5183,6 +5258,25 @@ namespace stream {
       session.broadcast_ref.release();
     }
 
+    broadcast_result_e
+    acquire_broadcast(session_t &session, bool guarded_resume) {
+      if (guarded_resume) {
+        // Teardown may be joining a control thread in proc::terminate().
+        // Never wait for its mutex while holding the lifecycle lock.
+        auto ref = broadcast_shared.ref(std::try_to_lock);
+        if (!ref) return broadcast_result_e::busy;
+        session.broadcast_ref = std::move(*ref);
+      }
+      else {
+        session.broadcast_ref = broadcast_shared.ref();
+      }
+      if (!session.broadcast_ref) {
+        BOOST_LOG(error) << "Broadcast initialization failed. Released UDP resources for the next connection."sv;
+        return broadcast_result_e::failed;
+      }
+      return broadcast_result_e::ready;
+    }
+
     int
     start(session_t &session, const std::string &addr_string) {
       session.input = input::alloc(
@@ -5198,11 +5292,6 @@ namespace stream {
           observation.add("input.penBarrelRoll", "1");
           nvhttp::observe_client_family(client_uuid, observation);
         });
-
-      session.broadcast_ref = broadcast_shared.ref();
-      if (!session.broadcast_ref) {
-        return -1;
-      }
 
       bool first_video_session { false };
       bool video_session_registered { false };
@@ -5306,10 +5395,11 @@ namespace stream {
         session.highly_suspected_unknown_client);
 
       // Usage statistics: the dimensions of the stream (allow-listed values only; no names), and the sums of its quality from here on.
-      if (!session.control_only) {
+      if (!session.control_only && (telemetry::usage_enabled() || telemetry::errors_enabled())) {
         try {
           telemetry::stream_info_t info;
           info.session_id = session.launch_session_id;
+          info.network_path = session.config.network_path;
           info.client_uuid = session.client_cert_uuid;
           if (const auto paired = nvhttp::find_paired_client(session.client_cert_uuid)) {
             info.client_family = std::string(client_family::to_string(paired->family.family));
@@ -5444,8 +5534,6 @@ namespace stream {
         launch_session.gcm_key, false
       };
 
-      session->video.idr_events = mail->event<bool>(mail::idr);
-      session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
       session->video.dynamic_param_change_events = mail->event<video::dynamic_param_t>(mail::dynamic_param_change);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;

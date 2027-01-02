@@ -6,6 +6,15 @@
 #include "frame_contract.h"
 
 namespace platf::dxgi {
+  bool
+  capture_gamma_is_linear(DXGI_COLOR_SPACE_TYPE output_color_space, bool advanced_color_enabled) {
+    // DisplayConfig identifies SDR ACM even when IDXGIOutput6 still reports G22.
+    // This is an FP16 input hint; UNORM8 frames retain their sRGB semantics.
+    return advanced_color_enabled ||
+           output_color_space == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 ||
+           output_color_space == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+  }
+
   DXGI_FORMAT
   select_wgc_capture_format(const capture_contract_t &contract) {
     if (contract.preferred_encoding == pixel_encoding_class_e::float16 ||

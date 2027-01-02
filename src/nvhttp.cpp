@@ -410,11 +410,23 @@ namespace nvhttp {
     return true;
   }
 
+  void
+  resume_conflict(pt::ptree &tree, const char *message) {
+    tree.put("root.resume", 0);
+    tree.put("root.<xmlattr>.status_code", 409);
+    tree.put("root.<xmlattr>.status_message", message);
+  }
+
   bool
   register_launch_ticket(pt::ptree &tree,
     const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session,
     std::string_view result_node) {
     if (!bind_physical_screen(tree, *launch_session, result_node)) return false;
+    auto lifecycle = proc::proc.lock_resume_instance(*launch_session);
+    if (const auto error = lifecycle.error()) {
+      resume_conflict(tree, error);
+      return false;
+    }
     const auto result = rtsp_stream::launch_session_raise(launch_session);
     if (result == rtsp_stream::launch_ticket_register_e::denied) {
       tree.put("root.<xmlattr>.status_code", 403);
@@ -503,7 +515,7 @@ namespace nvhttp {
         "uniqueid"sv,
         "useVdd"sv,
       };
-      auto query_params = request->parse_query_string();
+      auto query_params = request->parse_query_string_ci();
       http_util::append_allowed_request_log_fields(
         log_stream,
         ", PARAMS: "sv,
@@ -572,7 +584,7 @@ namespace nvhttp {
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
       const auto client_uuid = request->client_uuid;
       if (!client_uuid.empty()) {
-        auto observation = make_family_observation(request->parse_query_string(), request->header);
+        auto observation = make_family_observation(request->parse_query_string_ci(), request->header);
         observation.now = 0;
         observe_client_family(client_uuid, observation);
       }
@@ -580,7 +592,7 @@ namespace nvhttp {
 
     int pair_status = 0;
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       auto clientID = args.find("uniqueid"s);
 
       if (clientID != std::end(args)) {
@@ -814,7 +826,7 @@ namespace nvhttp {
 #endif
 
     if (appid > 0) {
-      auto err = proc::proc.execute_if_idle(*app, launch_session);
+      auto err = proc::proc.execute_if_idle(*app, launch_session, proc::launch_origin_e::stream);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
         tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
@@ -843,6 +855,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -882,12 +895,60 @@ namespace nvhttp {
     need_to_restore_display_state = false;
   }
 
+  static bool
+  remote_access_allowed(const req_https_t &request) {
+    return remote_connect::allows_stream(net::addr_to_normalized_string(request->local_endpoint().address()),
+                                         net::addr_to_normalized_string(request->remote_endpoint().address()),
+                                         get_client_cert_uuid_from_request(request));
+  }
+
+  static void
+  deny_remote_access(const resp_https_t &response, std::string_view path) {
+    static const std::map<std::string_view, const char *> xml_results {
+      { "/launch", "root.gamesession" }, { "/resume", "root.resume" }, { "/cancel", "root.cancel" },
+      { "/pcsleep", "root.pcsleep" }, { "/supercmd", "root.supercmd" }, { "/bitrate", "root.bitrate" },
+      { "/stream/settings", "root.success" },
+    };
+    constexpr auto message = "Remote access requires device authorization";
+    response->close_connection_after_response = true;
+    if (const auto result = xml_results.find(path); result != xml_results.end()) {
+      pt::ptree tree;
+      tree.put(result->second, 0);
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", message);
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
+    } else {
+      const nlohmann::json error {{"success", false}, {"status_code", 403}, {"status_message", message}};
+      response->write(web::StatusCode::forbidden, error.dump(), web::CaseInsensitiveMultimap {{"Content-Type", "application/json"}});
+    }
+  }
+
+  void
+  protect_remote_routes(https_server_t &server, const std::function<bool(const req_https_t &)> &allowed) {
+    // Only discovery, pairing and enrollment may precede a grant. Check each request, including on keep-alive.
+    for (auto &[pattern, methods] : server.resource) {
+      for (auto &[method, handler] : methods) {
+        if (method == "GET" && (pattern.str == "^/serverinfo$" || pattern.str == "^/pair$")) continue;
+        if (method == "POST" && (pattern.str == "^/api/v1/easytier-enrollment/challenge$" ||
+                                  pattern.str == "^/api/v1/easytier-enrollment/complete$")) continue;
+        handler = [allowed, next = std::move(handler)](resp_https_t response, req_https_t request) {
+          if (!allowed(request)) return deny_remote_access(response, request->path);
+          next(std::move(response), std::move(request));
+        };
+      }
+    }
+  }
+
   void
   launch(bool &host_audio, resp_https_t response, req_https_t request) {
     std::lock_guard start_lock { stream_start_mutex };
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Launch request");
+    // A grant can be revoked while this request waits for stream_start_mutex.
+    if (!remote_access_allowed(request)) return deny_remote_access(response, request->path);
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -914,7 +975,7 @@ namespace nvhttp {
       return;
     }
 
-    start_app_locked(host_audio, request, request->parse_query_string(), tree, need_to_restore_display_state, false);
+    start_app_locked(host_audio, request, request->parse_query_string_ci(), tree, need_to_restore_display_state, false);
   }
 
   void
@@ -923,12 +984,7 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     print_request_ip<SunshineHTTPS>(request, "Resume request");
-
-    // If the system is in Away Mode, exit it now since we're resuming a session
-    if (platf::is_away_mode_active()) {
-      BOOST_LOG(info) << "Exiting Away Mode due to incoming resume request"sv;
-      platf::exit_away_mode();
-    }
+    if (!remote_access_allowed(request)) return deny_remote_access(response, request->path);
 
     pt::ptree tree;
     bool need_to_restore_display_state { false };
@@ -948,13 +1004,19 @@ namespace nvhttp {
       }
     });
 
+    // If the system is in Away Mode, exit it now since we're resuming a session
+    if (platf::is_away_mode_active()) {
+      BOOST_LOG(info) << "Exiting Away Mode due to incoming resume request"sv;
+      platf::exit_away_mode();
+    }
+
     if (!startup::await_stream_ready()) {
       tree.put("root.<xmlattr>.status_code", 503);
       tree.put("root.<xmlattr>.status_message", startup::starting_message());
       return;
     }
 
-    auto args = request->parse_query_string();
+    auto args = request->parse_query_string_ci();
     if (
       args.find("rikey"s) == std::end(args) ||
       args.find("rikeyid"s) == std::end(args)) {
@@ -965,7 +1027,19 @@ namespace nvhttp {
       return;
     }
 
-    const auto current_appid = proc::proc.running();
+    const auto expected = find_arg(args, "resumeInstance");
+    const auto snapshot = proc::proc.resume_target(expected.has_value());
+    if (!snapshot) return resume_conflict(tree, "Application busy");
+    const auto &[current_appid, current_instance] = *snapshot;
+    // A recovery request must never enter the idle resume-and-launch path.
+    if (expected) {
+      const auto requested = find_arg(args, "appid");
+      if (args.count("resumeInstance") != 1 || args.count("appid") != 1 ||
+          !requested || *requested != std::to_string(current_appid) ||
+          expected->empty() || *expected != current_instance) {
+        return resume_conflict(tree, "Application instance changed");
+      }
+    }
     if (current_appid == 0) {
       const auto requested = find_arg(args, "appid");
       if (!requested) {
@@ -1027,6 +1101,8 @@ namespace nvhttp {
       return;
     }
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
+    launch_session->app_instance = current_instance;
+    launch_session->require_same_instance = expected.has_value();
     if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, "resume")) return;
     if (launch_session->width <= 0 || launch_session->height <= 0 || launch_session->fps <= 0) {
       BOOST_LOG(warning) << "Resume request has no usable mode; keeping the current display resolution and refresh rate for compatibility. "sv
@@ -1064,7 +1140,18 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
+    // Keep a guarded display change and its rollback in the same app generation.
+    // The rollback guard runs before unlocking, and before writing the HTTP reply.
+    proc::proc_t::resume_guard_t display_owner;
+    auto rollback = util::fail_guard([&]() {
+      if (display_owner.lock && need_to_restore_display_state) {
+        need_to_restore_display_state = false;
+        display_device::session_t::get().restore_state(false, std::move(launch_session->privacy_lease));
+      }
+    });
     if (no_active_sessions) {
+      display_owner = proc::proc.lock_resume_instance(*launch_session);
+      if (const auto error = display_owner.error()) return resume_conflict(tree, error);
       // Prepare before publishing the ticket so the handshake expiration
       // window starts only when the host is ready to accept RTSP.
       if (!stream_start::prepare_display_and_probe_encoders(tree, *launch_session, false)) {
@@ -1072,6 +1159,7 @@ namespace nvhttp {
         return;
       }
       need_to_restore_display_state = true;
+      launch_session->owns_resume_display = expected.has_value() && !launch_session->privacy_lease;
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
@@ -1096,8 +1184,11 @@ namespace nvhttp {
     if (!register_launch_ticket(tree, launch_session, "resume")) {
       return;
     }
+    need_to_restore_display_state = false;
+    if (display_owner.lock) display_owner.lock.unlock();
 
     tree.put("root.<xmlattr>.status_code", 200);
+    if (!launch_session->app_instance.empty()) tree.put("root.appInstance", launch_session->app_instance);
     tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
                                    net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
                                    std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
@@ -1115,7 +1206,6 @@ namespace nvhttp {
     reachability::observe_client(
       net::addr_to_normalized_string(request->remote_endpoint().address()),
       reachability::now_epoch_seconds());
-    need_to_restore_display_state = false;
 
     try {
       const auto app_id = proc::proc.running();
@@ -1317,7 +1407,11 @@ namespace nvhttp {
         tunnel_config.verify_client_cert = [](X509 *cert) {
           return pairing::verify_client_certificate(cert, false) == nullptr;
         };
-        tunnel_config.authorization_for_cert = pairing::session_authorization;
+        tunnel_config.authorization_for_cert = [](X509 *cert, const auto &local, const auto &peer) -> client_session::authorization_ref_t {
+          const auto uuid = pairing::client_uuid_for_cert(cert);
+          if (uuid.empty() || !remote_connect::allows_stream(net::addr_to_normalized_string(local), net::addr_to_normalized_string(peer), uuid)) return {};
+          return pairing::session_authorization(std::string_view { uuid });
+        };
         // Optional USB forwarding must never claim a core TCP listener first.
         const auto tunnel_port = tunnel_config.port;
         const bool reserved_port = tunnel_port == port_http || tunnel_port == port_https ||
@@ -1464,6 +1558,7 @@ namespace nvhttp {
     auto accept_and_run_https = [&](nvhttp::https_server_t *server) {
       try {
         BOOST_LOG(info) << "Starting nvhttps server on port ["sv << server->config.port << "]";
+        protect_remote_routes(*server, remote_access_allowed);
         server->start();
       }
       catch (boost::system::system_error &err) {

@@ -1586,6 +1586,14 @@ jobs:
           # install tree that both packages read.
           test -f ./inno_staging/NOTICE
           test -f ./inno_staging/LICENSE
+          test -f ./inno_staging/licenses/vbcable/LICENSE
+          check_vbcable=false
+          if grep -Eq '^(DRIVER_DEPS_REQUIRED:BOOL=ON|VBCABLE_AVAILABLE:INTERNAL=TRUE)' CMakeCache.txt; then
+            check_vbcable=true
+          fi
+          if [[ "$check_vbcable" == true ]]; then
+            test -f ./inno_staging/scripts/vbcable/VBCABLE_Driver_Pack43.zip
+          fi
           test -f ./inno_staging/licenses/vigembus/LICENSE
           test -f ./inno_staging/licenses/usbip-win2/LICENSE
           test -f ./inno_staging/licenses/zako-virtual-mouse/LICENSE
@@ -1636,13 +1644,16 @@ jobs:
           if [[ "$RTX_VIDEO_ADAPTER_BUILT" == "true" ]]; then
             grep -F "foundation_rtx_video_adapter.dll" inno-build.log
           fi
+          if [[ "$check_vbcable" == true ]]; then
+            grep -E 'scripts[/\\]vbcable[/\\]VBCABLE_Driver_Pack43\.zip' inno-build.log
+          fi
           grep -E 'licenses[/\\]vigembus[/\\]LICENSE' inno-build.log
           grep -E 'licenses[/\\]usbip-win2[/\\]LICENSE' inno-build.log
           grep -E 'licenses[/\\]zako-virtual-mouse[/\\]LICENSE' inno-build.log
           if [[ -n "${SUNSHINE_STRICT_EASYTIER_DIR:-}" ]]; then
             # The staging verifier checked the pins, and the Inno compiler must have consumed those bytes.
-            grep -E 'tools[/\\]EasyTier-Strict[/\\]easytier-core\.exe' inno-build.log
-            grep -E 'tools[/\\]EasyTier-Strict[/\\]wintun\.dll' inno-build.log
+            grep -E 'tools[/\\]foundation-easytier[/\\]easytier-core\.exe' inno-build.log
+            grep -E 'tools[/\\]foundation-easytier[/\\]wintun\.dll' inno-build.log
             echo 'verified_strict_easytier=true' >> "$GITHUB_OUTPUT"
           fi
           
@@ -1680,6 +1691,9 @@ jobs:
 
           # The engine is not the download: "Assemble installer" wraps it in the shell.
           grep -F "Sunshine/NOTICE" portable-files.txt
+          if [[ "$check_vbcable" == true ]]; then
+            grep -F "Sunshine/scripts/vbcable/VBCABLE_Driver_Pack43.zip" portable-files.txt
+          fi
           grep -F "Sunshine/licenses/vigembus/LICENSE" portable-files.txt
           grep -F "Sunshine/licenses/usbip-win2/LICENSE" portable-files.txt
           grep -F "Sunshine/licenses/zako-virtual-mouse/LICENSE" portable-files.txt

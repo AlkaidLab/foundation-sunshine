@@ -24,6 +24,7 @@
 #include <AMF/core/Factory.h>
 #include <AMF/core/CurrentTime.h>
 
+#include "src/hdr/hlg_capture_peak.h"
 #include "src/platform/common.h"
 #include "src/streaming/frame_rate_tracker.h"
 #include "src/streaming/display_mode_gate.h"
@@ -241,19 +242,12 @@ namespace platf::dxgi {
     describe_captured_frame(DXGI_FORMAT format, bool borrowed) const;
 
     /**
-     * @brief Indicates whether the display's output colorspace uses linear gamma.
+     * @brief Whether FP16 captured frames use linear scRGB light values.
      *
-     * This is determined from DXGI_OUTPUT_DESC1.ColorSpace:
-     *   - G10 (gamma 1.0, linear):  capture_linear_gamma = true   (ACM / scRGB)
-     *   - G22 (gamma ~2.2, sRGB):   capture_linear_gamma = false  (normal SDR)
-     *   - G2084 (PQ / HDR):         capture_linear_gamma = true   (linear light)
-     *
-     * Shader selection requires BOTH linear_gamma AND FP16 pixel format to use the
-     * linear-input shader (ApplySRGBCurve). This is because:
-     *   - FP16 + G10/G2084: data is truly in linear light → must apply transfer function
-     *   - B8G8R8A8 + G10:   data was converted to sRGB by the capture API (e.g. WGC
-     *     requesting 8-bit while display is in ACM mode) → already has sRGB gamma
-     *   - FP16 + G22:       driver returned FP16 data with sRGB gamma → identity shader
+     * Desktop Duplication combines DisplayConfig Advanced Color state with the
+     * DXGI output descriptor: G22 alone cannot identify SDR ACM. WGC derives
+     * this from its explicitly requested frame format. Non-FP16 frames retain
+     * sRGB semantics regardless of this hint, preventing double conversion.
      */
     bool capture_linear_gamma = false;
 
@@ -314,6 +308,10 @@ namespace platf::dxgi {
     virtual bool
     get_hdr_metadata(SS_HDR_METADATA &metadata) override;
 
+    [[nodiscard]] auto record_hlg_capture_peak(std::uint16_t peak) {
+      return hlg_baseline.record(peak);
+    }
+
     /**
      * @brief Current Windows SDR reference white for this DXGI output.
      */
@@ -330,6 +328,7 @@ namespace platf::dxgi {
   private:
     std::wstring display_device_name;
 
+    ::hdr::hlg_capture_baseline_t hlg_baseline;
     // Cached HDR metadata for change detection
     std::optional<SS_HDR_METADATA> cached_hdr_metadata;
     std::chrono::steady_clock::time_point last_hdr_check_time;
@@ -747,11 +746,16 @@ namespace platf::dxgi {
 
     /**
      * @brief Non-blocking poll of the latest cursor state published by the
-     *        driver-side CursorExporter. Returns false if cursor SHM is not
-     *        attached or nothing has been published yet.
+     *        driver-side CursorExporter. Cursor geometry is converted from
+     *        the display's oriented panel space to desktop space before it is
+     *        returned. Returns false if cursor SHM is not attached or nothing
+     *        has been published yet.
      */
     bool
-    poll_cursor(cursor_snapshot &out);
+    poll_cursor(cursor_snapshot &out,
+      DXGI_MODE_ROTATION display_rotation,
+      UINT32 display_width,
+      UINT32 display_height);
 
     /**
      * @brief Mark a cursor shape as consumed only after both GPU texture
@@ -853,6 +857,8 @@ namespace platf::dxgi {
     bool m_idleFrameLogged = false;
     UINT32 m_lastSeenCursorShapeId = 0xFFFFFFFFu;
     UINT32 m_lastSeenCursorPositionId = 0xFFFFFFFFu;
+    // A mode rotation can change the panel-oriented cursor without changing its shape ID.
+    DXGI_MODE_ROTATION m_lastCursorDisplayRotation = DXGI_MODE_ROTATION_UNSPECIFIED;
 
     UINT m_width = 0;
     UINT m_height = 0;
@@ -910,6 +916,11 @@ namespace platf::dxgi {
     log_vdd_borrow_debug_telemetry();
 
   public:
+    ~display_vdd_vram_t() override {
+      // A stop requested by the push callback bypasses the loop's release_snapshot().
+      release_snapshot();
+    }
+
     int
     init(const ::video::config_t &config, const std::string &display_name);
     capture_e

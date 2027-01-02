@@ -12,6 +12,7 @@
 #include "src/confighttp.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
+#include "src/confighttp/credentials.h"
 #include "src/file_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -122,6 +123,11 @@ namespace confighttp::assets {
       getHtmlPage(response, request, "pin.html");
     }
 
+      void
+      getRemoteConnectPage(resp_https_t response, req_https_t request) {
+        getHtmlPage(response, request, "pin.html");
+      }
+
     void
     getAppsPage(resp_https_t response, req_https_t request) {
       getHtmlPage(response, request, "apps.html");
@@ -151,7 +157,7 @@ namespace confighttp::assets {
     getWelcomePage(resp_https_t response, req_https_t request) {
       // 如果已经有用户名，要求认证后才能访问（防止未授权访问）
       // 认证通过后重定向到首页，认证失败则拒绝访问
-      if (!config::sunshine.username.empty()) {
+      if (has_username()) {
         if (!authenticate(response, request)) {
           return;  // authenticate已经发送了401响应
         }
@@ -215,7 +221,7 @@ namespace confighttp::assets {
       if (path.find("/boxart/") == 0) {
         path = path.substr(8);  // Remove "/boxart/" prefix
       }
-      path = web::Percent::decode(path);
+      path = web::Percent::decode_path(path);
 
       BOOST_LOG(debug) << "getBoxArt: Requested file: " << path;
 
@@ -311,7 +317,7 @@ namespace confighttp::assets {
       fs::path nodeModulesPath(webDirPath / "assets");
 
       // .relative_path is needed to shed any leading slash that might exist in the request path
-      const auto decodedRequestPath = web::Percent::decode(request->path);
+      const auto decodedRequestPath = web::Percent::decode_path(request->path);
       std::error_code path_error;
       nodeModulesPath = fs::weakly_canonical(nodeModulesPath, path_error);
       if (path_error) {
@@ -479,6 +485,7 @@ namespace confighttp::assets {
   register_routes(https_server_t &server) {
     server.resource["^/$"]["GET"] = getIndexPage;
     server.resource["^/pin/?$"]["GET"] = getPinPage;
+    server.resource["^/remote-connect/?$"]["GET"] = getRemoteConnectPage;
     server.resource["^/apps/?$"]["GET"] = getAppsPage;
     server.resource["^/downloads/?$"]["GET"] = getDownloadsPage;
     server.resource["^/config/?$"]["GET"] = getConfigPage;
@@ -492,7 +499,7 @@ namespace confighttp::assets {
     server.resource["^/images/logo-natpierce.png$"]["GET"] = getNatPierceLogoImage;
     server.resource["^/boxart/.+$"]["GET"] = getBoxArt;
 #ifdef _WIN32
-    server.resource[R"(^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic))\.jpg)$)"]["GET"] = getPrivacyPoster;
+    server.resource[R"(^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic)|minimal/(?:soft-gold|pine-mist|dawn-arc))\.jpg)$)"]["GET"] = getPrivacyPoster;
 #endif
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
   }

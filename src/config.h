@@ -21,6 +21,7 @@
 
 #include "nvenc/nvenc_config.h"
 #include "config_session_binding.h"
+#include "config_service_token_uiaccess.h"
 
 namespace config {
   // track modified config options
@@ -175,6 +176,12 @@ namespace config {
     int wan_encryption_mode;
     bool fec_auto = false;
     int fec_auto_max_percentage = 50;
+    bool dscp_tagging = true;
+
+    bool
+    use_dscp(int client_qos_type) const noexcept {
+      return dscp_tagging && client_qos_type != 0;
+    }
   };
 
   // Sleep mode options for PC sleep command
@@ -302,6 +309,7 @@ namespace config {
     // Capture-session policy: 0 (default) selects the automatic console/RDP
     // policy; 1 selects the console. GUI identity is selected separately.
     config_session_binding::mode_e session_binding;
+    bool service_token_uiaccess;
 
     std::string log_file;
     bool restore_log;  // 是否恢复日志文件（true=恢复，false=覆盖）

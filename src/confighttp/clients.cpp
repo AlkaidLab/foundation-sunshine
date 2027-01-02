@@ -14,12 +14,14 @@
 #include "src/crypto.h"
 #include "src/display_device/color_profile.h"
 #include "src/hdr/client_display_capabilities.h"
+#include "src/http/types.h"
+#include "src/httpcommon.h"
 #include "src/logging.h"
 #include "src/network.h"
 #include "src/nvhttp.h"
 #include "src/process.h"
 #include "src/public_address.h"
-#include "src/remote_connect/service.h"
+#include "src/remote_connect/enrollment_json.h"
 #include "src/rtsp.h"
 #include "src/stream.h"
 #include "src/utility.h"
@@ -27,9 +29,11 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <set>
 #include <sstream>
+#include <utility>
 #ifdef _WIN32
   #include "src/platform/windows/display_device/color_profile.h"
 #endif
@@ -187,9 +191,15 @@ namespace confighttp::clients {
           return;
         }
 
+        const auto invite = inputTree.get<std::string>("approveInvite", "");
+        if (!invite.empty() && (pin_request.id.empty() || !has_local_panel_credential(request))) {
+          outputTree.put("status", false);
+          outputTree.put("error", "Remote pairing requires a local panel and a selected request");
+          return;
+        }
         const bool pin_result = pin_request.id.empty() ?
                                   nvhttp::pin(pin_request.pin, pin_request.name) :
-                                  nvhttp::pin_for_pending_request(pin_request.id, pin_request.pin, pin_request.name);
+                                  nvhttp::pin_for_pending_request(pin_request.id, pin_request.pin, pin_request.name, invite);
         outputTree.put("status", pin_result);
         if (!pin_result && !pin_request.id.empty()) {
           outputTree.put("error", "Pending pairing request not found or PIN rejected");
@@ -356,11 +366,16 @@ namespace confighttp::clients {
         return;
       }
 
-      // the same as unpairing one client: end its sessions before the pairing goes
-      terminate_sessions_of_all(nvhttp::get_all_clients(), [](const std::string &uuid) {
+      const auto clients = nvhttp::get_all_clients();
+      if (!nvhttp::erase_all_clients()) {
+        outputTree.put("status", false);
+        outputTree.put("remote_revoked", true);
+        outputTree.put("error", "Remote access was revoked, but paired clients could not be removed");
+        return;
+      }
+      terminate_sessions_of_all(clients, [](const std::string &uuid) {
         rtsp_stream::terminate_client_sessions(uuid);
       });
-      nvhttp::erase_all_clients();
       proc::proc.terminate();
       outputTree.put("status", true);
     }
@@ -463,6 +478,62 @@ namespace confighttp::clients {
     }
 
     void
+    revokeRemoteAccess(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      const auto uuid = input.is_object() && input.size() == 1 && input.contains("uuid") && input["uuid"].is_string()
+                          ? input["uuid"].get<std::string>()
+                          : std::string {};
+      if (uuid.empty() || uuid.size() > 64) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+      const bool removed = remote_connect::revoke_device_access(uuid);
+      send_response(response, json { { "status", removed }, { "code", removed ? "" : "revoke_failed" } });
+    }
+
+    void
+    updateRemoteAccess(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json")) return;
+      if (!authenticate(response, request)) return;
+      const auto body = request->content.string();
+      const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
+      if (!input.is_object() || input.size() != 2 || !input.contains("uuid") || !input["uuid"].is_string() ||
+          !input.contains("enabled") || !input["enabled"].is_boolean()) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+      const auto uuid = input["uuid"].get<std::string>();
+      if (uuid.empty() || uuid.size() > 64) {
+        write_json(response, web::StatusCode::bad_request, { { "status", false }, { "code", "invalid_request" } });
+        return;
+      }
+
+      using enum remote_connect::settings_result_e;
+      const bool enabled = input["enabled"].get<bool>();
+      const auto result = remote_connect::set_device_enabled(uuid, enabled);
+      const auto state = remote_connect::status();
+      const bool saved = result == applied || result == retry_pending || result == credentials_required;
+      const auto access = std::find_if(state.devices.begin(), state.devices.end(), [&](const auto &device) { return device.uuid == uuid; });
+      send_response(response, json {
+                                { "status", result == applied },
+                                { "saved", saved },
+                                { "enabled", access != state.devices.end() && access->enabled },
+                                { "hostEnabled", state.enabled },
+                                { "running", state.running },
+                                { "applyPending", state.apply_pending },
+                                { "runtimeStateKnown", state.runtime_state_known },
+                                { "code", result == credentials_required ? "credentials_required" :
+                                          result == invalid              ? "invalid_device_or_settings" :
+                                          result == unavailable          ? "service_unavailable" :
+                                          result == retry_pending        ? "retry_pending" :
+                                                                           "" },
+                              });
+    }
+
+    void
     renameClient(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json")) return;
       if (!authenticate(response, request)) return;
@@ -505,20 +576,62 @@ namespace confighttp::clients {
     }
 
     void
-    approveRemoteEnrollment(resp_https_t response, req_https_t request) {
+    pairingInvite(resp_https_t response, req_https_t request) {
+      if (!check_content_type(response, request, "application/json") || !authenticate(response, request) ||
+          !require_local_panel_credential(response, request, "managing remote pairing invitations")) {
+        return;
+      }
+      const auto body = request->content.string();
+      const auto input = body.size() <= 256 ? json::parse(body, nullptr, false) : json();
+      if (request->path == "/api/remote-connect/invite/cancel") {
+        const bool valid = input.is_object() && input.size() == 1 && input.contains("id") && input["id"].is_string() &&
+                           remote_connect::parse_lan_hex(input["id"].get_ref<const std::string &>()).has_value();
+        write_json(response, web::StatusCode::ok, { { "status", valid && remote_connect::cancel_pairing_invite(input["id"].get<std::string>()) } });
+        return;
+      }
+      if (!input.is_object() || !input.empty() || http::unique_id.empty()) {
+        write_json_error(response, web::StatusCode::bad_request, "Invalid pairing request");
+        return;
+      }
+      const auto invite = remote_connect::issue_pairing_invite();
+      if (!invite) {
+        write_json_error(response, web::StatusCode::service_unavailable, "Remote pairing unavailable");
+        return;
+      }
+      const json envelope {
+        { "host_uuid", http::unique_id },
+        { "expires_at", invite->expires_at },
+        { "config", remote_connect::enrollment_json(invite->config) },
+      };
+      const auto encoded = web::encode_base64url(envelope.dump());
+      write_json(response, web::StatusCode::ok, {
+        { "status", true },
+        { "id", invite->config.client_public_key },
+        { "expires_at", invite->expires_at },
+        { "link", "moonlight://remote-connect#" + encoded },
+      });
+    }
+
+    void
+    manageRemoteEnrollment(resp_https_t response, req_https_t request) {
       if (!check_content_type(response, request, "application/json")) return;
       if (!authenticate(response, request)) return;
+      if (!require_local_panel_credential(response, request, "managing remote enrollment approval")) return;
 
       const auto body = request->content.string();
       const auto input = body.size() <= 4096 ? json::parse(body, nullptr, false) : json();
-      bool approved = false;
+      bool success = false;
       if (input.is_object() && input.size() == 2 && input.contains("uuid") && input["uuid"].is_string() &&
           input.contains("request_id") && input["request_id"].is_string()) {
         const auto &uuid = input["uuid"].get_ref<const std::string &>();
         const auto id = remote_connect::parse_lan_hex(input["request_id"].get_ref<const std::string &>());
-        if (!uuid.empty() && uuid.size() <= 64 && id) approved = remote_connect::approve_lan_enrollment(uuid, *id);
+        if (!uuid.empty() && uuid.size() <= 64 && id) {
+          success = request->path == "/api/clients/undo-remote-enrollment"
+                      ? remote_connect::undo_lan_enrollment(uuid, *id)
+                      : remote_connect::approve_lan_enrollment(uuid, *id);
+        }
       }
-      send_response(response, json { { "status", approved } });
+      send_response(response, json { { "status", success } });
     }
 
     void
@@ -528,14 +641,35 @@ namespace confighttp::clients {
       print_req(request);
       nlohmann::json named_certs = nvhttp::get_all_clients();
       const auto sessions = stream::session::get_all_sessions_info();
+      const auto remote_status = remote_connect::status();
+      const bool panel = has_local_panel_credential(request);
       for (auto &client : named_certs) {
         if (!client.is_object()) continue;
         const auto uuid = client.value("uuid", std::string {});
         const auto name = client.value("name", std::string {});
         client["streaming"] = false;
+        if (const auto access = std::find_if(remote_status.devices.begin(), remote_status.devices.end(), [&](const auto &device) {
+              return device.uuid == uuid;
+            });
+          access != remote_status.devices.end()) {
+          client["remoteAccess"] = { { "enabled", access->enabled }, { "pending", remote_status.apply_pending } };
+        }
+        const auto enrollment_info = [&](const auto &request_id, const auto &source) {
+          const auto id = remote_connect::format_lan_hex(request_id);
+          json info {
+            { "requestId", id }, { "code", id.substr(0, 8) },
+            { "source", pairing::connection_source_json(source, panel) },
+          };
+          if (panel && !source.invite_id.empty()) info["inviteId"] = source.invite_id;
+          return info;
+        };
         if (const auto pending = remote_connect::pending_lan_approval(uuid)) {
-          const auto id = remote_connect::format_lan_hex(pending->request_id);
-          client["remoteEnrollment"] = { { "requestId", id }, { "code", id.substr(0, 8) } };
+          client["remoteEnrollment"] = enrollment_info(pending->request_id, pending->identity.source);
+        } else if (panel) {
+          if (const auto recent = remote_connect::recent_lan_approval(uuid)) {
+            client["recentRemoteApproval"] = enrollment_info(recent->request_id, recent->source);
+            if (!recent->pairing_id.empty()) client["recentRemoteApproval"]["pairingId"] = recent->pairing_id;
+          }
         }
         const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto &candidate) {
           return (!uuid.empty() && candidate.client_uuid == uuid) ||
@@ -556,6 +690,25 @@ namespace confighttp::clients {
       }
       nlohmann::json output_tree;
       output_tree["named_certs"] = named_certs;
+      output_tree["remoteConnect"] = {
+        { "canApproveEnrollment", panel },
+        { "enabled", remote_status.enabled },
+        { "running", remote_status.running },
+        { "applyPending", remote_status.apply_pending },
+        { "runtimeStateKnown", remote_status.runtime_state_known },
+        { "grantsKnown", remote_status.grants_known },
+        { "runtimeAvailable", remote_status.runtime_available },
+        { "credentialsConfigured", remote_status.credentials_configured },
+        { "peerOverridden", remote_status.peer_overridden },
+        { "enabledOverridden", remote_status.enabled_overridden },
+        { "customPeer", remote_status.custom_peer },
+        { "customPeers", remote_status.custom_peers },
+        { "savedPeers", remote_status.saved_peers },
+        { "peerNames", remote_status.peer_names },
+      };
+      if (panel && (remote_status.runtime_state_known || !remote_status.active_invite_id.empty())) {
+        output_tree["remoteConnect"]["activeInviteId"] = remote_status.active_invite_id;
+      }
       output_tree["status"] = "true";
       send_response(response, output_tree);
     }
@@ -633,7 +786,12 @@ namespace confighttp::clients {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/rename$"]["POST"] = renameClient;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
-    server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = approveRemoteEnrollment;
+    server.resource["^/api/clients/remote-access$"]["POST"] = updateRemoteAccess;
+    server.resource["^/api/clients/revoke-remote-access$"]["POST"] = revokeRemoteAccess;
+    server.resource["^/api/remote-connect/invite$"]["POST"] = pairingInvite;
+    server.resource["^/api/remote-connect/invite/cancel$"]["POST"] = pairingInvite;
+    server.resource["^/api/clients/approve-remote-enrollment$"]["POST"] = manageRemoteEnrollment;
+    server.resource["^/api/clients/undo-remote-enrollment$"]["POST"] = manageRemoteEnrollment;
   }
 
 }  // namespace confighttp::clients

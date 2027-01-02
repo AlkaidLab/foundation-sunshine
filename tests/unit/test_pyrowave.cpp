@@ -614,6 +614,16 @@ TEST(PyrowavePacketizerTest, ClientRecoversMetadataAndCodecAcrossEverySegmentBou
 }
 
 #ifdef _WIN32
+TEST(PyrowaveDynamicHdrTest, UsesConversionPeakWhenCaptureMetadataIsStale) {
+  auto source = hdr_source_metadata();
+  source.maxDisplayLuminance = 80;
+  pyrowave::hdr_metadata_producer_t producer;
+  ASSERT_TRUE(producer.configure(3, source, 600, 1200));
+  const auto *metadata = producer.build(hdr_scene_stats());
+  ASSERT_NE(metadata, nullptr);
+  EXPECT_EQ(metadata->hlg_nominal_peak_nits, 1200);
+}
+
 TEST(PyrowaveDynamicHdrTest, ProducesEachDesktopMetadataProfile) {
   const auto source = hdr_source_metadata();
   const auto stats = hdr_scene_stats();

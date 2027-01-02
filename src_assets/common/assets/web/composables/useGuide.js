@@ -26,7 +26,7 @@ export const GUIDE_STORAGE_KEY = 'foundation.guide.web'
  * `/api/network/listeners`, `/api/clients/list`, `/api/runtime/sessions`); a source that cannot be read leaves its field empty
  * (`null`) and the guide shows its fallback instead of a made-up value.
  */
-export function useGuide() {
+export function useGuide(choosePinTarget) {
   const state = reactive({
     account: { exists: true },
     setup: { completed: false, locale: '', showLanguage: true, adapters: [], displayDevices: [], adapter: '', display: '', prep: 'ensure_only_display', virtual: true },
@@ -197,7 +197,10 @@ export function useGuide() {
   }
 
   async function pair(pin, name) {
-    const ok = await pairClient(pin, name)
+    let id
+    try { id = await choosePinTarget?.() } catch (error) { return { ok: false, error: error.message } }
+    if (!id) return { ok: false }
+    const ok = await pairClient(pin, name, id)
     return ok ? { ok: true } : { ok: false, error: clientError.value }
   }
 

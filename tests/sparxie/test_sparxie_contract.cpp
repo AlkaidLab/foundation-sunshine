@@ -4,6 +4,7 @@
 #include <set>
 #include <sstream>
 #include "src/sparxie/store.h"
+#include "test_paths.h"
 namespace fs = std::filesystem;
 using sparxie::json;
 
@@ -150,7 +151,7 @@ namespace {
 
 // Every game and option the host can write, one profile each, through add_profile into one file: Sparxie must accept the file as it is.
 TEST(SparxieContract, EveryHostWrittenProfileIsAcceptedBySparxie) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-contract-1";
+  const fs::path dir = sparxie_test_root() / "sparxie-contract-1";
   fs::remove_all(dir);
   fs::create_directories(dir);
   for (const auto &[game, exe] : kGames) {
@@ -198,7 +199,7 @@ TEST(SparxieContract, EveryHostWrittenProfileIsAcceptedBySparxie) {
 
 // Auto keeps the size the profile already holds when Sparxie accepts it, and Sparxie's default otherwise.
 TEST(SparxieContract, AutoKeepsTheExistingValidSizeAndNeverWritesZero) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-contract-2";
+  const fs::path dir = sparxie_test_root() / "sparxie-contract-2";
   fs::remove_all(dir);
   fs::create_directories(dir);
   sparxie::ProfileDraft draft;
@@ -235,7 +236,7 @@ TEST(SparxieContract, AutoKeepsTheExistingValidSizeAndNeverWritesZero) {
 
 // The captured config that Sparxie moved aside (config.invalid-20261112095137-d8b536fa.json): the host can write to it again, and every profile survives.
 TEST(SparxieContract, TheRejectedFileWith0x0SizesIsRepairedByTheNextWrite) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-contract-3";
+  const fs::path dir = sparxie_test_root() / "sparxie-contract-3";
   fs::remove_all(dir);
   fs::create_directories(dir);
   const json captured = json::parse(read_text(fixture("sample-config-endfield-0x0-20261112.json")));

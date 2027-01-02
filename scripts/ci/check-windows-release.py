@@ -41,6 +41,7 @@ SYSTEM_DLLS = {
     "mswsock.dll",
     "ncrypt.dll",
     "netapi32.dll",
+    "normaliz.dll",
     "ntdll.dll",
     "ole32.dll",
     "oleaut32.dll",

@@ -972,6 +972,23 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
 
       wan_encryption_mode = 1
 
+`dscp_tagging <https://localhost:47990/config/#dscp_tagging>`__
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Description**
+   Allow clients to request DSCP priority tags for audio and video packets.
+   Disabling this option may reduce audio crackling on Wi-Fi with routers that mishandle tagged traffic.
+   On Windows this also disables local traffic prioritization for audio and video.
+   Control traffic is unaffected. Restart Sunshine after changing this setting.
+
+**Default**
+   ``enabled``
+
+**Example**
+   .. code-block:: text
+
+      dscp_tagging = disabled
+
 `ping_timeout <https://localhost:47990/config/#ping_timeout>`__
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1344,6 +1361,7 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    =========== ===========
    Value       Description
    =========== ===========
+   auto        Native NVENC uses one pass for HEVC and AV1 with CBR or VBR from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.
    disabled    One pass (fastest)
    quarter_res Two passes, first pass at quarter resolution (faster)
    full_res    Two passes, first pass at full resolution (slower)

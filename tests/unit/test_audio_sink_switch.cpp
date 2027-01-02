@@ -6,11 +6,13 @@
  */
 #include <gtest/gtest.h>
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "src/audio_sink_switch.h"
+#include "src/mic_default_switch.h"
 
 namespace {
   struct fake_control_t {
@@ -76,6 +78,104 @@ namespace {
   constexpr auto kHostSink = "Speakers (Realtek)";
   constexpr auto kVirtualSink = "virtual-Surround 7.1{steam-guid}";
 }  // namespace
+
+namespace {
+  class MicDefaultSwitch: public testing::Test {
+  protected:
+    mic_default_switch::assignment_t assignment;
+    const std::array<std::wstring, 3> original { L"desk", L"studio", L"headset" };
+    std::array<std::wstring, 3> current = original;
+    int unreadable = -1;
+    int unwritable = -1;
+    int writes = 0;
+
+    bool
+    switch_defaults(const std::wstring &target = {}) {
+      auto read = [this](int role) -> std::optional<std::wstring> {
+        if (role == unreadable) {
+          return std::nullopt;
+        }
+        return current[role];
+      };
+      auto set = [this](int role, const std::wstring &id) {
+        ++writes;
+        if (role == unwritable) {
+          return false;
+        }
+        current[role] = id;
+        return true;
+      };
+      return target.empty() ? assignment.restore(read, set) : assignment.assign(target, read, set);
+    }
+  };
+}  // namespace
+
+TEST_F(MicDefaultSwitch, RestoresEachRoleOnceAndPreservesManualChanges) {
+  ASSERT_TRUE(switch_defaults(L"cable"));
+  EXPECT_EQ(writes, 3);
+  current[1] = L"user";
+  ASSERT_TRUE(switch_defaults());
+  EXPECT_EQ(current[0], original[0]);
+  EXPECT_EQ(current[1], L"user");
+  EXPECT_EQ(current[2], original[2]);
+  EXPECT_TRUE(switch_defaults());
+  EXPECT_EQ(writes, 5);
+}
+
+TEST_F(MicDefaultSwitch, RequiresCompleteSnapshotBeforeSwitching) {
+  unreadable = 2;
+  EXPECT_FALSE(switch_defaults(L"cable"));
+  EXPECT_TRUE(switch_defaults());
+  EXPECT_EQ(writes, 0);
+}
+
+TEST_F(MicDefaultSwitch, RollsBackPartialAssignmentAndRetriesOnlyFailedRole) {
+  unwritable = 2;
+  ASSERT_FALSE(switch_defaults(L"cable"));
+  EXPECT_EQ(current[0], L"cable");
+  unwritable = 0;
+  EXPECT_FALSE(switch_defaults());
+  EXPECT_EQ(current[1], original[1]);
+  EXPECT_EQ(current[2], original[2]);
+  current[1] = L"cable";
+  unwritable = -1;
+  EXPECT_TRUE(switch_defaults());
+  EXPECT_EQ(current[0], original[0]);
+  EXPECT_EQ(current[1], L"cable");
+}
+
+TEST_F(MicDefaultSwitch, ReconnectInheritsOnlyRolesStillOwned) {
+  ASSERT_TRUE(switch_defaults(L"cable"));
+  unreadable = 0;
+  unwritable = 2;
+  ASSERT_FALSE(switch_defaults());
+  current[2] = L"user";
+  unreadable = unwritable = -1;
+  ASSERT_TRUE(switch_defaults(L"new cable"));
+  ASSERT_TRUE(switch_defaults());
+  EXPECT_EQ(current[0], original[0]);
+  EXPECT_EQ(current[1], original[1]);
+  EXPECT_EQ(current[2], L"user");
+}
+
+TEST_F(MicDefaultSwitch, AlreadySelectedCableIsNotOwned) {
+  current[2] = L"cable";
+  ASSERT_TRUE(switch_defaults(L"cable"));
+  unreadable = 2;
+  EXPECT_TRUE(switch_defaults());
+  EXPECT_EQ(current[2], L"cable");
+  EXPECT_EQ(writes, 4);
+}
+
+TEST_F(MicDefaultSwitch, SameCableReconnectKeepsUnavailableOriginal) {
+  ASSERT_TRUE(switch_defaults(L"cable"));
+  unwritable = 2;
+  ASSERT_FALSE(switch_defaults());
+  ASSERT_TRUE(switch_defaults(L"cable"));
+  unwritable = -1;
+  EXPECT_TRUE(switch_defaults());
+  EXPECT_EQ(current, original);
+}
 
 TEST(AudioSinkSwitch, StartWithHostAudioTrueThenMuteAndRestoreOnRuntimeToggle) {
   fake_control_t control;

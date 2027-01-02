@@ -24,6 +24,7 @@
 
 #include "src/crash/crash.h"
 #include "src/config_session_binding.h"
+#include "src/config_service_token_uiaccess.h"
 #include "src/remote_connect/windows_service_job.h"
 #include "sunshinesvc_lifecycle.h"
 #include "sunshinesvc_log.h"
@@ -138,7 +139,7 @@ AllocateProcThreadAttributeList(DWORD attribute_count) {
 }
 
 HANDLE
-DuplicateTokenForSession(DWORD session_id) {
+DuplicateTokenForSession(DWORD session_id, bool enable_uiaccess) {
   HANDLE current_token;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE, &current_token)) {
     return NULL;
@@ -157,6 +158,11 @@ DuplicateTokenForSession(DWORD session_id) {
   if (!SetTokenInformation(new_token, TokenSessionId, &session_id, sizeof(session_id))) {
     CloseHandle(new_token);
     return NULL;
+  }
+
+  if (enable_uiaccess) {
+    DWORD ui_access = 1;
+    SetTokenInformation(new_token, TokenUIAccess, &ui_access, sizeof(ui_access));
   }
 
   return new_token;
@@ -246,37 +252,88 @@ FindActiveUserSessionId() {
 std::wstring
 InstallDirectory();
 
+struct service_config_t {
+  bool opened = false;
+  bool has_session_binding = false;
+  std::string session_binding;
+  bool has_service_token_uiaccess = false;
+  std::string service_token_uiaccess;
+};
+
 config_session_binding::mode_e
-session_binding_mode() {
+session_binding_mode(const service_config_t &config) {
+  if (!config.opened || !config.has_session_binding) {
+    return config_session_binding::default_mode;
+  }
+  return config_session_binding::parse_or_default(config.session_binding);
+}
+
+bool
+service_token_uiaccess_enabled(const service_config_t &config) {
+  return config.has_service_token_uiaccess && !config.service_token_uiaccess.empty() &&
+         service_token_uiaccess::parse(config.service_token_uiaccess);
+}
+
+service_config_t
+read_service_config() {
+  service_config_t config;
   const std::filesystem::path config_path = std::filesystem::path(InstallDirectory()) / L"config" / L"sunshine.conf";
   std::ifstream conf_file(config_path);
   if (!conf_file.is_open()) {
-    return config_session_binding::default_mode;
+    return config;
   }
+  config.opened = true;
+
+  const auto trim = [](std::string &text) {
+    const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
+    text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), is_space));
+    text.erase(std::find_if_not(text.rbegin(), text.rend(), is_space).base(), text.end());
+  };
   std::string line;
   while (std::getline(conf_file, line)) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) {
-      line.resize(comment);
+    // Match the core parser: CR is part of a CRLF line ending, and a value ends
+    // at the first unquoted '#' while keeping the whitespace before it.
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    bool quoted = false;
+    bool escaped = false;
+    for (std::size_t pos = 0; pos < line.size(); ++pos) {
+      const char ch = line[pos];
+      if (escaped) {
+        escaped = false;
+      }
+      else if (quoted && ch == '\\') {
+        escaped = true;
+      }
+      else if (ch == '"') {
+        quoted = !quoted;
+      }
+      else if (ch == '#' && !quoted) {
+        line.resize(pos);
+        break;
+      }
     }
     const auto separator = line.find('=');
     if (separator == std::string::npos) {
       continue;
     }
-    const auto trim = [](std::string &text) {
-      const auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-      text.erase(text.begin(), std::find_if_not(text.begin(), text.end(), is_space));
-      text.erase(std::find_if_not(text.rbegin(), text.rend(), is_space).base(), text.end());
-    };
     std::string key = line.substr(0, separator);
     std::string value = line.substr(separator + 1);
     trim(key);
-    trim(value);
-    if (key == config_session_binding::key) {
-      return config_session_binding::parse_or_default(value);
+    value.erase(value.begin(), std::find_if_not(value.begin(), value.end(), [](unsigned char ch) {
+      return std::isspace(ch) != 0;
+    }));
+    if (key == config_session_binding::key && !config.has_session_binding) {
+      config.session_binding = std::move(value);
+      config.has_session_binding = true;
+    }
+    else if (key == service_token_uiaccess::key && !config.has_service_token_uiaccess) {
+      config.service_token_uiaccess = std::move(value);
+      config.has_service_token_uiaccess = true;
     }
   }
-  return config_session_binding::default_mode;
+  return config;
 }
 
 struct GuiAgentProcess {
@@ -1093,7 +1150,8 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   // not before this tick (GetTickCount64): only the start of the core waits; the pass interval, the GUI agent's supervision and the stop event go on as before
   ULONGLONG core_restart_not_before_tick = 0;
   while (WaitForSingleObject(stop_event, std::exchange(loop_wait_ms, 3000)) != WAIT_OBJECT_0) {
-    const auto binding_mode = session_binding_mode();
+    const auto service_config = read_service_config();
+    const auto binding_mode = session_binding_mode(service_config);
     const auto selection = FindActiveUserSessionId();
     auto interactive_session_id = selection.session_id;
     if (selection.query_failed) {
@@ -1127,7 +1185,7 @@ ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
     }
     const DWORD session_id = targets.capture;
 
-    auto console_token = DuplicateTokenForSession(session_id);
+    auto console_token = DuplicateTokenForSession(session_id, service_token_uiaccess_enabled(service_config));
     if (console_token == NULL) {
       continue;
     }

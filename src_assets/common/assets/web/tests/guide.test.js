@@ -216,7 +216,9 @@ test('pairing a client: the PIN goes to the host with the name, the client list 
     '/api/pin': (url, init) => { const body = JSON.parse(init.body); if (body.pin === '0000') return { status: false, error: 'Wrong PIN' }; clients.push({ name: body.name, uuid: 'b' }); return { status: true } },
     '/api/clients/list': () => ({ status: true, named_certs: clients }),
   }, calls)
-  const { state, callbacks } = useGuide()
+  const { state, callbacks } = useGuide(() => 'confirmed-request')
+  assert.deepEqual(await useGuide(() => '').callbacks.pair('1234', 'Pixel'), { ok: false })
+  assert.equal(calls.some(c => c.url === '/api/pin'), false)
   await callbacks.refreshClients()
   const before = state.clients.map((c) => c.uuid)
   assert.deepEqual(await callbacks.pair('0000', 'Pixel'), { ok: false, error: 'Wrong PIN' })
@@ -224,7 +226,7 @@ test('pairing a client: the PIN goes to the host with the name, the client list 
   await callbacks.refreshClients()
   const added = state.clients.filter((c) => !before.includes(c.uuid))
   assert.deepEqual(added.map((c) => c.name), ['Pixel'])
-  assert.deepEqual(calls.find((c) => c.url === '/api/pin' && c.body.pin === '1234').body, { pin: '1234', name: 'Pixel' })
+  assert.deepEqual(calls.find((c) => c.url === '/api/pin' && c.body.pin === '1234').body, { pin: '1234', name: 'Pixel', id: 'confirmed-request' })
   restore()
 })
 

@@ -45,6 +45,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           CMAKE_FILE="cmake/packaging/FetchDriverDeps.cmake"
+          PINS_FILE="$RUNNER_TEMP/driver-pins.txt"
+          : > "$PINS_FILE"
 
           COMPONENT="${{ github.event.inputs.component }}"
           VERSION="${{ github.event.inputs.version }}"
@@ -66,6 +68,7 @@ jobs:
           update_pin() {
             local var_name="$1"
             local new_version="$2"
+            echo "${var_name}=${new_version}" >> "$PINS_FILE"
             if [ -z "$new_version" ]; then
               echo "Warning: empty version for ${var_name}, skipping"
               return
@@ -141,9 +144,14 @@ jobs:
           echo "SUMMARY<<EOF" >> "$GITHUB_ENV"
           echo -e "$SUMMARY" >> "$GITHUB_ENV"
           echo "EOF" >> "$GITHUB_ENV"
+          echo "COMPONENT=$COMPONENT" >> "$GITHUB_ENV"
 
           echo "Updated CMake file:"
           grep -E "^set\((VMOUSE_DRIVER_VERSION|VDD_DRIVER_VERSION|VDD_WIN10_DRIVER_VERSION|NEFCON_VERSION|NEFCON_SHA256)" "$CMAKE_FILE"
+          if [ -s "$PINS_FILE" ]; then
+            python3 scripts/ci/update_driver_license_manifest.py \
+              "$PINS_FILE" third_party/licenses/manifest.json NOTICE
+          fi
 
       - name: Create PR
         uses: peter-evans/create-pull-request@v8
@@ -157,5 +165,5 @@ jobs:
             ${{ env.SUMMARY }}
 
             CMake will download the new driver binaries at configure time.
-          branch: update-driver-versions
+          branch: update-driver-versions-${{ env.COMPONENT }}
           delete-branch: true

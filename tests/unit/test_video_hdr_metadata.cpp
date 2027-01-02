@@ -339,6 +339,18 @@ TEST(HdrDynamicMetadata, NormalizesHdr10PlusAgainstTheReferencePeakNotTheDisplay
   EXPECT_EQ(bright.maxscl, 40000);
 }
 
+TEST(HdrDynamicMetadata, HlgRejectsUnusableTargetsWithoutChangingPq) {
+  using video::hdr_metadata::resolve_target_display_luminance;
+  EXPECT_EQ(resolve_target_display_luminance(false, 0, 80, true), 1000);
+  EXPECT_EQ(resolve_target_display_luminance(true, 80, 80, true), 1000);
+  EXPECT_EQ(resolve_target_display_luminance(true, 80, 600, true), 600);
+  EXPECT_EQ(resolve_target_display_luminance(true, 1200, 80, true), 1200);
+  EXPECT_EQ(resolve_target_display_luminance(true, 1200, 600, true), 1200);
+  EXPECT_EQ(resolve_target_display_luminance(true, 10001, 10001, true), 1000);
+  EXPECT_EQ(resolve_target_display_luminance(false, 0, 80, false), 80);
+  EXPECT_EQ(resolve_target_display_luminance(true, 80, 600, false), 80);
+}
+
 TEST(HdrDynamicMetadata, SeparatesClientTargetPeakFromMasteringPeak) {
   EXPECT_EQ(video::hdr_metadata::resolve_target_display_luminance(true, 400.0f, 1000), 400);
   EXPECT_EQ(video::hdr_metadata::resolve_target_display_luminance(false, 400.0f, 1000), 1000);

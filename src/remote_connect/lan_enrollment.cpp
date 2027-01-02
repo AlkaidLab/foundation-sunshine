@@ -1,4 +1,5 @@
 #include "lan_enrollment.h"
+#include "observations.h"
 
 #include <algorithm>
 #include <memory>
@@ -31,8 +32,8 @@ namespace remote_connect {
     }
 
     bool same_identity(const lan_client_identity_t &a, const lan_client_identity_t &b) {
-      return a.uuid == b.uuid && CRYPTO_memcmp(a.certificate_sha256.data(), b.certificate_sha256.data(),
-                                              a.certificate_sha256.size()) == 0;
+      return a.uuid == b.uuid &&
+             CRYPTO_memcmp(a.certificate_sha256.data(), b.certificate_sha256.data(), a.certificate_sha256.size()) == 0;
     }
 
     struct secret_t {
@@ -86,12 +87,22 @@ namespace remote_connect {
     return static_cast<std::uint8_t>(value + 2);
   }
 
+  void lan_enrollment_t::expire(clock_t::time_point now) {
+    std::lock_guard lock(mutex_);
+    prune_locked(now);
+  }
+
   void lan_enrollment_t::prune_locked(clock_t::time_point now) {
     for (auto it = pending_.begin(); it != pending_.end();) {
       if (it->second->expires_at <= now) it = pending_.erase(it);
       else ++it;
     }
-    std::erase_if(approvals_, [&](const auto &entry) { return entry.second.expires_at <= now; });
+    std::erase_if(approvals_, [&](const auto &entry) {
+      if (entry.second.expires_at > now) return false;
+      const auto &request = entry.second.request;
+      if (!request.approved) metrics::record({ metrics::action_e::approval_timeout, enrollment_method(request.identity.source) });
+      return true;
+    });
   }
 
   std::optional<lan_approval_t>
@@ -103,7 +114,9 @@ namespace remote_connect {
     if (existing != approvals_.end()) {
       const auto &request = existing->second.request;
       if (!same_identity(request.identity, device.identity()) || request.public_key != device.public_key()) return std::nullopt;
-      return request;
+      if (request.identity.source == device.identity().source) return request;
+      // A verified device switched networks. Require a fresh confirmation on the new path.
+      approvals_.erase(existing);
     }
     if (approvals_.size() >= max_pending) return std::nullopt;
     lan_approval_t request { device.identity(), device.public_key(), request_id };
@@ -112,11 +125,11 @@ namespace remote_connect {
   }
 
   std::optional<lan_approval_t>
-  lan_enrollment_t::pending_approval(std::string_view uuid) {
+  lan_enrollment_t::pending_approval(std::string_view uuid, bool include_approved) {
     std::lock_guard lock(mutex_);
     prune_locked(now_());
     const auto entry = approvals_.find(uuid);
-    if (entry == approvals_.end() || entry->second.request.approved) return std::nullopt;
+    if (entry == approvals_.end() || (!include_approved && entry->second.request.approved)) return std::nullopt;
     return entry->second.request;
   }
 
@@ -128,6 +141,15 @@ namespace remote_connect {
     if (entry == approvals_.end() || entry->second.request.request_id != request_id) return false;
     entry->second.request.approved = true;
     return true;
+  }
+
+  void
+  lan_enrollment_t::clear_invite_approvals(std::string_view invite_id) {
+    if (invite_id.empty()) return;
+    std::lock_guard lock(mutex_);
+    std::erase_if(approvals_, [&](const auto &entry) {
+      return entry.second.request.identity.source.invite_id == invite_id;
+    });
   }
 
   void
@@ -171,7 +193,8 @@ namespace remote_connect {
       std::lock_guard lock(mutex_);
       prune_locked(now_());
       const auto it = pending_.find(challenge);
-      if (it == pending_.end() || !same_identity(identity, it->second->identity)) return std::nullopt;
+      if (it == pending_.end() || !same_identity(identity, it->second->identity) ||
+          identity.source != it->second->identity.source) return std::nullopt;
       pending = std::move(it->second);
       pending_.erase(it);  // A proof, including a failed proof, consumes the challenge.
     }

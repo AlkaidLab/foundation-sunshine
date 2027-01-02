@@ -9,7 +9,6 @@
 #include <audioclient.h>
 #include <avrt.h>
 #include <chrono>
-#include <future>
 #include <mmdeviceapi.h>
 #include <mutex>
 #include <newdev.h>
@@ -19,12 +18,14 @@
 // local includes
 #include "mic_write.h"
 #include "misc.h"
+#include "src/audio.h"
 #include "src/audio_default_wait.h"
 #include "src/audio_devices.h"
 #include "src/audio_sink_plan.h"
 #include "src/config.h"
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/mic_default_switch.h"
 #include "src/platform/common.h"
 #include "src/tray/system_tray.h"
 #include "src/tray/tray_state.h"
@@ -475,9 +476,11 @@ namespace platf::audio {
 
     HRESULT STDMETHODCALLTYPE
     OnDefaultDeviceChanged(EDataFlow flow, ERole role, LPCWSTR pwstrDefaultDeviceId) {
-      // the id is null when the last playback device went away
-      if (flow == eRender && pwstrDefaultDeviceId) {
-        gate.signal();
+      // The id is null when the last device of this flow went away.
+      if (pwstrDefaultDeviceId) {
+        if (flow == eRender) {
+          gate.signal();
+        }
         on_device_event();
       }
       return S_OK;
@@ -600,19 +603,50 @@ namespace platf::audio {
     sample(std::vector<float> &sample_out) override {
       auto sample_size = sample_out.size();
 
+      // Whole channel frames only: a stray sample left at the front of the
+      // buffer would shift every later stereo pair. The fractional frame is
+      // kept until the next timeout adds more time to it.
+      const auto write_owed_silence = [this]() {
+        const auto room_frames = static_cast<std::size_t>(std::end(sample_buf) - sample_buf_pos) / channels;
+        const auto owed_frames = static_cast<std::size_t>(silence_frames_rem);
+        const auto written_frames = std::min(owed_frames, room_frames);
+        const auto n = written_frames * channels;
+        std::fill_n(sample_buf_pos, n, 0.0f);
+        sample_buf_pos += n;
+        silence_frames_rem -= static_cast<double>(written_frames);
+      };
+
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
+        if (continuous_audio && silence_frames_rem >= 1.0) {
+          // Silence still owed from an earlier timeout that did not fit into
+          // the buffer goes out before anything captured afterwards, so newer
+          // audio never overtakes it.
+          write_owed_silence();
+          continue;
+        }
+        const auto wait_started = std::chrono::steady_clock::now();
         auto capture_result = _fill_buffer();
         if (capture_result == capture_e::timeout && continuous_audio) {
-          // Pad with silence only up to the requested frame boundary so any
-          // partial samples that _fill_buffer() managed to write before the
-          // timeout are preserved instead of being shifted into the next
-          // frame, which would cause a cumulative timing drift.
-          const auto remaining = sample_size - (sample_buf_pos - std::begin(sample_buf));
-          std::fill_n(sample_buf_pos, remaining, 0.0f);
-          sample_buf_pos += remaining;
+          // A single device-period timeout is ambiguous. The event may be late
+          // while the packet is still being published by the audio engine. Give
+          // it one more period before generating silence, otherwise the same
+          // interval can be represented by both synthetic silence and a packet
+          // that arrives just after the first timeout.
+          capture_result = _fill_buffer();
+          if (capture_result == capture_e::timeout) {
+            // A silent endpoint signals its event only when it has audio to hand
+            // over, so two consecutive timeouts are the time information
+            // available here. Pad with the silence the waits actually covered
+            // instead of a single frame. The loop refills again until a full
+            // frame of silence has accumulated.
+            const auto elapsed = std::chrono::steady_clock::now() - wait_started;
+            silence_frames_rem += std::chrono::duration<double>(elapsed).count() * sample_rate;
+            write_owed_silence();
+            capture_result = capture_e::ok;
+          }
         }
-        else if (capture_result != capture_e::ok) {
+        if (capture_result != capture_e::ok) {
           return capture_result;
         }
       }
@@ -695,10 +729,20 @@ namespace platf::audio {
         return -1;
       }
 
-      REFERENCE_TIME default_latency;
-      audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      // Ten milliseconds is the usual shared-mode device period and keeps a
+      // failed period query from turning silent capture into a 1 ms poll loop.
+      REFERENCE_TIME default_latency = 100000;
+      status = audio_client->GetDevicePeriod(&default_latency, nullptr);
+      if (FAILED(status)) {
+        BOOST_LOG(warning) << "Couldn't acquire the audio device period [0x"sv << util::hex(status).to_string_view() << ']';
+        default_latency = 100000;
+      }
+      // REFERENCE_TIME is in 100-nanosecond units, so this is the device period
+      // in milliseconds. Keep at least 1 ms so a timeout always covers some time.
+      default_latency_ms = std::max<REFERENCE_TIME>(default_latency / 10000, 1);
       continuous_audio = continuous;
+      this->sample_rate = sample_rate ? sample_rate : SAMPLE_RATE;
+      silence_frames_rem = 0.0;
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -789,8 +833,24 @@ namespace platf::audio {
       switch (status) {
         case WAIT_OBJECT_0:
           break;
-        case WAIT_TIMEOUT:
-          return capture_e::timeout;
+        case WAIT_TIMEOUT: {
+          // The event can be signalled just after the wait expires. Check for
+          // a packet before treating the timeout as endpoint silence.
+          std::uint32_t packet_size {};
+          status = audio_capture->GetNextPacketSize(&packet_size);
+          if (status == AUDCLNT_E_DEVICE_INVALIDATED) {
+            return capture_e::reinit;
+          }
+          if (FAILED(status)) {
+            BOOST_LOG(error) << "Couldn't query captured audio after wait timeout [0x"sv
+                             << util::hex(status).to_string_view() << ']';
+            return capture_e::error;
+          }
+          if (packet_size == 0) {
+            return capture_e::timeout;
+          }
+          break;
+        }
         default:
           BOOST_LOG(error) << "Couldn't wait for audio event: [0x"sv << util::hex(status).to_string_view() << ']';
           return capture_e::error;
@@ -869,6 +929,8 @@ namespace platf::audio {
     util::buffer_t<float> sample_buf;
     float *sample_buf_pos;
     int channels;
+    std::uint32_t sample_rate;
+    double silence_frames_rem;
     bool continuous_audio;
 
     HANDLE mmcss_task_handle = NULL;
@@ -1115,10 +1177,10 @@ namespace platf::audio {
     }
 
     std::optional<std::wstring>
-    default_device_id_for_role(int role) {
+    default_device_id_for_role(int role, EDataFlow flow = eRender) {
       device_t device;
       auto status = device_enum->GetDefaultAudioEndpoint(
-        eRender,
+        flow,
         (ERole) role,
         &device);
       if (FAILED(status) || !device) {
@@ -1126,7 +1188,7 @@ namespace platf::audio {
       }
 
       audio::wstring_t id;
-      if (FAILED(device->GetId(&id))) {
+      if (FAILED(device->GetId(&id)) || !id) {
         return std::nullopt;
       }
 
@@ -1386,6 +1448,11 @@ namespace platf::audio {
       return !assigned_sink.empty();
     }
 
+    bool
+    has_pending_restore() const override {
+      return restore_pending.load() || mic_restore_pending.load();
+    }
+
     void
     capture_original_defaults() override {
       std::lock_guard lock { assigned_sink_mutex };
@@ -1471,46 +1538,79 @@ namespace platf::audio {
       return true;
     }
 
+    // Both default flows share the policy client and assigned_sink_mutex.
+    bool
+    set_mic_role(int role, const std::wstring &id) {
+      // A disconnected endpoint can still be enumerated and accept policy
+      // changes without becoming the active default.
+      device_t device;
+      DWORD state {};
+      if (FAILED(device_enum->GetDevice(id.c_str(), &device)) || !device ||
+          FAILED(device->GetState(&state)) || !(state & DEVICE_STATE_ACTIVE)) {
+        return false;
+      }
+      const auto status = policy->SetDefaultEndpoint(id.c_str(), static_cast<ERole>(role));
+      if (FAILED(status)) {
+        BOOST_LOG(debug) << "Couldn't set default microphone for role ["sv << role << "]: 0x"sv
+                         << util::hex(status).to_string_view();
+      }
+      return SUCCEEDED(status);
+    }
+
+    /**
+     * @brief Restore the original default audio input device for each role still assigned to us.
+     * @pre `assigned_sink_mutex` is held.
+     */
+    void
+    restore_mic_locked() {
+      const bool done = mic_defaults.restore(
+        [this](int role) { return default_device_id_for_role(role, eCapture); },
+        [this](int role, const std::wstring &id) { return set_mic_role(role, id); });
+      const bool was_waiting = mic_restore_pending.exchange(!done);
+      if (!done && !was_waiting) {
+        BOOST_LOG(info) << "Waiting for the original microphone to restore its default roles"sv;
+      }
+      else if (done && was_waiting) {
+        BOOST_LOG(info) << "Finished restoring the original microphone defaults"sv;
+      }
+    }
+
     /**
      * @brief Queue one attempt of the pending restore. Safe on the MMDevice callback thread and on
      *        the stream teardown: it never calls COM and never waits.
      */
     void
     schedule_restore_retry() {
-      if (!restore_pending.load()) {
+      if (!has_pending_restore() || retry_queued.exchange(true)) {
         return;
       }
 
-      std::lock_guard lock { restore_retry_mutex };
-      if (shutting_down) {
-        return;
-      }
-
-      // finished attempts are dropped; the queued and running ones are waited for at destruction
-      std::erase_if(restore_retry_tasks, [](std::future<void> &task) {
-        return task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+      // One attempt of the pending restore, run by the task pool after a device event.
+      // Only a running attempt owns the control. Release it before leaving COM, even
+      // when this attempt finishes the last restore and unregisters the callback.
+      task_pool.push([weak = weak_from_this()] {
+        co_init_t co_init;
+        auto control = std::static_pointer_cast<audio_control_t>(weak.lock());
+        if (!control) {
+          return;
+        }
+        control->retry_queued = false;
+        if (!co_init.initialized()) {
+          BOOST_LOG(warning) << "Couldn't initialize COM to restore audio defaults: [0x"sv
+                             << util::hex(co_init.result()).to_string_view() << ']';
+          return;
+        }
+        {
+          std::lock_guard lock { control->assigned_sink_mutex };
+          if (control->restore_pending && control->assigned_sink_device_id) {
+            control->restore_locked(true);
+          }
+          if (control->mic_restore_pending) {
+            control->restore_mic_locked();
+          }
+        }
+        ::audio::release_restored_control(control.get());
       });
-      restore_retry_tasks.push_back(task_pool.push([this] { restore_retry(); }));
-    }
-
-    /**
-     * @brief One attempt of the pending restore, run by the task pool after a device event.
-     */
-    void
-    restore_retry() {
-      co_init_t co_init;
-      if (!co_init.initialized()) {
-        BOOST_LOG(warning) << "Couldn't initialize COM to restore the original audio sink: [0x"sv
-                           << util::hex(co_init.result()).to_string_view() << ']';
-        return;
-      }
-
-      std::lock_guard lock { assigned_sink_mutex };
-      if (!restore_pending.load() || assigned_sink.empty() || !assigned_sink_device_id) {
-        return;
-      }
-
-      restore_locked(true);
     }
 
     int
@@ -1894,21 +1994,8 @@ namespace platf::audio {
     }
 
     ~audio_control_t() override {
-      std::vector<std::future<void>> pending_retries;
-      {
-        std::lock_guard lock { restore_retry_mutex };
-        shutting_down = true;
-        pending_retries = std::move(restore_retry_tasks);
-      }
-
       if (device_arrival_registered && device_enum) {
         device_enum->UnregisterEndpointNotificationCallback(&device_arrival);
-      }
-
-      // the attempts reference this object, so they must be over before it goes away.
-      // A restore still waiting for its device is dropped here without a word.
-      for (auto &task : pending_retries) {
-        task.wait();
       }
     }
 
@@ -1927,21 +2014,47 @@ namespace platf::audio {
     std::chrono::steady_clock::time_point pre_switch_roles_captured_at {};
     // set while a restore waits for the original device; read without the mutex on the MMDevice callback thread
     std::atomic_bool restore_pending { false };
-    // guards the queued attempts and `shutting_down`; never held across a COM call
-    std::mutex restore_retry_mutex;
-    std::vector<std::future<void>> restore_retry_tasks;
-    bool shutting_down = false;
+    static_assert(mic_default_switch::assignment_t::role_count == ERole_enum_count);
+    // Audio device restoration state, retained after the microphone writer is released.
+    mic_default_switch::assignment_t mic_defaults;
+    std::atomic_bool mic_restore_pending { false };
+    std::atomic_bool retry_queued { false };
     std::chrono::steady_clock::time_point last_virtual_sink_notification {};
     std::mutex last_virtual_sink_notification_mutex;
 
     int
     init_mic_redirect_device() override {
-      return init_mic_redirect();
+      std::wstring capture_id;
+      const auto result = init_mic_redirect(capture_id);
+      if (result != 0 || capture_id.empty()) {
+        return result;
+      }
+
+      std::lock_guard lock { assigned_sink_mutex };
+      mic_restore_pending = false;
+      // 获取并存储各角色当前的默认输入设备 ID，再将 VB-Cable 设置为默认录音设备。
+      const bool assigned = mic_defaults.assign(
+        capture_id,
+        [this](int role) { return default_device_id_for_role(role, eCapture); },
+        [this](int role, const std::wstring &id) { return set_mic_role(role, id); });
+      if (!assigned) {
+        BOOST_LOG(warning) << "Couldn't assign the default microphone, rolling back changed roles"sv;
+        restore_mic_locked();
+        schedule_restore_retry();
+      }
+      return 0;
     }
 
     void
     release_mic_redirect_device() override {
-      release_mic_redirect();
+      // Stop WASAPI and revert MMCSS on the receive thread even if the
+      // original microphone is unplugged and restoration has to wait.
+      release_mic_redirect([this] {
+        std::lock_guard lock { assigned_sink_mutex };
+        // 恢复输入设备。只清除已恢复或用户已改选的角色，保留仍需重试的记录。
+        restore_mic_locked();
+        schedule_restore_retry();
+      });
     }
 
     int

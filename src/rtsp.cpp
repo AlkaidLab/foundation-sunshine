@@ -20,6 +20,7 @@ extern "C" {
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -45,9 +46,14 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "remote_connect/observations.h"
+#include "remote_connect/service.h"
+#include "telemetry/telemetry.h"
 #include "nvhttp.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
+#include "display_device/session.h"
+#include "process.h"
 #include "rtsp.h"
 #include "spatial_transport/mat_live_session.h"
 #include "src/log_text.h"
@@ -72,6 +78,46 @@ using namespace std::literals;
 namespace rtsp_stream {
   namespace {
     boost::atomic_uint32_t launch_preparations { 0 };
+    boost::atomic_uint32_t joining_sessions { 0 };
+
+    // clear() removes the sessions from the table before it joins them, so the table can be empty
+    // while the display decision of their join is still pending. A deferred restore waits for this
+    // count instead of mistaking that window for an idle host.
+    struct joining_sessions_guard_t {
+      joining_sessions_guard_t() {
+        ++joining_sessions;
+      }
+
+      ~joining_sessions_guard_t() {
+        --joining_sessions;
+      }
+
+      joining_sessions_guard_t(const joining_sessions_guard_t &) = delete;
+      joining_sessions_guard_t &
+      operator=(const joining_sessions_guard_t &) = delete;
+    };
+  }  // namespace
+
+  // restore_state_impl() holds the session mutex while it waits on the display driver, so the
+  // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
+  // the display session. The deferred check and the restore stay under the session mutex.
+  void
+  restore_deferred_display_state_async() noexcept try {
+    if (!display_device::session_t::get().has_deferred_restore()) return;
+    task_pool.push([]() {
+      try {
+        display_device::session_t::get().restore_state_if_deferred();
+      }
+      catch (const std::exception &e) {
+        BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
+      }
+      catch (...) {
+        BOOST_LOG(error) << "Failed to restore deferred display state"sv;
+      }
+    });
+  }
+  catch (...) {
+    BOOST_LOG(error) << "Failed to schedule deferred display restore"sv;
   }
 
   launch_preparation_guard_t::launch_preparation_guard_t() noexcept {
@@ -79,7 +125,7 @@ namespace rtsp_stream {
   }
 
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
-    --launch_preparations;
+    if (--launch_preparations == 0) restore_deferred_display_state_async();
   }
 
   void
@@ -740,12 +786,7 @@ namespace rtsp_stream {
         return -1;
       }
 
-      next_socket = make_socket();
-
-      acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
-        handle_accept(ec);
-      });
-
+      accept_next();
       return 0;
     }
 
@@ -783,20 +824,28 @@ namespace rtsp_stream {
 
     void
     handle_accept(const boost::system::error_code &ec) {
-      if (streaming::accept_was_cancelled(ec)) {
-        // stop() closes the acceptor, which cancels the pending accept: this is the normal shutdown, not a failure
-        BOOST_LOG(debug) << "RTSP accept cancelled: "sv << ec.message();
+      if (streaming::accept_was_cancelled(ec) || io_context.stopped()) {
         return;
       }
 
       if (ec) {
-        BOOST_LOG(error) << "Couldn't accept incoming connections: "sv << ec.message();
-
-        // Stop server
-        clear();
+        // Only the pending accept failed. Keep active streams and launch tickets intact.
+        next_socket.reset();
+        BOOST_LOG(warning) << "RTSP accept failed ("sv << ec.message() << "), retrying in "sv << retry_delay.count() << " ms"sv;
+        retry_timer.expires_after(retry_delay);
+        retry_delay = std::min(retry_delay * 2, 2000ms);
+        retry_timer.async_wait([this](const boost::system::error_code &timer_error) {
+#ifdef SUNSHINE_TESTS
+          retry_completion_error = timer_error;
+#endif
+          if (!timer_error) {
+            accept_next();
+          }
+        });
         return;
       }
 
+      retry_delay = initial_retry_delay;
       auto socket = std::move(next_socket);
 
       boost::system::error_code remote_ec;
@@ -808,7 +857,12 @@ namespace rtsp_stream {
 
       socket->start(remote_address, config::stream.ping_timeout);
 
-      // Queue another asynchronous accept for the next incoming connection
+      accept_next();
+    }
+
+    void
+    accept_next() {
+      if (io_context.stopped() || !acceptor.is_open()) return;
       next_socket = make_socket();
       acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
         handle_accept(ec);
@@ -882,6 +936,7 @@ namespace rtsp_stream {
             if (pruned != 0) {
               BOOST_LOG(debug) << "Expired "sv << pruned << " pending RTSP launch ticket(s)"sv;
             }
+            restore_deferred_display_state_async();
           }
           else if (ec != boost::asio::error::operation_aborted) {
             BOOST_LOG(debug) << "Timer error: "sv << ec.message();
@@ -909,6 +964,7 @@ namespace rtsp_stream {
       }
 
       std::vector<std::shared_ptr<stream::session_t>> sessions_to_join;
+      std::optional<joining_sessions_guard_t> joining_guard;
       {
         auto lg = _session_slots.lock();
 
@@ -923,12 +979,23 @@ namespace rtsp_stream {
             i++;
           }
         }
+
+        // Created under the table lock, so nobody can see the sessions gone before the count is up.
+        if (!sessions_to_join.empty()) {
+          joining_guard.emplace();
+        }
       }
 
       // join 可能等待编码和网络线程，等待期间不能持有会话表锁，
       // 否则其他 RTSP/NVHTTP 请求也会被一起堵住。
       for (const auto &session : sessions_to_join) {
         stream::session::join(*session);
+      }
+
+      if (joining_guard) {
+        // Release the count first, so that the re-check sees the joins as finished.
+        joining_guard.reset();
+        restore_deferred_display_state_async();
       }
     }
 
@@ -1046,22 +1113,35 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Stop the RTSP server.
+     * @brief Wake the RTSP thread without closing the acceptor from another thread.
      */
     void
     stop() {
-      acceptor.close();
       io_context.stop();
+    }
+
+    void
+    close() {
+      retry_timer.cancel();
+      acceptor.close();
       clear();
     }
 
   private:
+#ifdef SUNSHINE_TESTS
+    friend void test_accept_error(const boost::system::error_code &, void (*)(asio::io_context &, tcp::endpoint));
+    friend bool test_shutdown_during_retry();
+    boost::system::error_code retry_completion_error;
+#endif
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
 
     sync_util::sync_t<std::set<std::shared_ptr<stream::session_t>>> _session_slots;
 
     boost::asio::io_context io_context;
     tcp::acceptor acceptor { io_context };
+    static constexpr auto initial_retry_delay = 100ms;
+    std::chrono::milliseconds retry_delay { initial_retry_delay };
+    asio::steady_timer retry_timer { io_context };  // Independent of launch ticket expiration.
     boost::asio::steady_timer raised_timer { io_context };
 
     std::shared_ptr<socket_t> next_socket;
@@ -1094,9 +1174,17 @@ namespace rtsp_stream {
 
   bool
   session_starting_or_active() {
-    return launch_preparations.load() != 0 ||
-           server.pending_session_count() != 0 ||
-           server.session_count() != 0;
+    return session_starting() || server.session_count() != 0;
+  }
+
+  bool
+  session_starting() {
+    return launch_preparations.load() != 0 || server.pending_session_count() != 0;
+  }
+
+  bool
+  session_busy() {
+    return session_starting_or_active() || joining_sessions.load() != 0;
   }
 
   void
@@ -1230,6 +1318,42 @@ namespace rtsp_stream {
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
+#ifdef SUNSHINE_TESTS
+  // Drive the real listener on an ephemeral port without touching the global server.
+  void
+  test_accept_error(const boost::system::error_code &ec, void (*probe)(asio::io_context &, tcp::endpoint)) {
+    rtsp_server_t listener;
+    listener.acceptor.open(tcp::v4());
+    listener.acceptor.bind({ asio::ip::address_v4::loopback(), 0 });
+    listener.acceptor.listen();
+    listener.map("OPTIONS"sv, &cmd_option);
+    auto ticket = std::make_shared<launch_session_t>();
+    ticket->id = 1;
+    ticket->rtsp_peer_address = "127.0.0.1";
+    listener._launch_sessions.register_session(ticket, 10s);
+    listener.next_socket = listener.make_socket();
+    listener.handle_accept(ec);
+    probe(listener.io_context, listener.acceptor.local_endpoint());
+    listener.close();
+  }
+
+  bool
+  test_shutdown_during_retry() {
+    rtsp_server_t listener;
+    listener.acceptor.open(tcp::v4());
+    // Keep the retry pending even if a busy test runner pauses before close().
+    listener.retry_delay = 30s;
+    listener.handle_accept(asio::error::no_descriptors);
+    listener.stop();
+    if (!listener.io_context.stopped() || !listener.acceptor.is_open()) return false;
+    listener.close();
+    listener.io_context.restart();
+    if (listener.io_context.run_one_for(1s) != 1) return false;
+    return listener.retry_completion_error == asio::error::operation_aborted &&
+           !listener.acceptor.is_open() && !listener.next_socket;
+  }
+#endif
+
   static bool
   supports_video_ccfb(const launch_session_t &session) {
 #ifdef _WIN32
@@ -1341,6 +1465,7 @@ namespace rtsp_stream {
     if (live_requests == 1 && session.mat_live) ss << spatial_transport::describe_live(*session.mat_live);
 
     ss << "a=x-ss-general.encryptionSupported:" << encryption_flags_supported << std::endl;
+    ss << "a=x-ss-video[0].bitDepthVersion:1" << std::endl;
     ss << "a=x-ss-video[0].fecControlVersion:1" << std::endl;
     if (supports_video_ccfb(session)) {
       ss << "a=" CCFB_HOST_ATTRIBUTE ":1" << std::endl;
@@ -1576,6 +1701,25 @@ namespace rtsp_stream {
     }
   };
 
+  struct depth_response_headers_t {
+    OPTION_ITEM depth {};
+    OPTION_ITEM fallback {};
+
+    void attach(OPTION_ITEM &head, video::depth::selection_t result) {
+      if (!result.bits) return;
+      depth.option = const_cast<char *>("X-SS-Video-Bit-Depth");
+      depth.content = const_cast<char *>(result.bits == 10 ? "10" : "8");
+      depth.next = head.next;
+      head.next = &depth;
+      if (result.fallback) {
+        fallback.option = const_cast<char *>("X-SS-Video-Bit-Depth-Fallback");
+        fallback.content = const_cast<char *>(result.fallback);
+        fallback.next = depth.next;
+        depth.next = &fallback;
+      }
+    }
+  };
+
   struct mat_live_response_headers_t {
     std::string live_epoch, live_domain;
     OPTION_ITEM codec {}, carrier {}, clock {}, crypto {}, epoch {}, domain {};
@@ -1650,6 +1794,8 @@ namespace rtsp_stream {
           session.negotiated_dynamic_hdr_format,
           session.negotiated_dynamic_hdr_fallback, session.endpoint_auto_refresh);
         dynamic_hdr_headers.attach(option);
+        depth_response_headers_t depth_headers;
+        depth_headers.attach(option, session.negotiated_depth);
         mat_live_response_headers_t mat_headers(session);
         mat_headers.attach(option);
 #ifdef _WIN32
@@ -1713,7 +1859,7 @@ namespace rtsp_stream {
           return;
         }
         auto [entry, inserted] = args.emplace(name, val);
-        if (!inserted && (name == "x-ml-audio.codec" || name.starts_with("x-ml-audio.mat-"))) {
+        if (!inserted && (name == "x-ss-video[0].bitDepth" || name == "x-ml-audio.codec" || name.starts_with("x-ml-audio.mat-"))) {
           respond(sock, session, &option, 400, "Bad Request", req->sequenceNumber, {});
           return;
         }
@@ -1762,6 +1908,8 @@ namespace rtsp_stream {
     args.try_emplace("x-ml-audio.codec"sv, "opus"sv);
     args.try_emplace("x-ml-audio.bitrate"sv, "0"sv);
 
+    // Decide before any depth negotiation can reserve a shared capture encoder.
+    session.control_only = session.setup_control && !session.setup_video && !session.setup_audio;
     stream::config_t config;
 
     std::int64_t configuredBitrateKbps;
@@ -1909,8 +2057,9 @@ namespace rtsp_stream {
       BOOST_LOG(debug) << "Moonlight feature flags: 0x" << std::hex << config.mlFeatureFlags
                        << std::dec << ", remote_text_context="
                        << ((config.mlFeatureFlags & ML_FF_REMOTE_TEXT_CONTEXT) != 0);
-      config.audioQosType = getArg("x-nv-aqos.qosTrafficType"sv);
-      config.videoQosType = getArg("x-nv-vqos[0].qosTrafficType"sv);
+      // Keep the same DSCP policy for the initial sockets and any subsequent endpoint refresh.
+      config.audio_dscp = config::stream.use_dscp(getArg("x-nv-aqos.qosTrafficType"sv));
+      config.video_dscp = config::stream.use_dscp(getArg("x-nv-vqos[0].qosTrafficType"sv));
       config.encryptionFlagsEnabled = getArg("x-ss-general.encryptionEnabled"sv);
       const auto ccfb = args.find(CCFB_CLIENT_ATTRIBUTE);
       config.video_ccfb = supports_video_ccfb(session) && session.setup_video && config.controlProtocolType == 13 &&
@@ -1949,6 +2098,17 @@ namespace rtsp_stream {
       monitor.videoFormat = getArg("x-nv-vqos[0].bitStreamFormat"sv);
       monitor.dynamicRange = getArg("x-nv-video[0].dynamicRangeMode"sv);
       monitor.chromaSamplingType = getArg("x-ss-video[0].chromaSamplingType"sv);
+      session.negotiated_depth = {};
+      if (auto depth = args.find("x-ss-video[0].bitDepth"sv); depth != args.end()) {
+        if ((depth->second != "8"sv && depth->second != "10"sv) || monitor.dynamicRange != 0 ||
+            pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(monitor.videoFormat))) {
+          respond(sock, session, &option, 400, "Invalid SDR bit depth request", req->sequenceNumber, {});
+          return;
+        }
+        session.negotiated_depth = session.select_depth(depth->second, monitor.videoFormat,
+          monitor.chromaSamplingType, [&] { return video::reserve_sdr10_encoder(monitor); });
+        monitor.bitDepth = session.negotiated_depth.bits;
+      }
       if (pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(monitor.videoFormat))) {
         const auto requested_color_space = monitor.encoderCscMode >> 1;
         const auto requested_range = (monitor.encoderCscMode & 0x1) != 0 ? "full"sv : "limited"sv;
@@ -2110,7 +2270,7 @@ namespace rtsp_stream {
         return;
       }
       monitor.frame_pipeline_policy =
-        platf::resolve_frame_pipeline_policy(monitor.dynamicRange, post_process_hdr_active, post_process_nr_active);
+        monitor.resolve_pipeline(post_process_hdr_active, post_process_nr_active);
       monitor.frame_pipeline_policy_resolved = true;
 #ifdef _WIN32
       // Publish the resolved policy on the launch session so display
@@ -2227,6 +2387,14 @@ namespace rtsp_stream {
       return;
     }
 
+    if (!session.control_only &&
+        !pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(config.monitor.videoFormat)) &&
+        !video::reserve_capture_encoder(config.monitor)) {
+      BOOST_LOG(warning) << "Capture encoder cannot serve requested video format " << config.monitor.videoFormat;
+      respond(sock, session, &option, 415, "UNSUPPORTED MEDIA TYPE", req->sequenceNumber, {});
+      return;
+    }
+
     // One-shot dynamic HDR selection (docs/dolby_vision_profile81.md §4). The
     // client's report arrived with this ANNOUNCE; the verdict rides back in
     // the response headers and config.monitor carries it to the encode path.
@@ -2276,8 +2444,6 @@ namespace rtsp_stream {
                       << hdr::to_string(dynamic_hdr_selection.fallback_reason) << ')';
     }
 
-    // 检测是否仅控制流会话（只有 control 流被设置，没有 video 和 audio）
-    session.control_only = session.setup_control && !session.setup_video && !session.setup_audio;
     if (session.control_only) {
       BOOST_LOG(info) << "Control-only session detected: client "sv << logging::quoted_name(session.client_name) << " will only provide input control"sv;
     }
@@ -2328,11 +2494,58 @@ namespace rtsp_stream {
       respond(sock, session, &option, 503, "Privacy screen unavailable", req->sequenceNumber, {});
       return;
     }
+    if (!session.control_only && telemetry::usage_enabled()) {
+      // Avoid waiting for a core restart or holding the app resume lock during adapter discovery.
+      try {
+        const auto peer = sock.remote_endpoint().address();
+        const auto local = sock.local_endpoint().address();
+#ifdef _WIN32
+        if (session.direct_usb_video) {
+          config.network_path = telemetry::remote::path_e::usb;
+        } else
+#endif
+        {
+          std::unique_lock lock(remote_connect::paired_enrollment_mutex(), std::try_to_lock);
+          if (lock) {
+            const auto tunnel = remote_connect::tunnel_scope();
+            lock.unlock();
+            const auto source = remote_connect::lan_access::classify(local, peer, tunnel);
+            config.network_path = remote_connect::stream_path(source, net::from_address(peer.to_string()) == net::WAN);
+          }
+        }
+      } catch (...) {
+        // Leave the path unknown. Statistics must not reject a session.
+      }
+    }
     std::string announce_payload { payload };
+    // Allocate without starting any threads. A rejected resume must never
+    // create (and then synchronously tear down) a broadcaster.
     auto stream_session = stream::session::alloc(config, session);
+    auto lifecycle = proc::proc.lock_resume_instance(session);
+    if (const auto error = lifecycle.error()) {
+      // A busy instance can be retried. An obsolete ticket must not be
+      // returned to the pending queue when the last RTSP socket closes.
+      if (lifecycle.status == proc::proc_t::resume_guard_t::status_e::stale) {
+        session.display_request_alive->store(false);
+        if (session.owns_resume_display) display_device::session_t::get().defer_restore(session.app_instance);
+        server->session_clear(session.id);
+        restore_deferred_display_state_async();
+      }
+      respond(sock, session, &option, 409, error, req->sequenceNumber, {});
+      return;
+    }
+    const auto broadcast = stream::session::acquire_broadcast(*stream_session, session.require_same_instance);
+    if (broadcast != stream::session::broadcast_result_e::ready) {
+      if (lifecycle.lock) lifecycle.lock.unlock();
+      const bool busy = broadcast == stream::session::broadcast_result_e::busy;
+      respond(sock, session, &option, busy ? 409 : 500, busy ? "Broadcast busy" : "Internal Server Error", req->sequenceNumber, {});
+      return;
+    }
     server->insert(stream_session);
 
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    const auto start_result = stream::session::start(*stream_session, sock.remote_endpoint().address().to_string());
+    if (lifecycle.lock) lifecycle.lock.unlock();
+    if (start_result) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);
@@ -2359,6 +2572,8 @@ namespace rtsp_stream {
       session.negotiated_dynamic_hdr_format,
       session.negotiated_dynamic_hdr_fallback, session.endpoint_auto_refresh);
     dynamic_hdr_headers.attach(option);
+    depth_response_headers_t depth_headers;
+    depth_headers.attach(option, session.negotiated_depth);
     mat_live_response_headers_t mat_headers(session);
     mat_headers.attach(option);
 #ifdef _WIN32
@@ -2414,7 +2629,7 @@ namespace rtsp_stream {
         }
       }
 
-      server.clear();
+      server.close();
     } };
 
     // Wait for shutdown

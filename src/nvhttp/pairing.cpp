@@ -33,6 +33,7 @@
 #include "src/file_handler.h"
 #include "src/globals.h"
 #include "src/httpcommon.h"
+#include "src/remote_connect/service.h"
 #include "src/logging.h"
 #include "src/network.h"
 #include "src/tray/system_tray.h"
@@ -109,9 +110,9 @@ namespace nvhttp {
       bool enabled { true };
       client_family::record_t family;
       std::int64_t last_session_ended { 0 };
+      invite_consent_t consent;  // Single use, never serialized.
       // The pairing owns the authorization. Existing sessions only hold weak references.
       std::shared_ptr<const client_session::authorization_t> session_authorization;
-      std::chrono::steady_clock::time_point fresh_pairing_until {};
     };
 
     struct client_t {
@@ -175,6 +176,18 @@ namespace nvhttp {
     static std::shared_mutex client_state_mutex;
     static std::recursive_mutex client_mutation_mutex;
     static pair_rate_limiter_t pair_rate_limit;
+    constexpr std::chrono::milliseconds default_handshake_timeout = 30s;
+    auto handshake_timeout = default_handshake_timeout;
+
+    // The PIN response ends the first HTTP request. The remaining GameStream
+    // exchange uses new connections and owns its UID until completion or timeout.
+    void
+    expire_handshake_locked(const std::string &uid) {
+      const auto it = map_id_sess.find(uid);
+      if (it != map_id_sess.end() && it->second.handshake_deadline <= std::chrono::steady_clock::now()) {
+        map_id_sess.erase(it);
+      }
+    }
 
     using args_t = web::CaseInsensitiveMultimap;
 
@@ -211,7 +224,7 @@ namespace nvhttp {
     }
 
     bool
-    save_state(bool preserve_existing = true, const client_t *snapshot = nullptr) {
+    save_state(bool preserve_existing = true, const client_t *snapshot = nullptr, bool repair_corrupt = false) {
       std::lock_guard mutation_lock { client_mutation_mutex };
       pt::ptree root;
       const auto state_path = state_file_path();
@@ -223,7 +236,14 @@ namespace nvhttp {
             if (!state_file.is_open()) {
               throw std::runtime_error("unable to open state file for reading");
             }
-            pt::read_json(state_file, root);
+            try {
+              pt::read_json(state_file, root);
+            }
+            catch (const pt::json_parser_error &) {
+              // Only a fully read, malformed file can be replaced during unpair-all.
+              if (!repair_corrupt || state_file.bad()) throw;
+              root.clear();
+            }
           }
         }
         catch (std::exception &e) {
@@ -295,13 +315,14 @@ namespace nvhttp {
     }
 
     void
-    add_authorized_client(const std::string &name, std::string &&cert, client_family::record_t family) {
+    add_authorized_client(const std::string &name, std::string &&cert, client_family::record_t family, invite_consent_t consent = {}) {
       std::lock_guard mutation_lock { client_mutation_mutex };
       named_cert_t named_cert;
       named_cert.name = name;
       named_cert.cert = std::move(cert);
       named_cert.uuid = uuid_util::uuid_t::generate().string();
       named_cert.family = std::move(family);
+      named_cert.consent = std::move(consent);
       {
         std::unique_lock<std::shared_mutex> ul(client_state_mutex);
         // A client that pairs again with the certificate it already has is the same device: it keeps its entry and its UUID
@@ -310,19 +331,15 @@ namespace nvhttp {
         const auto same_cert = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(), [&](const auto &existing) {
           return existing.cert == named_cert.cert;
         });
-        const auto fresh_pairing_until = std::chrono::steady_clock::now() + std::chrono::minutes(1);
         if (same_cert != client_root.named_devices.end()) {
           BOOST_LOG(info) << "Client paired again with its certificate; keeping its entry [client="sv << masked_client_id(same_cert->uuid) << ']';
           same_cert->name = named_cert.name;
-          if (same_cert->enabled) {
-            same_cert->fresh_pairing_until = fresh_pairing_until;
-          }
+          same_cert->consent = std::move(named_cert.consent);
           if (named_cert.family.family != client_family::family_e::unknown) {
             same_cert->family = std::move(named_cert.family);
           }
         }
         else {
-          named_cert.fresh_pairing_until = fresh_pairing_until;
           client_root.named_devices.emplace_back(std::move(named_cert));
         }
       }
@@ -337,7 +354,7 @@ namespace nvhttp {
     pair_impl(std::shared_ptr<typename web::ServerBase<T>::Response> response, std::shared_ptr<typename web::ServerBase<T>::Request> request) {
       log_request<T>(request);
 
-      auto client_ip = request->remote_endpoint().address().to_string();
+      const auto client_ip = net::addr_to_normalized_string(request->remote_endpoint().address());
       pair_rate_limit.cleanup();
 
       pt::ptree tree;
@@ -349,7 +366,7 @@ namespace nvhttp {
         response->close_connection_after_response = true;
       });
 
-      auto args = request->parse_query_string();
+      auto args = request->parse_query_string_ci();
       if (args.find("uniqueid"s) == std::end(args)) {
         tree.put("root.<xmlattr>.status_code", 400);
         tree.put("root.<xmlattr>.status_message", "Missing uniqueid parameter");
@@ -358,7 +375,18 @@ namespace nvhttp {
 
       auto uniqID { get_arg(args, "uniqueid") };
 
+      // A tunnel address can fall inside the LAN ranges. Never spend a
+      // local QR code's preset PIN on a remote pairing request.
+      const auto tunnel = remote_connect::tunnel_scope();
+      const bool through_tunnel = tunnel && net::normalize_address(request->local_endpoint().address()) == tunnel->host;
+      remote_connect::connection_source_t source;
+      if (get_arg(args, "phrase", "") == "getservercert") {
+        source = remote_connect::lan_access::classify(request->local_endpoint().address(), request->remote_endpoint().address(), tunnel);
+        source.invite_id = remote_connect::pairing_invite_id(source);
+      }
+
       std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
+      expire_handshake_locked(uniqID);
 
       args_t::const_iterator it;
       if (it = args.find("phrase"); it != std::end(args)) {
@@ -371,22 +399,23 @@ namespace nvhttp {
             return;
           }
 
-          if (pairing_pending::has_pending(uniqID)) {
+          pair_session_t sess;
+          sess.client.uniqueID = uniqID;
+          sess.peer_address = client_ip;
+          sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
+          const auto pending = pairing_pending::match(sess, source);
+          if (pending.conflict || map_id_sess.contains(uniqID)) {
             BOOST_LOG(warning) << "Rejecting duplicate pairing request with the same uniqueid";
             tree.put("root.<xmlattr>.status_code", 409);
-            tree.put("root.<xmlattr>.status_message", "A pairing request with this uniqueid is already waiting for PIN entry");
+            tree.put("root.<xmlattr>.status_message", "A pairing request with this uniqueid is already in progress");
             tree.put("root.paired", 0);
             return;
           }
 
-          pair_session_t sess;
-
-          sess.client.uniqueID = uniqID;
-          sess.client.cert = util::from_hex_vec(get_arg(args, "clientcert"), true);
           // The Foundation extension sends clientname; standard Moonlight (macOS Enhanced among them) sends devicename.
-          last_pair_name = client_family::pairing_device_name(get_arg(args, "clientname", ""), get_arg(args, "devicename", ""));
-          if (last_pair_name.empty()) {
-            last_pair_name = "Named Zako";
+          auto pair_name = client_family::pairing_device_name(get_arg(args, "clientname", ""), get_arg(args, "devicename", ""));
+          if (pair_name.empty()) {
+            pair_name = "Named Zako";
           }
 
           // Evidence is recorded, never trusted as identity. Headers go in
@@ -401,10 +430,19 @@ namespace nvhttp {
           }
 
           BOOST_LOG(verbose) << "Client certificate bytes: " << sess.client.cert.size();
-          auto ptr = map_id_sess.insert_or_assign(sess.client.uniqueID, std::move(sess)).first;
+          sess.async_insert_pin.salt = get_arg(args, "salt", "");
+          if (sess.async_insert_pin.salt.size() < 32) {
+            tree.put("root.<xmlattr>.status_code", 400);
+            tree.put("root.<xmlattr>.status_message", "Salt too short");
+            tree.put("root.paired", 0);
+            return;
+          }
+          auto ptr = map_id_sess.try_emplace(uniqID, std::move(sess)).first;
 
-          ptr->second.async_insert_pin.salt = std::move(get_arg(args, "salt"));
-          if (config::sunshine.flags[config::flag::PIN_STDIN]) {
+          // Retrying an existing PIN prompt must not consume a newly armed QR PIN.
+          const bool retry = !pending.retry_id.empty();
+          if (!retry && config::sunshine.flags[config::flag::PIN_STDIN]) {
+            last_pair_name = pair_name;
             std::string pin;
 
             std::cout << "Please insert pin: "sv;
@@ -418,8 +456,9 @@ namespace nvhttp {
           else {
             auto remote_addr = request->remote_endpoint().address();
             auto nettype = net::from_address(remote_addr.to_string());
-            auto preset = (nettype == net::net_e::PC || nettype == net::net_e::LAN) ? consume_preset_pin() : std::string {};
+            auto preset = !retry && !through_tunnel && (nettype == net::net_e::PC || nettype == net::net_e::LAN) ? consume_preset_pin() : std::string {};
             if (!preset.empty()) {
+              last_pair_name = pair_name;
               BOOST_LOG(info) << "Using preset PIN for QR code pairing with device_bytes="
                               << pairing_pending::sanitize_device_name(last_pair_name).size()
                               << " from " << remote_addr.to_string();
@@ -430,23 +469,23 @@ namespace nvhttp {
               return;
             }
             else {
-              if (!pairing_pending::can_add(client_ip)) {
-                BOOST_LOG(warning) << "Pairing pending request rate limited for IP: " << client_ip;
-                tree.put("root.<xmlattr>.status_code", 429);
-                tree.put("root.<xmlattr>.status_message", "Too many pending pairing requests. Try again later.");
-                tree.put("root.paired", 0);
-                remove_session(ptr->second);
-                return;
-              }
-
               pairing_pending::response_t pending_response = std::move(response);
               fg.disable();
+              // While waiting, the pending entry exclusively owns the handshake.
+              auto waiting = map_id_sess.extract(ptr);
               const auto add_result = pairing_pending::add(
-                ptr->second.client.uniqueID,
-                last_pair_name,
-                client_ip,
+                std::move(waiting.mapped()),
+                pair_name,
+                std::move(source),
+                pending.retry_id,
                 pending_response);
-              if (add_result == pairing_pending::add_result_e::rate_limited) {
+              if (add_result == pairing_pending::add_result_e::added) {
+                last_pair_name = std::move(pair_name);
+              }
+              else if (add_result == pairing_pending::add_result_e::superseded) {
+                pairing_pending::send_xml(pending_response, 409, "Pairing request is no longer pending");
+              }
+              else {
                 pairing_pending::send_xml(
                   pending_response,
                   429,
@@ -464,7 +503,7 @@ namespace nvhttp {
       }
 
       auto sess_it = map_id_sess.find(uniqID);
-      if (sess_it == std::end(map_id_sess)) {
+      if (sess_it == std::end(map_id_sess) || sess_it->second.peer_address != client_ip) {
         tree.put("root.<xmlattr>.status_code", 400);
         tree.put("root.<xmlattr>.status_message", "Invalid uniqueid");
         return;
@@ -577,7 +616,8 @@ namespace nvhttp {
 
       std::unique_lock lock { client_state_mutex };
       for (auto &previous : client_root.named_devices) {
-        if (!previous.session_authorization && previous.fresh_pairing_until == std::chrono::steady_clock::time_point {}) continue;
+        // A newly paired client may still be registering before its first session.
+        if (!previous.enabled || (!previous.session_authorization && previous.consent.invite_id.empty())) continue;
         const auto match = std::find_if(client.named_devices.begin(), client.named_devices.end(), [&](const auto &loaded) {
           return loaded.enabled && loaded.uuid == previous.uuid &&
                  (loaded.cert == previous.cert ||
@@ -585,9 +625,7 @@ namespace nvhttp {
         });
         if (match != client.named_devices.end()) {
           match->session_authorization = std::move(previous.session_authorization);
-          if (previous.enabled) {
-            match->fresh_pairing_until = previous.fresh_pairing_until;
-          }
+          match->consent = std::move(previous.consent);
         }
       }
       http::unique_id = std::move(*unique_id_p);
@@ -732,6 +770,12 @@ namespace nvhttp {
 
     auto key = crypto::gen_aes_key(salt, pin);
     sess.cipher_key = std::make_unique<crypto::aes_t>(key);
+    sess.handshake_deadline = std::chrono::steady_clock::now() + handshake_timeout;
+    task_pool.pushDelayed([uid = sess.client.uniqueID]() {
+      std::lock_guard lock(map_id_sess_mutex);
+      // A retry might already own this UID. Check its own deadline.
+      expire_handshake_locked(uid);
+    }, handshake_timeout);
 
     tree.put("root.paired", 1);
     tree.put("root.pairname", client_name);
@@ -870,7 +914,7 @@ namespace nvhttp {
 
       client.family_observation.now = client_family::unix_now();
       auto family = client_family::merge({}, client.family_observation);
-      add_authorized_client(client.name, std::move(client.cert), std::move(family));
+      add_authorized_client(client.name, std::move(client.cert), std::move(family), std::move(sess.consent));
     }
     else {
       tree.put("root.paired", 0);
@@ -890,7 +934,7 @@ namespace nvhttp {
   }
 
   bool
-  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name) {
+  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name, const std::string &approved_invite) {
     if (pin.size() != 4) {
       BOOST_LOG(warning) << "Cannot apply PIN: expected 4 digits, got " << pin.size();
       return false;
@@ -901,15 +945,15 @@ namespace nvhttp {
     }
 
     std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
-    auto pending = pairing_pending::take(request_id);
+    auto pending = pairing_pending::take(request_id, approved_invite);
     if (!pending) {
       BOOST_LOG(warning) << "Cannot apply PIN because the pending pairing session is no longer available";
       return false;
     }
 
-    const auto session = map_id_sess.find(pending->unique_id);
-    if (session == std::end(map_id_sess)) {
-      pairing_pending::send_xml(pending->response, 400, "Pairing session is no longer available");
+    auto [session, inserted] = map_id_sess.try_emplace(pending->session.client.uniqueID, std::move(pending->session));
+    if (!inserted) {
+      pairing_pending::send_xml(pending->response, 400, "Pairing session superseded");
       return false;
     }
 
@@ -952,9 +996,16 @@ namespace nvhttp {
   }
 
   void
+  set_pair_handshake_timeout_for_test(std::chrono::milliseconds timeout) {
+    std::lock_guard lock(map_id_sess_mutex);
+    handshake_timeout = timeout;
+  }
+
+  void
   reset_pairing_sessions_for_test() {
     std::lock_guard<std::mutex> map_lock(map_id_sess_mutex);
     map_id_sess.clear();
+    handshake_timeout = default_handshake_timeout;
     pairing_pending::reset_for_test();
     {
       std::lock_guard lock { pair_rate_limit.mutex };
@@ -964,8 +1015,8 @@ namespace nvhttp {
   }
 
   void
-  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family) {
-    add_authorized_client(name, std::move(cert), std::move(family));
+  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family, invite_consent_t consent) {
+    add_authorized_client(name, std::move(cert), std::move(family), std::move(consent));
   }
 #endif
 
@@ -1046,15 +1097,17 @@ namespace nvhttp {
     return last_pair_name;
   }
 
-  void
+  bool
   erase_all_clients() {
     std::lock_guard mutation_lock { client_mutation_mutex };
-    {
-      std::unique_lock<std::shared_mutex> ul(client_state_mutex);
-      client_root = client_t {};
-      cert_chain.clear();
+    const client_t empty {};
+    if (!config::sunshine.flags[config::flag::FRESH_STATE] && !save_state(true, &empty, true)) {
+      return false;
     }
-    save_state();
+    std::unique_lock<std::shared_mutex> ul(client_state_mutex);
+    client_root = client_t {};
+    cert_chain.clear();
+    return true;
   }
 
   int
@@ -1119,14 +1172,16 @@ namespace nvhttp {
     return false;
   }
 
-  bool
-  consume_recent_pairing(const std::string &uuid) {
+  std::string
+  consume_invite_consent(const std::string &uuid, const std::string &invite_id) {
+    if (invite_id.empty()) return {};
     std::unique_lock lock { client_state_mutex };
-    const auto client = std::find_if(client_root.named_devices.begin(), client_root.named_devices.end(),
-      [&](const auto &entry) { return entry.uuid == uuid && entry.enabled; });
-    if (client == client_root.named_devices.end() || client->fresh_pairing_until <= std::chrono::steady_clock::now()) return false;
-    client->fresh_pairing_until = {};
-    return true;
+    for (auto &client : client_root.named_devices) {
+      if (client.uuid == uuid && client.enabled && client.consent.invite_id == invite_id) {
+        return std::exchange(client.consent, {}).pairing_id;
+      }
+    }
+    return {};
   }
 
   bool
@@ -1151,7 +1206,7 @@ namespace nvhttp {
     }
     if (!enabled) {
       found->session_authorization.reset();
-      found->fresh_pairing_until = {};
+      found->consent = {};
     }
     return true;
   }

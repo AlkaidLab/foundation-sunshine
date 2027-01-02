@@ -126,13 +126,47 @@ try {
       param([switch]$PresentOnly, $ErrorAction)
       # Observed on Windows 11: an explicit -PresentOnly:$false returns only non-present devices, not all of them.
       if ($PSBoundParameters.ContainsKey('PresentOnly') -and -not $PresentOnly) { return }
+      [pscustomobject]@{ InstanceId = 'ROOT\EMPTY\0000' }
       [pscustomobject]@{ InstanceId = 'ROOT\USB\0000' }
       [pscustomobject]@{ InstanceId = 'ROOT\UNRELATED\0001' }
     }
+    $script:EmptyCase = 'empty'
     function script:Get-PnpDeviceProperty {
       param($InstanceId, $KeyName, $ErrorAction)
-      [pscustomobject]@{ Data = $(if ($InstanceId -eq 'ROOT\USB\0000') { @('ROOT\USBIP_WIN2\UDE') } else { @('other') }) }
+      if ($InstanceId -eq 'ROOT\EMPTY\0000') {
+        $property = [pscustomobject]@{ InstanceId = $InstanceId; KeyName = $KeyName; Type = 'Empty' }
+        switch ($script:EmptyCase) {
+          'failure' { throw 'PnP query failed' }
+          'missing' { return }
+          'wrong-device' { $property.InstanceId = 'ROOT\OTHER\0000' }
+          'wrong-key' { $property.KeyName = 'DEVPKEY_Device_ProblemCode' }
+          'missing-data' { $property.Type = 'StringList' }
+        }
+        return $property
+      }
+      if ($KeyName -eq 'DEVPKEY_Device_ProblemCode') { return [pscustomobject]@{ Data = 0 } }
+      $ids = if ($InstanceId -eq 'ROOT\USB\0000') { 'ROOT\USBIP_WIN2\UDE' } else { 'other' }
+      [pscustomobject]@{ InstanceId = $InstanceId; KeyName = $KeyName; Type = 'StringList'; Data = @($ids) }
     }
+  }
+  Check 'an explicit Empty hardware property does not hide a healthy controller' {
+    & $module {
+      function script:Get-ItemProperty { param($LiteralPath, $ErrorAction); [pscustomobject]@{ ImagePath = 'fixture.sys' } }
+      function script:Get-FileHash { param($LiteralPath, $Algorithm); [pscustomobject]@{ Hash = 'fixture' } }
+    }
+    $manifest = [pscustomobject]@{ files = [pscustomobject]@{
+      'driver/usbip2_ude.sys' = [pscustomobject]@{ sha256 = 'fixture' }
+      'driver/usbip2_filter.sys' = [pscustomobject]@{ sha256 = 'fixture' }
+    } }
+    Require (Test-UsbipReady $payload $manifest -External) 'Empty property prevented readiness'
+    foreach ($case in 'failure', 'missing', 'wrong-device', 'wrong-key', 'missing-data') {
+      & $module { param($value); $script:EmptyCase = $value } $case
+      $rejected = $false
+      try { $null = @(Get-UsbipNodes -IncludeAbsent) } catch { $rejected = $true }
+      Require $rejected "uninstall accepted $case"
+      Require (-not (Test-UsbipReady $payload $manifest -External)) "readiness accepted $case"
+    }
+    & $module { $script:EmptyCase = 'empty' }
   }
   Check 'upstream root instance is matched through its hardware ID' {
     $nodes = @(Get-UsbipNodes)
@@ -157,7 +191,8 @@ try {
       }
       function script:Get-PnpDeviceProperty {
         param($InstanceId, $KeyName, $ErrorAction)
-        [pscustomobject]@{ Data = $(if ($InstanceId -like 'ROOT\USB\*') { @('ROOT\USBIP_WIN2\UDE') } else { @('other') }) }
+        $ids = if ($InstanceId -like 'ROOT\USB\*') { 'ROOT\USBIP_WIN2\UDE' } else { 'other' }
+        [pscustomobject]@{ InstanceId = $InstanceId; KeyName = $KeyName; Type = 'StringList'; Data = @($ids) }
       }
       function script:Remove-UsbipAbsentNode { param($InstanceId); $script:RemovedNodes.Add($InstanceId); return $true }
     }
@@ -194,7 +229,8 @@ try {
     }
     function script:Get-PnpDeviceProperty {
       param($InstanceId, $KeyName, $ErrorAction)
-      [pscustomobject]@{ Data = $(if ($InstanceId -eq 'ROOT\USB\0000') { @('ROOT\USBIP_WIN2\UDE') } else { @('other') }) }
+      if ($InstanceId -eq 'ROOT\UNRELATED\0001') { return [pscustomobject]@{ InstanceId = $InstanceId; KeyName = $KeyName; Type = 'Empty' } }
+      [pscustomobject]@{ InstanceId = $InstanceId; KeyName = $KeyName; Type = 'StringList'; Data = @('ROOT\USBIP_WIN2\UDE') }
     }
   }
   & $module {
@@ -218,7 +254,10 @@ try {
   Check 'cleanup continues after a package command fails' {
     & $module { $script:FailDelete = $true }
     $rejected = $false
-    try { Remove-UsbipPackage $payload } catch { $rejected = $true }
+    try { Remove-UsbipPackage $payload } catch {
+      $rejected = $true
+      Require ($_.Exception.Message -like '*driver removal: simulated first package removal failure*') 'cleanup lost the failing step or reason'
+    }
     Require $rejected 'failed cleanup reported success'
     $calls = @(& $module { $script:Calls.ToArray() })
     Require ($calls -contains '/delete-driver oem11.inf /uninstall /force') 'second driver was not removed'

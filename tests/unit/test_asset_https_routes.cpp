@@ -113,6 +113,8 @@ namespace {
     const fs::path fixture = fs::path { SUNSHINE_ASSETS_DIR } / "web";
     const fs::path html = fixture / "index.html";
     const fs::path plain = fixture / "assets/locale/asset-route-test.json";
+    const fs::path plus = fixture / "assets/locale/C++.json";
+    const fs::path spaces = fixture / "assets/locale/C  .json";
     const fs::path shipped = fs::path { plain.string() + ".br" };
     const fs::path hashed = fixture / "assets/generated/asset-route-test-Abc12345.js";
     const fs::path hashedShipped = fs::path { hashed.string() + ".br" };
@@ -189,7 +191,7 @@ namespace {
       config::sunshine.credentials_file = old_credentials;
       http::origin_web_ui_allowed = old_origin;
       http::test_credentials_exist = old_creds;
-      for (const auto &file : { html, shipped, hashedShipped, legacy, legacyGzip, legacyMarker, cert, key }) {
+      for (const auto &file : { html, plus, spaces, shipped, hashedShipped, legacy, legacyGzip, legacyMarker, cert, key }) {
         std::error_code ignored;
         fs::remove(file, ignored);
       }
@@ -240,6 +242,15 @@ TEST_F(AssetHttpsRoutes, ServesBundledPrivacyPosterOnlyAfterAuthentication) {
   EXPECT_EQ(get(url, { { "Authorization", authorization }, { "If-None-Match", etag } })->status_code, "304 Not Modified");
 }
 #endif
+
+TEST_F(AssetHttpsRoutes, PlusSignsAndSpacesNameDifferentAssets) {
+  write_file(plus, "literal plus");
+  write_file(spaces, "spaces");
+  EXPECT_EQ(get("/assets/locale/C++.json")->content.string(), "literal plus");
+  EXPECT_EQ(get("/assets/locale/C%2B%2b.json")->content.string(), "literal plus");
+  EXPECT_EQ(get("/assets/locale/C%20%20.json")->content.string(), "spaces");
+  EXPECT_EQ(get("/assets/locale/C%XY.json")->status_code, "400 Bad Request");
+}
 
 TEST_F(AssetHttpsRoutes, ServesSingleCopyAssetsWithNegotiation) {
   EXPECT_NE(get("/")->status_code, "200 OK");

@@ -148,10 +148,46 @@ namespace display_device {
      * ```
      */
     void
-    restore_state(bool shutting_down = false);
+    restore_state(bool shutting_down = false, privacy_session_t::lease_t releasing = {});
 #ifdef _WIN32
     void revoke_privacy_tickets();
 #endif
+
+    /**
+     * @brief Restore the display state unless a stream is on its way: an NVHTTP launch or resume in
+     *        preparation, or a ticket awaiting its RTSP handshake, owns the display from its first
+     *        display step and configures it next, so a restore now would undo its work. The request is
+     *        kept until that stream gives up (restore_state_if_deferred) or ends as a paused
+     *        application (cancel_deferred_restore). The check and the restore run under the session
+     *        mutex, as the configuration does.
+     * @see restore_state for the description.
+     */
+    void
+    restore_state_if_no_session_starting(bool configured_only = false);
+
+    /**
+     * @brief Complete a display restore that was deferred while a session was starting,
+     *        if no session is starting, active or still being joined anymore.
+     */
+    void
+    restore_state_if_deferred();
+
+    /// Remember a prepared display even if another ticket still prevents restoration.
+    void
+    defer_restore(std::string stopped_instance = {});
+
+    bool
+    has_deferred_restore() const {
+      return deferred_restore_.load() != nullptr;
+    }
+
+    /**
+     * @brief Drop a deferred display restore: the application stays paused on the streaming layout,
+     *        and a restore deferred by an earlier cancel must not undo it later. It does not take the
+     *        session mutex, which a configuration or a restore can hold for seconds.
+     */
+    void
+    cancel_deferred_restore();
 
     /**
      * @brief Reset the persistence and currently held initial display state.
@@ -336,6 +372,8 @@ namespace display_device {
     boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
+    // Null means no request. An empty token is an ordinary session exit.
+    std::atomic<std::shared_ptr<const std::string>> deferred_restore_;
 
     /**
      * @brief An instance of StateRetryTimer.

@@ -293,6 +293,16 @@ TEST(FileMappingStore, RejectsUnsupportedDangerousPermissions) {
   EXPECT_EQ(reparse.error, "follow_reparse_points is not supported");
 }
 
+TEST(FileMappingStore, SerializationFailureReturnsFalseBeforeWriting) {
+  file_mapping_store::store_t store;
+  file_mapping::mapping_t mapping;
+  mapping.id = "invalid-utf8";
+  mapping.name = "\xff";
+  store.replace({ mapping });
+  ASSERT_THROW(file_mapping_store::serialize_config_json(store.snapshot()), nlohmann::json::type_error);
+  EXPECT_FALSE(file_mapping_store::persist_to_config(store));
+}
+
 TEST(FileMappingStore, SerializesConfigJson) {
   temp_store_tree_t tree;
   file_mapping_store::store_t store;

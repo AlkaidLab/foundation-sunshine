@@ -4,6 +4,25 @@
   "standard_sources": ["spdx-license-list-20261117"],
   "components": [
     {
+      "id": "vbcable",
+      "name": "VB-CABLE",
+      "version": "Pack43",
+      "license": "LicenseRef-VB-Audio-Donationware",
+      "copyright": "VB-Audio",
+      "upstream": "https://vb-audio.com/Cable/",
+      "notice_url": "https://www.vb-cable.com",
+      "license_source": "https://vb-audio.com/Services/licensing.htm",
+      "source_key": "third-party-vbcable-license-20270101",
+      "license_file": "third_party/licenses/vbcable/LICENSE",
+      "license_sha256": "340b3fb18c607a34c8b649b6545af49034b6e0f46e76e56283abff695003904a",
+      "notice_versions": ["Pack43"],
+      "fetch_calls": ["_fetch_vbcable"],
+      "cmake_variables": {
+        "VBCABLE_ASSET_NAME": "VBCABLE_Driver_Pack43.zip",
+        "VBCABLE_SHA256": "66fd0a4d9f4896ff41632b7e3d53892c085c4561f53e8ae8d0f0bc10eedd1cdd"
+      }
+    },
+    {
       "id": "vigembus",
       "name": "ViGEmBus",
       "version": "1.22.0",
@@ -74,22 +93,22 @@
     {
       "id": "zakovdd",
       "name": "ZakoVDD",
-      "version": "0.18.2 (latest) and 0.15.10 (Windows 10)",
-      "tag": "v0.18.2 and v0.15.10",
+      "version": "0.18.5 (latest) and 0.15.12 (Windows 10)",
+      "tag": "v0.18.5 and v0.15.12",
       "license": "MIT",
       "copyright": "Copyright (c) 2024 Virtual Display",
-      "upstream": "https://github.com/qiin2333/zako-vdd/tree/v0.18.2",
+      "upstream": "https://github.com/qiin2333/zako-vdd/tree/v0.18.5",
       "notice_url": "https://github.com/qiin2333/zako-vdd",
-      "license_source": "https://raw.githubusercontent.com/qiin2333/zako-vdd/v0.18.2/LICENSE",
+      "license_source": "https://raw.githubusercontent.com/qiin2333/zako-vdd/v0.18.5/LICENSE",
       "source_key": "third-party-zakovdd-license-20261117",
       "license_file": "third_party/licenses/zakovdd/LICENSE",
       "license_sha256": "c2285c867ddc9b88f43b4f8fa2c77a9eec66207166c1217b37353a2ccd62ac03",
-      "notice_versions": ["0.18.2", "0.15.10"],
+      "notice_versions": ["0.18.5", "0.15.12"],
       "fetch_calls": ["_fetch_vdd"],
       "repositories": ["qiin2333/zako-vdd"],
       "cmake_variables": {
-        "VDD_DRIVER_VERSION": "v0.18.2",
-        "VDD_WIN10_DRIVER_VERSION": "v0.15.10",
+        "VDD_DRIVER_VERSION": "v0.18.5",
+        "VDD_WIN10_DRIVER_VERSION": "v0.15.12",
         "VDD_DRIVER_ASSET_NAME": "zakovdd.zip",
         "VDD_WIN10_DRIVER_ASSET_NAME": "zakovdd.zip"
       },

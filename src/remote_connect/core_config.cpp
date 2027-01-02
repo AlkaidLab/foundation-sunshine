@@ -6,7 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "src/file_mapping/file_mapping_base64.h"
+#include "src/http/types.h"
 
 namespace remote_connect::core_config {
   namespace {
@@ -16,7 +16,7 @@ namespace remote_connect::core_config {
     constexpr std::int64_t credential_expiry_unix = 4102444800;  // 2100-01-01
 
     bool
-    is_lowercase_hex(const std::string &key) {
+    is_lowercase_hex(std::string_view key) {
       return key.size() == KEY_HEX_LENGTH &&
              std::all_of(key.begin(), key.end(), [](char ch) {
                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -24,7 +24,7 @@ namespace remote_connect::core_config {
     }
 
     std::optional<public_key_t>
-    key_from_hex(const std::string &text) {
+    key_from_hex(std::string_view text) {
       if (!is_lowercase_hex(text)) return std::nullopt;
       public_key_t key {};
       for (std::size_t index = 0; index < key.size(); ++index) {
@@ -84,35 +84,40 @@ namespace remote_connect::core_config {
   }
 
   std::optional<std::string>
-  render_credentials(const std::vector<std::string> &keys_hex, std::int64_t now_unix) {
-    std::vector<public_key_t> keys;
-    keys.reserve(keys_hex.size());
-    for (const auto &text : keys_hex) {
-      const auto key = key_from_hex(text);
-      // All zero bytes are nobody's public key, and the device record never
-      // holds them: they are refused like a malformed key.
-      if (!key) return std::nullopt;
-      keys.push_back(*key);
-    }
-
+  render_credentials(const std::vector<std::string> &keys_hex, std::int64_t now_unix,
+                     const std::optional<invitation_t> &invite) {
     nlohmann::json file = nlohmann::json::object();
-    for (std::size_t index = 0; index < keys.size(); ++index) {
-      const auto &bytes = keys[index];
+    const auto add = [&](const std::string &text, std::int64_t expiry) {
+      const auto bytes = key_from_hex(text);
+      if (!bytes) {
+        return false;
+      }
       nlohmann::json entry = nlohmann::json::object();
-      entry["pubkey"] = file_mapping::base64::encode(bytes.data(), bytes.size());
+      entry["pubkey"] = web::encode_base64(*bytes);
       entry["groups"] = nlohmann::json::array();
       entry["allow_relay"] = false;
       entry["allowed_proxy_cidrs"] = nlohmann::json::array();
-      entry["reusable"] = true;
-      entry["expiry_unix"] = credential_expiry_unix;
+      entry["reusable"] = false;
+      entry["expiry_unix"] = expiry;
       entry["created_at_unix"] = now_unix;
-      file[keys_hex[index]] = std::move(entry);
+      file[text] = std::move(entry);
+      return true;
+    };
+    for (const auto &key : keys_hex) {
+      if (!add(key, credential_expiry_unix)) {
+        return std::nullopt;
+      }
+    }
+    if (invite && (invite->expiry_unix <= now_unix || file.contains(invite->public_key_hex) ||
+                   !add(invite->public_key_hex, invite->expiry_unix))) {
+      return std::nullopt;
     }
     return file.dump(2) + "\n";
   }
 
   std::optional<std::string>
   render_config(const config_t &config, const std::vector<std::string> &authorized_keys) {
+    if (config.discovery_peers.size() > 3) return std::nullopt;
     std::vector<std::string> strict_keys;
     strict_keys.reserve(authorized_keys.size());
     for (const auto &key : authorized_keys) {
@@ -137,6 +142,9 @@ namespace remote_connect::core_config {
            "proxy_network = []\n"
            "credential_file = ";
     out += quoted(config.credential_file);
+    if (!config.credential_reload_event.empty()) {
+      out += "\ncredential_reload_event = " + quoted(config.credential_reload_event);
+    }
     out += "\ntcp_whitelist = " + quoted_list(config.tcp_ports);
     out += "\nudp_whitelist = " + quoted_list(config.udp_ports);
     out += "\n\n"
@@ -161,9 +169,10 @@ namespace remote_connect::core_config {
     out += "p2p_only = true\n"
            "enable_encryption = true\n"
            "disable_relay_data = true\n"
-           "latency_first = false\n"
-           // Allow IPv6 peer transports alongside IPv4. The enrolled overlay stays IPv4.
-           "enable_ipv6 = true\n"
+           "latency_first = ";
+    out += (config.latency_first ? "true\n" : "false\n");
+    // Allow IPv6 peer transports alongside IPv4. The enrolled overlay stays IPv4.
+    out += "enable_ipv6 = true\n"
            "enable_exit_node = false\n"
            "proxy_forward_by_system = false\n"
            "enable_kcp_proxy = false\n"
@@ -178,5 +187,27 @@ namespace remote_connect::core_config {
            "expected_peer_keys = ";
     out += quoted_list(strict_keys) + '\n';
     return out;
+  }
+
+  bool
+  matches_after_key_update(std::string_view startup, std::string_view expected) {
+    // Sunshine writes only wildcard entries in the final line. Keep every
+    // other byte of the generated configuration, including the event name.
+    constexpr std::string_view marker = "\nexpected_peer_keys = [";
+    const auto offset = expected.rfind(marker);
+    if (offset == std::string_view::npos || !startup.starts_with(expected.substr(0, offset + marker.size())) ||
+        !startup.ends_with("]\n")) return false;
+    auto keys = startup.substr(offset + marker.size());
+    keys.remove_suffix(2);
+    while (!keys.empty()) {
+      constexpr std::size_t entry_length = 3 + KEY_HEX_LENGTH + 1;
+      if (keys.size() < entry_length || !keys.starts_with("\"0:") || keys[entry_length - 1] != '"' ||
+          !key_from_hex(keys.substr(3, KEY_HEX_LENGTH))) return false;
+      keys.remove_prefix(entry_length);
+      if (keys.empty()) return true;
+      if (!keys.starts_with(", ") || keys.size() == 2) return false;
+      keys.remove_prefix(2);
+    }
+    return true;
   }
 }  // namespace remote_connect::core_config

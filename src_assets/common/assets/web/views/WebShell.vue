@@ -59,8 +59,9 @@
         <MButton variant="danger" icon="logout" @click="confirmLogout">{{ $t('troubleshooting.logout') }}</MButton>
       </template>
     </ConfirmDialog>
+    <PinTargetDialog ref="pinTarget" :locale="String(uiLocale)" />
     <MConnectDialog v-if="showConnectDialog" v-model="connect.open.value" v-model:tab="connect.tab.value" v-model:os="connect.os.value" :assets-of="connect.assetsOf" :version-of="connect.versionOf" :locale="String(uiLocale)" :qr="connect.matrix" :pair-qr="connect.pairQr" :count="hostClients.length" :latest="hostClients.length ? hostClients[hostClients.length - 1].name : ''" :close-label="$t('_common.close')"
-      @pair-pin="(e) => connect.pairPin(e.pin)" @pair-qr-begin="connect.qrBegin()" @pair-qr-stop="connect.qrStop()" @open-url="(u) => openExternalUrl(u).catch(() => {})" @open-downloads="() => { connect.open.value = false; jumpNav.go('downloads') }" />
+      @pair-pin="onConnectPin" @pair-qr-begin="connect.qrBegin()" @pair-qr-stop="connect.qrStop()" @open-url="(u) => openExternalUrl(u).catch(() => {})" @open-downloads="() => { connect.open.value = false; jumpNav.go('downloads') }" />
     <MPairPrompt :requests="pairing.requests.value" :locale="String(uiLocale)" @submit="onPairSubmit" @reject="(id) => pairing.reject(id)" @install="connect.show('install')" />
     <PendingHosts />
     <WebDialogHost />
@@ -76,12 +77,13 @@ import QRCode from 'qrcode'
 import { trackEvents, setTelemetryContext } from '../config/telemetry.js'
 import { answerRedactRequests, announcementTexts, feedbackTexts, isCompactNav, MSheet, MFeedbackButton, openFeedbackHere, homeTexts, MContextProvider, useTelemetryConsent, MErrorHost, installErrorHandlers, setErrorContext, startAutoReport, MPageLoading, useNotify, useSystemNotices, useFeedbackReplies, MStatusBell, MPage, MGroup, MItem, MSection, MIcon, MBrand, MCaption, MCaptionVersion, MCaptionBack, MBackChip, useCaptionRoom, createJumpHistory, useBackVariant, showsButton, showsChip, captionTexts, MCoachMarks, MPairPrompt, MPinHost, pinSpecForPage, pinTexts, pinToHome, isPinnedOnHome, createPairingPending, MSnackbar, connectTexts, useConnectDialog, MUnifiedSearch, useUnifiedSearch, requestPageFilter, searchTexts, actionDocs, settingDocs, clientDocs, appDocs, tileDocs, addTileToHome, MHostOffline, useHostConnection, MButton, MContextMenu, MNavList, MScene, resetTexts, aboutTexts, latencyClockTexts, statusTexts, networkOverviewTexts, doctorTexts, testToolTexts, createNav, useAnnouncements, MAnnouncementButton, MAnnouncementPopup, ackedAt, useAppearance, useSettingsList, useErrors, useDeveloperMode, DevReportHost, registerDevReport } from 'foundation-ui/vue'
 import { afterCheck, afterOpened, noticeView, readNotice, writeNotice } from 'foundation-ui/update'
-import { SEARCH_INDEX } from '../config/settingsData/index.js'
+import { ALIASES, SEARCH_INDEX } from '../config/settingsData/index.js'
 import { categoryOfRow, labelOf, parseSettingsHash, rowIdOf, settingsHash } from 'foundation-ui/settings/index.js'
 import { canOpenBigScreen, openBigScreenOnHost } from '../composables/openBigScreen.js'
 import ShellUtils from '../components/layout/ShellUtils.vue'
 import { streamTimerTexts } from './streamTimerTexts.js'
 import PendingHosts from '../components/layout/PendingHosts.vue'
+import PinTargetDialog from '../components/PinTargetDialog.vue'
 import WebDialogHost from '../components/layout/WebDialogHost.vue'
 import { registerPending } from '../composables/pendingSources.js'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
@@ -124,6 +126,7 @@ const MAnnouncementPage = lazy(() => import('foundation-ui/vue/MAnnouncementPage
 const VIEWS = {
   home: lazy(() => import('./Home.vue')),
   pin: lazy(() => import('./Pin.vue')),
+  'remote-connect': lazy(() => import('./RemoteConnect.vue')),
   apps: lazy(() => import('./Apps.vue')),
   config: lazy(() => import('./Config.vue')),
   downloads: lazy(() => import('./Downloads.vue')),
@@ -186,6 +189,7 @@ const SUPPORTING = {}
 const PAGES = {
   home: { rail: 'overview', path: '/', list: false },
   pin: { rail: 'stream', path: '/pin', icon: 'devices', tone: 'tertiary', label: 'navbar.clients' },
+  'remote-connect': { rail: 'stream', path: '/remote-connect', icon: 'hub', tone: 'secondary', label: 'connections.remote_access_title' },
   apps: { rail: 'stream', path: '/apps', icon: 'apps', tone: 'secondary', label: 'navbar.applications' },
   downloads: { rail: 'stream', path: '/downloads', icon: 'download', tone: 'success', label: 'resource_card.client_downloads' },
   config: { rail: 'config', path: '/config', icon: 'tune', tone: 'primary', label: 'navbar.configuration' },
@@ -296,16 +300,21 @@ registerPending({ t, te, locale: uiLocale.value, embedded })
 const embeddedId = ref(idFromPath(window.location.pathname))
 // The control panel keeps ONE frame for the pages of the Web (a new frame per address was a new document: html, scripts, mount, first paint, 136 to 151 ms on the real host). It tells the frame the page by a message and the frame
 // swaps the view; the address is replaced (never pushed: Back is the panel's) so that a reload of the frame lands on the same page. At idle the chunks of the other framed pages are loaded, so the swap finds them in memory.
-const FRAMED_IDS = ['pin', 'apps', 'config', 'downloads', 'password']
+const FRAMED_IDS = ['pin', 'remote-connect', 'apps', 'config', 'downloads', 'password']
+const showFramePage = (id, path) => {
+  try { history.replaceState(history.state, '', path) } catch { /* the frame can still swap its view */ }
+  embeddedId.value = id
+}
 if (embedded) {
+  // The panel reuses the document, so changing the view alone keeps the previous page's scroll offset.
+  watch(embeddedId, () => window.scrollTo({ top: 0, behavior: 'instant' }))
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.data?.type !== 'foundation-frame-go' || typeof event.data.path !== 'string') return
     const path = event.data.path
     if (!path.startsWith('/') || path.startsWith('//')) return
     const id = idFromPath(path.split(/[?#]/, 1)[0])
     if (!FRAMED_IDS.includes(id)) return
-    try { history.replaceState(history.state, '', path) } catch { /* a frame that cannot rewrite its address keeps it */ }
-    embeddedId.value = id
+    showFramePage(id, path)
   })
   onMounted(() => window.parent.postMessage({ type: 'foundation-frame-go-ready' }, '*'))
   // Back in the title row of the page itself (MPage's arrow): the page injects this as its scene; the panel says when Back applies and gets the press (utils/framedBack.js)
@@ -394,6 +403,13 @@ const jumps = createJumpHistory({
 jumps.attach(nav.entries)
 const jumpNav = { ...nav, go: (id, params, opts) => jumps.jump(() => nav.go(id, params, opts)) }
 const jumpConfig = (params) => jumps.jump(() => openConfig(params))
+const openRemotePage = () => {
+  if (!embedded) return jumpNav.go('remote-connect')
+  const path = PAGES['remote-connect'].path
+  showFramePage('remote-connect', path)
+  // The panel owns the sidebar and Back. A view swap has no document load to report its path.
+  window.parent.postMessage({ type: 'path-update', path }, '*')
+}
 const { variant } = useBackVariant()
 const backButton = computed(() => showsButton(variant.value))
 const backChip = computed(() => showsChip(variant.value) && jumps.canBack.value)
@@ -406,7 +422,7 @@ const backPage = computed(() => {
 })
 // the playback devices of the host: the audio row shows the chosen device by its name, the setting holds an id (another system answers `unsupported`)
 const audioDevices = useAudioDevices('windows')
-provide('webShell', { hideList, nav: jumpNav, openConfig: jumpConfig, audio: audioDevices.render, refreshAudio: audioDevices.refresh, pending, showMenu, openSetting: (key) => { const entry = settingsList.searchItems.value.find((e) => e.keyName === key); if (entry) onNavigate(entry) }, askLogout: () => { logoutAsk.value = true } })
+provide('webShell', { hideList, nav: jumpNav, openConfig: jumpConfig, openRemotePage, audio: audioDevices.render, refreshAudio: audioDevices.refresh, pending, showMenu, openSetting: (key) => { const entry = settingsList.searchItems.value.find((e) => e.keyName === key); if (entry) onNavigate(entry) }, askLogout: () => { logoutAsk.value = true } })
 
 // Second lines of the list rows from live host data
 const live = useShellLive()
@@ -528,8 +544,22 @@ const connectNotice = ref('')
 // short results go to the one snackbar of the window
 watch(connectNotice, (message) => { if (message) { useNotify().snack(message); connectNotice.value = '' } })
 const jsonOf = async (path, init) => (await apiFetch(path, init)).json()
+// The shared form passes only PIN and name. Bind its POST to the confirmed
+// request for the duration of this submission, including timeout handling.
+let connectRequestId = ''
 const connect = useConnectDialog({
-  hostApi: { getJson: (path) => jsonOf(path), postJson: async (path, body) => { const r = await apiFetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (path === '/api/pin' && !r.ok) throw failing(r); return r.json() } },
+  hostApi: {
+    getJson: path => jsonOf(path),
+    postJson: async (path, body) => {
+      if (path === '/api/pin') {
+        if (!connectRequestId) throw new Error('Missing pairing request')
+        body = { ...body, id: connectRequestId }
+      }
+      const r = await apiFetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      if (path === '/api/pin' && !r.ok) throw failing(r)
+      return r.json()
+    },
+  },
   render: (url) => QRCode.toDataURL(url, { width: 280, margin: 2, color: { dark: '#000000', light: '#ffffff' } }),
   matrix: (text) => QRCode.create(text, { errorCorrectionLevel: 'M' }).modules,
   say: (kind, reason) => {
@@ -548,6 +578,16 @@ const pairingApi = {
 }
 const onPairingArrive = (list) => { if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') for (const r of list) new Notification(connectTexts(String(uiLocale.value)).pendingTitle.replace('{name}', r.device_name)) }
 const pairing = createPairingPending({ hostApi: pairingApi, onArrive: onPairingArrive })
+const pinTarget = ref(null)
+async function onConnectPin({ pin, name }) {
+  if (connectRequestId) return
+  try {
+    const id = await pinTarget.value.choose()
+    if (!id || connectRequestId) return
+    connectRequestId = id
+    try { await connect.pairPin(pin, name) } finally { connectRequestId = '' }
+  } catch { connectNotice.value = connectT.value.pinNetwork }
+}
 const onPairSubmit = async (e) => { const ok = await pairing.submit(e.id, e.pin, e.name); connectNotice.value = ok ? connectT.value.pinSent : connectT.value.pinFailed }
 onMounted(() => { if (!embedded) pairing.start() })
 onBeforeUnmount(() => pairing.stop())
@@ -588,7 +628,7 @@ const actionHandlers = computed(() => ({
   quitHost: async () => { try { await apiFetch('/api/boom') } catch { /* the host stops before it answers */ } },
   openDesktop: () => openBigScreenOnHost().catch((e) => { connectNotice.value = `${homeTexts(String(uiLocale.value)).openDesktopFailed}${e?.message ? `: ${e.message}` : ''}` }),
 }))
-const pageDocsOf = computed(() => Object.entries(PAGES).filter(([id, p]) => p.icon && p.rail !== 'config' && id !== 'reset').filter(onThisHost).map(([id, p]) => ({ id, title: pageLabel(p), icon: p.icon, route: id, path: railLabel(p.rail), keywords: rowKeywords(ROW_OF_PAGE[id]) })))
+const pageDocsOf = computed(() => Object.entries(PAGES).filter(([id, p]) => p.icon && p.rail !== 'config' && id !== 'reset').filter(onThisHost).map(([id, p]) => ({ id, title: pageLabel(p), icon: p.icon, route: id, path: railLabel(p.rail), keywords: rowKeywords(ROW_OF_PAGE[id]), aliases: ALIASES['page:' + id] })))
 // the navigation bar itself: 音频, 显示与视频 ... open their list like the rail does (search for what the bar is called)
 const railDocsOf = computed(() => RAIL.map((r) => ({ id: `rail-${r.id}`, title: t(r.label), icon: r.icon, route: r.id, path: '', keywords: labelOf(String(uiLocale.value).startsWith('zh') ? 'en' : 'zh', r.label), railId: r.id })))
 const searchDocs = computed(() => [

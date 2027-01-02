@@ -269,8 +269,8 @@ namespace platf::pyrowave_windows {
           if (!video::get_effective_hdr_metadata(display.get(), config, source_metadata)) source_metadata = {};
           const auto target_peak = video::hdr_metadata::resolve_target_display_luminance(
             config.hdr_capabilities.reported, config.hdr_capabilities.max_nits,
-            source_metadata.maxDisplayLuminance);
-          if (!hdr_producer_.configure(config.dynamic_hdr_format, source_metadata, target_peak)) {
+            source_metadata.maxDisplayLuminance, video::colorspace_is_hlg(conversion_->colorspace));
+          if (!hdr_producer_.configure(config.dynamic_hdr_format, source_metadata, target_peak, conversion_->hlg_nominal_peak_nits)) {
             init_failure("dynamic HDR metadata producer");
             return;
           }
@@ -325,7 +325,6 @@ namespace platf::pyrowave_windows {
 
       void request_idr_frame() override {}
       void request_normal_frame() override {}
-      void invalidate_ref_frames(int64_t, int64_t) override {}
 
       bool
       set_bitrate(int bitrate_kbps) override {
@@ -405,11 +404,13 @@ namespace platf::pyrowave_windows {
           .maximum_bitstream_size = frame_budget,
         };
         const auto submit = output_policy_.progressive() ? pyrowave_encoder_encode_gpu_progressive : pyrowave_encoder_encode_gpu;
+        const auto begin = video::recovery_clock::now();
         const auto encode_result = submit(
           encoder_.get(), &acquire, &release, &buffers_, &rate_control);
         if (encode_result != PYROWAVE_SUCCESS) {
           return encode_failure(frame_number, "pyrowave-gpu-encode", static_cast<int>(encode_result));
         }
+        recovery.submitted(frame_number, begin);
         if (output_policy_.progressive()) {
           std::size_t ready = 0, total = 0;
           const auto read = pyrowave_encoder_read_prefix(encoder_.get(), bitstream_.data(), bitstream_.size(), &ready, &total);
@@ -549,6 +550,7 @@ namespace platf::pyrowave_windows {
             publish_result.blocks,
             true);
         }
+        recovery.output(frame_number, true, false, video::recovery_clock::now());
         perf::record_encoded_frame(perf_session_id_);
         return 0;
       }

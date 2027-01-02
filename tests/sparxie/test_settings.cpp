@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 TEST(Sleepy, RoundTrip) {
   const std::vector<std::uint8_t> magic { 0x01, 0xC0, 0x22, 0x05 };
@@ -30,7 +31,7 @@ TEST(Settings, GenshinWriteAndRefuseWhileRunning) {
   values.render_scale = 0.8;
   values.preset = "low";
   values.hdr = true;
-  const fs::path backup = fs::temp_directory_path() / "sparxie-settings-backup";
+  const fs::path backup = sparxie_test_root() / "sparxie-settings-backup";
   fs::remove_all(backup);
   auto running = sparxie::write_game_settings(install, reg, values, {}, [] { return true; }, backup);
   EXPECT_EQ(running.status.error_code, "game_running");
@@ -157,7 +158,7 @@ TEST(Settings, RestoreUnchangedAndKeepEdits) {
   sparxie::json general = { { "enableHDR", false }, { "globalPerfData", perf }, { "account", "keep-me" } };
   const std::string dumped = general.dump();
   reg.set_binary(root, "GENERAL_DATA_h2389025596", std::vector<std::uint8_t>(dumped.begin(), dumped.end()));
-  const fs::path backup = fs::temp_directory_path() / "sparxie-settings-restore";
+  const fs::path backup = sparxie_test_root() / "sparxie-settings-restore";
   fs::remove_all(backup);
   sparxie::GameValues values;
   values.resolution = "1280x720";
@@ -187,7 +188,7 @@ TEST(Settings, RestoreUnchangedAndKeepEdits) {
 }
 
 TEST(Settings, UnrealFixtureUsesAtomicIniRoundTripAndRestoresUnchangedFile) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-unreal-settings";
+  const fs::path root = sparxie_test_root() / "sparxie-unreal-settings";
   fs::remove_all(root);
   const fs::path file = root / "Client" / "Saved" / "Config" / "WindowsNoEditor" / "GameUserSettings.ini";
   fs::create_directories(file.parent_path());

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 
 namespace {
@@ -169,7 +170,7 @@ TEST(InstallManifest, PinsTheKnownPackagesAndHasNoDownload) {
 }
 
 TEST(InstallZip, NormalisesBackslashesAndRejectsSlip) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-zip-slip";
+  const fs::path root = sparxie_test_root() / "sparxie-zip-slip";
   fs::remove_all(root);
   Built zip;
   add_store(zip, std::string("Sparxie") + kSep + "Sparxie.exe", "exe");
@@ -194,7 +195,7 @@ TEST(InstallZip, NormalisesBackslashesAndRejectsSlip) {
 }
 
 TEST(InstallFlow, VerifiesPinsAsksForUnknownVersionsAndKeepsAppsSideBySide) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-install-flow";
+  const fs::path root = sparxie_test_root() / "sparxie-install-flow";
   fs::remove_all(root);
   const auto bytes = package_zip("1.0.0", "one");
   const auto zip = write_zip(root / "one.zip", bytes);
@@ -279,7 +280,7 @@ TEST(InstallFlow, VerifiesPinsAsksForUnknownVersionsAndKeepsAppsSideBySide) {
 }
 
 TEST(InstallFlow, StopsForTheDependencyFailures) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-install-deps";
+  const fs::path root = sparxie_test_root() / "sparxie-install-deps";
   fs::remove_all(root);
   const auto zip = write_zip(root / "pkg.zip", package_zip("9.0.0", "exe"));
   auto env = env_at(root);
@@ -317,7 +318,7 @@ TEST(InstallFlow, StopsForTheDependencyFailures) {
 }
 
 TEST(InstallFlow, FindsTheCopyUnderTheDataRootBeforeTheInstallRoot) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-install-search";
+  const fs::path root = sparxie_test_root() / "sparxie-install-search";
   fs::remove_all(root);
   fs::create_directories(root / "program" / "components" / "sparxie");
   fs::create_directories(root / "appdata" / "components" / "sparxie");
@@ -344,7 +345,7 @@ TEST(InstallFlow, FindsTheCopyUnderTheDataRootBeforeTheInstallRoot) {
 }
 
 TEST(InstallFlow, AJobReportsDone) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-install-job";
+  const fs::path root = sparxie_test_root() / "sparxie-install-job";
   fs::remove_all(root);
   const auto zip = write_zip(root / "pkg.zip", package_zip("3.0.0", "job"));
   auto env = env_at(root);

@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// What people call each setting instead of its label, by the key of the setting, in both languages: the words they typed into the search and did not find.
+// Settings use their config keys. Page aliases use the full page:<route> search ID.
 // The search finds a row by these before it looks at the shared synonym table of foundation-ui (search/synonyms.js), so a word that names ONE setting belongs
 // here, and a word that names a kind of thing (声音, audio, 码率) belongs in the table. Keep a list short: three to ten words people really use.
 // The pinyin of every Han character used here has to be in foundation-ui's table (src_assets/common/assets/web/tests/searchEval.test.js checks it).
 export const ALIASES = Object.freeze({
+  // 页面别名只补充直达页面的常用说法，具体设置和操作沿用原有搜索结果。
+  'page:remote-connect': [
+    '远程连接', '遠端連線', '我要远程串流', '远程串流', '异地串流', '外网串流', '远程组网', '远程邀请', '邀请远程设备', '远程授权',
+    '添加节点', '绑定节点', 'easytier', 'et', 'remote connection', 'remote streaming', 'remote invite', 'remote direct access',
+  ],
+  'page:pin': ['客户端管理', '已配对设备', '取消配对', '解除配对', 'paired devices', 'unpair'],
+  'page:network': ['网络检测', '网络状态', '查看公网ip', 'nat检测', 'network status'],
+
   // 常规
   locale: ['语言', '界面语言', '中文', '英文', 'language', 'interface language'],
   sunshine_name: ['主机名', '电脑名称', '计算机名', '设备名称', 'host name', 'computer name', 'pc name'],
@@ -67,7 +75,7 @@ export const ALIASES = Object.freeze({
   microphone_redirect_backend: ['麦克风方式', '虚拟麦克风', '麦克风驱动', 'vb-cable', 'voicemeeter', 'virtual microphone', 'mic mode'],
   mat_live: ['mat', '空间音频', '环绕声', 'dolby atmos', 'spatial audio'],
   // 网络
-  external_endpoints: ['公网', '外网', '远程', '公网访问', '公网地址', '外网访问', '远程串流', '出门', 'remote access', 'public address', 'wan', 'outside'],
+  external_endpoints: ['公网', '外网', '远程', '公网访问', '公网地址', '外网访问', '出门', 'remote access', 'public address', 'wan', 'outside'],
   port: ['端口', '端口号', '基础端口', '47989', 'port number', 'base port'],
   mdns_broadcast: ['发现', '找不到主机', '局域网发现', '自动发现', 'mdns', 'bonjour', 'discovery', 'lan discovery', '广播'],
   upnp: ['端口映射', '自动映射', '路由器', '端口转发', 'upnp', 'nat', 'port forwarding', 'router'],
@@ -77,6 +85,7 @@ export const ALIASES = Object.freeze({
   address_family: ['ipv4', 'ipv6', 'ip 协议', 'ip version'],
   fec_percentage: ['丢包', '纠错比例', 'fec', 'packet loss'],
   fec_auto_max_percentage: ['丢包', 'fec 上限', 'fec limit'],
+  dscp_tagging: ['爆音', '声音卡顿', '音频卡顿', '流量优先级', 'dscp', 'qos', 'traffic priority', 'audio crackling', 'audio stutter'],
   pair_max_attempts: ['pin', '配对', '配对失败', 'pairing', 'retry'],
   ping_timeout: ['超时', 'ping', 'timeout', '连接超时'],
   close_verify_safe: ['证书验证', '旧客户端', '兼容旧版', 'legacy client', 'certificate verify', '配对失败'],

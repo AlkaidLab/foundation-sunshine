@@ -19,6 +19,7 @@
   #include <windows.h>
   #include <src/webp/decode.h>
 #endif
+#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   sparxie::HostEnv
@@ -80,7 +81,7 @@ TEST(ArtworkPaths, RejectsUntrustedComponentsAndEscapingFiles) {
   }
   EXPECT_FALSE(sparxie::valid_art_version(std::string("safe\0bad", 8)));
 
-  const fs::path root = fs::temp_directory_path() / "sparxie-art-path-boundary";
+  const fs::path root = sparxie_test_root() / "sparxie-art-path-boundary";
   fs::remove_all(root);
   fs::create_directories(root / "art" / "genshin-cn");
   { std::ofstream(root / "art" / "genshin-cn" / "icon.png") << "image"; }
@@ -94,7 +95,7 @@ TEST(ArtworkPaths, RejectsUntrustedComponentsAndEscapingFiles) {
 }
 
 TEST(ArtworkPaths, RefreshDoesNotWriteMetadataForInjectedInstallPath) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-art-injected-install";
+  const fs::path root = sparxie_test_root() / "sparxie-art-injected-install";
   fs::remove_all(root);
   fs::create_directories(root);
   auto env = env_at(root);
@@ -261,7 +262,7 @@ TEST(Art, VersionWindowScheduleAndCompose) {
   EXPECT_EQ(urls.icon, "https://cdn/icon.png");
 }
 TEST(Host, CreateImportWarningAndArt) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-flow";
+  const fs::path root = sparxie_test_root() / "sparxie-host-flow";
   fs::remove_all(root);
   fs::create_directories(root / "game" / "YuanShen_Data" / "Plugins");
   {
@@ -575,7 +576,7 @@ TEST(Hero, BlankPicturesAreRecognised) {
 }
 
 TEST(Hero, ABlankBackgroundPublishesNothingAndKeepsThePrevious) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-blank";
+  const fs::path root = sparxie_test_root() / "sparxie-host-blank";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   std::vector<std::string> warnings;
@@ -666,7 +667,7 @@ TEST(Hero, TheRealStarRailBackgroundDecodesAndComposesOnWindows) {
 TEST(Hero, TheCachedPicturesOfARealHostComposeNoBlankHero) {
   const char *posters = std::getenv("SPARXIE_PROBE_POSTERS");
   if (!posters) GTEST_SKIP() << "SPARXIE_PROBE_POSTERS is not set";
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-probe";
+  const fs::path root = sparxie_test_root() / "sparxie-host-probe";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   std::vector<std::string> warnings;
@@ -692,7 +693,7 @@ TEST(Hero, TheCachedPicturesOfARealHostComposeNoBlankHero) {
 #endif
 
 TEST(Hero, PublishWritesTheLandscapeJpegBesideTheKeptBanner) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-hero";
+  const fs::path root = sparxie_test_root() / "sparxie-host-hero";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   sparxie::json apps;
@@ -724,7 +725,7 @@ TEST(Hero, PublishWritesTheLandscapeJpegBesideTheKeptBanner) {
 }
 
 TEST(Host, RefreshUsesContentHashAndSkipsCustom) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-refresh";
+  const fs::path root = sparxie_test_root() / "sparxie-host-refresh";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   sparxie::json apps;
@@ -1015,7 +1016,7 @@ TEST(Host, RefreshUsesContentHashAndSkipsCustom) {
 }
 
 TEST(SparxieHost, StatusCarriesTheLaunchersNoteAndNothingWhenThereIsNone) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-launch-notice-test";
+  const fs::path root = sparxie_test_root() / "sparxie-launch-notice-test";
   fs::remove_all(root);
   fs::create_directories(root);
   sparxie::HostEnv env = env_at(root);
@@ -1207,7 +1208,7 @@ namespace {
 
   sparxie::HostEnv
   vendor_env(const char *name) {
-    const fs::path root = fs::temp_directory_path() / name;
+    const fs::path root = sparxie_test_root() / name;
     fs::remove_all(root);
     sparxie::HostEnv env = env_at(root);
     fs::create_directories(root);
@@ -1407,7 +1408,7 @@ namespace {
   }
 }  // namespace
 TEST(Host, SparxieServesKeyboardMouseAndGamepadThroughItself) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-kbm-switch";
+  const fs::path root = sparxie_test_root() / "sparxie-host-kbm-switch";
   sparxie::HostEnv env = kbm_env(root);
   const auto status = sparxie::component_status(env);
   auto kbm = sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin pad" }, { "options", { { "input", "kbm" }, { "fpsUnlock", true }, { "fps", 144 } } } });
@@ -1438,7 +1439,7 @@ TEST(Host, SparxieServesKeyboardMouseAndGamepadThroughItself) {
   EXPECT_FALSE(after.document["profiles"][1].contains("disableTouchUi"));
 }
 TEST(Host, ALaunchBringsAnOlderKeyboardMouseProfileInLineWithTheApplication) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-kbm-launch";
+  const fs::path root = sparxie_test_root() / "sparxie-host-kbm-launch";
   sparxie::HostEnv env = kbm_env(root);
   auto made = sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin pad" }, { "options", { { "input", "kbm" }, { "fpsUnlock", true }, { "fps", 120 } } } });
   ASSERT_TRUE(made.status.ok) << made.status.error;
@@ -1474,7 +1475,7 @@ namespace {
   }
 }  // namespace
 TEST(AppsOfTheFirstBuilds, ADirectLaunchIsKeyboardMouseAndGamepadAndGoesThroughASparxieThatCanKeepThePcInterface) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-pc-legacy";
+  const fs::path root = sparxie_test_root() / "sparxie-pc-legacy";
   sparxie::HostEnv env = kbm_env(root);
   fs::create_directories(env.install_root / "tools");
   std::ofstream(env.install_root / "tools" / "sparxie-launch.exe") << "x";
@@ -1509,7 +1510,7 @@ TEST(AppsOfTheFirstBuilds, ADirectLaunchIsKeyboardMouseAndGamepadAndGoesThroughA
 }
 
 TEST(AppsOfTheFirstBuilds, ZenlessZoneZeroKeyboardMouseAndGamepadUsesNothingOfSparxieAndStartsDirectly) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-kbm";
+  const fs::path root = sparxie_test_root() / "sparxie-zzz-kbm";
   sparxie::HostEnv env = kbm_env(root);
   fs::create_directories(root / "zzz");
   std::ofstream(root / "zzz" / "ZenlessZoneZero.exe") << "x";
@@ -1526,7 +1527,7 @@ TEST(AppsOfTheFirstBuilds, ZenlessZoneZeroKeyboardMouseAndGamepadUsesNothingOfSp
 }
 
 TEST(Store, AnEndfieldProfileIsAcceptedAndItsResolutionRoundTrips) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-endfield-profile";
+  const fs::path root = sparxie_test_root() / "sparxie-endfield-profile";
   fs::remove_all(root);
   fs::create_directories(root / "data");
   sparxie::ProfileDraft draft;
@@ -1591,7 +1592,7 @@ namespace {
 
 TEST(Host, TheIconOfAnInstalledTitleIsItsOwnProgramIcon) {
   sparxie::HostEnv env = vendor_env("sparxie-host-refresh-exe-icon");
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-refresh-exe-icon";
+  const fs::path root = sparxie_test_root() / "sparxie-host-refresh-exe-icon";
   install_fake_endfield(env, root, 90);
   VendorNet net;
   auto get_url = [&](const std::string &url) { return net.get(url); };
@@ -1616,7 +1617,7 @@ TEST(Host, TheIconOfAnInstalledTitleIsItsOwnProgramIcon) {
 
 TEST(Host, WithoutADownloadTheSiblingRegionsProgramIconThenAMonogramNeverACropOfTheCover) {
   sparxie::HostEnv env = vendor_env("sparxie-host-refresh-icon-fallback");
-  const fs::path root = fs::temp_directory_path() / "sparxie-host-refresh-icon-fallback";
+  const fs::path root = sparxie_test_root() / "sparxie-host-refresh-icon-fallback";
   install_fake_endfield(env, root, 120);
   VendorNet net;
   net.icons_up = false;
@@ -1717,7 +1718,7 @@ TEST(Host, AComposedCoverOfAnOlderCompositionIsMadeAgainFromTheCacheAndACapsuleI
 
 // Without the touch interface the unlock is all Sparxie installs (it refuses a profile with both off), so a Star Rail keyboard application keeps it at the native tiers too.
 TEST(Host, AStarRailKeyboardProfileKeepsTheUnlockAtTheNativeTiers) {
-  const fs::path dir = fs::temp_directory_path() / "sparxie-starrail-kbm-unlock";
+  const fs::path dir = sparxie_test_root() / "sparxie-starrail-kbm-unlock";
   fs::remove_all(dir);
   int n = 0;
   for (const char *input : { "kbm", "touch" }) {
@@ -1740,7 +1741,7 @@ TEST(Host, AStarRailKeyboardProfileKeepsTheUnlockAtTheNativeTiers) {
 }
 
 TEST(InstallVersion, APackageImportedBeforeItsReleaseWasKnownShowsTheRelease) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-version-relabel";
+  const fs::path root = sparxie_test_root() / "sparxie-version-relabel";
   sparxie::HostEnv env = kbm_env(root);
   {
     std::ofstream seed(env.install_root / "components" / "sparxie" / "component.json");
@@ -1795,7 +1796,7 @@ namespace {
 }  // namespace
 
 TEST(GraphicsApi, ASparxieApplicationCarriesTheChoiceInItsProfile) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-graphics-api";
+  const fs::path root = sparxie_test_root() / "sparxie-graphics-api";
   sparxie::HostEnv env = kbm_env(root);
   const auto made = sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" }, { "settings", { { "dxVersion", "dx12" } } } });
   ASSERT_TRUE(made.status.ok) << made.status.error;
@@ -1820,7 +1821,7 @@ TEST(GraphicsApi, ASparxieApplicationCarriesTheChoiceInItsProfile) {
 }
 
 TEST(GraphicsApi, AChoiceSavedWhileSparxieWasOpenReachesTheProfileAtTheNextLaunch) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-graphics-api-open";
+  const fs::path root = sparxie_test_root() / "sparxie-graphics-api-open";
   sparxie::HostEnv env = kbm_env(root);
   ASSERT_TRUE(sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" }, { "settings", { { "dxVersion", "dx12" } } } }).status.ok);
   env.process_running = [](const std::vector<std::string> &names) { return std::find(names.begin(), names.end(), "Sparxie.exe") != names.end(); };
@@ -1860,7 +1861,7 @@ TEST(CustomArguments, EverySparxieTitleHasThemOnOneLine) {
 }
 
 TEST(CustomArguments, ASparxieApplicationCarriesThemInItsProfile) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-custom-arguments";
+  const fs::path root = sparxie_test_root() / "sparxie-custom-arguments";
   sparxie::HostEnv env = kbm_env(root);
   const auto made = sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" }, { "settings", { { "customArgs", "-quality 3" }, { "dxVersion", "dx12" } } } });
   ASSERT_TRUE(made.status.ok) << made.status.error;
@@ -1900,7 +1901,7 @@ TEST(CustomArguments, WhatThePersonTypedAlreadyIsNotTheHosts) {
   EXPECT_EQ(with_launch_arguments("-typed -old", "", {}, "-typed", { "-old" }, &owned), "-typed");
   EXPECT_FALSE(owned.run);
 
-  const fs::path root = fs::temp_directory_path() / "sparxie-arguments-typed";
+  const fs::path root = sparxie_test_root() / "sparxie-arguments-typed";
   sparxie::HostEnv env = kbm_env(root);
   ASSERT_TRUE(sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" } }).status.ok);
   type_arguments(env.data_dir, "-force-d3d12 -quality 3");
@@ -1940,7 +1941,7 @@ TEST(CustomArguments, ArgumentsWrittenAgainstEachOtherAreSetApart) {
 }
 
 TEST(CustomArguments, AnApplicationListThatCannotBeSavedLeavesTheProfileAsItWas) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-arguments-undo";
+  const fs::path root = sparxie_test_root() / "sparxie-arguments-undo";
   sparxie::HostEnv env = kbm_env(root);
   ASSERT_TRUE(sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" }, { "settings", { { "customArgs", "-old" } } } }).status.ok);
   const auto write_bits = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
@@ -1955,7 +1956,7 @@ TEST(CustomArguments, AnApplicationListThatCannotBeSavedLeavesTheProfileAsItWas)
 }
 
 TEST(NothingOfSparxie, ADirectApplicationThatTurnsTheUnlockOnGetsAProfileWithTheNewOptions) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-nothing-new-profile";
+  const fs::path root = sparxie_test_root() / "sparxie-nothing-new-profile";
   sparxie::HostEnv env = kbm_env(root);
   ASSERT_TRUE(sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" }, { "options", { { "input", "kbm" }, { "fpsUnlock", false } } } }).status.ok);
   ASSERT_EQ(first_app(env)["sparxie"]["mode"], "pc");
@@ -1967,7 +1968,7 @@ TEST(NothingOfSparxie, ADirectApplicationThatTurnsTheUnlockOnGetsAProfileWithThe
 }
 
 TEST(CustomArguments, ASaveThatChangesOptionsAndArgumentsWritesSparxieOnce) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-arguments-one-write";
+  const fs::path root = sparxie_test_root() / "sparxie-arguments-one-write";
   sparxie::HostEnv env = kbm_env(root);
   ASSERT_TRUE(sparxie::create_app(env, { { "path", (root / "game" / "YuanShen.exe").string() }, { "mode", "touch" }, { "name", "Genshin" }, { "settings", { { "customArgs", "-old" } } } }).status.ok);
   const auto backups = [&env]() {
@@ -2004,7 +2005,7 @@ TEST(Outdated, ReleasesAreOrderedByTheirNumbers) {
 }
 
 TEST(NothingOfSparxie, KeyboardWithTheUnlockOffStartsDirectlyAndKeyboardWithItGoesThroughSparxie) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-nothing-create";
+  const fs::path root = sparxie_test_root() / "sparxie-nothing-create";
   sparxie::HostEnv env = kbm_env(root);
   const std::string game = (root / "game" / "YuanShen.exe").string();
   const auto direct = sparxie::create_app(env, { { "path", game }, { "mode", "touch" }, { "name", "Direct" }, { "options", { { "input", "kbm" }, { "fpsUnlock", false } } }, { "settings", { { "customArgs", "-mine" } } } });
@@ -2024,7 +2025,7 @@ TEST(NothingOfSparxie, KeyboardWithTheUnlockOffStartsDirectlyAndKeyboardWithItGo
 }
 
 TEST(NothingOfSparxie, ASavedApplicationFollowsTheRuleBothWaysAndAnOlderOneAtHostStart) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-nothing-switch";
+  const fs::path root = sparxie_test_root() / "sparxie-nothing-switch";
   sparxie::HostEnv env = kbm_env(root);
   fs::create_directories(env.install_root / "tools");
   { std::ofstream out(env.install_root / "tools" / "sparxie-launch.exe"); out << "x"; }
@@ -2060,7 +2061,7 @@ TEST(Outdated, OnlyReleasesBelowTheCurrentOneAreOutdated) {
 }
 
 TEST(Outdated, TheStatusNamesAnOutdatedInstallByItsPackageOrItsAppFolder) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-outdated-status";
+  const fs::path root = sparxie_test_root() / "sparxie-outdated-status";
   sparxie::HostEnv env = kbm_env(root);
   const fs::path component = env.install_root / "components" / "sparxie";
   const auto outdated = [&env]() {
@@ -2087,7 +2088,7 @@ TEST(Outdated, TheStatusNamesAnOutdatedInstallByItsPackageOrItsAppFolder) {
 }
 
 TEST(CustomArguments, TooLongIsAnErrorOfTheSaveAndNothingIsWritten) {
-  const fs::path root = fs::temp_directory_path() / "sparxie-arguments-long";
+  const fs::path root = sparxie_test_root() / "sparxie-arguments-long";
   sparxie::HostEnv env = kbm_env(root);
   const std::string game = (root / "game" / "YuanShen.exe").string();
   const std::string longest(600, 'a');

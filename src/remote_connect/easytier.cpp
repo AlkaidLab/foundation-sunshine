@@ -36,7 +36,7 @@
 #include "core_config.h"
 #include "protected_file.h"
 #include "src/file_handler.h"
-#include "src/file_mapping/file_mapping_base64.h"
+#include "src/http/types.h"
 #include "src/logging.h"
 #include "src/network.h"
 #include "src/nvhttp.h"
@@ -45,6 +45,7 @@
 #include "src/process.h"
 #include "src/rtsp.h"
 #include "src/stream.h"
+#include "src/uuid.h"
 
 using namespace std::literals;
 
@@ -58,11 +59,19 @@ namespace remote_connect::easytier {
       return state_directory() / "remote-connect.toml";
     }
 
-    // The core's credential file: the authorized device keys, written from
-    // what the caller passes, each time the core starts.
+    // The core's credential file: the authorized device keys, written when
+    // the core starts and replaced atomically for live authorization changes.
     fs::path
     credential_path() {
       return state_directory() / "remote-credentials.json";
+    }
+
+    std::wstring
+    credential_reload_event_name(const std::wstring &service_job) {
+      // A service-owned core runs in session 0, even when Sunshine runs in a user session.
+      if (!service_job.empty()) return service_job + L"-credentials";
+      const auto id = uuid_util::uuid_t::generate().string();
+      return L"Local\\Sunshine-EasyTier-Credential-" + std::wstring(id.begin(), id.end());
     }
 
     constexpr std::array runtime_components {
@@ -84,14 +93,14 @@ namespace remote_connect::easytier {
     fs::path
     core_directory() {
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
-      return platf::appdata().parent_path() / L"tools" / L"EasyTier-Strict";
+      return platf::appdata().parent_path() / L"tools" / L"foundation-easytier";
   #else
       PWSTR program_files = nullptr;
       const auto result = SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &program_files);
       std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> folder(program_files, CoTaskMemFree);
       if (FAILED(result) || !folder) return {};
 
-      return fs::path(folder.get()) / L"EasyTier-Strict";
+      return fs::path(folder.get()) / L"foundation-easytier";
   #endif
     }
 
@@ -273,8 +282,7 @@ namespace remote_connect::easytier {
       return locked;
     }
 
-    // The environment the core runs with. Inherited ET_* overrides could
-    // change the peer, RPC or security settings, so none is passed on.
+    // Drop inherited ET_* overrides before the launch sets its own.
     boost::process::v1::environment
     core_environment() {
       boost::process::v1::environment environment = boost::this_process::environment();
@@ -291,7 +299,7 @@ namespace remote_connect::easytier {
     std::optional<std::string>
     render_runtime_config(const enrollment_t &enrollment, const host_key::key_pair_t &host_key,
                           const std::vector<std::string> &authorized_client_keys, const std::string &hostname,
-                          const std::string &device_name) {
+                          const std::string &device_name, const std::wstring &reload_event) {
       const auto credential_file = credential_path();
       // The core takes a path with forward slashes.
       auto credential_text = file_handler::path_to_utf8(credential_file);
@@ -310,9 +318,11 @@ namespace remote_connect::easytier {
       config.network_name = enrollment.network_name;
       config.network_secret = enrollment.network_secret;
       config.discovery_peers = enrollment.discovery_peers;
-      config.host_private_key = file_mapping::base64::encode(host_key.private_key.data(), host_key.private_key.size());
-      config.host_public_key = file_mapping::base64::encode(host_key.public_key.data(), host_key.public_key.size());
+      config.latency_first = enrollment.latency_first;
+      config.host_private_key = web::encode_base64(host_key.private_key);
+      config.host_public_key = web::encode_base64(host_key.public_key);
       config.credential_file = std::move(credential_text);
+      config.credential_reload_event.assign(reload_event.begin(), reload_event.end());
       config.device_name = device_name;
 
       return core_config::render_config(config, authorized_client_keys);
@@ -345,6 +355,21 @@ namespace remote_connect::easytier {
 
     using windows_service_job::handle_t;
 
+    handle_t
+    create_named_event(const std::wstring &name, BOOL manual_reset) {
+      PSECURITY_DESCRIPTOR descriptor = nullptr;
+      if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)", SDDL_REVISION_1, &descriptor, nullptr)) {
+        return {nullptr, CloseHandle};
+      }
+      std::unique_ptr<void, decltype(&LocalFree)> security(descriptor, LocalFree);
+      SECURITY_ATTRIBUTES attributes {sizeof(attributes), descriptor, FALSE};
+      SetLastError(ERROR_SUCCESS);
+      handle_t event(CreateEventW(&attributes, manual_reset, FALSE, name.c_str()), CloseHandle);
+      if (GetLastError() == ERROR_ALREADY_EXISTS) event.reset();
+      return event;
+    }
+
     std::string
     read_runtime_file(const fs::path &path) {
       const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -361,8 +386,9 @@ namespace remote_connect::easytier {
     }
 
     bool
-    runtime_configuration_matches(std::string_view configuration, const std::vector<std::string> &keys) {
-      if (read_runtime_file(config_path()) != configuration) return false;
+    runtime_configuration_matches(std::string_view configuration, const std::vector<std::string> &keys, bool live_reload) {
+      const auto startup = read_runtime_file(config_path());
+      if (startup != configuration && (!live_reload || !core_config::matches_after_key_update(startup, configuration))) return false;
       auto current = nlohmann::json::parse(read_runtime_file(credential_path()), nullptr, false);
       const auto expected = core_config::render_credentials(keys, 0);
       if (!current.is_object() || !expected) return false;
@@ -380,7 +406,7 @@ namespace remote_connect::easytier {
         return DuplicateHandle(GetCurrentProcess(), file, process, &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS) != FALSE;
       };
       if (!pin(files.directory) || !pin(files.config_parent) || !pin(files.config_directory) || !pin(files.config) ||
-          !pin(files.credentials) || !std::all_of(files.files.begin(), files.files.end(), pin)) return false;
+          !std::all_of(files.files.begin(), files.files.end(), pin)) return false;
   #ifdef SUNSHINE_BUNDLED_STRICT_EASYTIER
       if (!std::all_of(files.ancestors.begin(), files.ancestors.end(), pin)) return false;
   #endif
@@ -421,6 +447,38 @@ namespace remote_connect::easytier {
         if (CompareStringOrdinal(path.c_str(), -1, expected.c_str(), -1, TRUE) != CSTR_EQUAL) continue;
         if (found) return {nullptr, CloseHandle};
         found = std::move(process);
+      }
+      return found;
+    }
+
+    // The management portal is the only listener the core binds on loopback;
+    // its configured listeners bind every interface. A core continued from an
+    // earlier host did not pass its portal on, so the table is where it is
+    // read back. Zero when there is none or the answer would be ambiguous.
+    std::uint16_t
+    loopback_listener_port(DWORD process_id) {
+      DWORD size = 0;
+      const auto table_class = TCP_TABLE_OWNER_PID_LISTENER;
+      auto error = GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, table_class, 0);
+      if (size == 0 || (error != ERROR_INSUFFICIENT_BUFFER && error != NO_ERROR)) {
+        return 0;
+      }
+      std::vector<std::uint8_t> buffer(size);
+      if (GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, table_class, 0) != NO_ERROR) {
+        return 0;
+      }
+      const auto *table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID *>(buffer.data());
+      std::uint16_t found = 0;
+      for (DWORD index = 0; index < table->dwNumEntries; ++index) {
+        const auto &row = table->table[index];
+        if (row.dwOwningPid != process_id || row.dwLocalAddr != htonl(INADDR_LOOPBACK)) {
+          continue;
+        }
+        const auto port = ntohs(static_cast<u_short>(row.dwLocalPort));
+        if (found && found != port) {
+          return 0;
+        }
+        found = port;
       }
       return found;
     }
@@ -513,6 +571,10 @@ namespace remote_connect::easytier {
     std::unique_ptr<runtime_files_t> verified_files;
     handle_t job {nullptr, CloseHandle};
     handle_t process {nullptr, CloseHandle};
+    handle_t credential_reload_event {nullptr, CloseHandle};
+    handle_t credential_applied_event {nullptr, CloseHandle};
+    std::uint16_t rpc_port = 0;
+    std::string device_name;
     std::chrono::steady_clock::time_point observed_since;
     bool exit_logged = false;
     bool rollback_pending = false;
@@ -530,6 +592,36 @@ namespace remote_connect::easytier {
   bool
   runtime_t::available() const {
     return !find_core().empty();
+  }
+
+  std::uint16_t
+  runtime_t::rpc_port() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return state_->rpc_port;
+    }
+#endif
+    return 0;
+  }
+
+  std::uint32_t
+  runtime_t::process_id() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return GetProcessId(state_->process.get());
+    }
+#endif
+    return 0;
+  }
+
+  std::string
+  runtime_t::device_name() const {
+#ifdef _WIN32
+    if (state_->process && !state_->rollback_pending && WaitForSingleObject(state_->process.get(), 0) == WAIT_TIMEOUT) {
+      return state_->device_name;
+    }
+#endif
+    return {};
   }
 
   process_state_e
@@ -593,9 +685,10 @@ namespace remote_connect::easytier {
     if (running(error)) return true;
     error.clear();
     const auto executable = find_core();
-    const auto device_name = state_->service_job.empty() ? std::string {} :
-                             "Sunshine-ET-" + core_config::key_hex(host_key.public_key).substr(0, 16);
-    const auto configuration = render_runtime_config(enrollment, host_key, authorized_client_keys, hostname, device_name);
+    const auto device_name = "Sunshine-ET-" + core_config::key_hex(host_key.public_key).substr(0, 16);
+    const auto event_name = credential_reload_event_name(state_->service_job);
+    const auto applied_name = event_name + L"-applied";
+    const auto configuration = render_runtime_config(enrollment, host_key, authorized_client_keys, hostname, device_name, event_name);
     const auto credentials = core_config::render_credentials(authorized_client_keys, static_cast<std::int64_t>(std::time(nullptr)));
     handle_t parent(nullptr, CloseHandle);
     std::wstring job_name;
@@ -610,11 +703,36 @@ namespace remote_connect::easytier {
       if (state_->job && !executable.empty() && configuration && credentials) {
         auto running = find_runtime_process(state_->job.get(), executable);
         auto verified = running ? verify_core(executable) : nullptr;
-        if (verified && runtime_configuration_matches(*configuration, authorized_client_keys) &&
+        handle_t reload(OpenEventW(EVENT_MODIFY_STATE, FALSE, event_name.c_str()), CloseHandle);
+        const bool missing_request = !reload && GetLastError() == ERROR_FILE_NOT_FOUND;
+        handle_t applied(OpenEventW(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, applied_name.c_str()), CloseHandle);
+        // Legacy cores hold neither event. They can only be adopted with an
+        // exact match of both files, including the startup key list.
+        const bool legacy = missing_request && !applied && GetLastError() == ERROR_FILE_NOT_FOUND;
+        // The service core holds both events across Sunshine sessions. An unset
+        // acknowledgement means the previous host may have stopped mid-update.
+        const bool ready = reload && applied && WaitForSingleObject(applied.get(), 0) == WAIT_OBJECT_0;
+        if (verified && (ready || legacy)) {
+          // Unlike the immutable TOML, this lock belongs to the host so it can
+          // replace the file on the next permission change.
+          const auto file = CreateFileW(credential_path().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+          if (file != INVALID_HANDLE_VALUE) verified->credentials = file;
+        }
+        if (verified && verified->credentials && runtime_configuration_matches(*configuration, authorized_client_keys, ready) &&
             !virtual_subnet_conflicts_except(enrollment.virtual_ip, std::wstring(device_name.begin(), device_name.end())) &&
             WaitForSingleObject(running.get(), 0) == WAIT_TIMEOUT) {
+          // A continued core keeps the portal it was started with, which no
+          // host has on record. Recover it so the node status stays readable.
+          state_->rpc_port = loopback_listener_port(GetProcessId(running.get()));
+          if (!state_->rpc_port) {
+            BOOST_LOG(warning) << "The continued EasyTier core exposes no single loopback management listener; node status stays unavailable until it restarts";
+          }
           state_->process = std::move(running);
           state_->verified_files = std::move(verified);
+          state_->credential_reload_event = std::move(reload);
+          state_->credential_applied_event = std::move(applied);
+          state_->device_name = device_name;
           state_->observed_since = std::chrono::steady_clock::now();
           state_->exit_logged = false;
           BOOST_LOG(info) << "Continuing with the service's EasyTier core (PID " << GetProcessId(state_->process.get()) << ')';
@@ -674,16 +792,23 @@ namespace remote_connect::easytier {
       return false;
     }
 
+    auto reload_event = create_named_event(event_name, FALSE);
+    auto applied_event = create_named_event(applied_name, TRUE);
+    if (!reload_event || !applied_event) {
+      error = "Unable to create the EasyTier credential reload event";
+      return false;
+    }
     if (!write_config(*configuration, *credentials, *verified_files)) {
       error = "Unable to write or protect the EasyTier configuration";
       return false;
     }
 
     // EasyTier translates port zero to its fixed discovery range before
-    // binding. Select a concrete loopback port and deny loopback RPC clients.
+    // binding. Select a concrete loopback port and admit only loopback RPC
+    // clients: the connector status read goes through this portal.
     const std::string command = "\"" + executable_utf8 + "\" --config-file \"" + config_utf8 +
-                                "\" --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
-                                " --rpc-portal-whitelist 192.0.2.0/24"
+                                "\" --rpc-mode connector --rpc-portal 127.0.0.1:" + std::to_string(*rpc_port) +
+                                " --rpc-portal-whitelist 127.0.0.1/32"
                                 " --disable-env-parsing --console-log-level off --file-log-level off";
     std::error_code error_code;
     // The service job is only available to the verified bundled runtime.
@@ -700,7 +825,11 @@ namespace remote_connect::easytier {
     // Retain the handles and file locks until stop() confirms rollback.
     state_->process.reset(child.process);
     state_->job = std::move(job);
+    state_->rpc_port = *rpc_port;
+    state_->device_name = device_name;
     state_->verified_files = std::move(verified_files);
+    state_->credential_reload_event = std::move(reload_event);
+    state_->credential_applied_event = std::move(applied_event);
     if (error_code) {
       error = error_code.message();
     } else if (parent && !pin_for_process(*state_->verified_files, state_->job.get(), child.process)) {
@@ -716,6 +845,65 @@ namespace remote_connect::easytier {
     state_->observed_since = std::chrono::steady_clock::now();
     state_->exit_logged = false;
     BOOST_LOG(info) << "EasyTier core launched (PID " << GetProcessId(child.process) << ')';
+    return true;
+#endif
+  }
+
+  bool
+  runtime_t::update_authorized_keys(const std::vector<std::string> &authorized_client_keys, std::string &error,
+                                    const std::optional<core_config::invitation_t> &invite) {
+#ifndef _WIN32
+    (void) invite;
+    (void) authorized_client_keys;
+    error = installation_required_error;
+    return false;
+#else
+    error.clear();
+    if (!state_->process || !state_->verified_files || state_->rollback_pending) {
+      error = "EasyTier is not running";
+      return false;
+    }
+    if (WaitForSingleObject(state_->process.get(), 0) != WAIT_TIMEOUT) {
+      error = "EasyTier exited while updating its credentials";
+      return false;
+    }
+    if (!state_->credential_reload_event || !state_->credential_applied_event ||
+        WaitForSingleObject(state_->credential_applied_event.get(), 0) != WAIT_OBJECT_0) {
+      error = "EasyTier credential reload is unavailable";
+      return false;
+    }
+    const auto credentials = core_config::render_credentials(
+      authorized_client_keys, static_cast<std::int64_t>(std::time(nullptr)), invite);
+    if (!credentials) {
+      error = "Unable to render the authorized EasyTier credentials";
+      return false;
+    }
+
+    if (!ResetEvent(state_->credential_applied_event.get())) {
+      error = "Unable to begin the EasyTier credential reload";
+      return false;
+    }
+    if (state_->verified_files->credentials) {
+      CloseHandle(state_->verified_files->credentials);
+      state_->verified_files->credentials = nullptr;
+    }
+    const auto replacement = protected_file::store_locked(credential_path(), *credentials);
+    if (!replacement) {
+      error = "Unable to publish the updated EasyTier credentials";
+      return false;
+    }
+    state_->verified_files->credentials = static_cast<HANDLE>(replacement);
+    if (!SetEvent(state_->credential_reload_event.get())) {
+      error = "Unable to notify EasyTier about the updated credentials";
+      return false;
+    }
+    const HANDLE wait_for[] = {state_->process.get(), state_->credential_applied_event.get()};
+    if (WaitForMultipleObjects(2, wait_for, FALSE, 2000) != WAIT_OBJECT_0 + 1) {
+      // A late acknowledgement must never satisfy the next update.
+      state_->credential_reload_event.reset();
+      error = "EasyTier did not confirm the credential reload";
+      return false;
+    }
     return true;
 #endif
   }
@@ -743,7 +931,10 @@ namespace remote_connect::easytier {
     state_->process.reset();
     state_->job.reset();
     state_->verified_files.reset();
+    state_->credential_reload_event.reset();
+    state_->credential_applied_event.reset();
     state_->rollback_pending = false;
+    state_->device_name.clear();
 #endif
     return true;
   }
@@ -758,6 +949,9 @@ namespace remote_connect::easytier {
     state_->process.reset();
     state_->job.reset();
     state_->verified_files.reset();
+    state_->credential_reload_event.reset();
+    state_->credential_applied_event.reset();
+    state_->device_name.clear();
 #endif
   }
 

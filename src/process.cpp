@@ -192,7 +192,7 @@ namespace proc {
     return cmd_path.parent_path();
   }
   int
-  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session, launch_origin_e origin) {
     std::lock_guard lifecycle(_lifecycle_mutex);
     if (running()) return 409;
     terminate();
@@ -357,6 +357,8 @@ namespace proc {
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
+    _launch_origin = origin;
+    launch_session->app_instance = instance_id();
 
     fg.disable();
 
@@ -364,17 +366,7 @@ namespace proc {
   }
 
   int
-  proc_t::running() {
-#ifndef _WIN32
-    // On POSIX OSes, we must periodically wait for our children to avoid
-    // them becoming zombies. This must be synchronized carefully with
-    // calls to bp::wait() and platf::process_group_running() which both
-    // invoke waitpid() under the hood.
-    auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
-    });
-#endif
-
+  proc_t::live_app_id() {
     if (placebo) {
       return _app_id;
     }
@@ -393,6 +385,53 @@ namespace proc {
       placebo = true;
       return _app_id;
     }
+    return 0;
+  }
+
+  std::string
+  proc_t::instance_id() const {
+    return std::to_string(_app_launch_time.time_since_epoch().count());
+  }
+
+  std::optional<std::pair<int, std::string>>
+  proc_t::resume_target(bool require_instance) {
+    std::unique_lock lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (require_instance && !lifecycle) return std::nullopt;
+    // Legacy clients may resume during Panel cleanup, without an instance token.
+    const auto id = running();
+    return std::pair { id, lifecycle && id > 0 ? instance_id() : std::string {} };
+  }
+
+  proc_t::resume_guard_t
+  proc_t::lock_resume_instance(const rtsp_stream::launch_session_t &ticket) {
+    if (!ticket.require_same_instance) return {};
+    // Avoid blocking the RTSP loop on a launch or an application's undo commands.
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle) return { {}, resume_guard_t::status_e::busy };
+    if (!ticket.matches_instance(live_app_id(), instance_id())) return { {}, resume_guard_t::status_e::stale };
+    return { std::move(lifecycle) };
+  }
+
+  std::unique_lock<std::recursive_mutex>
+  proc_t::lock_stopped_instance(const std::string &instance) {
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex);
+    if (instance != instance_id() || live_app_id() > 0) return {};
+    return lifecycle;
+  }
+
+  int
+  proc_t::running() {
+#ifndef _WIN32
+    // On POSIX OSes, we must periodically wait for our children to avoid
+    // them becoming zombies. This must be synchronized carefully with
+    // calls to bp::wait() and platf::process_group_running() which both
+    // invoke waitpid() under the hood.
+    auto reaper = util::fail_guard([]() {
+      while (waitpid(-1, nullptr, WNOHANG) > 0);
+    });
+#endif
+
+    if (const auto id = live_app_id(); id != 0) return id;
 
     // Perform cleanup actions now if needed
     if (_process) {
@@ -401,6 +440,22 @@ namespace proc {
     }
 
     return 0;
+  }
+
+  bool
+  proc_t::placebo_running() const {
+    return placebo;
+  }
+
+  bool
+  proc_t::terminate_stream_app() {
+    // A Panel launch can replace the old app while RTSP is joining sessions.
+    // Check the owner and terminate under the same lifecycle lock.
+    if (rtsp_stream::session_starting()) return false;
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    if (!can_terminate_from_tray(_launch_origin, rtsp_stream::session_starting())) return false;
+    terminate();
+    return true;
   }
 
   void
@@ -472,6 +527,7 @@ namespace proc {
     }
 
     _app_id = -1;
+    _launch_origin = launch_origin_e::standalone;
 
     // Reset mouse mode to auto when app terminates
     platf::set_mouse_mode(0);
@@ -919,8 +975,8 @@ namespace proc {
     // 特殊处理：桌面壁纸
     if (app_image_path == "desktop") {
 #ifdef _WIN32
-      wchar_t wallpaperPathW[MAX_PATH];
-      SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaperPathW, 0);
+      wchar_t wallpaperPathW[MAX_PATH] {};
+      if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaperPathW, 0) || !wallpaperPathW[0] || std::wstring_view(wallpaperPathW) == L"(None)") return {};
       auto wallpaperPath = platf::to_utf8(std::wstring(wallpaperPathW));
       BOOST_LOG(info) << "Use desktop image ["sv << wallpaperPath << ']';
       return wallpaperPath;

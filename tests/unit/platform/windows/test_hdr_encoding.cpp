@@ -15,6 +15,8 @@
   #include <d3dcompiler.h>
   #include <wrl/client.h>
 
+  #include "src/platform/windows/hdr_analysis_input.h"
+
 namespace {
   using Microsoft::WRL::ComPtr;
 
@@ -303,6 +305,29 @@ void main(uint3 id : SV_DispatchThreadID) {
     return std::pow((3424.0 / 4096.0 + (2413.0 / 128.0) * p) /
                       (1.0 + (2392.0 / 128.0) * p),
       2523.0 / 32.0);
+  }
+
+  TEST(HdrEncoding, DirectAnalysisRequiresTheCurrentDrawTexture) {
+    using platf::dxgi::can_reuse_hdr_analysis_srv;
+    ComPtr<ID3D11Device> device;
+    ASSERT_HRESULT_SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+      nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
+
+    D3D11_TEXTURE2D_DESC desc {};
+    desc.Width = 16;
+    desc.Height = 8;
+    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> capture, filtered;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &capture));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &filtered));
+    ASSERT_HRESULT_SUCCEEDED(device->CreateShaderResourceView(filtered.Get(), nullptr, &srv));
+
+    EXPECT_TRUE(can_reuse_hdr_analysis_srv(filtered.Get(), srv.Get()));
+    EXPECT_FALSE(can_reuse_hdr_analysis_srv(capture.Get(), srv.Get()));
+    EXPECT_FALSE(can_reuse_hdr_analysis_srv(filtered.Get(), nullptr));
   }
 
   void
