@@ -644,7 +644,7 @@
     "ds4_back_as_touchpad_click": "Mapear Voltar/Selecionar para clicar no touchpad",
     "ds4_back_as_touchpad_click_desc": "Ao forçar a emulação DS4, mapeie Back/Select para Touchpad Click",
     "dscp_tagging": "Marcação DSCP",
-    "dscp_tagging_desc": "Permite que os clientes solicitem marcações de prioridade DSCP para áudio e vídeo. Se ouvir estalos no Wi-Fi, tente desativar esta opção. No Windows, isso também desativa a prioridade local do áudio e do vídeo.",
+    "dscp_tagging_desc": "A pedido do cliente, o host marca o áudio e o vídeo para que roteadores compatíveis possam priorizá-los quando a rede estiver congestionada. Se ouvir estalos ou cortes no Wi-Fi, tente desativar esta opção. No Windows, isso também desativa a prioridade local do áudio e do vídeo.",
     "dsu_server_port": "Porta do servidor DSU",
     "dsu_server_port_desc": "Porta de escuta do servidor DSU. O Sunshine atuará como um servidor DSU para receber conexões de cliente e enviar dados de movimento. Ative o servidor DSU no seu cliente (Yuzu, Ryujinx, etc.) e defina o endereço do servidor DSU (127.0.0.1) e a porta (26760).",
     "dynamic_resolution_follow_display": "Seguir as mudanças de resolução do host durante a transmissão",

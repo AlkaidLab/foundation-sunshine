@@ -27,6 +27,17 @@ test('language names and translated labels open the language setting from the Ch
   }
 })
 
+test('audio crackling and priority searches lead to the DSCP switch on the network page', () => {
+  for (const locale of ['zh', 'en']) {
+    const index = buildIndex(searchDocsOf(locale))
+    for (const query of ['爆音', 'baoyin', '声音卡顿', '音频卡顿', '流量优先级', 'DSCP', 'QoS', 'audio crackling', 'audio stutter']) {
+      const [first] = search(index, query).flat
+      assert.equal(first?.id, 'setting:dscp_tagging', `${locale}: ${query}`)
+      assert.deepEqual(first.params, { tab: 'network', focus: 'dscp_tagging' })
+    }
+  }
+})
+
 test('screen-off streaming searches lead to the display configuration section', () => {
   for (const locale of ['zh', 'en']) {
     const index = buildIndex(searchDocsOf(locale))

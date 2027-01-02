@@ -644,7 +644,7 @@
     "ds4_back_as_touchpad_click": "戻る/選択をタッチパッドにマップする",
     "ds4_back_as_touchpad_click_desc": "DS4エミュレーションを強制するときは、戻る/選択をタッチパッドにマップする",
     "dscp_tagging": "DSCP マーキング",
-    "dscp_tagging_desc": "クライアントの要求に応じて音声と映像のパケットに DSCP 優先度を設定します。Wi-Fi で音声にノイズが入る場合はオフにしてみてください。Windows では音声と映像のローカル優先制御も無効になります。",
+    "dscp_tagging_desc": "クライアントの要求に応じて音声と映像に印を付け、ネットワークが混雑したときに対応ルーターが優先して転送できるようにします。Wi-Fi でノイズや音切れが発生する場合はオフにしてみてください。Windows では音声と映像のローカル優先制御も無効になります。",
     "dsu_server_port": "DSUサーバーポート",
     "dsu_server_port_desc": "DSU サーバーのリスニング ポート。Sunshine は、クライアント接続を受信し、モーション データを送信する DSU サーバーとして機能します。クライアント(Yuzu、Ryujinxなど)でDSUサーバーを有効にし、DSUサーバーのアドレス(127.0.0.1)とポート(26760)を設定します。",
     "dynamic_resolution_follow_display": "ストリーム中にホストの解像度変化に従う",
