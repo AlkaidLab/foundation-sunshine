@@ -115,6 +115,15 @@ namespace input {
     set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink);
 
     void
+    set_mouse_button_sink(std::function<void(int, bool)> sink);
+
+    void
+    send_mouse_button_packet(std::shared_ptr<input_t> &input, std::uint8_t button, bool release);
+
+    void
+    release_held_mouse_buttons();
+
+    void
     send_keyboard_packet(std::shared_ptr<input_t> &input, std::uint16_t key_code,
                          std::uint8_t modifiers, std::uint8_t flags, bool release);
 

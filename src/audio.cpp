@@ -756,15 +756,40 @@ namespace audio {
   namespace {
     auto control_shared = safe::make_shared<audio_ctx_t>(start_audio_control, stop_audio_control);
 
-    // A control whose original sink has not come back yet keeps its restore pending and retries on
-    // device notifications, so it outlives the stream that assigned the sink: it is parked here and
-    // the next stream takes it back. Never destroyed: a restore still pending at exit is dropped.
-    std::unique_ptr<platf::audio_control_t> &
-    parked_control() {
-      static auto slot = new std::unique_ptr<platf::audio_control_t>();
-      return *slot;
-    }
+    // A control whose original device has not come back yet keeps its restore pending and retries on
+    // device notifications, so it outlives the stream that assigned the default. The next stream
+    // takes it back unless the last restore finishes first and releases it.
+    std::shared_ptr<platf::audio_control_t> parked_control;
     std::mutex parked_control_mutex;
+
+    void
+    park_if_pending(audio_ctx_t &ctx) {
+      std::lock_guard lock { parked_control_mutex };
+      // Recheck under the same lock used by release_restored_control(): the retry
+      // may have finished between the first attempt and parking.
+      if (ctx.control->has_pending_restore()) {
+        // The original device is away and the control restores the default when it returns: it has to
+        // outlive the stream, so it is parked here instead of going away with the context.
+        parked_control = std::move(ctx.control);
+      }
+    }
+  }  // namespace
+
+  void
+  release_restored_control(const platf::audio_control_t *control) {
+    std::lock_guard lock { parked_control_mutex };
+    if (parked_control.get() == control && !control->has_pending_restore()) {
+      parked_control.reset();
+    }
+  }
+
+  void
+  shutdown_audio_control() {
+    std::shared_ptr<platf::audio_control_t> control;
+    {
+      std::lock_guard lock { parked_control_mutex };
+      control = std::move(parked_control);
+    }
   }
 
   audio_ctx_ref_t
@@ -863,7 +888,7 @@ namespace audio {
     // new assignment, in one place.
     {
       std::lock_guard parked_lock { parked_control_mutex };
-      ctx.control = std::move(parked_control());
+      ctx.control = std::move(parked_control);
     }
     if (!ctx.control && !(ctx.control = platf::audio_control())) {
       return 0;
@@ -885,6 +910,8 @@ namespace audio {
         fg.disable();
         return 0;
       }
+      // Failure to start playback must not discard a previous pending restore.
+      park_if_pending(ctx);
       // Let the calling code know it failed
       ctx.control.reset();
       return 0;
@@ -905,17 +932,12 @@ namespace audio {
     }
 
     std::lock_guard lock { ctx.sink_mutex };
-    const bool waiting_for_device = audio_sink_switch::restore_on_stop(
+    audio_sink_switch::restore_on_stop(
       *ctx.control,
       ctx.sink.host,
       config::audio.sink,
       ctx.restore_sink);
-    if (waiting_for_device) {
-      // The original device is away and the control restores the default when it returns: it has to
-      // outlive the stream, so it is parked here instead of going away with the context.
-      std::lock_guard parked_lock { parked_control_mutex };
-      parked_control() = std::move(ctx.control);
-    }
+    park_if_pending(ctx);
   }
 
   void

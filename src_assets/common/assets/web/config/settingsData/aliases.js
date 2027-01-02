@@ -85,6 +85,7 @@ export const ALIASES = Object.freeze({
   address_family: ['ipv4', 'ipv6', 'ip 协议', 'ip version'],
   fec_percentage: ['丢包', '纠错比例', 'fec', 'packet loss'],
   fec_auto_max_percentage: ['丢包', 'fec 上限', 'fec limit'],
+  dscp_tagging: ['爆音', '声音卡顿', '音频卡顿', '流量优先级', 'dscp', 'qos', 'traffic priority', 'audio crackling', 'audio stutter'],
   pair_max_attempts: ['pin', '配对', '配对失败', 'pairing', 'retry'],
   ping_timeout: ['超时', 'ping', 'timeout', '连接超时'],
   close_verify_safe: ['证书验证', '旧客户端', '兼容旧版', 'legacy client', 'certificate verify', '配对失败'],

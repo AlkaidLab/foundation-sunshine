@@ -45,6 +45,7 @@ namespace platf::audio {
   struct virtual_microphone_t::impl {
     std::unique_ptr<virtual_usb::uac1_microphone> model;
     std::unique_ptr<usbip_device_transport> transport;
+    std::vector<default_endpoint> defaults;
     std::thread guard;
     std::mutex guard_mutex;
     std::condition_variable guard_wake;
@@ -126,8 +127,7 @@ namespace platf::audio {
     s.transport = std::make_unique<usbip_device_transport>();
     if (!s.transport->available()) return fail("MIC_USBIP_COMPONENT_UNAVAILABLE");
 
-    std::vector<default_endpoint> defaults;
-    if (auto captured = capture_default_endpoints()) defaults = std::move(*captured);
+    if (auto captured = capture_default_endpoints()) s.defaults = std::move(*captured);
 
     if (!s.transport->attach(*s.model, 15s)) {
       const auto status = s.transport->status();
@@ -147,12 +147,12 @@ namespace platf::audio {
 
     /* The class driver publishes the endpoints after the attach; put back any default that moved. */
     s.guard_cancel = false;
-    s.guard = std::thread([&s, defaults = std::move(defaults)] {
+    s.guard = std::thread([&s] {
       std::unique_lock lock(s.guard_mutex);
       for (const auto delay : { 0ms, 250ms, 1000ms, 2500ms, 5000ms }) {
         if (s.guard_wake.wait_for(lock, delay, [&s] { return s.guard_cancel; })) return;
         lock.unlock();
-        (void) restore_default_endpoints(defaults, { kProductName });
+        (void) restore_default_endpoints(s.defaults, { kProductName });
         lock.lock();
       }
     });
@@ -183,6 +183,10 @@ namespace platf::audio {
     }
     s.guard_wake.notify_all();
     if (s.guard.joinable()) s.guard.join();
+    // A short session can cancel the guard before Windows publishes the
+    // endpoint. Check ownership one last time while it can still be identified.
+    (void) restore_default_endpoints(s.defaults, { kProductName });
+    s.defaults.clear();
     if (s.transport) s.transport->detach();
     s.transport.reset();
     s.model.reset();

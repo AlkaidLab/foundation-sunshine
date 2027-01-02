@@ -364,6 +364,9 @@ Source: "{#MySourceDir}\scripts\vmouse\install-vmouse.bat"; DestDir: "{app}\scri
 Source: "{#MySourceDir}\scripts\vmouse\uninstall-vmouse.bat"; DestDir: "{app}\scripts\vmouse"; Flags: ignoreversion
 Source: "{#MySourceDir}\scripts\vmouse\driver\*"; DestDir: "{app}\scripts\vmouse\driver"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 
+; Keep the original archive intact for on-demand installation by the Panel.
+Source: "{#MySourceDir}\scripts\vbcable\@VBCABLE_ASSET_NAME@"; DestDir: "{app}\scripts\vbcable"; Flags: ignoreversion skipifsourcedoesntexist; Components: application
+
 ; Virtual audio sink (microphone / VB-Cable) scripts
 ; Legacy scripts remain available for manual maintenance; the Panel owns the
 ; component flow and does not install VB-CABLE during Sunshine setup.
@@ -378,13 +381,11 @@ Source: "{#MySourceDir}\tools\audio-info.exe"; DestDir: "{app}\tools"; Flags: ig
 [Icons]
 ; Start Menu shortcuts
 Name: "{group}\Sunshine"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--shortcut"; IconFilename: "{app}\{#MyAppExeName}"
-Name: "{group}\Sunshine GUI"; Filename: "{app}\assets\gui\{#MyAppGUIExeName}"; IconFilename: "{app}\assets\gui\{#MyAppGUIExeName}"; Components: gui
 Name: "{group}\Sunshine Tools"; Filename: "{app}\tools"; IconFilename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 ; Desktop shortcuts (optional, controlled by Tasks)
 Name: "{autodesktop}\Sunshine"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--shortcut"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
-Name: "{autodesktop}\Sunshine GUI"; Filename: "{app}\assets\gui\{#MyAppGUIExeName}"; IconFilename: "{app}\assets\gui\{#MyAppGUIExeName}"; Tasks: desktopicon; Components: gui
 
 ; Install dir shortcut
 Name: "{app}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--shortcut"; IconFilename: "{app}\{#MyAppExeName}"
@@ -2267,7 +2268,28 @@ begin
   Sleep(1000);
 end;
 
-// Clean up portable scripts during install
+// Only retire the plain launcher created by an older installation at this path.
+procedure RemoveLegacyGuiShortcut(const LinkPath: String);
+var
+  Shell, Shortcut: Variant;
+  Target, Arguments: String;
+begin
+  if not FileExists(LinkPath) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(LinkPath);
+    Target := Shortcut.TargetPath;
+    Arguments := Shortcut.Arguments;
+    if (CompareText(Target, ExpandConstant('{app}\assets\gui\{#MyAppGUIExeName}')) = 0) and
+       (Arguments = '') then
+      if not DeleteFile(LinkPath) then
+        Log('Could not remove legacy GUI shortcut: ' + LinkPath);
+  except
+    Log('Keeping unreadable GUI shortcut: ' + LinkPath);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Report: String;
@@ -2301,6 +2323,11 @@ begin
     // Delete portable scripts in installed version
     DeleteFile(ExpandConstant('{app}\install_portable.bat'));
     DeleteFile(ExpandConstant('{app}\uninstall_portable.bat'));
+    if ExistingInnoInstall then
+    begin
+      RemoveLegacyGuiShortcut(ExpandConstant('{group}\Sunshine GUI.lnk'));
+      RemoveLegacyGuiShortcut(ExpandConstant('{autodesktop}\Sunshine GUI.lnk'));
+    end;
     // The remote-access runtime moved from tools\EasyTier-Strict to tools\foundation-easytier. The
     // old folder is removed only now that the new one is in place: [InstallDelete] is the first
     // step of the installation and Setup does not undo it on a rollback, and the previous version

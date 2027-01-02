@@ -27,10 +27,10 @@ namespace platf::audio {
   using namespace std::chrono_literals;
   using namespace std::string_view_literals;
 
-  /* Initialization, writing and release run on the microphone receive thread. */
-  std::unique_ptr<mic_write_wasapi_t> mic_redirect_device;
-
   namespace {
+    /* Initialization, writing and release run on the microphone receive thread. */
+    std::unique_ptr<mic_write_wasapi_t> mic_redirect_device;
+
     enum class mic_backend_e {
       none,
       vb_cable,
@@ -169,7 +169,8 @@ namespace platf::audio {
   }
 
   int
-  init_mic_redirect() {
+  init_mic_redirect(std::wstring &capture_id) {
+    capture_id.clear();
     const auto &backend = config::audio.microphone_redirect_backend;
     std::string usbip_fallback_reason;
     if (backend == "disabled") {
@@ -182,16 +183,17 @@ namespace platf::audio {
       BOOST_LOG(warning) << "Microphone redirect path is already in use"sv;
       return -1;
     }
-    auto release_owner = [] {
+    auto release_owner = util::fail_guard([] {
       auto owner = mic_redirect_owner_e::session;
       mic_redirect_owner.compare_exchange_strong(owner, mic_redirect_owner_e::none);
-    };
+    });
 
     if (wants_usbip(backend)) {
       auto session = std::make_unique<virtual_microphone_t>();
       usbip_fallback_reason = session->start();
       if (usbip_fallback_reason.empty()) {
         usbip_session = std::move(session);
+        release_owner.disable();
         report_mic_redirect_backend("usbip_experimental");
         BOOST_LOG(info) << "Using the USB/IP virtual microphone backend"sv;
         return 0;
@@ -201,24 +203,21 @@ namespace platf::audio {
       if (backend == "usbip_experimental") {
         report_mic_redirect_backend({}, usbip_fallback_reason);
         BOOST_LOG(error) << "The USB/IP virtual microphone backend failed: "sv << usbip_fallback_reason;
-        release_owner();
         return -1;
       }
       BOOST_LOG(warning) << "USB/IP virtual microphone unavailable ("sv << usbip_fallback_reason
                          << "); trying VB-Cable"sv;
     }
 
-    if (!mic_redirect_device) {
-      mic_redirect_device = std::make_unique<mic_write_wasapi_t>();
-    }
-    if (mic_redirect_device->init() != 0) {
+    auto writer = std::make_unique<mic_write_wasapi_t>();
+    if (writer->init(capture_id) != 0) {
       BOOST_LOG(warning) << "Failed to initialize client mic redirection device";
       telemetry::driver_failed("microphone", "start", "MIC_DEVICE_INIT_FAILED");
-      mic_redirect_device.reset();
       report_mic_redirect_backend({}, backend == "auto" && !usbip_fallback_reason.empty() ? usbip_fallback_reason : "MIC_TEST_DEVICE_UNAVAILABLE");
-      release_owner();
       return -1;
     }
+    mic_redirect_device = std::move(writer);
+    release_owner.disable();
     report_mic_redirect_backend("vb_cable", usbip_fallback_reason);
     BOOST_LOG(info) << "Successfully initialized client mic redirection device";
     return 0;
@@ -253,14 +252,14 @@ namespace platf::audio {
   }
 
   void
-  release_mic_redirect() {
+  release_mic_redirect(const std::function<void()> &restore_defaults) {
     if (usbip_session) {
       usbip_session->stop();
       usbip_session.reset();
     }
     if (mic_redirect_device) {
-      mic_redirect_device->restore_audio_devices();
       mic_redirect_device.reset();
+      restore_defaults();
     }
     report_mic_redirect_backend({});
     auto expected_owner = mic_redirect_owner_e::session;
@@ -284,8 +283,8 @@ namespace platf::audio {
       ::ds5::mic_route::feed(samples, frame_count);
     }
     if (usbip_session) return usbip_session->write_pcm(samples, frame_count);
-    if (!mic_redirect_device || mic_redirect_device->is_cleaning_up.load()) {
-      BOOST_LOG(warning) << "Mic redirect device not available or cleaning up";
+    if (!mic_redirect_device) {
+      BOOST_LOG(warning) << "Mic redirect device not available";
       return -1;
     }
     return mic_redirect_device->write_pcm(samples, frame_count);
@@ -346,7 +345,8 @@ namespace platf::audio {
     {
       mic_write_wasapi_t test_device;
       result.mode = "tone";
-      if (test_device.init(true) != 0) {
+      std::wstring unused_capture_id;
+      if (test_device.init(unused_capture_id, true) != 0) {
         result.error_code = "MIC_TEST_DEVICE_UNAVAILABLE";
       }
       else if (test_device.test_write() <= 0) {

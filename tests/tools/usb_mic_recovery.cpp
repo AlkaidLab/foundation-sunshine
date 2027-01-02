@@ -68,27 +68,28 @@ namespace platf {
 
     mic_write_wasapi_t::~mic_write_wasapi_t() = default;
     capture_e mic_write_wasapi_t::sample(std::vector<float> &) { std::abort(); }
-    int mic_write_wasapi_t::init(bool) {
+    int mic_write_wasapi_t::init(std::wstring &, bool) {
       ++wasapi_starts;
       return 0;
     }
-    int mic_write_wasapi_t::restore_audio_devices() { return 0; }
     int mic_write_wasapi_t::write_pcm(const std::int16_t *, std::size_t) { std::abort(); }
     int mic_write_wasapi_t::test_write() { std::abort(); }
 
     class UsbMicRecovery: public testing::Test {
     protected:
+      std::wstring capture_id;
+
       void SetUp() override {
         config::audio.microphone_redirect_backend = "auto";
         attaches = wasapi_starts = 0;
         reject_attach = lost = false;
       }
 
-      void TearDown() override { release_mic_redirect(); }
+      void TearDown() override { release_mic_redirect([] {}); }
     };
 
     TEST_F(UsbMicRecovery, RebuildsOnlyUsbAfterRepeatedFailures) {
-      ASSERT_EQ(init_mic_redirect(), 0);
+      ASSERT_EQ(init_mic_redirect(capture_id), 0);
       ASSERT_EQ(mic_redirect_status().active_backend, "usbip_experimental");
       const auto generation = mic_redirect_status().generation;
       std::int16_t pcm[960] {};
@@ -130,7 +131,7 @@ namespace platf {
 
     TEST_F(UsbMicRecovery, DetectsSilentLossAndStopsRetryingOnRelease) {
       config::audio.microphone_redirect_backend = "usbip_experimental";
-      ASSERT_EQ(init_mic_redirect(), 0);
+      ASSERT_EQ(init_mic_redirect(capture_id), 0);
       EXPECT_FALSE(usbip_mic_needs_recovery());
       disconnect_usb();
       ASSERT_TRUE(usbip_mic_needs_recovery());
@@ -139,7 +140,7 @@ namespace platf {
       EXPECT_TRUE(test_mic_redirect().success);
       disconnect_usb();
       EXPECT_FALSE(recover_usbip_mic());
-      release_mic_redirect();
+      release_mic_redirect([] {});
       EXPECT_FALSE(usbip_mic_needs_recovery());
       EXPECT_EQ(attaches, 2);
       EXPECT_TRUE(try_begin_mic_redirect_test());
@@ -148,7 +149,7 @@ namespace platf {
 
     TEST_F(UsbMicRecovery, InitialAutoFallbackStillReportsALiveCable) {
       reject_attach = true;
-      ASSERT_EQ(init_mic_redirect(), 0);
+      ASSERT_EQ(init_mic_redirect(capture_id), 0);
       EXPECT_EQ(mic_redirect_status().active_backend, "vb_cable");
       EXPECT_TRUE(test_mic_redirect().success);
       EXPECT_FALSE(usbip_mic_needs_recovery());
