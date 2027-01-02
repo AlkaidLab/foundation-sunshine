@@ -14,6 +14,17 @@ project(Sunshine VERSION 0.0.0
         DESCRIPTION "Self-hosted game stream host for Moonlight"
         HOMEPAGE_URL "https://alkaidlab.com/sunshine")
 
+# This repository ships a Windows-only product. The Linux and macOS build paths
+# inherited from upstream are not maintained here, and reaching them only yields
+# unrelated errors deep inside the packaging and dependency rules (see #1659).
+# Fail fast, and say where the platform build still lives.
+if(NOT WIN32)
+    message(FATAL_ERROR
+            "Foundation Sunshine builds on Windows only. "
+            "The Linux/macOS build paths inherited from upstream are unmaintained; "
+            "use LizardByte/Sunshine for those platforms.")
+endif()
+
 set(PROJECT_LICENSE "GPL-3.0-only")
 
 set(PROJECT_FQDN "sunshine.alkaidlab.com")

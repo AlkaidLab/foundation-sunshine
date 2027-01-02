@@ -15,7 +15,7 @@
 
 </div>
 
-Foundation Sunshine 是基于 [Sunshine](https://github.com/SunshineStream/Sunshine) 的免费开源远程控制软件，主要面向 Windows 特别优化，配合 Moonlight VPlus 与 Enhanced 客户端远程使用电脑桌面、应用和游戏。
+Foundation Sunshine 是基于 [Sunshine](https://github.com/SunshineStream/Sunshine) 的免费开源远程控制软件，**仅支持 Windows**（Linux 与 macOS 的构建路径继承自上游，但本仓库不维护、不提供发行包；那些平台请直接使用上游 Sunshine），配合 Moonlight VPlus 与 Enhanced 客户端远程使用电脑桌面、应用和游戏。
 
 从动态 HDR、屏幕校准到低延迟捕获与硬件编码，Foundation 让远程画面和操作更贴近本地体验。环绕声与麦克风透传、DualSense 原生反馈、剪贴板和文件共享也能随连接使用；独立桌面 GUI 提供更优质的用户体验，将这些原本繁琐的设置、设备组件和游戏库集中管理。
 
@@ -129,6 +129,8 @@ Foundation Sunshine 是基于 [Sunshine](https://github.com/SunshineStream/Sunsh
 - **想体验新功能：** 查看 [预发布版本](https://github.com/AlkaidLab/foundation-sunshine/releases)，先阅读对应版本的已知问题。
 
 开始前准备好 Windows 10 22H2 或更新版本，以及支持硬件视频编码的 AMD、Intel 或 NVIDIA 显卡。可用的画质、分辨率与帧率取决于显卡、驱动、网络和客户端。
+
+本仓库只发布 Windows 版本：从源码构建时，非 Windows 平台会在 CMake 配置阶段直接报错退出；Linux / macOS 请使用上游 [Sunshine](https://github.com/LizardByte/Sunshine)。
 
 ### 控制端（Moonlight）
 
