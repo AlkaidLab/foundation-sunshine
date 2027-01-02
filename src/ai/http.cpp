@@ -83,18 +83,13 @@ namespace ai::http {
           json_headers());
         return;
       }
-      if (ai::isAnthropicProvider(cfg)) {
-        response->write(web::StatusCode::ok, R"({"data":[]})", json_headers());
+      const auto target_url = ai::buildModelsEndpoint(cfg);
+      if (!ai::canSendApiKey(target_url, api_key)) {
+        response->write(web::StatusCode::bad_request,
+          R"({"error":{"message":"API keys require a valid HTTPS endpoint","type":"invalid_request_error"}})", json_headers());
         return;
       }
-
-      while (!api_base.empty() && api_base.back() == '/') api_base.pop_back();
-      if (ai::hasSuffix(api_base, "/chat/completions")) {
-        api_base.resize(api_base.size() - std::string_view { "/chat/completions" }.size());
-      }
-      const std::string target_url = api_base + "/models";
-      std::map<std::string, std::string> headers;
-      if (!api_key.empty()) headers["Authorization"] = "Bearer " + api_key;
+      const auto headers = ai::providerHeaders(cfg);
 
       std::string body;
       long http_code = 0;

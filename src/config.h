@@ -176,6 +176,12 @@ namespace config {
     int wan_encryption_mode;
     bool fec_auto = false;
     int fec_auto_max_percentage = 50;
+    bool dscp_tagging = true;
+
+    bool
+    use_dscp(int client_qos_type) const noexcept {
+      return dscp_tagging && client_qos_type != 0;
+    }
   };
 
   // Sleep mode options for PC sleep command

@@ -1,15 +1,62 @@
 #include "src/streaming/broadcast_send.h"
+#include "src/streaming/control_packet.h"
 #include "src/streaming/video_ccfb.h"
 
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <future>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include <boost/asio/ip/address.hpp>
 #include <gtest/gtest.h>
 
 using namespace std::chrono_literals;
+
+TEST(ControlPacket, RequiresCompleteTypeAndPreservesBinaryPayload) {
+  alignas(std::uint16_t) std::uint8_t bytes[] { 0, 0, 0, 'a', 0, 'b' };
+  const std::uint16_t type = 0x0305;
+  std::memcpy(bytes + 1, &type, sizeof(type));
+  EXPECT_FALSE(streaming::parse_control_packet(nullptr, 2));
+  EXPECT_FALSE(streaming::parse_control_packet(bytes + 1, 0));
+  EXPECT_FALSE(streaming::parse_control_packet(bytes + 1, 1));
+  const auto empty = streaming::parse_control_packet(bytes + 1, 2);
+  ASSERT_TRUE(empty);
+  EXPECT_TRUE(empty->payload.empty());
+  const auto message = streaming::parse_control_packet(bytes + 1, 5);
+  ASSERT_TRUE(message);
+  EXPECT_EQ(message->type, type);
+  EXPECT_EQ(message->payload, std::string_view("a\0b", 3));
+}
+
+TEST(ControlPacket, LegacyInputHonorsBigEndianLength) {
+  std::string data("\0\0\0\x10", 4);
+  data.append(16, 'a');
+  for (std::size_t i = 0; i < data.size(); ++i) {
+    EXPECT_FALSE(streaming::parse_input_block(std::string_view(data).substr(0, i), 16));
+  }
+  const auto block = streaming::parse_input_block(data, 16);
+  ASSERT_TRUE(block);
+  EXPECT_EQ(*block, std::string(16, 'a'));
+  data[3] = 15;
+  EXPECT_FALSE(streaming::parse_input_block(data, 16));
+}
+
+TEST(ControlPacket, EncryptedLengthIncludesSequenceAndExcludesPrefix) {
+  std::string data("\x18\0\x04\x03\x02\x01", 6);
+  data.append(20, 'b');
+  for (std::size_t i = 0; i < data.size(); ++i) {
+    EXPECT_FALSE(streaming::parse_encrypted_control(std::string_view(data).substr(0, i), 20));
+  }
+  const auto message = streaming::parse_encrypted_control(data, 20);
+  ASSERT_TRUE(message);
+  EXPECT_EQ(message->seq, 0x01020304u);
+  EXPECT_EQ(message->tagged_cipher, std::string(20, 'b'));
+  data[0] = 23;
+  EXPECT_FALSE(streaming::parse_encrypted_control(data, 20));
+}
 
 TEST(BroadcastSessions, RemovingSessionDoesNotWaitForInFlightSnapshot) {
   streaming::live_broadcast_sessions_t<int> sessions;

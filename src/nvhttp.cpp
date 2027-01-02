@@ -827,7 +827,7 @@ namespace nvhttp {
 #endif
 
     if (appid > 0) {
-      auto err = proc::proc.execute_if_idle(*app, launch_session);
+      auto err = proc::proc.execute_if_idle(*app, launch_session, proc::launch_origin_e::stream);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
         tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");

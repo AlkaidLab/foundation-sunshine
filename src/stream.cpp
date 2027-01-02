@@ -81,6 +81,7 @@ extern "C" {
   #include "usb_stream_tunnel.h"
 #endif
 #include "streaming/broadcast_send.h"
+#include "streaming/control_packet.h"
 #include "streaming/display_recovery.h"
 #include "streaming/dynamic_param_protocol.h"
 #include "streaming/fec.h"
@@ -193,16 +194,7 @@ namespace stream {
   }
 
   namespace {
-    // Pending global cancel state: a cancel is accepted while idle, and an
-    // explicit /cancel arriving while one is pending merges into it. The
-    // terminate intent is sticky: once any accepted request wants the app
-    // terminated, the in-flight cancel ends the app too.
-    enum cancel_state_e : int {
-      cancel_idle = 0,
-      cancel_stop = 1,
-      cancel_stop_and_terminate = 2,
-    };
-    boost::atomic<int> global_cancel_state { cancel_idle };
+    std::atomic<session::cancel_e> global_cancel_state { session::cancel_e::idle };
 
     std::uint32_t
     read_dynamic_param_u32(std::string_view payload, std::size_t offset) {
@@ -508,11 +500,6 @@ namespace stream {
       _host = net::host_create(address_family, _addr, port);
 
       return !(bool) _host;
-    }
-
-    void
-    close() {
-      _host.reset();
     }
 
     // Get session associated with address.
@@ -1250,33 +1237,41 @@ namespace stream {
 
   void
   control_server_t::iterate(std::chrono::milliseconds timeout) {
-    ENetEvent event;
+    ENetEvent event {};
     auto res = enet_host_service(_host.get(), &event, timeout.count());
 
     if (res > 0) {
+      // ENet transfers ownership on receive, even if session lookup fails.
+      net::packet_t packet { event.type == ENET_EVENT_TYPE_RECEIVE ? event.packet : nullptr };
       auto session = get_session(event.peer, event.data);
       if (!session) {
         BOOST_LOG(warning) << "Rejected connection from ["sv << platf::from_sockaddr((sockaddr *) &event.peer->address.address) << "]: it's not properly set up"sv;
+        packet.reset();
         enet_peer_disconnect_now(event.peer, 0);
 
         return;
       }
 
-      session->pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+      const auto ping_timeout = config::stream.ping_timeout;
+      session->pingTimeout = std::chrono::steady_clock::now() + ping_timeout;
       session->last_control_activity_ms.store(steady_now_ms(), std::memory_order_relaxed);
 
       switch (event.type) {
         case ENET_EVENT_TYPE_RECEIVE: {
-          net::packet_t packet { event.packet };
-
-          auto type = *(std::uint16_t *) packet->data;
-          std::string_view payload { (char *) packet->data + sizeof(type), packet->dataLength - sizeof(type) };
-
-          call(type, session, payload, false);
+          if (!packet) return;
+          if (auto message = streaming::parse_control_packet(packet->data, packet->dataLength)) {
+            call(message->type, session, message->payload, false);
+          }
         } break;
-        case ENET_EVENT_TYPE_CONNECT:
+        case ENET_EVENT_TYPE_CONNECT: {
+          // ENet times out unacknowledged reliable sends independently of inbound
+          // activity. Extend both bounds without shortening either ENet default.
+          const auto timeout_ms = static_cast<enet_uint32>(std::max(0ms, ping_timeout).count());
+          enet_peer_timeout(event.peer, 0,
+            std::max<enet_uint32>(ENET_PEER_TIMEOUT_MINIMUM, timeout_ms),
+            std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, timeout_ms));
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
-          break;
+        } break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
           // No more clients to send video data to ^_^
@@ -1287,6 +1282,40 @@ namespace stream {
       }
     }
   }
+
+#ifdef SUNSHINE_TESTS
+  // Exercise session matching and the real CONNECT handler on a private loopback port.
+  std::optional<std::array<std::uint32_t, 3>>
+  test_accepted_peer_timeout() {
+    auto session = std::make_unique<session_t>();
+    session->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+    session->control.connect_data = 0x5E551D01;
+
+    control_server_t server;
+    if (server.bind(net::IPV4, 0)) return std::nullopt;
+    {
+      auto lock = server._sessions.lock();
+      server._sessions->push_back(session.get());
+    }
+
+    net::host_t client { enet_host_create(AF_INET, nullptr, 1, 1, 0, 0) };
+    if (!client || !enet_host_connect(client.get(), &server._host->address, 1, session->control.connect_data)) {
+      return std::nullopt;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      ENetEvent event {};
+      if (enet_host_service(client.get(), &event, 10) < 0) return std::nullopt;
+      net::packet_t packet { event.type == ENET_EVENT_TYPE_RECEIVE ? event.packet : nullptr };
+      server.iterate(10ms);
+      if (const auto peer = session->control.peer) {
+        return std::array<std::uint32_t, 3> { peer->timeoutMinimum, peer->timeoutMaximum, peer->timeoutLimit };
+      }
+    }
+    return std::nullopt;
+  }
+#endif
 
   namespace fec {
     using rs_t = util::safe_ptr<reed_solomon, [](reed_solomon *rs) { reed_solomon_release(rs); }>;
@@ -2147,7 +2176,9 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
-      int32_t *stats = (int32_t *) payload.data();
+      std::int32_t stats[4];
+      if (payload.size() < sizeof(stats)) return;
+      std::memcpy(stats, payload.data(), sizeof(stats));
       auto count = stats[0];
       std::chrono::milliseconds t { stats[1] };
 
@@ -2564,14 +2595,14 @@ namespace stream {
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_INPUT_DATA]"sv;
 
-      auto tagged_cipher_length = util::endian::big(*(int32_t *) payload.data());
-      std::string_view tagged_cipher { payload.data() + sizeof(tagged_cipher_length), (size_t) tagged_cipher_length };
+      const auto tagged_cipher = streaming::parse_input_block(payload, crypto::cipher::tag_size);
+      if (!tagged_cipher) return;
 
       std::vector<uint8_t> plaintext;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.legacy_input_enc_iv;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+      if (cipher.decrypt(*tagged_cipher, plaintext, &iv)) {
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -2580,8 +2611,8 @@ namespace stream {
         return;
       }
 
-      if (tagged_cipher_length >= 16 + iv.size()) {
-        std::copy(payload.end() - 16, payload.end(), std::begin(iv));
+      if (tagged_cipher->size() >= crypto::cipher::tag_size + iv.size()) {
+        std::copy(tagged_cipher->end() - iv.size(), tagged_cipher->end(), std::begin(iv));
       }
 
       input::passthrough(session->input, std::move(plaintext));
@@ -2590,18 +2621,13 @@ namespace stream {
     server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_ENCRYPTED]"sv;
 
-      auto header = (control_encrypted_p) (payload.data() - 2);
-
-      auto length = util::endian::little(header->length);
-      auto seq = util::endian::little(header->seq);
-
-      if (length < (16 + 4 + 4)) {
+      const auto message = streaming::parse_encrypted_control(payload, crypto::cipher::tag_size + sizeof(control_header_v2));
+      if (!message) {
         BOOST_LOG(warning) << "Control: Runt packet"sv;
         return;
       }
 
-      auto tagged_cipher_length = length - 4;
-      std::string_view tagged_cipher { (char *) header->payload(), (size_t) tagged_cipher_length };
+      auto seq = message->seq;
 
       auto &cipher = session->control.cipher;
       auto &iv = session->control.incoming_iv;
@@ -2627,7 +2653,7 @@ namespace stream {
       }
 
       std::vector<uint8_t> plaintext;
-      if (cipher.decrypt(tagged_cipher, plaintext, &iv)) {
+      if (cipher.decrypt(message->tagged_cipher, plaintext, &iv)) {
         // something went wrong :(
 
         BOOST_LOG(error) << "Failed to verify tag"sv;
@@ -2636,8 +2662,10 @@ namespace stream {
         return;
       }
 
-      auto type = *(std::uint16_t *) plaintext.data();
-      std::string_view next_payload { (char *) plaintext.data() + 4, plaintext.size() - 4 };
+      if (plaintext.size() < sizeof(control_header_v2)) return;
+      std::uint16_t type;
+      std::memcpy(&type, plaintext.data(), sizeof(type));
+      std::string_view next_payload { reinterpret_cast<const char *>(plaintext.data() + sizeof(control_header_v2)), plaintext.size() - sizeof(control_header_v2) };
 
       if (type == packetTypes[IDX_ENCRYPTED]) {
         BOOST_LOG(error) << "Bad packet type [IDX_ENCRYPTED] found"sv;
@@ -2647,7 +2675,7 @@ namespace stream {
 
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
-        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
+        plaintext.erase(std::begin(plaintext), std::begin(plaintext) + sizeof(control_header_v2));
         input::passthrough(session->input, std::move(plaintext));
       }
       else {
@@ -3856,7 +3884,7 @@ namespace stream {
 #ifdef _WIN32
           auto address = session->video.peer.address();
           auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
-            platf::qos_data_type_e::video, session->config.videoQosType != 0);
+            platf::qos_data_type_e::video, session->config.video_dscp);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
             // qWAVE always has a valid QoS flow during the port transition.
@@ -3864,7 +3892,7 @@ namespace stream {
             session->video.qos = std::move(refreshed_qos);
             previous_qos.reset();
           }
-          else if (session->config.videoQosType != 0) {
+          else if (session->config.video_dscp) {
             BOOST_LOG(warning) << "endpoint_auto_refresh: video destination changed to " << port
                                << " without a refreshed qWAVE flow";
           }
@@ -4326,7 +4354,7 @@ namespace stream {
 #ifdef _WIN32
           auto address = session->audio.peer.address();
           auto refreshed_qos = platf::enable_socket_qos(sock.native_handle(), address, port,
-            platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+            platf::qos_data_type_e::audio, session->config.audio_dscp);
           if (refreshed_qos) {
             // Create the new flow before releasing the old one so Windows
             // qWAVE always has a valid QoS flow during the port transition.
@@ -4334,7 +4362,7 @@ namespace stream {
             session->audio.qos = std::move(refreshed_qos);
             previous_qos.reset();
           }
-          else if (session->config.audioQosType != 0) {
+          else if (session->config.audio_dscp) {
             BOOST_LOG(warning) << "endpoint_auto_refresh: audio destination changed to " << port
                                << " without a refreshed qWAVE flow";
           }
@@ -4481,19 +4509,21 @@ namespace stream {
     auto video_port = net::map_port(VIDEO_STREAM_PORT);
     auto audio_port = net::map_port(AUDIO_STREAM_PORT);
 
-    if (ctx.control_server.bind(address_family, control_port)) {
-      BOOST_LOG(error) << "Couldn't bind Control server to port ["sv << control_port << "], likely another process already bound to the port"sv;
+    if (ctx.control_server.bind(address_family, control_port)) return -1;
 
-      return -1;
-    }
-
+    const auto bind_addr_str = net::get_bind_address(address_family);
+    const auto family = protocol == udp::v4() ? "IPv4" : "IPv6";
     boost::system::error_code ec;
-    ctx.video_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Video server: "sv << ec.message();
-
+    const auto failed = [&](const char *channel, const char *stage, std::uint16_t port) {
+      BOOST_LOG(error) << channel << " UDP setup failed [stage=" << stage << ' ' << family
+                       << " address=" << bind_addr_str << " port=" << port << "] "
+                       << ec.category().name() << ':' << ec.value() << ' ' << ec.message();
       return -1;
-    }
+    };
+    const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
+    if (ec) return failed("Video", "parse_address", video_port);
+    ctx.video_sock.open(protocol, ec);
+    if (ec) return failed("Video", "open", video_port);
 
     // Set video socket send buffer size (SO_SENDBUF) to 1MB
     try {
@@ -4503,48 +4533,26 @@ namespace stream {
       BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
     }
 
-    auto bind_addr_str = net::get_bind_address(address_family);
-    const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Invalid bind address: "sv << bind_addr_str << " - " << ec.message();
-      return -1;
-    }
-
     ctx.video_sock.bind(udp::endpoint(bind_addr, video_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Video server to port ["sv << video_port << "]: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Video", "bind", video_port);
 
     ctx.audio_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Audio server: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Audio", "open", audio_port);
 
     ctx.audio_sock.bind(udp::endpoint(bind_addr, audio_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Audio server to port ["sv << audio_port << "]: "sv << ec.message();
-
-      return -1;
-    }
+    if (ec) return failed("Audio", "bind", audio_port);
 
 #ifdef _WIN32
     // BOOST-ASIO-NATIVE-NONBLOCKING-192 (Parameters): set the mode for direct WSASendMsg
     // calls without changing asynchronous ping handling. Fail startup if either socket cannot be set.
     ctx.video_sock.native_non_blocking(true, ec);
-    if (!ec) ctx.audio_sock.native_non_blocking(true, ec);
-    if (ec) {
-      BOOST_LOG(error) << "Could not configure nonblocking media sockets: " << ec.message();
-      ctx.video_sock.close(ec);
-      ctx.audio_sock.close(ec);
-      ctx.control_server.close();
-      return -1;
-    }
+    if (ec) return failed("Video", "native_non_blocking", video_port);
+    ctx.audio_sock.native_non_blocking(true, ec);
+    if (ec) return failed("Audio", "native_non_blocking", audio_port);
 #endif
 
+    BOOST_LOG(info) << "Broadcast UDP sockets ready [" << family << " address=" << bind_addr_str
+                    << " control=" << control_port << " video=" << video_port << " audio=" << audio_port << ']';
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
     ctx.video_thread = std::thread { videoBroadcastThread, std::ref(ctx.video_sock) };
@@ -4738,10 +4746,10 @@ namespace stream {
       ref->message_queue_queue->raise(socket_e::video, av_session_id_t { session->video.ping_payload }, nullptr, nullptr);
     });
 
-    // Enable local prioritization and QoS tagging on video traffic if requested by the client
+    // Platforms that support local priority without DSCP still need this call.
     auto address = session->video.peer.address();
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address,
-      session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
+      session->video.peer.port(), platf::qos_data_type_e::video, session->config.video_dscp);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
     BOOST_LOG(debug) << "stream.cpp: session->config.monitor.display_name = [" << (session->config.monitor.display_name.empty() ? "<empty>" : session->config.monitor.display_name) << "]";
@@ -4782,10 +4790,10 @@ namespace stream {
       ref->message_queue_queue->raise(socket_e::audio, av_session_id_t { session->audio.ping_payload }, nullptr, nullptr);
     });
 
-    // Enable local prioritization and QoS tagging on audio traffic if requested by the client
+    // Platforms that support local priority without DSCP still need this call.
     auto address = session->audio.peer.address();
     session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address,
-      session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
+      session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audio_dscp);
 
     if (session->config.audio.codec == audio::CODEC_MAT_LIVE) {
       auto shutdown = session->mail->event<bool>(mail::shutdown);
@@ -4866,36 +4874,56 @@ namespace stream {
       return video_session_count() > 0;
     }
 
+    bool
+    merge_cancel(std::atomic<cancel_e> &pending, cancel_e request) {
+      auto current = pending.load();
+      while (current < request) {
+        if (pending.compare_exchange_weak(current, request)) return current == cancel_e::idle;
+      }
+      return false;
+    }
+
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session, bool terminate_app) {
-      const int desired = terminate_app ? cancel_stop_and_terminate : cancel_stop;
-      int expected = cancel_idle;
-      if (global_cancel_state.compare_exchange_strong(expected, desired, boost::memory_order_acq_rel, boost::memory_order_acquire)) {
+    request_global_cancel(std::string_view source, cancel_e request) {
+      if (merge_cancel(global_cancel_state, request)) {
         BOOST_LOG(info) << source << " accepted; stopping all streaming sessions asynchronously"sv;
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
-          [require_no_video_session]() {
-            // A launch or resume in preparation owns the display and may still publish its ticket;
-            // it must not be terminated underneath.
-            const bool cancel = !require_no_video_session ||
+          []() {
+            // A launch or resume supersedes automatic cancellation only.
+            const bool cancel = global_cancel_state.load() >= cancel_e::tray ||
                                 (video_session_count() == 0 && !rtsp_stream::session_starting());
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
             return cancel;
           },
-          [](bool termination_started) {
+          [request](bool termination_started) {
+            const auto intent = global_cancel_state.exchange(cancel_e::idle);
             if (!termination_started) {
-              // The cancel was superseded (for example by a client resuming);
-              // release the slot so later requests are accepted.
-              global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel);
+              // A manual request can arrive after the automatic predicate
+              // declined but before the exchange. Repost it without the condition.
+              if (request < cancel_e::tray && intent >= cancel_e::tray) {
+                request_global_cancel("Manual cancel after skipped auto-end"sv, intent);
+              }
               return;
             }
 
             try {
-              // Consume the merged intent: an explicit /cancel that arrived
-              // while this cancel was pending upgrades the slot to terminate.
-              if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
+              if (intent == cancel_e::tray) {
+                // A standalone app may have been streamed via /resume. End
+                // its stream without closing it or leaving the tray paused.
+                if (!proc::proc.terminate_stream_app()) {
+                  const auto state = tray_state::get();
+                  if (state.status == tray_state::status_e::paused && !rtsp_stream::session_starting_or_active()) {
+                    tray_state::set_idle(state.app_name);
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+                    system_tray::update_tray_stopped(state.app_name);
+#endif
+                  }
+                }
+              }
+              else if (intent != cancel_e::auto_keep) {
                 // A launch or resume that began after the cancel was decided keeps its application.
                 if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
                   proc::proc.terminate();
@@ -4923,7 +4951,7 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state_if_no_session_starting();
+              display_device::session_t::get().restore_state_if_no_session_starting(intent == cancel_e::tray);
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -4936,10 +4964,6 @@ namespace stream {
           });
       }
       else {
-        // Merge into the in-flight cancel; upgrading to terminate is sticky.
-        if (terminate_app && expected == cancel_stop) {
-          global_cancel_state.compare_exchange_strong(expected, cancel_stop_and_terminate, boost::memory_order_acq_rel, boost::memory_order_acquire);
-        }
         BOOST_LOG(debug) << "Global app cancel is already in progress"sv;
       }
     }
@@ -5154,8 +5178,9 @@ namespace stream {
               stop_reason != stop_reason_e::host_terminate) {
             // An app without a process of its own, like the Desktop entry, has nothing to keep,
             // so ending its stream ends it as well.
-            request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running());
+            const bool terminate = config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running();
+            request_global_cancel("Automatic cancel after the last video session ended"sv,
+              terminate ? cancel_e::auto_terminate : cancel_e::auto_keep);
           }
         }
       }
@@ -5244,7 +5269,11 @@ namespace stream {
       else {
         session.broadcast_ref = broadcast_shared.ref();
       }
-      return session.broadcast_ref ? broadcast_result_e::ready : broadcast_result_e::failed;
+      if (!session.broadcast_ref) {
+        BOOST_LOG(error) << "Broadcast initialization failed. Released UDP resources for the next connection."sv;
+        return broadcast_result_e::failed;
+      }
+      return broadcast_result_e::ready;
     }
 
     int

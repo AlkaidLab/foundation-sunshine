@@ -896,7 +896,7 @@ namespace platf {
     virtual ~mic_t() = default;
   };
 
-  class audio_control_t {
+  class audio_control_t: public std::enable_shared_from_this<audio_control_t> {
   public:
     virtual int
     set_sink(const std::string &sink) = 0;
@@ -915,6 +915,12 @@ namespace platf {
 
     virtual bool
     has_assigned_sink() {
+      return false;
+    }
+
+    /// A playback or capture default still needs a device notification after the last session.
+    virtual bool
+    has_pending_restore() const {
       return false;
     }
 

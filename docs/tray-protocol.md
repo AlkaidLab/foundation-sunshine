@@ -42,6 +42,11 @@ The `owner` field describes the packaged tray strategy (`gui`, `core`, or
 `disabled`). The packaged GUI uses its existing single-instance guard. Version
 1 deliberately does not add a second ownership heartbeat.
 
+The optional boolean `can_end_stream` advertises support for End Stream.
+Enable the action whenever Core is connected and this field is true, even
+when the client list is empty. A launch can change the display layout before
+the RTSP handshake completes. Hide the action if the field is absent.
+
 When `sessions-v1` is advertised, the state includes a `sessions` array:
 
 ```json
@@ -122,11 +127,19 @@ already in progress or stop background Core monitoring.
 
 Only fields relevant to the selected action are required. Supported actions
 are `vdd_create`, `vdd_destroy`, `vdd_toggle_keep_enabled`,
-`vdd_toggle_headless_create`, `clear_app`, `reset_display_device_config`,
+`vdd_toggle_headless_create`, `clear_app`, `end_stream`, `reset_display_device_config`,
 `restart`, `shutdown`, and `notification_ack`. While
 `vdd.awaiting_confirmation` is true,
 the GUI answers with `vdd_confirm_keep`, an `enabled` decision, and the matching
 `operation_id`.
+
+After user confirmation, `end_stream` requests disconnection of all clients,
+termination of a stream-launched app and restoration of the stream's display
+layout. Apps launched independently through the Panel stay open. On an idle
+host with no stream layout, this leaves manually created displays alone.
+Success acknowledges the asynchronous request. Core can defer restoration
+while another session starts. The separate `clear_app` action still targets
+the current managed app regardless of its launch source.
 
 VDD creation is non-interactive inside Core. A graphical provider must obtain
 user confirmation before requesting it. After creation and topology setup, Core

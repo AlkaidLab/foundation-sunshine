@@ -81,6 +81,7 @@ set(SUNSHINE_HOST_SOURCES
     src/audio_devices.cpp src/audio_devices.h
     src/audio_sink_plan.cpp src/audio_sink_plan.h
     src/audio_sink_switch.h
+    src/mic_default_switch.h
     src/mic_mixer.cpp src/mic_mixer.h
     src/process.cpp src/process.h
     src/client_interface.cpp src/client_interface.h

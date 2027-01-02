@@ -86,6 +86,8 @@ TEST_F(TrayStateTest, TouchKeyboardPreferenceFollowsOwningSessions) {
 
 TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   const auto initial_revision = tray_state::get().revision;
+  // The RTSP handshake may never complete after display preparation.
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
   tray_state::set_streaming("Desktop");
   auto state = tray_state::get();
@@ -101,10 +103,12 @@ TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   EXPECT_EQ(state.status, tray_state::status_e::paused);
   EXPECT_EQ(state.icon, "pausing");
   EXPECT_EQ(state.tooltip, "Stream paused: Desktop");
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
   tray_state::set_idle("Desktop");
   state = tray_state::get();
   EXPECT_EQ(state.status, tray_state::status_e::idle);
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
   EXPECT_EQ(state.icon, "default");
   EXPECT_EQ(state.tooltip, "Sunshine");
   EXPECT_EQ(state.app_name, "Desktop");
