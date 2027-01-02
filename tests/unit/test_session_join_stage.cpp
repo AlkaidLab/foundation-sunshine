@@ -1,9 +1,11 @@
+#include "src/streaming/control_sessions.h"
 #include "src/streaming/session_join_stage.h"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -130,4 +132,36 @@ TEST(SessionJoinProgress, CallbackKeepsItsProgressAliveAfterTheSessionReturned) 
   }
   EXPECT_FALSE(weak.expired());
   EXPECT_FALSE(callback().has_value());
+}
+
+TEST(ControlSessions, ShutdownDetachesBeforeAReaderThatAlreadyRetainedTheBroadcast) {
+  struct session_t {};
+  auto session = std::make_shared<session_t>();
+  const std::weak_ptr<session_t> lifetime = session;
+  const auto broadcast = std::make_shared<streaming::control_sessions_t<session_t>>();
+  ASSERT_TRUE(broadcast->add(*session));
+
+  std::promise<void> retained;
+  std::promise<void> resume;
+  auto lookup = std::async(std::launch::async, [&] {
+    const auto pending_request = broadcast;
+    retained.set_value();
+    resume.get_future().wait();
+    const auto lock = pending_request->lock();
+    return (*pending_request)->size();
+  });
+
+  retained.get_future().wait();
+  const auto retiring = broadcast->close();
+  EXPECT_EQ(retiring, (std::vector<session_t *> { session.get() }));
+
+  // RTSP can now finish joining and destroy the session while the reader
+  // retains the broadcaster. The reader checks membership without dereferencing a stale entry.
+  session.reset();
+  EXPECT_TRUE(lifetime.expired());
+  resume.set_value();
+  EXPECT_EQ(lookup.get(), 0u);
+
+  session_t late_session;
+  EXPECT_FALSE(broadcast->add(late_session));
 }
