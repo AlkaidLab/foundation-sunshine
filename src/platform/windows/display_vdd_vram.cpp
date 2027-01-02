@@ -242,6 +242,19 @@ namespace platf::dxgi {
         BOOST_LOG(error) << "[vdd] failed to lock capture texture"sv;
         return capture_e::error;
       }
+      // Never hold the D3D lock across a keyed-mutex wait. Normal borrowed
+      // frames need neither a pipeline switch nor any immediate-context calls.
+      util::safe_ptr<ID3DDeviceContextState, Release<ID3DDeviceContextState>> previous;
+      if (capture_state) {
+        context_lock->Enter();
+        context1->SwapDeviceContextState(capture_state.get(), &previous);
+      }
+      auto restore = util::fail_guard([&]() {
+        if (capture_state) {
+          context1->SwapDeviceContextState(previous.get(), nullptr);
+          context_lock->Leave();
+        }
+      });
       device_ctx->CopyResource(candidate_d3d->capture_texture.get(), source);
       composite_cursor(candidate_d3d->capture_rt.get());
 

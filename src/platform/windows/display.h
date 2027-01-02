@@ -912,6 +912,12 @@ namespace platf::dxgi {
     std::vector<std::shared_ptr<platf::img_t>> vdd_borrow_deferred_images;
     bool vdd_local_cursor_mode_active = false;
 
+    // A copy/cursor fallback must not overwrite the encoder's pipeline state.
+    multithread_t context_lock;
+    util::safe_ptr<ID3D11DeviceContext1, Release<ID3D11DeviceContext1>> context1;
+    util::safe_ptr<ID3DDeviceContextState, Release<ID3DDeviceContextState>> capture_state;
+    std::atomic_bool encoder_claimed {false};
+
     void
     log_vdd_borrow_debug_telemetry();
 
@@ -927,6 +933,12 @@ namespace platf::dxgi {
     snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) override;
     capture_e
     release_snapshot() override;
+
+    bool
+    claim_amf_device(adapter_t::pointer encoder_adapter);
+
+    void
+    clear_amf_context(ID3D11DeviceContext *encoder_context);
 
     // Override HDR queries to use producer-reported metadata from
     // SharedFrameMetadata, instead of querying DXGI on the virtual output

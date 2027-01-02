@@ -1538,7 +1538,42 @@ namespace platf::dxgi {
       cursor_pipeline_ready = false;
       BOOST_LOG(error) << "[vdd] cursor pipeline init failed; continuing without cursor overlay"sv;
     }
+    if (device->GetCreationFlags() & D3D11_CREATE_DEVICE_VIDEO_SUPPORT) {
+      device1_t d1;
+      util::safe_ptr<ID3DDeviceContextState, Release<ID3DDeviceContextState>> clean;
+      if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d1))) &&
+          SUCCEEDED(device_ctx->QueryInterface(IID_PPV_ARGS(&context1))) &&
+          SUCCEEDED(device_ctx->QueryInterface(IID_PPV_ARGS(&context_lock))) &&
+          SUCCEEDED(d1->CreateDeviceContextState(0, &feature_level, 1, D3D11_SDK_VERSION,
+                                                 __uuidof(ID3D11Device), nullptr, &clean))) {
+        context_lock->SetMultithreadProtected(TRUE);
+        // Save cursor bindings before publishing the display to the encoder.
+        context1->SwapDeviceContextState(clean.get(), &capture_state);
+      }
+      if (!capture_state) {
+        BOOST_LOG(warning) << "[vdd] context isolation unavailable, using separate devices"sv;
+      }
+    }
     return 0;
+  }
+
+  bool
+  display_vdd_vram_t::claim_amf_device(adapter_t::pointer encoder_adapter) {
+    // Only the first encoder can own this immediate context. Later encoders
+    // keep using the exported handles, including after a failed first init.
+    return capture_state && encoder_adapter == adapter.get() && !encoder_claimed.exchange(true);
+  }
+
+  void
+  display_vdd_vram_t::clear_amf_context(ID3D11DeviceContext *encoder_context) {
+    if (!encoder_context || !context_lock || device_ctx.get() != encoder_context) {
+      return;
+    }
+
+    context_lock->Enter();
+    encoder_context->ClearState();
+    encoder_context->Flush();
+    context_lock->Leave();
   }
 
   bool
