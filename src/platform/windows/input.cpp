@@ -1383,7 +1383,7 @@ namespace platf {
         break;
       case LI_TOUCH_EVENT_CANCEL:
       case LI_TOUCH_EVENT_CANCEL_ALL:
-        pointerInfo.pointerFlags = buttonFlags | POINTER_FLAG_CANCELED | POINTER_FLAG_CONFIDENCE;
+        pointerInfo.pointerFlags = buttonFlags | POINTER_FLAG_CANCELED;
         break;
       case LI_TOUCH_EVENT_HOVER_LEAVE:
         pointerInfo.pointerFlags = buttonFlags | POINTER_FLAG_CONFIDENCE;
@@ -1423,6 +1423,13 @@ namespace platf {
     }
     else {
       pointerInfo.ButtonChangeType = POINTER_CHANGE_NONE;
+    }
+  }
+
+  void
+  sync_touchpad_button_state(client_input_raw_t *raw, std::uint8_t buttonState) {
+    for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
+      update_touchpad_button_state(raw->touchpadInfo[i].touchInfo.pointerInfo, buttonState);
     }
   }
 
@@ -1486,14 +1493,46 @@ namespace platf {
     perform_touchpad_compaction(raw);
 
     if (raw->activeTouchpadSlots > 0) {
+      // 先注入一帧 REJECT（INRANGE|INCONTACT，不含 CONFIDENCE）声明活跃触点不可信，
+      // 中止 Windows PTP 轻触/手势识别，避免 CANCEL_ALL 被误判为轻触。
+      for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
+        auto &pointerFlags = raw->touchpadInfo[i].touchInfo.pointerInfo.pointerFlags;
+        if (pointerFlags == POINTER_FLAG_NONE) {
+          continue;
+        }
+        const auto buttonFlags = pointerFlags & TOUCHPAD_BUTTON_POINTER_FLAGS;
+        pointerFlags = buttonFlags | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        raw->touchpadInfo[i].touchInfo.touchMask = TOUCH_MASK_NONE;
+      }
+      update_touchpad_frame_timestamps(raw);
+      bool rejectSucceeded = true;
+      if (!inject_synthetic_pointer_input(raw->global, raw->touchpad, raw->touchpadInfo, raw->activeTouchpadSlots)) {
+        rejectSucceeded = false;
+        auto err = GetLastError();
+        BOOST_LOG(warning) << "Failed to reject virtual touchpad input before cancel all: "sv << err;
+      }
+
+      // 再注入一帧 CANCEL（CANCELED，不含 CONFIDENCE）抬起全部触点。
       for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
         populate_touchpad_pointer_info(raw->touchpadInfo[i].touchInfo.pointerInfo, LI_TOUCH_EVENT_CANCEL_ALL, 0.0f, 0.0f, raw->touchpadWidthHimetric, raw->touchpadHeightHimetric);
+        if (rejectSucceeded) {
+          raw->touchpadInfo[i].touchInfo.pointerInfo.ButtonChangeType = POINTER_CHANGE_NONE;
+        }
         raw->touchpadInfo[i].touchInfo.touchMask = TOUCH_MASK_NONE;
       }
       update_touchpad_frame_timestamps(raw);
       if (!inject_synthetic_pointer_input(raw->global, raw->touchpad, raw->touchpadInfo, raw->activeTouchpadSlots)) {
         auto err = GetLastError();
         BOOST_LOG(warning) << "Failed to cancel all virtual touchpad input: "sv << err;
+        // 回退 0x0000（POINTER_FLAG_NONE）重试一次
+        for (UINT32 i = 0; i < raw->activeTouchpadSlots; i++) {
+          raw->touchpadInfo[i].touchInfo.pointerInfo.pointerFlags = POINTER_FLAG_NONE;
+        }
+        update_touchpad_frame_timestamps(raw);
+        if (!inject_synthetic_pointer_input(raw->global, raw->touchpad, raw->touchpadInfo, raw->activeTouchpadSlots)) {
+          auto retryErr = GetLastError();
+          BOOST_LOG(warning) << "Failed to fallback cancel all virtual touchpad input: "sv << retryErr;
+        }
       }
     }
 
@@ -1590,6 +1629,16 @@ namespace platf {
     auto widthHimetric = touchpad_size_to_himetric(deviceWidthMm, DEFAULT_TOUCHPAD_WIDTH_HIMETRIC);
     auto heightHimetric = touchpad_size_to_himetric(deviceHeightMm, DEFAULT_TOUCHPAD_HEIGHT_HIMETRIC);
 
+    if (raw->touchpad &&
+        raw->activeTouchpadSlots == 0 &&
+        eventType != LI_TOUCH_EVENT_CANCEL_ALL &&
+        (raw->touchpadWidthHimetric != widthHimetric || raw->touchpadHeightHimetric != heightHimetric)) {
+      cancel_pending_touchpad_repeat(raw);
+      raw->global->fnDestroySyntheticPointerDevice(raw->touchpad);
+      raw->touchpad = nullptr;
+      raw->touchpadTimestampMs = 0;
+    }
+
     if (!raw->touchpad) {
       if (eventType != LI_TOUCH_EVENT_CANCEL_ALL) {
         BOOST_LOG(info) << "Creating virtual touchpad input device"sv;
@@ -1668,6 +1717,7 @@ namespace platf {
     }
 
     if (touchpad.eventType == LI_TOUCH_EVENT_CANCEL_ALL) {
+      sync_touchpad_button_state(raw, touchpad.buttonState);
       cancel_all_active_touchpad(raw);
       return;
     }
@@ -1709,7 +1759,21 @@ namespace platf {
 
     std::lock_guard lock(raw->touchpadMutex);
 
-    if (!ensure_touchpad_device(raw, touchpad.deviceWidthMm, touchpad.deviceHeightMm, touchpad.contacts[0].eventType)) {
+    bool hasCancelAll = false;
+    for (std::uint8_t i = 0; i < touchpad.contactCount; i++) {
+      if (touchpad.contacts[i].eventType == LI_TOUCH_EVENT_CANCEL_ALL) {
+        hasCancelAll = true;
+        break;
+      }
+    }
+
+    if (!ensure_touchpad_device(raw, touchpad.deviceWidthMm, touchpad.deviceHeightMm, hasCancelAll ? LI_TOUCH_EVENT_CANCEL_ALL : touchpad.contacts[0].eventType)) {
+      return;
+    }
+
+    if (hasCancelAll) {
+      sync_touchpad_button_state(raw, touchpad.buttonState);
+      cancel_all_active_touchpad(raw);
       return;
     }
 
