@@ -11,6 +11,7 @@ import VbCableRow from '../../components/cfg/VbCableRow.vue'
 import NoDefaultOutputNotice from '../../components/cfg/NoDefaultOutputNotice.vue'
 import { useSettingsLive } from '../../composables/useSettingsLive.js'
 import { useAudioDevices } from '../../composables/useAudioDevices.js'
+import { microphoneTestMessage } from '../../utils/microphoneTest.js'
 import { steamDriverState } from '../../utils/audioDevices.js'
 import CfgChoice from '../../components/cfg/CfgChoice.vue'
 import CfgField from '../../components/cfg/CfgField.vue'
@@ -117,30 +118,28 @@ const testMicrophoneRoute = async () => {
       success: result.success === true,
       backend: result.backend || '',
       errorCode: result.error_code || '',
-      messageKey: result.success === true
-        ? (result.mode === 'live'
-            ? 'config.stream_mic_test_success_live'
-            : result.backend === 'usbip_experimental'
-            ? 'config.stream_mic_test_success_usbip'
-            : 'config.stream_mic_test_success')
-        : (
-            result.error_code === 'MIC_TEST_DEVICE_UNAVAILABLE'
-              ? 'config.stream_mic_test_device_unavailable'
-              : result.error_code === 'MIC_USBIP_COMPONENT_UNAVAILABLE'
-                ? 'config.stream_mic_test_usbip_unavailable'
-              : 'config.stream_mic_test_failed'
-          ),
+      live: result.mode === 'live',
+      messageKey: microphoneTestMessage(result),
     }
   } catch {
     micTestResult.value = {
       success: false,
-      messageKey: 'config.stream_mic_test_failed',
+      messageKey: 'config.stream_mic_test_request_failed',
     }
   } finally {
     micTestRunning.value = false
     await refreshMicrophoneStatus({ quiet: true, afterPending: true })
   }
 }
+
+watch(micStatus, (status) => {
+  const last = micTestResult.value
+  if (!last?.live || !status) return
+  const healthy = !!status.active_backend && status.online && !status.error_code
+  if (healthy !== last.success || (status.error_code && status.error_code !== last.errorCode)) {
+    micTestResult.value = null
+  }
+})
 
 watch(microphoneBackend, () => {
   micTestResult.value = null
@@ -208,10 +207,19 @@ onBeforeUnmount(() => {
       <MGroup>
         <CfgSwitch :config="config" k="stream_mic" :on="true" :off="false" def="true" />
         <CfgChoice v-if="platform === 'windows'" :config="config" k="microphone_redirect_backend" :options="micBackends" def="auto" />
-        <CfgSwitch v-if="platform === 'windows' && showUsbipStatus" :config="config" k="usb_mic_default_input" :on="true" :off="false" def="false" />
+        <CfgSwitch
+          v-if="platform === 'windows'"
+          :config="config"
+          k="usb_mic_default_input"
+          :on="true"
+          :off="false"
+          :def="false"
+          :disabled="!showUsbipStatus"
+        />
         <VbCableRow v-if="platform === 'windows'" :vb="audio.vb.value" :loaded="audio.loaded.value" @open-devices="handleOpenDevices" />
         <MItem v-if="platform === 'windows'" action icon="graphic_eq" :title="micTestRunning ? $t('config.stream_mic_testing') : $t('config.stream_mic_test')" :disabled="micTestRunning || microphoneBackend === 'disabled'" @click="testMicrophoneRoute" />
       </MGroup>
+      <MFooter v-if="platform === 'windows' && !showUsbipStatus">{{ $t('config.usb_mic_default_input_requires_usbip') }}</MFooter>
       <MFooter>{{ $t('config.stream_mic_test_how') }}</MFooter>
       <MBanner v-if="platform === 'windows' && showUsbipStatus" tone="info" icon="info">{{ $t('config.microphone_redirect_usbip_warning') }}</MBanner>
       <MBanner v-if="micTestResult" :tone="micTestResult.success ? 'info' : 'error'" :icon="micTestResult.success ? 'check_circle' : 'error'">

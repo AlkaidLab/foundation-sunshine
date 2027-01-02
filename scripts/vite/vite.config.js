@@ -1,6 +1,5 @@
 import fs from 'fs'
 import { resolve } from 'path'
-import { foundationSettings } from './foundationSettings.js'
 import { foundationUiAliases } from './foundationUi.js'
 import { foundationChunkGroups, foundationChunks } from './foundationChunks.js'
 import { compressAssets } from './compressAssets.js'
@@ -69,7 +68,7 @@ export default defineConfig({
       ...foundationUiAliases(foundationUi),
     ],
   },
-  plugins: [foundationSettings(foundationUi), foundationChunks(foundationUi), localeChunks(foundationUi), vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }), ViteEjsPlugin({ header, bootScript }), compressAssets(), ...(privateSourcemaps ? [privateSourcemaps({ dir: privateMapsDir })] : [])],
+  plugins: [foundationChunks(foundationUi), localeChunks(foundationUi), vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }), ViteEjsPlugin({ header, bootScript }), compressAssets(), ...(privateSourcemaps ? [privateSourcemaps({ dir: privateMapsDir })] : [])],
   root: resolve(assetsSrcPath),
   preview: {
     port: 3000,

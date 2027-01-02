@@ -4,7 +4,6 @@ import './fakeDom.js'
 import { doc, findAll, isDisabled, click, textOf } from './fakeDom.js'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import { foundationSettings } from '../../../../../../scripts/vite/foundationSettings.js'
 import { foundationUiAliases } from '../../../../../../scripts/vite/foundationUi.js'
 
 // Mounts a real page of the Web UI (a .vue file with its real components and foundation-ui) with Vue's DOM runtime on the small DOM of fakeDom.js, so a test can open the page, look at what
@@ -29,7 +28,7 @@ export async function startHarness() {
     configFile: false, logLevel: 'silent', appType: 'custom', root: webRoot, server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] },
     resolve: { dedupe: ['vue'], alias: foundationUiAliases(foundationUi) },
     ssr: { noExternal: ['foundation-ui', /^@material\//] },
-    plugins: [foundationSettings(foundationUi), forceClient(vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }))],
+    plugins: [forceClient(vue({ template: { compilerOptions: { isCustomElement: (tag) => tag.startsWith('md-') } } }))],
   })
   const { createApp, nextTick } = require('vue')
   const { createI18n } = require('vue-i18n')
