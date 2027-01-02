@@ -36,7 +36,8 @@ namespace platf::audio {
 
   class virtual_microphone_t {
   public:
-    virtual_microphone_t();
+    /** Keep the live session's opt-in across USB reconnects. Self-tests leave it off. */
+    explicit virtual_microphone_t(bool make_default_input = false);
     ~virtual_microphone_t();
 
     virtual_microphone_t(const virtual_microphone_t &) = delete;

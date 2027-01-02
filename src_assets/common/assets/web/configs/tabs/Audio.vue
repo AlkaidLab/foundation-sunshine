@@ -208,6 +208,7 @@ onBeforeUnmount(() => {
       <MGroup>
         <CfgSwitch :config="config" k="stream_mic" :on="true" :off="false" def="true" />
         <CfgChoice v-if="platform === 'windows'" :config="config" k="microphone_redirect_backend" :options="micBackends" def="auto" />
+        <CfgSwitch v-if="platform === 'windows' && showUsbipStatus" :config="config" k="usb_mic_default_input" :on="true" :off="false" def="false" />
         <VbCableRow v-if="platform === 'windows'" :vb="audio.vb.value" :loaded="audio.loaded.value" @open-devices="handleOpenDevices" />
         <MItem v-if="platform === 'windows'" action icon="graphic_eq" :title="micTestRunning ? $t('config.stream_mic_testing') : $t('config.stream_mic_test')" :disabled="micTestRunning || microphoneBackend === 'disabled'" @click="testMicrophoneRoute" />
       </MGroup>

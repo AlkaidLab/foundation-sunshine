@@ -3,7 +3,7 @@
  * @brief Keep the user's default audio endpoints when a virtual USB audio device arrives.
  *
  * Windows may promote a newly published USB audio endpoint to the default
- * device of its flow.  A virtual device of this product must never change the
+ * device of its flow.  By default, virtual devices should not change the
  * defaults, so its owner records them before the attach and puts back any
  * default that moved onto the device afterwards.  The endpoint is recognised
  * by the hardware id in its instance id; a default the user changed to some
@@ -37,6 +37,43 @@ namespace platf::audio {
     ERole role { eConsole };
     std::wstring id;
   };
+
+  /** No snapshot on even a partial enumeration failure. An empty set is a valid snapshot. */
+  std::optional<std::set<std::wstring>>
+  snapshot_capture_ids();
+
+  /** A reused ID or a missing snapshot requires independent USB identity evidence. */
+  inline bool
+  matches_session_mic(const std::optional<std::set<std::wstring>> &before, const std::wstring &id, bool same_usb_device) {
+    return !id.empty() && (same_usb_device || (before && !before->contains(id)));
+  }
+
+  std::wstring
+  find_virtual_mic_endpoint(std::wstring_view adapter, const std::optional<std::set<std::wstring>> &before);
+
+  /** Each role has its own original device. Never replace a subsequent manual selection. */
+  template <class Current, class Set>
+  bool
+  switch_capture_defaults(const std::vector<default_endpoint> &original, const std::wstring &mic_id,
+    bool restoring, Current current, Set set) {
+    if (mic_id.empty()) return false;
+    bool ok = true;
+    for (const auto &saved : original) {
+      if (saved.flow != eCapture || saved.id.empty() || saved.id == mic_id) continue;
+      const auto &expected = restoring ? mic_id : saved.id;
+      const auto active = current(saved.role);
+      if (active.empty()) {
+        ok = false;
+        continue;
+      }
+      if (active != expected) continue;
+      if (!set(saved.role, restoring ? saved.id : mic_id)) ok = false;
+    }
+    return ok;
+  }
+
+  bool
+  switch_capture_defaults(const std::vector<default_endpoint> &original, const std::wstring &mic_id, bool restoring);
 
   /** The six defaults (render and capture, three roles each) that exist now. */
   std::optional<std::vector<default_endpoint>>

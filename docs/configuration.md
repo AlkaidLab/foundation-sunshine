@@ -981,6 +981,16 @@ provide the desktop of a separate RDP session.
     </tr>
 </table>
 
+### usb_mic_default_input
+
+Windows only. Defaults to `false`. Set `usb_mic_default_input = true` to use Sunshine Virtual Microphone
+as the default recording and communications device while the USB microphone is active. This applies to
+`usbip_experimental` and to `auto` when it selects USB/IP. Applications using the default input can
+receive the client's audio. Applications pinned to another device may require manual selection.
+
+Sunshine attempts to restore each previous capture role before removing the microphone, leaving manual
+changes intact. Playback, VB-CABLE routing and the microphone self-test are unaffected by this option.
+
 ### microphone_redirect_backend
 
 <table>
@@ -992,7 +1002,7 @@ provide the desktop of a separate RDP session.
             `usbip_experimental` creates the host's own USB microphone ("Sunshine Virtual Microphone", USB Audio Class 1.0,
             48 kHz mono) on the in-box usbip-win2 path and feeds it the decoded client microphone stream; applications
             record it as a normal capture device and no VB-CABLE is needed. It does not use a render-to-capture loopback
-            and never changes the Windows default audio devices. `auto` tries the USB microphone first and falls back to VB-CABLE.
+            and preserves the default input unless <code>usb_mic_default_input</code> is enabled. `auto` tries the USB microphone first and falls back to VB-CABLE.
             `disabled` rejects microphone redirection while leaving the Moonlight microphone feature setting intact.
             @note{The USB microphone needs the usbip-win2 host component (`usbip.exe` and its driver). See docs/virtual_microphone.md.}
             @note{This option is only supported on Windows.}

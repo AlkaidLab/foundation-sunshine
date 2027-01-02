@@ -2,11 +2,20 @@
 // Import this first and load the code under test with dynamic imports afterwards.
 import { register } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const root = process.env.FOUNDATION_UI_DIR || resolve(import.meta.dirname, '../../../../../../../ds5-ui-m3e')
+const root = realpathSync(process.env.FOUNDATION_UI_DIR || resolve(import.meta.dirname, '../../../../../../../ds5-ui-m3e'))
 const hook = `
 const root = ${JSON.stringify(pathToFileURL(root + '/').href)}
+import { patchFoundationModule } from ${JSON.stringify(new URL('../../../../../../scripts/vite/foundationSettings.js', import.meta.url).href)}
+export async function load(url, context, next) {
+  const result = await next(url, context)
+  if (url === root + 'src/settings/meta.js' || url === root + 'src/search/index.js') {
+    return { ...result, source: patchFoundationModule(url.slice(root.length + 4), result.source.toString()) }
+  }
+  return result
+}
 export async function resolve(specifier, context, next) {
   const c = /^foundation-ui\\/clients$/.test(specifier)
   if (c) return { url: new URL('src/clients/catalogue.js', root).href, shortCircuit: true }

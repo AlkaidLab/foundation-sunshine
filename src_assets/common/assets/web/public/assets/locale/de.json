@@ -1297,6 +1297,8 @@
     "usb_forwarding_enabled_desc": "Erlaubt Clients, USB-Geräte, die an ihrem eigenen Computer angeschlossen sind, an diesen Host weiterzuleiten. Benötigt den USB/IP-Treiber; nur in einem vertrauenswürdigen Netzwerk verwenden.",
     "usb_forwarding_port": "TCP-Port für USB-Weiterleitung",
     "usb_forwarding_port_hint": "0: automatisch (Hauptport + 7; normalerweise 47996). Mit 1024–65535 überschreiben. Die Clients ermitteln den tatsächlichen Port des Hosts.",
+    "usb_mic_default_input": "USB-Mikrofon als Standardeingang verwenden",
+    "usb_mic_default_input_desc": "Gilt nur bei Verwendung des USB/IP-Mikrofons. Beim Streaming empfangen Apps mit dem Windows-Standardgerät für Aufnahme oder Kommunikation den Ton des Client-Mikrofons. Manuelle Änderungen bleiben erhalten.",
     "usb_wired_get_voidlink": "VoidLink herunterladen",
     "usb_wired_ios_notice": "Streaming per Kabel für iPhone/iPad erfordert den VoidLink-Client",
     "usb_wired_platform_android": "Android",

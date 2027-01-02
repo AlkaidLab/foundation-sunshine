@@ -155,6 +155,7 @@ namespace config {
     bool stream_mic;
     bool install_steam_drivers;
     bool mat_live;  // Use the trusted local capture tool's automatic endpoint.
+    bool usb_mic_default_input = false;  // Temporarily select the USB microphone for Windows capture roles.
   };
 
   constexpr int ENCRYPTION_MODE_NEVER = 0;  // Never use video encryption, even if the client supports it

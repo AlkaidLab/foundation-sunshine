@@ -17,7 +17,7 @@ test('DS1: the settings of the old 音频/视频 are on 显示与视频 or on �
     manual_resolution: ['display', 'modes'], manual_refresh_rate: ['display', 'modes'], dynamic_resolution_follow_display: ['display', 'modes'], vdd_reuse: ['display', 'virtual'], vdd_headless_create: ['display', 'output'],
     vdd_keep_enabled: ['display', 'virtual'], nvenc_vdd_force_vsync: ['display', 'advanced'], max_bitrate: ['display', 'encoders'], minimum_fps_target: ['display', 'advanced'],
     stream_audio: ['audio', 'sound'], audio_sink: ['audio', 'sound'], virtual_sink: ['audio', 'sound'], keep_sink_default: ['audio', 'sound'], install_steam_audio_drivers: ['audio', 'sound'],
-    stream_mic: ['audio', 'microphone'], microphone_redirect_backend: ['audio', 'microphone'], mat_live: ['display', 'advanced'],
+    stream_mic: ['audio', 'microphone'], microphone_redirect_backend: ['audio', 'microphone'], usb_mic_default_input: ['audio', 'microphone'], mat_live: ['display', 'advanced'],
   }
   for (const [key, [tab, place]] of Object.entries(at)) {
     const w = where(key)

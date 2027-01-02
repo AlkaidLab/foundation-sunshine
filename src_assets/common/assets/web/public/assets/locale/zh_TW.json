@@ -1297,6 +1297,8 @@
     "usb_forwarding_enabled_desc": "讓用戶端把自己電腦上連接的 USB 裝置轉送給這台主機。需要 USB/IP 驅動程式；請只在可信任的網路中使用。",
     "usb_forwarding_port": "USB 轉送 TCP 連接埠",
     "usb_forwarding_port_hint": "0：自動（主要連接埠 + 7，通常為 47996）。輸入 1024–65535 以覆寫。用戶端會從主機取得實際連接埠。",
+    "usb_mic_default_input": "串流時將 USB 虛擬麥克風設為預設輸入",
+    "usb_mic_default_input_desc": "僅在實際使用 USB/IP 麥克風時生效。使用 Windows 預設錄音或通訊裝置的應用程式可收到用戶端聲音。串流結束時還原原設定，保留你手動選擇的裝置。",
     "usb_wired_get_voidlink": "下載 VoidLink",
     "usb_wired_ios_notice": "iPhone / iPad 有線串流需使用 VoidLink 用戶端",
     "usb_wired_platform_android": "Android",
