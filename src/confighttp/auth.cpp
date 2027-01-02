@@ -961,16 +961,20 @@ load();
       if (!authenticate(response, request)) return;
 
       const auto token = get_cookie(request, session_cookie_name());
-      const auto query = request->parse_query_string();
+      const auto query = request->parse_query_string_ci();
       const auto all = query.find("all");
       std::size_t revoked = 0;
       bool clears_current = false;
 
-      if (all != query.end() && (all->second == "1" || boost::iequals(all->second, "true"))) {
+      if (request->path_match.size() == 1) {
+        if (query.count("all") != 1 || (all->second != "1" && !boost::iequals(all->second, "true"))) {
+          write_json_error(response, web::StatusCode::bad_request, "Expected all=1");
+          return;
+        }
         revoked = session_store().revoke_all();
         clears_current = true;
       }
-      else if (request->path_match.size() > 1) {
+      else {
         const auto id = request->path_match[1].str();
         if (id.size() == 32) {
           revoked = session_store().revoke_public(id) ? 1 : 0;

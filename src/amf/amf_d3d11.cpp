@@ -845,20 +845,7 @@ namespace amf {
       return false;
     }
 
-
-
-    // Clamp effective LTR slots to what the encoder actually reserves.
-    // When max_ltr_frames == 0 (default), the entire LTR/RFI subsystem becomes
-    // a no-op: the IDR baseline marking, slot rotation, and invalidate handling
-    // below all gate on `effective_ltr_slots > 0`. The fallback for client-side
-    // invalidate_ref_frames in this case is force_idr=true (see video.cpp).
-    effective_ltr_slots = (max_ltr_frames > 0) ? std::min(max_ltr_frames, MAX_LTR_SLOTS) : 0;
-
-    // Reset LTR state
-    for (auto &valid : ltr_slots_valid) valid = false;
-    for (auto &fi : ltr_slot_frame_index) fi = 0;
-    current_ltr_slot = 0;
-    rfi_pending = false;
+    ltr = ltr_state_t(max_ltr_frames);
     hwsurfaces_in_queue = 0;
     avcodec_scheduler.reset();
     consecutive_submit_failures = 0;
@@ -896,7 +883,7 @@ namespace amf {
   void
   amf_d3d11::destroy_encoder() {
     pending_outputs.clear();
-    frame_rfi_flags.clear();
+    rfi_references.clear();
     staged_metadata_units.clear();
     dynamic_metadata.reset();
     luminance_stats = {};
@@ -954,8 +941,17 @@ namespace amf {
     surface->SetCrop(0, 0, encode_width, encode_height);
     surface->SetPts(static_cast<amf_pts>(frame_index));
 
-    // Set per-frame properties
-    bool frame_after_ref_frame_invalidation = false;
+    const auto reference = force_idr ? -1 : ltr.pending_reference();
+    if (reference >= 0) {
+      const auto property = video_format == 0 ? AMF_VIDEO_ENCODER_FORCE_LTR_REFERENCE_BITFIELD :
+                            video_format == 1 ? AMF_VIDEO_ENCODER_HEVC_FORCE_LTR_REFERENCE_BITFIELD :
+                                                AMF_VIDEO_ENCODER_AV1_FORCE_LTR_REFERENCE_BITFIELD;
+      if (surface->SetProperty(property, amf_int64 { 1 } << reference) != AMF_OK) {
+        force_idr = true;
+        result.forced_fallback = true;
+      }
+    }
+
     if (force_idr) {
       if (video_format == 0) {
         surface->SetProperty(AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE, AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR);
@@ -970,75 +966,29 @@ namespace amf {
         surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE, AMF_VIDEO_ENCODER_AV1_FORCE_FRAME_TYPE_KEY);
         surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_INSERT_SEQUENCE_HEADER, true);
       }
-
-      // After IDR, mark LTR slot 0 for RFI baseline
-      if (effective_ltr_slots > 0) {
-        if (video_format == 0) {
-          surface->SetProperty(AMF_VIDEO_ENCODER_MARK_CURRENT_WITH_LTR_INDEX, (amf_int64) 0);
-        }
-        else if (video_format == 1) {
-          surface->SetProperty(AMF_VIDEO_ENCODER_HEVC_MARK_CURRENT_WITH_LTR_INDEX, (amf_int64) 0);
-        }
-        else {
-          surface->SetProperty(AMF_VIDEO_ENCODER_AV1_MARK_CURRENT_WITH_LTR_INDEX, (amf_int64) 0);
-        }
-        ltr_slots_valid[0] = true;
-        ltr_slot_frame_index[0] = frame_index;
-        // Slot 0 is reserved as the permanent IDR baseline. Periodic rotation
-        // begins at slot 1 (or stays at 0 when only a single slot exists, in
-        // which case the baseline must be sacrificed for fresher anchors).
-        current_ltr_slot = (effective_ltr_slots > 1) ? 1 : 0;
-      }
-    }
-    else if (rfi_pending && effective_ltr_slots > 0) {
-      // After RFI: force reference to the saved LTR frame
-      int64_t ltr_bitfield = 1LL << last_rfi_ltr_index;
-
-      if (video_format == 0) {
-        surface->SetProperty(AMF_VIDEO_ENCODER_FORCE_LTR_REFERENCE_BITFIELD, ltr_bitfield);
-      }
-      else if (video_format == 1) {
-        surface->SetProperty(AMF_VIDEO_ENCODER_HEVC_FORCE_LTR_REFERENCE_BITFIELD, ltr_bitfield);
-      }
-      else {
-        surface->SetProperty(AMF_VIDEO_ENCODER_AV1_FORCE_LTR_REFERENCE_BITFIELD, ltr_bitfield);
-      }
-
-      rfi_pending = false;
-      frame_after_ref_frame_invalidation = true;
-    }
-    else if (effective_ltr_slots > 0 && (frame_index % LTR_MARK_INTERVAL) == 0) {
-      // Periodically mark current frame as LTR for future RFI use.
-      // Rotate through slots 1..N-1 so the IDR baseline in slot 0 stays valid
-      // even if every recent periodic anchor lands inside a loss burst. With a
-      // single slot configured, fall back to overwriting slot 0.
-      if (video_format == 0) {
-        surface->SetProperty(AMF_VIDEO_ENCODER_MARK_CURRENT_WITH_LTR_INDEX, (amf_int64) current_ltr_slot);
-      }
-      else if (video_format == 1) {
-        surface->SetProperty(AMF_VIDEO_ENCODER_HEVC_MARK_CURRENT_WITH_LTR_INDEX, (amf_int64) current_ltr_slot);
-      }
-      else {
-        surface->SetProperty(AMF_VIDEO_ENCODER_AV1_MARK_CURRENT_WITH_LTR_INDEX, (amf_int64) current_ltr_slot);
-      }
-      ltr_slots_valid[current_ltr_slot] = true;
-      ltr_slot_frame_index[current_ltr_slot] = frame_index;
-      if (effective_ltr_slots > 1) {
-        current_ltr_slot++;
-        if (current_ltr_slot >= effective_ltr_slots) {
-          current_ltr_slot = 1;  // wrap, skipping the reserved slot 0
-        }
-      }
-      // else: stays at 0 (single-slot fallback)
     }
 
-    frame_rfi_flags[frame_index] = frame_after_ref_frame_invalidation;
+    int mark = ltr.mark(frame_index, force_idr);
+    if (mark >= 0) {
+      const auto property = video_format == 0 ? AMF_VIDEO_ENCODER_MARK_CURRENT_WITH_LTR_INDEX :
+                            video_format == 1 ? AMF_VIDEO_ENCODER_HEVC_MARK_CURRENT_WITH_LTR_INDEX :
+                                                AMF_VIDEO_ENCODER_AV1_MARK_CURRENT_WITH_LTR_INDEX;
+      if (surface->SetProperty(property, static_cast<amf_int64>(mark)) != AMF_OK) mark = -1;
+    }
+
+    auto accepted = [&] {
+      result.submitted = true;
+      ltr.submitted(frame_index, force_idr, mark);
+      if (!force_idr && reference >= 0) rfi_references[frame_index] = reference;
+      if (rfi_references.size() > MAX_TRACKED_FRAMES) rfi_references.erase(rfi_references.begin());
+    };
     stage_dynamic_metadata(frame_index);
 
     ::amf::AMFDataPtr output_data;
     if (avcodec_compat_profile) {
       auto compat = avcodec_scheduler.submit_and_query(encoder, surface);
       res = compat.submit_result;
+      if (compat.submitted) accepted();
 
       if (compat.input_exhausted) {
         BOOST_LOG(warning) << "AMF: AVCodec scheduler SubmitInput still "
@@ -1148,6 +1098,7 @@ namespace amf {
         return result;
       }
     }
+    if (res == AMF_OK || res == AMF_NEED_MORE_INPUT) accepted();
     if (res == AMF_NEED_MORE_INPUT) {
       // Frame consumed but encoder isn't producing output yet (typical during
       // pre-analysis / lookahead warm-up). Per AMF SimpleEncoder sample this
@@ -1209,7 +1160,10 @@ namespace amf {
       --hwsurfaces_in_queue;
     }
     }
-    return make_encoded_frame(output_data);
+    auto output = make_encoded_frame(output_data);
+    output.submitted = result.submitted;
+    output.forced_fallback = result.forced_fallback;
+    return output;
   }
 
   bool
@@ -1263,14 +1217,6 @@ namespace amf {
     }
     result.frame_index = static_cast<uint64_t>(output_pts);
     consecutive_empty_outputs = 0;
-    auto rfi_flag = frame_rfi_flags.find(result.frame_index);
-    if (rfi_flag != frame_rfi_flags.end()) {
-      result.after_ref_frame_invalidation = rfi_flag->second;
-      frame_rfi_flags.erase(rfi_flag);
-    }
-    while (frame_rfi_flags.size() > MAX_TRACKED_FRAMES) {
-      frame_rfi_flags.erase(frame_rfi_flags.begin());
-    }
 
     // Extract encoded bitstream
     ::amf::AMFBufferPtr buffer(output_data);
@@ -1320,6 +1266,25 @@ namespace amf {
       }
     }
 
+    if (ltr.enabled()) {
+      const auto marked_property = video_format == 0 ? AMF_VIDEO_ENCODER_OUTPUT_MARKED_LTR_INDEX :
+                                   video_format == 1 ? AMF_VIDEO_ENCODER_HEVC_OUTPUT_MARKED_LTR_INDEX :
+                                                       AMF_VIDEO_ENCODER_AV1_OUTPUT_MARKED_LTR_INDEX;
+      amf_int64 marked = -1;
+      if (output_data->GetProperty(marked_property, &marked) != AMF_OK) marked = -1;
+      ltr.output(result.frame_index, result.idr, static_cast<int>(marked));
+
+      if (auto it = rfi_references.find(result.frame_index); it != rfi_references.end()) {
+        const auto referenced_property = video_format == 0 ? AMF_VIDEO_ENCODER_OUTPUT_REFERENCED_LTR_INDEX_BITFIELD :
+                                         video_format == 1 ? AMF_VIDEO_ENCODER_HEVC_OUTPUT_REFERENCED_LTR_INDEX_BITFIELD :
+                                                             AMF_VIDEO_ENCODER_AV1_OUTPUT_REFERENCED_LTR_INDEX_BITFIELD;
+        amf_int64 refs = 0;
+        result.after_ref_frame_invalidation = !result.idr &&
+          output_data->GetProperty(referenced_property, &refs) == AMF_OK && refs == (amf_int64 { 1 } << it->second);
+        rfi_references.erase(it);
+      }
+    }
+
     // Statistics feedback logging (only if enabled and at debug level)
     if (statistics_enabled) {
       amf_int64 avg_qp = 0;
@@ -1352,41 +1317,9 @@ namespace amf {
     return result;
   }
 
-  bool
+  video::rfi_result_e
   amf_d3d11::invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) {
-    if (!encoder || effective_ltr_slots <= 0) return false;
-
-    // Find a valid LTR slot whose frame was marked BEFORE the invalidation range.
-    // This ensures we reference a frame that predates the corrupted frames.
-    int best_ltr = -1;
-    uint64_t best_frame = 0;
-    for (int i = 0; i < effective_ltr_slots; i++) {
-      if (ltr_slots_valid[i] && ltr_slot_frame_index[i] < first_frame) {
-        if (best_ltr < 0 || ltr_slot_frame_index[i] > best_frame) {
-          best_ltr = i;
-          best_frame = ltr_slot_frame_index[i];
-        }
-      }
-    }
-
-    if (best_ltr < 0) {
-      BOOST_LOG(warning) << "AMF: RFI failed, no valid LTR frame before frame " << first_frame;
-      return false;
-    }
-
-    // Invalidate all LTR slots that overlap the invalidation range
-    for (int i = 0; i < effective_ltr_slots; i++) {
-      if (ltr_slots_valid[i] && ltr_slot_frame_index[i] >= first_frame && ltr_slot_frame_index[i] <= last_frame) {
-        ltr_slots_valid[i] = false;
-      }
-    }
-
-    last_rfi_ltr_index = best_ltr;
-    rfi_pending = true;
-
-    BOOST_LOG(info) << "AMF: RFI pending, using LTR index " << best_ltr
-                    << " (frame " << best_frame << ") for invalidated frames " << first_frame << "-" << last_frame;
-    return true;
+    return encoder ? ltr.invalidate(first_frame, last_frame) : video::rfi_result_e::unsupported;
   }
 
   // Dynamic bitrate update. Returns true only when the complete budget —
@@ -1570,7 +1503,7 @@ namespace amf {
 
   void
   amf_d3d11::forget_frame(uint64_t frame_index) {
-    frame_rfi_flags.erase(frame_index);
+    rfi_references.erase(frame_index);
     staged_metadata_units.erase(frame_index);
   }
 

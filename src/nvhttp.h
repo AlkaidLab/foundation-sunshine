@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,6 +22,7 @@
 // local includes
 #include "client_family.h"
 #include "crypto.h"
+#include "remote_connect/types.h"
 #include "thread_safe.h"
 
 /**
@@ -70,6 +72,10 @@ namespace nvhttp {
 
   using req_https_t = std::shared_ptr<typename web::ServerBase<SunshineHTTPS>::Request>;
 
+  // Install after registering the paired routes, immediately before starting the listener.
+  void
+  protect_remote_routes(web::Server<SunshineHTTPS> &server, const std::function<bool(const req_https_t &)> &allowed);
+
   /// Return the UUID authenticated by the paired client certificate on this
   /// request's TLS connection. An empty value means no paired identity exists.
   std::string
@@ -83,6 +89,11 @@ namespace nvhttp {
     CLIENTPAIRINGSECRET  ///< Sunshine is in the client pairing secret phase
   };
 
+  struct invite_consent_t {
+    std::string invite_id;
+    std::string pairing_id;
+  };
+
   struct pair_session_t {
     struct {
       std::string uniqueID = {};
@@ -91,6 +102,7 @@ namespace nvhttp {
       client_family::observation_t family_observation = {};
     } client;
 
+    invite_consent_t consent;
     std::unique_ptr<crypto::aes_t> cipher_key = {};
     std::vector<uint8_t> clienthash = {};
 
@@ -109,6 +121,8 @@ namespace nvhttp {
      * @brief used as a security measure to prevent out of order calls
      */
     PAIR_PHASE last_phase = PAIR_PHASE::NONE;
+    std::string peer_address;
+    std::chrono::steady_clock::time_point handshake_deadline {};
   };
 
   /**
@@ -193,6 +207,7 @@ namespace nvhttp {
    */
   struct pending_pair_request_t {
     std::string id;
+    remote_connect::connection_source_t source;
     std::string device_name;
     std::int64_t started_at = 0;  ///< Unix time in seconds.
     std::int64_t expires_at = 0;  ///< Unix time in seconds.
@@ -227,7 +242,7 @@ namespace nvhttp {
    * request_id is empty.
    */
   bool
-  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name);
+  pin_for_pending_request(const std::string &request_id, std::string pin, std::string name, const std::string &approved_invite = {});
 
   /**
    * @brief Reject one pending request and answer its waiting client.
@@ -235,14 +250,19 @@ namespace nvhttp {
   bool
   reject_pending_pair_request(const std::string &request_id);
 
+  void
+  cancel_pending_invite(std::string_view invite_id);
+
 #ifdef SUNSHINE_TESTS
   void
   set_pending_pair_timeout_for_test(std::chrono::milliseconds timeout);
   void
+  set_pair_handshake_timeout_for_test(std::chrono::milliseconds timeout);
+  void
   reset_pairing_sessions_for_test();
   /// Record a completed pairing without the handshake.
   void
-  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family);
+  add_paired_client_for_test(const std::string &name, std::string cert, client_family::record_t family, invite_consent_t consent = {});
 #endif
 
   /**
@@ -287,12 +307,8 @@ namespace nvhttp {
   bool
   client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256);
 
-  bool
-  consume_recent_pairing(const std::string &uuid);
-
-  // Invalidate automatic remote enrollment for one pairing or all pairings.
-  void
-  invalidate_recent_pairings(std::optional<std::string_view> uuid);
+  std::string
+  consume_invite_consent(const std::string &uuid, const std::string &invite_id);
 
   /**
    * @brief Merge request evidence into the family record of one paired client.
@@ -362,10 +378,11 @@ namespace nvhttp {
 
   /**
    * @brief Remove all paired clients.
+   * @return False if saving failed and the pairings were kept.
    * @examples
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void
+  bool
   erase_all_clients();
 }  // namespace nvhttp

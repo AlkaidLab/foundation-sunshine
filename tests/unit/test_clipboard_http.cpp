@@ -41,7 +41,7 @@ namespace {
           completion(connection->closed ? make_error_code(boost::system::errc::broken_pipe) : web::error_code {});
         }
       };
-      channel.begin_stream = [] {};
+      channel.begin_stream = [](bool) {};
       channel.closed = [connection] { return connection->closed; };
       channel.abort = [connection] { connection->closed = true; };
       auto response = std::make_shared<clipboard_http::https_server_t::Response>(*req, std::move(channel));

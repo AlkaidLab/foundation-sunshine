@@ -280,6 +280,15 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
 
 爱发电：[qiin2333](https://www.ifdian.net/a/qiin2333) · [Yundi339](https://www.ifdian.net/a/Yundi339) · [skyhua0224](https://ifdian.net/a/skyhua)
 
+### 基础设施赞助
+
+<a href="https://cubepath.com/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/cubepath-dark.png">
+  <img src="assets/readme/cubepath-light.png" alt="CubePath" width="168">
+</picture></a>
+
+感谢 CubePath 为 Foundation Sunshine 提供云基础设施赞助。 **Hosted on CubePath.**
+
 ## 其他贡献者
 
 感谢所有参与 Foundation 和 Sunshine 上游开发、测试及维护的贡献者。
@@ -423,6 +432,9 @@ macOS 也可使用 [Moonlight V+ for PC](https://github.com/qiin2333/moonlight-q
   <a href="https://github.com/JahsehXL"><img src="https://avatars.githubusercontent.com/u/173983124?v=4&amp;s=80" width="40" height="40" alt="JahsehXL" title="JahsehXL"></a>
   <a href="https://github.com/carfeii"><img src="https://avatars.githubusercontent.com/u/277509339?v=4&amp;s=80" width="40" height="40" alt="carfeii" title="carfeii"></a>
   <a href="https://github.com/asdf-qwert"><img src="https://avatars.githubusercontent.com/u/1550507?v=4&amp;s=80" width="40" height="40" alt="asdf-qwert" title="asdf-qwert"></a>
+  <a href="https://github.com/crwnet"><img src="https://avatars.githubusercontent.com/u/12474679?v=4&amp;s=80" width="40" height="40" alt="crwnet" title="crwnet"></a>
+  <a href="https://github.com/jiangshuai377"><img src="https://avatars.githubusercontent.com/u/77150611?v=4&amp;s=80" width="40" height="40" alt="jiangshuai377" title="jiangshuai377"></a>
+  <a href="https://github.com/Nanpkin"><img src="https://avatars.githubusercontent.com/u/63274913?v=4&amp;s=80" width="40" height="40" alt="Nanpkin" title="Nanpkin"></a>
 </p>
 <!-- CONTRIBUTORS:END -->
 

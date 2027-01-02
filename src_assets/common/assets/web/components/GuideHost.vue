@@ -1,6 +1,7 @@
 <template>
   <MOnboardWindow mode="dialog" :label="locale === 'zh' ? '新手引导' : 'Getting started'" @close="$emit('close')">
     <div class="m-app m-root guide-host">
+      <PinTargetDialog ref="pinTarget" :locale="guideLocale" />
       <MGuideFlow
         v-if="hostProgress"
         :steps="steps"
@@ -21,6 +22,7 @@
 </template>
 
 <script setup>
+import PinTargetDialog from './PinTargetDialog.vue'
 import { computed, inject, onMounted, ref } from 'vue'
 import QRCode from 'qrcode'
 import { MGuideFlow, MOnboardWindow, buildGuideSteps, createHostSaver, hostProgressOf, readProgress, useTelemetryConsent } from 'foundation-ui/vue'
@@ -38,7 +40,8 @@ const shell = inject('webShell', null)
 const seen = readProgress(null, GUIDE_STORAGE_KEY).visited
 const telemetry = useTelemetryConsent({ api: { getJson: (path) => apiJson(path), postJson: (path, body) => apiJson(path, { method: 'POST', body }) } })
 const steps = computed(() => buildGuideSteps({ mode: props.mode, skip: ['account', 'update', ...props.skip, ...(seen.includes('intro') ? ['intro'] : [])] }))
-const { state, callbacks } = useGuide()
+const pinTarget = ref(null)
+const { state, callbacks } = useGuide(() => pinTarget.value?.choose())
 const guideLocale = computed(() => activeLocale.value || props.locale)
 const flowState = computed(() => ({
   ...state,

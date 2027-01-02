@@ -111,6 +111,53 @@ TEST(RemoteConnectLanEnrollment, StrictHexAndStableAddressAssignment) {
   EXPECT_EQ(lan_client_octet(value), lan_client_octet(value));
 }
 
+TEST(RemoteConnectLanEnrollment, ApprovalIsBoundToTheObservedConnection) {
+  lan_enrollment_t sessions;
+  auto id = identity();
+  id.source = { source_kind_e::overlay, "EasyTier", "100.64.10.7", "first" };
+  client_t client;
+  const auto challenge = sessions.issue(id);
+  ASSERT_TRUE(challenge);
+  const auto proof = client.proof(*challenge);
+  auto other = id;
+  other.source.provider = "Other";
+  EXPECT_FALSE(sessions.complete(other, challenge->challenge, client.public_key, proof));
+  const auto proven = sessions.complete(id, challenge->challenge, client.public_key, proof);
+  ASSERT_TRUE(proven);
+  const auto waiting = sessions.request_approval(*proven, challenge->challenge);
+  ASSERT_TRUE(waiting);
+  EXPECT_EQ(waiting->identity.source, id.source);
+  sessions.clear_invite_approvals("different");
+  EXPECT_TRUE(sessions.pending_approval(id.uuid));
+  sessions.clear_invite_approvals("first");
+  EXPECT_FALSE(sessions.approve(id.uuid, waiting->request_id));
+}
+
+TEST(RemoteConnectLanEnrollment, SwitchingNetworksRequiresAFreshApproval) {
+  lan_enrollment_t sessions;
+  auto id = identity();
+  client_t client;
+  id.source = { source_kind_e::lan, "", "192.168.5.7", "" };
+  const auto first = sessions.issue(id);
+  ASSERT_TRUE(first);
+  const auto local = sessions.complete(id, first->challenge, client.public_key, client.proof(*first));
+  ASSERT_TRUE(local);
+  ASSERT_TRUE(sessions.request_approval(*local, first->challenge));
+  ASSERT_TRUE(sessions.approve(id.uuid, first->challenge));
+
+  id.source = { source_kind_e::overlay, "EasyTier", "100.64.10.7", "invite" };
+  const auto next = sessions.issue(id);
+  ASSERT_TRUE(next);
+  const auto remote = sessions.complete(id, next->challenge, client.public_key, client.proof(*next));
+  ASSERT_TRUE(remote);
+  const auto waiting = sessions.request_approval(*remote, next->challenge);
+  ASSERT_TRUE(waiting);
+  EXPECT_FALSE(waiting->approved);
+  EXPECT_EQ(waiting->request_id, next->challenge);
+  EXPECT_EQ(waiting->identity.source, id.source);
+  EXPECT_FALSE(sessions.approve(id.uuid, first->challenge));
+}
+
 TEST(RemoteConnectLanEnrollment, ApprovalIsBoundToProvenKeyAndExpires) {
   auto now = lan_enrollment_t::clock_t::time_point {};
   lan_enrollment_t sessions([&] { return now; });

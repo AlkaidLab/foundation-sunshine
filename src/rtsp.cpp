@@ -20,6 +20,7 @@ extern "C" {
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -45,6 +46,9 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "remote_connect/observations.h"
+#include "remote_connect/service.h"
+#include "telemetry/telemetry.h"
 #include "nvhttp.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
@@ -782,12 +786,7 @@ namespace rtsp_stream {
         return -1;
       }
 
-      next_socket = make_socket();
-
-      acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
-        handle_accept(ec);
-      });
-
+      accept_next();
       return 0;
     }
 
@@ -825,20 +824,28 @@ namespace rtsp_stream {
 
     void
     handle_accept(const boost::system::error_code &ec) {
-      if (streaming::accept_was_cancelled(ec)) {
-        // stop() closes the acceptor, which cancels the pending accept: this is the normal shutdown, not a failure
-        BOOST_LOG(debug) << "RTSP accept cancelled: "sv << ec.message();
+      if (streaming::accept_was_cancelled(ec) || io_context.stopped()) {
         return;
       }
 
       if (ec) {
-        BOOST_LOG(error) << "Couldn't accept incoming connections: "sv << ec.message();
-
-        // Stop server
-        clear();
+        // Only the pending accept failed. Keep active streams and launch tickets intact.
+        next_socket.reset();
+        BOOST_LOG(warning) << "RTSP accept failed ("sv << ec.message() << "), retrying in "sv << retry_delay.count() << " ms"sv;
+        retry_timer.expires_after(retry_delay);
+        retry_delay = std::min(retry_delay * 2, 2000ms);
+        retry_timer.async_wait([this](const boost::system::error_code &timer_error) {
+#ifdef SUNSHINE_TESTS
+          retry_completion_error = timer_error;
+#endif
+          if (!timer_error) {
+            accept_next();
+          }
+        });
         return;
       }
 
+      retry_delay = initial_retry_delay;
       auto socket = std::move(next_socket);
 
       boost::system::error_code remote_ec;
@@ -850,7 +857,12 @@ namespace rtsp_stream {
 
       socket->start(remote_address, config::stream.ping_timeout);
 
-      // Queue another asynchronous accept for the next incoming connection
+      accept_next();
+    }
+
+    void
+    accept_next() {
+      if (io_context.stopped() || !acceptor.is_open()) return;
       next_socket = make_socket();
       acceptor.async_accept(next_socket->sock, [this](const auto &ec) {
         handle_accept(ec);
@@ -1101,22 +1113,35 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Stop the RTSP server.
+     * @brief Wake the RTSP thread without closing the acceptor from another thread.
      */
     void
     stop() {
-      acceptor.close();
       io_context.stop();
+    }
+
+    void
+    close() {
+      retry_timer.cancel();
+      acceptor.close();
       clear();
     }
 
   private:
+#ifdef SUNSHINE_TESTS
+    friend void test_accept_error(const boost::system::error_code &, void (*)(asio::io_context &, tcp::endpoint));
+    friend bool test_shutdown_during_retry();
+    boost::system::error_code retry_completion_error;
+#endif
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
 
     sync_util::sync_t<std::set<std::shared_ptr<stream::session_t>>> _session_slots;
 
     boost::asio::io_context io_context;
     tcp::acceptor acceptor { io_context };
+    static constexpr auto initial_retry_delay = 100ms;
+    std::chrono::milliseconds retry_delay { initial_retry_delay };
+    asio::steady_timer retry_timer { io_context };  // Independent of launch ticket expiration.
     boost::asio::steady_timer raised_timer { io_context };
 
     std::shared_ptr<socket_t> next_socket;
@@ -1292,6 +1317,42 @@ namespace rtsp_stream {
 
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
+
+#ifdef SUNSHINE_TESTS
+  // Drive the real listener on an ephemeral port without touching the global server.
+  void
+  test_accept_error(const boost::system::error_code &ec, void (*probe)(asio::io_context &, tcp::endpoint)) {
+    rtsp_server_t listener;
+    listener.acceptor.open(tcp::v4());
+    listener.acceptor.bind({ asio::ip::address_v4::loopback(), 0 });
+    listener.acceptor.listen();
+    listener.map("OPTIONS"sv, &cmd_option);
+    auto ticket = std::make_shared<launch_session_t>();
+    ticket->id = 1;
+    ticket->rtsp_peer_address = "127.0.0.1";
+    listener._launch_sessions.register_session(ticket, 10s);
+    listener.next_socket = listener.make_socket();
+    listener.handle_accept(ec);
+    probe(listener.io_context, listener.acceptor.local_endpoint());
+    listener.close();
+  }
+
+  bool
+  test_shutdown_during_retry() {
+    rtsp_server_t listener;
+    listener.acceptor.open(tcp::v4());
+    // Keep the retry pending even if a busy test runner pauses before close().
+    listener.retry_delay = 30s;
+    listener.handle_accept(asio::error::no_descriptors);
+    listener.stop();
+    if (!listener.io_context.stopped() || !listener.acceptor.is_open()) return false;
+    listener.close();
+    listener.io_context.restart();
+    if (listener.io_context.run_one_for(1s) != 1) return false;
+    return listener.retry_completion_error == asio::error::operation_aborted &&
+           !listener.acceptor.is_open() && !listener.next_socket;
+  }
+#endif
 
   static bool
   supports_video_ccfb(const launch_session_t &session) {
@@ -1996,8 +2057,9 @@ namespace rtsp_stream {
       BOOST_LOG(debug) << "Moonlight feature flags: 0x" << std::hex << config.mlFeatureFlags
                        << std::dec << ", remote_text_context="
                        << ((config.mlFeatureFlags & ML_FF_REMOTE_TEXT_CONTEXT) != 0);
-      config.audioQosType = getArg("x-nv-aqos.qosTrafficType"sv);
-      config.videoQosType = getArg("x-nv-vqos[0].qosTrafficType"sv);
+      // Keep the same DSCP policy for the initial sockets and any subsequent endpoint refresh.
+      config.audio_dscp = config::stream.use_dscp(getArg("x-nv-aqos.qosTrafficType"sv));
+      config.video_dscp = config::stream.use_dscp(getArg("x-nv-vqos[0].qosTrafficType"sv));
       config.encryptionFlagsEnabled = getArg("x-ss-general.encryptionEnabled"sv);
       const auto ccfb = args.find(CCFB_CLIENT_ATTRIBUTE);
       config.video_ccfb = supports_video_ccfb(session) && session.setup_video && config.controlProtocolType == 13 &&
@@ -2432,6 +2494,29 @@ namespace rtsp_stream {
       respond(sock, session, &option, 503, "Privacy screen unavailable", req->sequenceNumber, {});
       return;
     }
+    if (!session.control_only && telemetry::usage_enabled()) {
+      // Avoid waiting for a core restart or holding the app resume lock during adapter discovery.
+      try {
+        const auto peer = sock.remote_endpoint().address();
+        const auto local = sock.local_endpoint().address();
+#ifdef _WIN32
+        if (session.direct_usb_video) {
+          config.network_path = telemetry::remote::path_e::usb;
+        } else
+#endif
+        {
+          std::unique_lock lock(remote_connect::paired_enrollment_mutex(), std::try_to_lock);
+          if (lock) {
+            const auto tunnel = remote_connect::tunnel_scope();
+            lock.unlock();
+            const auto source = remote_connect::lan_access::classify(local, peer, tunnel);
+            config.network_path = remote_connect::stream_path(source, net::from_address(peer.to_string()) == net::WAN);
+          }
+        }
+      } catch (...) {
+        // Leave the path unknown. Statistics must not reject a session.
+      }
+    }
     std::string announce_payload { payload };
     // Allocate without starting any threads. A rejected resume must never
     // create (and then synchronously tear down) a broadcaster.
@@ -2544,7 +2629,7 @@ namespace rtsp_stream {
         }
       }
 
-      server.clear();
+      server.close();
     } };
 
     // Wait for shutdown

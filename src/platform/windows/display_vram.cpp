@@ -454,7 +454,7 @@ namespace platf::dxgi {
         // Startup dummies have no capture domain. Keep them on the shader path
         // without configuring or disabling VPE before the first real frame.
         const bool vpe_eligible = vpe_converter && !img.dummy;
-        auto &img_ctx = img_ctx_map[img.id];
+        auto &img_ctx = image_context(img);
 
         // Open the shared capture texture with our ID3D11Device
         if (initialize_image_context(img, img_ctx)) {
@@ -1517,6 +1517,18 @@ namespace platf::dxgi {
       }
     };
 
+    encoder_img_ctx_t &
+    image_context(const img_d3d_t &img) {
+      if (!img.borrowed_vdd_texture) {
+        return img_ctx_map[img.id];
+      }
+
+      // A pool image can alternate between owned copies and different VDD slots.
+      // Release its previous private copy when returning to direct capture.
+      img_ctx_map.erase(img.id);
+      return vdd_texture_contexts[img.capture_texture.get()];
+    }
+
     int
     initialize_image_context(const img_d3d_t &img, encoder_img_ctx_t &img_ctx) {
       // If we've already opened the shared texture, we're done
@@ -1558,7 +1570,9 @@ namespace platf::dxgi {
 
       img_ctx.capture_texture_p = img.capture_texture.get();
 
-      img_ctx.img_weak = img.weak_from_this();
+      if (!img.borrowed_vdd_texture) {
+        img_ctx.img_weak = img.weak_from_this();
+      }
 
       return 0;
     }
@@ -2161,6 +2175,11 @@ namespace platf::dxgi {
 
     device_t device;
     device_ctx_t device_ctx;
+
+    // The display keeps each VDD slot texture alive for this device's lifetime.
+    // Pool images can change slots. Cache the import per source texture and
+    // encoder device, but still acquire and return the keyed mutex every frame.
+    std::map<texture2d_t::const_pointer, encoder_img_ctx_t> vdd_texture_contexts;
 
     std::unique_ptr<::amf::amf_vpe_d3d11> vpe_converter;
     std::string vpe_fallback_reason;

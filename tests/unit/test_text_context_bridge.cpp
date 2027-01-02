@@ -3,11 +3,20 @@
  * @brief Correlation and wire-format tests for remote text context.
  */
 
+#include <chrono>
 #include <cstdint>
 #include <deque>
 
 #include "../tests_common.h"
 #include "src/text_context/bridge.h"
+
+namespace text_context {
+  // Each timed case owns its clock and bridge. No process-wide clock override.
+  struct timed_bridge_t {
+    std::chrono::steady_clock::time_point now {};
+    bridge_t bridge {[this] { return now; }};
+  };
+}  // namespace text_context
 
 namespace {
   std::uint16_t read_u16(const text_context::payload_t &bytes, std::size_t offset) {
@@ -649,4 +658,383 @@ TEST(TextContextBridge, RightClickAndScrollCancelThePendingMouseCandidate) {
   bridge.drain_outbound(messages);
   EXPECT_TRUE(messages.empty());
   bridge.session_stopped(sid);
+}
+
+TEST(TextContextBridge, TouchPrefersOneDetailedActivationAcrossObservationOrders) {
+  constexpr text_context::session_id sid = 0x544558544f524445ULL;
+  text_context::timed_bridge_t test;
+  auto &bridge = test.bridge;
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  text_context::observation_t pane;
+  pane.agent_id = "test-agent";
+  pane.generation = 1;
+  pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+  auto editor = pane;
+  editor.source = text_context::source_e::uia;
+  editor.pane_visible = editor.auto_show = false;
+  editor.multiline = true;
+  editor.element_rect = text_context::screen_rect_t {-900, 100, -600, 200};
+  editor.caret_rect = text_context::screen_rect_t {-810, 110, -809, 130};
+
+  for (const std::string order : {"uia only", "uia first", "pane first", "separate batches",
+                                  "cache hit", "cache miss", "pane only"}) {
+    SCOPED_TRACE(order);
+    bridge.session_started(sid);
+    if (order == "cache hit" || order == "cache miss") {
+      auto cached = editor;
+      if (order == "cache miss") {
+        cached.element_rect = text_context::screen_rect_t {100, 100, 400, 200};
+        cached.caret_rect.reset();
+        cached.multiline = false;
+      }
+      EXPECT_FALSE(bridge.observe(cached));
+    }
+    bridge.record_touch(sid, 1, 1, -800, 120, -1000, 0, 1000, 800);
+    bridge.record_touch(sid, 2, 1, -800, 120, -1000, 0, 1000, 800);
+    std::deque<text_context::outbound_msg_t> messages;
+    if (order == "uia first" || order == "uia only") {
+      EXPECT_TRUE(bridge.observe(editor));
+    }
+    if (order != "uia only") bridge.observe(pane);
+    if (order == "separate batches" || order == "pane only") {
+      bridge.drain_outbound(messages);
+      EXPECT_TRUE(messages.empty());
+    }
+    if (order == "pane only") {
+      test.now += std::chrono::milliseconds(180);
+    }
+    else if (order == "pane first" || order == "separate batches" || order == "cache miss") {
+      EXPECT_TRUE(bridge.observe(editor));
+    }
+    bridge.drain_outbound(messages);
+    EXPECT_EQ(messages.size(), 1u);
+    if (messages.size() == 1) {
+      const auto &bytes = messages.front().bytes;
+      EXPECT_EQ(messages.front().target, sid);
+      EXPECT_EQ(read_u32(bytes, 4), 1u);
+      EXPECT_EQ(read_u64(bytes, 8), 1u);
+      EXPECT_EQ(read_u64(bytes, 16), 1u);
+      EXPECT_EQ(read_u32(bytes, 28), 200u);
+      EXPECT_EQ(read_u32(bytes, 32), 120u);
+      EXPECT_EQ(bytes[26], 0);
+      EXPECT_EQ(bytes[27], 0);
+      const bool fallback = order == "pane only";
+      EXPECT_EQ(bytes[24], fallback ? 1 : 2);
+      EXPECT_EQ(read_u16(bytes, 2) & 0x0068, fallback ? 0 : 0x0068);
+      EXPECT_EQ(read_u32(bytes, 36), fallback ? 0u : 100u);
+      EXPECT_EQ(read_u32(bytes, 52), fallback ? 0u : 190u);
+    }
+    editor.multiline = false;
+    EXPECT_FALSE(bridge.observe(editor));
+    editor.multiline = true;
+    messages.clear();
+    bridge.drain_outbound(messages);
+    EXPECT_TRUE(messages.empty());
+    bridge.session_stopped(sid);
+  }
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
+TEST(TextContextBridge, PendingPaneCannotSurviveFocusOrOwnerChanges) {
+  constexpr text_context::session_id sid = 0x5445585450454e44ULL;
+  for (const std::string change : {"stop", "switch", "disable", "disconnect",
+                                   "deactivate", "miss", "new tap", "scroll", "generation"}) {
+    SCOPED_TRACE(change);
+    text_context::timed_bridge_t test;
+    auto &bridge = test.bridge;
+    bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+    bridge.session_started(sid);
+    bridge.record_touch(sid, 1, 1, 200, 120, 0, 0, 800, 600);
+    bridge.record_touch(sid, 2, 1, 200, 120, 0, 0, 800, 600);
+    text_context::observation_t pane;
+    pane.agent_id = "test-agent";
+    pane.generation = 1;
+    pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+    EXPECT_TRUE(bridge.observe(pane));
+    EXPECT_FALSE(bridge.observe(pane));
+    if (change == "stop") {
+      bridge.session_stopped(sid);
+      bridge.session_started(sid);
+    }
+    else if (change == "switch") {
+      bridge.session_started(sid + 1);
+    }
+    else if (change == "disable" || change == "disconnect") {
+      bridge.notify_gui_alive(false, false, change == "disable", false, 1, "test-agent");
+      EXPECT_FALSE(bridge.observe(pane));
+      bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+      EXPECT_FALSE(bridge.observe(pane));
+    }
+    else if (change == "generation") {
+      bridge.notify_gui_alive(true, true, true, true, 2, "test-agent");
+      EXPECT_FALSE(bridge.observe(pane));
+      pane.generation = 2;
+      EXPECT_FALSE(bridge.observe(pane));
+    }
+    else if (change == "new tap") {
+      bridge.record_touch(sid, 1, 2, 400, 150, 0, 0, 800, 600);
+      bridge.record_touch(sid, 2, 2, 400, 150, 0, 0, 800, 600);
+    }
+    else if (change == "scroll") {
+      bridge.cancel_mouse(sid);
+    }
+    else {
+      text_context::observation_t focus;
+      focus.agent_id = pane.agent_id;
+      focus.generation = pane.generation;
+      focus.source = text_context::source_e::uia;
+      focus.active = focus.editable = change == "miss";
+      focus.element_rect = text_context::screen_rect_t {400, 200, 600, 250};
+      EXPECT_FALSE(bridge.observe(focus));
+    }
+    test.now += std::chrono::milliseconds(125);
+    std::deque<text_context::outbound_msg_t> messages;
+    bridge.drain_outbound(messages);
+    EXPECT_TRUE(messages.empty());
+    bridge.session_stopped(sid);
+    bridge.session_stopped(sid + 1);
+    bridge.notify_gui_alive(false, false, false, false, change == "generation" ? 2 : 1, "test-agent");
+  }
+}
+
+TEST(TextContextBridge, LateUiaCannotReuseEarlierTapAfterPaneFallback) {
+  constexpr text_context::session_id sid = 0x544558544c415445ULL;
+  text_context::timed_bridge_t test;
+  auto &bridge = test.bridge;
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  bridge.session_started(sid);
+  for (int i = 1; i <= 2; ++i) {
+    bridge.record_touch(sid, 1, i, 100, 120, 0, 0, 800, 600);
+    bridge.record_touch(sid, 2, i, 100, 120, 0, 0, 800, 600);
+  }
+  text_context::observation_t pane;
+  pane.agent_id = "test-agent";
+  pane.generation = 1;
+  pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+  EXPECT_TRUE(bridge.observe(pane));
+  test.now += std::chrono::milliseconds(150);
+  std::deque<text_context::outbound_msg_t> messages;
+  bridge.drain_outbound(messages);
+  EXPECT_EQ(messages.size(), 1u);
+  if (!messages.empty()) {
+    EXPECT_EQ(read_u64(messages.front().bytes, 16), 2u);
+  }
+
+  text_context::observation_t editor;
+  editor.agent_id = pane.agent_id;
+  editor.generation = pane.generation;
+  editor.source = text_context::source_e::uia;
+  editor.active = editor.editable = true;
+  editor.element_rect = text_context::screen_rect_t {50, 100, 200, 140};
+  EXPECT_FALSE(bridge.observe(editor));
+  bridge.drain_outbound(messages);
+  EXPECT_EQ(messages.size(), 1u);
+  bridge.session_stopped(sid);
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
+TEST(TextContextBridge, CompactSearchNeedsAHitOnTheExpandedField) {
+  constexpr text_context::session_id sid = 0x534541524348ULL;
+  auto &bridge = text_context::bridge_t::instance();
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  text_context::observation_t field;
+  field.agent_id = "test-agent";
+  field.generation = 1;
+  field.source = text_context::source_e::uia;
+  field.active = field.editable = true;
+  field.element_rect = text_context::screen_rect_t {64, 24, 436, 48};
+  for (const auto cause : {text_context::cause_e::remote_touch, text_context::cause_e::remote_mouse}) {
+    bridge.session_started(sid);
+    auto click = [&](int x, int y) {
+      if (cause == text_context::cause_e::remote_touch) {
+        bridge.record_touch(sid, 1, 1, x, y, 0, 0, 460, 540);
+        bridge.record_touch(sid, 2, 1, x, y, 0, 0, 460, 540);
+      }
+      else {
+        bridge.record_mouse_button(sid, false, x, y, 0, 0, 460, 540);
+        bridge.record_mouse_button(sid, true, x, y, 0, 0, 460, 540);
+      }
+    };
+    click(28, 28);  // The icon is outside the newly focused field.
+    EXPECT_FALSE(bridge.observe(field));
+    std::deque<text_context::outbound_msg_t> messages;
+    bridge.drain_outbound(messages);
+    EXPECT_TRUE(messages.empty());
+    click(120, 36);  // No second focus event: hit the cached field.
+    bridge.drain_outbound(messages);
+    EXPECT_EQ(messages.size(), 1u);
+    if (!messages.empty()) {
+      EXPECT_EQ(messages.front().target, sid);
+      EXPECT_EQ(read_u64(messages.front().bytes, 8), 1u);
+      EXPECT_EQ(read_u64(messages.front().bytes, 16), 2u);
+      EXPECT_EQ(messages.front().bytes[25], static_cast<std::uint8_t>(cause));
+      EXPECT_EQ(read_u32(messages.front().bytes, 28), 120u);
+    }
+    bridge.session_stopped(sid);
+  }
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
+TEST(TextContextBridge, PaneMatchedBeforeDeadlineSurvivesDeferredDrain) {
+  constexpr text_context::session_id sid = 0x50414e454c415445ULL;
+  text_context::timed_bridge_t test;
+  auto &bridge = test.bridge;
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  bridge.session_started(sid);
+  bridge.record_touch(sid, 1, 1, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 2, 1, 100, 120, 0, 0, 800, 600);
+  text_context::observation_t pane;
+  pane.agent_id = "test-agent";
+  pane.generation = 1;
+  pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+  test.now += std::chrono::milliseconds(1000);
+  EXPECT_TRUE(bridge.observe(pane));
+  test.now += std::chrono::milliseconds(260);
+  std::deque<text_context::outbound_msg_t> messages;
+  bridge.drain_outbound(messages);
+  EXPECT_FALSE(bridge.observe(pane));
+  bridge.drain_outbound(messages);
+  EXPECT_EQ(messages.size(), 1u);
+  if (!messages.empty()) {
+    EXPECT_EQ(messages.front().target, sid);
+    EXPECT_EQ(read_u64(messages.front().bytes, 16), 1u);
+    EXPECT_EQ(messages.front().bytes[24], static_cast<std::uint8_t>(text_context::source_e::input_pane));
+  }
+  bridge.session_stopped(sid);
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
+TEST(TextContextBridge, UiaHitInheritsOnlyTheReservedTapAcrossTheMatchDeadline) {
+  using namespace std::chrono_literals;
+  constexpr text_context::session_id sid = 0x5549414c415445ULL;
+  constexpr text_context::session_id mouse_sid = sid + 1;
+  text_context::timed_bridge_t test;
+  auto &bridge = test.bridge;
+  bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+  bridge.session_started(sid);
+  bridge.session_started(mouse_sid);
+  // The other session's mouse click has the same coordinates and token.
+  // Backdating every candidate would make the UIA hit ambiguous.
+  bridge.record_mouse_button(mouse_sid, false, 100, 120, 0, 0, 800, 600);
+  bridge.record_mouse_button(mouse_sid, true, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 1, 1, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 2, 1, 100, 120, 0, 0, 800, 600);
+  const auto up = test.now;
+  text_context::observation_t pane;
+  pane.agent_id = "test-agent";
+  pane.generation = 1;
+  pane.active = pane.editable = pane.pane_visible = pane.auto_show = true;
+  auto editor = pane;
+  editor.source = text_context::source_e::uia;
+  editor.pane_visible = editor.auto_show = false;
+  editor.multiline = true;
+  editor.element_rect = text_context::screen_rect_t {50, 100, 200, 140};
+  editor.caret_rect = text_context::screen_rect_t {91, 105, 92, 130};
+
+  // The edge arrives inside the 1200 ms window. The detail arrives
+  // outside it, but before the reserved fallback has been drained.
+  test.now = up + 1150ms;
+  EXPECT_TRUE(bridge.observe(pane));
+  test.now = up + 1220ms;
+  EXPECT_TRUE(bridge.observe(editor));
+  std::deque<text_context::outbound_msg_t> messages;
+  bridge.drain_outbound(messages);
+  EXPECT_EQ(messages.size(), 1u);
+  if (!messages.empty()) {
+    const auto &bytes = messages.front().bytes;
+    EXPECT_EQ(messages.front().target, sid);
+    EXPECT_EQ(bytes[24], static_cast<std::uint8_t>(text_context::source_e::uia));
+    EXPECT_EQ(read_u64(bytes, 8), 1u);
+    EXPECT_EQ(read_u64(bytes, 16), 1u);
+    EXPECT_EQ(read_u16(bytes, 2) & 0x0068, 0x0068);
+    EXPECT_EQ(read_u32(bytes, 36), 50u);
+    EXPECT_EQ(read_u32(bytes, 52), 91u);
+  }
+  messages.clear();
+  test.now = up + 1300ms;
+  bridge.drain_outbound(messages);
+  EXPECT_TRUE(messages.empty());
+  bridge.session_stopped(mouse_sid);
+  bridge.session_stopped(sid);
+  // An edge that first arrives after the deadline cannot reserve a tap.
+  bridge.session_started(sid);
+  bridge.record_touch(sid, 1, 2, 100, 120, 0, 0, 800, 600);
+  bridge.record_touch(sid, 2, 2, 100, 120, 0, 0, 800, 600);
+  test.now += 1201ms;
+  EXPECT_FALSE(bridge.observe(pane));
+  EXPECT_FALSE(bridge.observe(editor));
+  test.now += 150ms;
+  bridge.drain_outbound(messages);
+  EXPECT_TRUE(messages.empty());
+  bridge.session_stopped(sid);
+  bridge.notify_gui_alive(false, false, false, false, 1, "test-agent");
+}
+
+TEST(TextContextBridge, ObserverResetKeepsOnlyDeactivationOfDispatchedFocus) {
+  constexpr text_context::session_id sid = 0x5245534554554941ULL;
+  auto &bridge = text_context::bridge_t::instance();
+  auto click = [&](int x) {
+    bridge.record_mouse_button(sid, false, x, 120, 0, 0, 800, 600);
+    bridge.record_mouse_button(sid, true, x, 120, 0, 0, 800, 600);
+  };
+  for (const std::string scenario : {"close later", "close queued", "replacement queued", "replacement closed", "transfer queued", "never drained"}) {
+    SCOPED_TRACE(scenario);
+    bridge.notify_gui_alive(true, true, true, true, 1, "test-agent");
+    bridge.session_started(sid);
+    text_context::observation_t editor;
+    editor.agent_id = "test-agent";
+    editor.generation = 1;
+    editor.source = text_context::source_e::uia;
+    editor.active = editor.editable = true;
+    editor.element_rect = text_context::screen_rect_t {50, 100, 200, 140};
+    click(100);
+    EXPECT_TRUE(bridge.observe(editor));
+    std::deque<text_context::outbound_msg_t> messages;
+    if (scenario != "never drained") {
+      bridge.drain_outbound(messages);
+      EXPECT_EQ(messages.size(), 1u);
+      messages.clear();
+    }
+    auto close = editor;
+    close.editable = false;
+    close.element_rect = text_context::screen_rect_t {300, 100, 400, 140};
+    const bool replacement = scenario == "replacement queued" || scenario == "replacement closed";
+    if (replacement) click(120);
+    const bool close_queued = scenario == "close queued" || scenario == "replacement closed";
+    if (close_queued) {
+      click(350);
+      EXPECT_TRUE(bridge.observe(close));
+    }
+    if (scenario == "transfer queued") {
+      // Both sessions start at activation 1. Only the old session's
+      // deactivation should survive the reset, not the cached activation.
+      bridge.session_started(sid + 1);
+      bridge.record_mouse_button(sid + 1, false, 100, 120, 0, 0, 800, 600);
+      bridge.record_mouse_button(sid + 1, true, 100, 120, 0, 0, 800, 600);
+    }
+    bridge.notify_gui_alive(true, true, true, true, 2, "test-agent");
+    if (!close_queued && scenario != "transfer queued") {
+      click(350);
+      close.generation = 2;
+      EXPECT_EQ(bridge.observe(close), scenario != "never drained");
+    }
+    bridge.drain_outbound(messages);
+    EXPECT_EQ(messages.size(), scenario == "never drained" ? 0u : 1u);
+    if (!messages.empty()) {
+      EXPECT_EQ(messages.front().target, sid);
+      EXPECT_EQ(read_u16(messages.front().bytes, 2) & 0x0002, 0);
+      EXPECT_EQ(read_u64(messages.front().bytes, 8), 1u);
+      if (scenario == "replacement closed") {
+        EXPECT_GT(read_u32(messages.front().bytes, 4), 2u);
+        EXPECT_EQ(read_u64(messages.front().bytes, 16), 1u);
+      }
+      else {
+        EXPECT_EQ(read_u32(messages.front().bytes, 4), replacement ? 3u : 2u);
+      }
+    }
+    if (scenario == "transfer queued") bridge.session_stopped(sid + 1);
+    bridge.session_stopped(sid);
+    bridge.notify_gui_alive(false, false, false, false, 2, "test-agent");
+    bridge.notify_gui_alive(false, false, false, false, 1, "stopped-agent");
+  }
 }

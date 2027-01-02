@@ -24,6 +24,13 @@
 #include "utility.h"
 
 namespace proc {
+  enum class launch_origin_e { standalone, stream };
+
+  constexpr bool
+  can_terminate_from_tray(launch_origin_e origin, bool session_starting) {
+    return origin == launch_origin_e::stream && !session_starting;
+  }
+
   using file_t = util::safe_ptr_v2<FILE, int, fclose>;
 
   typedef config::prep_cmd_t cmd_t;
@@ -97,7 +104,10 @@ namespace proc {
         _apps(std::move(apps)) {}
 
     int
-    execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
+    execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session, launch_origin_e origin);
+
+    bool
+    terminate_stream_app();
 
     /**
      * @return `_app_id` if a process is running, otherwise returns `0`
@@ -190,6 +200,7 @@ namespace proc {
     std::string instance_id() const;
 
     int _app_id;
+    launch_origin_e _launch_origin = launch_origin_e::standalone;
 
     std::string _apps_etag;
 

@@ -6,9 +6,12 @@
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 
 namespace telemetry {
+
+  using write_permission_t = std::function<std::unique_lock<std::mutex>()>;
 
   /** The answer of one POST: the HTTP status (0: nothing answered) and the seconds a 429 or 503 asked to wait (Retry-After; 0: not given). */
   struct post_result_t {
@@ -26,6 +29,6 @@ namespace telemetry {
    * @return the HTTP status, 0 when nothing answered (no route, timeout, refused, TLS failure, a bad URL), and the Retry-After of the answer. Never throws.
    */
   post_result_t post_once(const std::string &url, const std::string &content_type, const std::string &body, const std::string &user_agent, long timeout_s = 10, long connect_timeout_s = 5,
-    const std::function<void(int family, std::uintptr_t native_handle)> &on_socket_open = {});
+    const std::function<void(int family, std::uintptr_t native_handle)> &on_socket_open = {}, const write_permission_t &acquire_write_permission = {});
 
 }  // namespace telemetry

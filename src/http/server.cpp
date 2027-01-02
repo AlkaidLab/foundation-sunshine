@@ -249,9 +249,10 @@ namespace web::detail {
     std::string certificate_sha256;
     tcp::endpoint remote, local;
     std::atomic_bool closed { false };
+    std::atomic_bool read_ended { false };
     bool streaming = false, probe_pending = false, finishing = false;
     net::steady_timer response_timer;
-    std::array<char, 1> probe {};
+    std::array<char, 1024> probe {};
     struct Write {
       std::string bytes;
       Completion callback;
@@ -392,6 +393,10 @@ namespace web::detail {
         self->reject(413);
         co_return;
       }
+      if (!valid_request_target(self->parser->get().target())) {
+        self->reject(400);
+        co_return;
+      }
       self->parser->body_limit(limit - header_bytes);
       self->request->header_read_time = std::chrono::system_clock::now();
       const auto expect = self->parser->get()[http::field::expect];
@@ -417,10 +422,6 @@ namespace web::detail {
       const auto &message = self->parser->get();
       self->request->method = message.method_string();
       const std::string target(message.target());
-      if (target.empty() || target.front() != '/' || target.find('#') != std::string::npos) {
-        self->reject(400);
-        co_return;
-      }
       const auto query = target.find('?');
       self->request->path = target.substr(0, query);
       self->request->query_string = query == std::string::npos ? "" : target.substr(query + 1);
@@ -499,10 +500,12 @@ namespace web::detail {
           }
           if (!accepted) write->complete(net::error::operation_aborted);
         },
-        [self] {
+        [self](bool deferred) {
           std::lock_guard lock(self->owner->setup_mutex);
-          if (!self->closed && !self->owner->stopping) net::post(self->stream.get_executor(), [self] { self->begin_stream(); });
+          if (!self->closed && !self->owner->stopping)
+            net::post(self->stream.get_executor(), [self, deferred] { self->begin_stream(deferred); });
         },
+        [self] { return bool(self->read_ended); },
         [self] { return bool(self->closed) || bool(self->owner->stopping); },
         [self] {
           std::lock_guard lock(self->owner->setup_mutex);
@@ -524,18 +527,31 @@ namespace web::detail {
       }
     }
     void
-    begin_stream() {
+    begin_stream(bool deferred) {
       if (closed || streaming) return;
       streaming = true;
-      response_timer.cancel();
-      if (buffer.size()) return close();  // SSE does not admit pipelined requests.
+      response_timer.cancel();  // Long-lived responses enforce their own deadline.
+      if (!deferred && buffer.size()) return close();  // SSE does not admit pipelined input.
       beast::get_lowest_layer(stream).expires_never();
+      // The first deferred reply will close the connection. Never dispatch
+      // pipelined input, but do not discard the reply just because it arrived.
+      const auto limit = owner->config.header_limit;
+      if (buffer.size() < limit) probe_peer(deferred, limit - buffer.size());
+    }
+    void
+    probe_peer(bool deferred, std::size_t remaining) {
       probe_pending = true;
       auto self = this->shared_from_this();
-      stream.async_read_some(net::buffer(probe), [self](error_code ec, auto) {
+      stream.async_read_some(net::buffer(probe, remaining), [self, deferred, remaining](error_code ec, std::size_t bytes) {
         self->probe_pending = false;
         if (self->finishing && !self->closed)
           self->shutdown();
+        else if (deferred && !ec && !self->closed) {
+          // Bound the amount discarded while waiting for the operator.
+          if (bytes && bytes < remaining) self->probe_peer(true, remaining - bytes);
+        }
+        else if (deferred && !Tls && ec == net::error::eof)
+          self->read_ended = true;  // The peer can still read our response.
         else
           self->close(ec ? ec : net::error::operation_aborted);
       });

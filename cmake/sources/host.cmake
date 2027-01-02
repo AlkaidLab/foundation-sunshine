@@ -38,7 +38,7 @@ set(SUNSHINE_HOST_SOURCES
     src/display_device/vdd_mode_list.h
     src/display_device/vdd_settings.cpp src/display_device/vdd_settings.h
     src/display_device/display_device.h
-    src/display_device/vdd_control_ioctl.h
+    src/display_device/vdd_control_ioctl.h src/display_device/vdd_idle_restart.h
 
     # src
     src/upnp.cpp src/upnp.h
@@ -81,6 +81,7 @@ set(SUNSHINE_HOST_SOURCES
     src/audio_devices.cpp src/audio_devices.h
     src/audio_sink_plan.cpp src/audio_sink_plan.h
     src/audio_sink_switch.h
+    src/mic_default_switch.h
     src/mic_mixer.cpp src/mic_mixer.h
     src/process.cpp src/process.h
     src/client_interface.cpp src/client_interface.h
@@ -150,7 +151,6 @@ set(SUNSHINE_HOST_SOURCES
     src/file_mapping/file_mapping_ws_server.cpp src/file_mapping/file_mapping_ws_server.h
     src/file_mapping/service.cpp src/file_mapping/service.h
     src/file_mapping/config_http.cpp src/file_mapping/config_http.h
-    src/file_mapping/file_mapping_base64.h
 
     # src/remote_usb
     src/remote_usb/loopback_usbip_bridge.cpp src/remote_usb/loopback_usbip_bridge.h
@@ -221,6 +221,7 @@ set(SUNSHINE_HOST_SOURCES
     src/streaming/frame_rate_tracker.h
 
     # src/remote_connect
+    src/remote_connect/connector_status.cpp src/remote_connect/connector_status.h
     src/remote_connect/core_config.cpp src/remote_connect/core_config.h
     src/remote_connect/credential_transaction.cpp src/remote_connect/credential_transaction.h
     src/remote_connect/device_authorization.cpp src/remote_connect/device_authorization.h

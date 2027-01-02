@@ -6,7 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "src/file_mapping/file_mapping_base64.h"
+#include "src/http/types.h"
 
 namespace remote_connect::core_config {
   namespace {
@@ -84,29 +84,33 @@ namespace remote_connect::core_config {
   }
 
   std::optional<std::string>
-  render_credentials(const std::vector<std::string> &keys_hex, std::int64_t now_unix) {
-    std::vector<public_key_t> keys;
-    keys.reserve(keys_hex.size());
-    for (const auto &text : keys_hex) {
-      const auto key = key_from_hex(text);
-      // All zero bytes are nobody's public key, and the device record never
-      // holds them: they are refused like a malformed key.
-      if (!key) return std::nullopt;
-      keys.push_back(*key);
-    }
-
+  render_credentials(const std::vector<std::string> &keys_hex, std::int64_t now_unix,
+                     const std::optional<invitation_t> &invite) {
     nlohmann::json file = nlohmann::json::object();
-    for (std::size_t index = 0; index < keys.size(); ++index) {
-      const auto &bytes = keys[index];
+    const auto add = [&](const std::string &text, std::int64_t expiry) {
+      const auto bytes = key_from_hex(text);
+      if (!bytes) {
+        return false;
+      }
       nlohmann::json entry = nlohmann::json::object();
-      entry["pubkey"] = file_mapping::base64::encode(bytes.data(), bytes.size());
+      entry["pubkey"] = web::encode_base64(*bytes);
       entry["groups"] = nlohmann::json::array();
       entry["allow_relay"] = false;
       entry["allowed_proxy_cidrs"] = nlohmann::json::array();
       entry["reusable"] = false;
-      entry["expiry_unix"] = credential_expiry_unix;
+      entry["expiry_unix"] = expiry;
       entry["created_at_unix"] = now_unix;
-      file[keys_hex[index]] = std::move(entry);
+      file[text] = std::move(entry);
+      return true;
+    };
+    for (const auto &key : keys_hex) {
+      if (!add(key, credential_expiry_unix)) {
+        return std::nullopt;
+      }
+    }
+    if (invite && (invite->expiry_unix <= now_unix || file.contains(invite->public_key_hex) ||
+                   !add(invite->public_key_hex, invite->expiry_unix))) {
+      return std::nullopt;
     }
     return file.dump(2) + "\n";
   }

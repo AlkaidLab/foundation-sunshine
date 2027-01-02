@@ -17,6 +17,9 @@
 #include "display_device/parsed_config.h"
 #include "display_device/session.h"
 #include "display_device/vdd_capability.h"
+#ifdef _WIN32
+  #include "display_device/vdd_ioctl.h"
+#endif
 #include "hdr/session_target.h"
 #include "logging.h"
 #include "telemetry/telemetry.h"
@@ -313,6 +316,9 @@ namespace nvhttp::stream_start {
         return false;
       }
 
+#ifdef _WIN32
+      if (!display_device::vdd_ioctl::wait_for_idle_restart()) return false;
+#endif
       const auto state = display_device::vdd_capability::query_state();
       if (state != display_device::vdd_capability::state_e::ready) {
         BOOST_LOG(info) << "Skipping automatic VDD fallback, driver state: "
@@ -343,6 +349,13 @@ namespace nvhttp::stream_start {
         return true;
       }
 
+#ifdef _WIN32
+      if (!display_device::vdd_ioctl::wait_for_idle_restart()) {
+        set_sunshine_error(tree, 503, "The virtual display driver is restarting.",
+          "VDD_DRIVER_RESTARTING", "Reconnect in a moment.", "retry", "display", "vdd_preflight", true);
+        return false;
+      }
+#endif
       const auto detail = display_device::vdd_capability::query_detail();
       const auto state = detail.state;
       using state_e = display_device::vdd_capability::state_e;

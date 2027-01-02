@@ -19,6 +19,7 @@
 #include <rs.h>
 
 // local includes
+#include "audio.h"
 #include "build_info.h"
 #include "client_fingerprint.h"
 #include "confighttp.h"
@@ -903,6 +904,7 @@ main(int argc, char *argv[]) {
   // the sessions have ended: the last events go to the disk queue (no wait for the network) and the sender stops
   telemetry::stop();
 
+  audio::shutdown_audio_control();
   task_pool.stop();
   task_pool.join();
 
