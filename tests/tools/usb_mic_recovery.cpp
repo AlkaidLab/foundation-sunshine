@@ -81,7 +81,7 @@ namespace platf {
     std::wstring
     find_virtual_mic_endpoint(std::wstring_view, const std::optional<std::set<std::wstring>> &) { return {}; }
     bool
-    switch_capture_defaults(const std::vector<default_endpoint> &, const std::wstring &, bool) { return false; }
+    switch_capture_defaults(const std::vector<default_endpoint> &, const std::wstring &, bool, std::set<ERole> *) { return false; }
     bool
     restore_default_endpoints(const std::vector<default_endpoint> &, std::initializer_list<std::wstring_view>,
       const std::set<std::wstring> *) { return false; }

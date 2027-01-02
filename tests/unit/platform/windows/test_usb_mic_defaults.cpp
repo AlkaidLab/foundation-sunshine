@@ -26,12 +26,12 @@ namespace {
     int writes = 0;
 
     bool
-    apply(bool restoring, ERole fail = ERole_enum_count) {
+    apply(bool restoring, ERole fail = ERole_enum_count, std::set<ERole> *acquired = nullptr) {
       return switch_capture_defaults(saved, mic, restoring, [&](ERole role) { return inputs.at(role); }, [&](ERole role, const std::wstring &id) {
         ++writes;
         if (role == fail) return false;
         inputs.at(role) = id;
-        return true; });
+        return true; }, acquired);
     }
   };
 
@@ -55,30 +55,59 @@ namespace {
 
   TEST_F(UsbMicDefaults, ReconnectPreservesOnlyTheRolesTheUserChanged) {
     capture_selection_t session;
-    EXPECT_TRUE(session.preserved_roles(saved).empty());
-    ASSERT_EQ(session.eligible->size(), 3U);
+    EXPECT_EQ(session.plan(saved).select.size(), 3U);
     saved[1].id = L"manual";
-    auto preserved = session.preserved_roles(saved);
-    ASSERT_EQ(preserved.size(), 1U);
-    EXPECT_EQ(preserved.front().role, eConsole);
-    EXPECT_EQ(preserved.front().id, L"manual");
-    EXPECT_EQ(session.eligible->size(), 2U);
+    const auto plan = session.plan(saved);
+    ASSERT_EQ(plan.preserve.size(), 1U);
+    EXPECT_EQ(plan.preserve.front().role, eConsole);
+    EXPECT_EQ(plan.preserve.front().id, L"manual");
+    EXPECT_EQ(plan.select.size(), 2U);
     saved[1].id = L"desk";
-    EXPECT_EQ(session.preserved_roles(saved).size(), 1U);
+    EXPECT_EQ(session.plan(saved).preserve.size(), 1U);
     capture_selection_t next_session;
-    EXPECT_TRUE(next_session.preserved_roles(saved).empty());
+    EXPECT_TRUE(next_session.plan(saved).preserve.empty());
   }
 
   TEST_F(UsbMicDefaults, ManualReturnToOriginalInputSurvivesReconnect) {
     capture_selection_t session;
-    EXPECT_TRUE(session.preserved_roles(saved).empty());
+    EXPECT_TRUE(session.plan(saved).preserve.empty());
+    ASSERT_TRUE(apply(false, ERole_enum_count, &session.acquired));
     auto active = saved;
     active[2].id = mic;
     active[3].id = mic;
     session.remember_overrides(active, mic);
-    const auto preserved = session.preserved_roles(saved);
+    const auto preserved = session.plan(saved).preserve;
     ASSERT_EQ(preserved.size(), 1U);
     EXPECT_EQ(preserved.front().role, eConsole);
+  }
+
+  TEST_F(UsbMicDefaults, FailedSwitchIsRetriedButManualChangeAfterPromotionIsKept) {
+    capture_selection_t session;
+    ASSERT_EQ(session.plan(saved).select.size(), 3U);
+    inputs[eCommunications] = mic;  // Windows already promoted this role.
+    EXPECT_FALSE(apply(false, eConsole, &session.acquired));
+    EXPECT_FALSE(session.acquired.contains(eConsole));
+    EXPECT_TRUE(session.acquired.contains(eMultimedia));
+    EXPECT_TRUE(session.acquired.contains(eCommunications));
+    auto active = saved;
+    active[2].id = mic;
+    session.remember_overrides(active, mic);
+    const auto retry = session.plan(saved);
+    ASSERT_EQ(retry.preserve.size(), 1U);
+    EXPECT_EQ(retry.preserve.front().role, eCommunications);
+    ASSERT_EQ(retry.select.size(), 2U);
+    EXPECT_EQ(retry.select.front().role, eConsole);
+  }
+
+  TEST_F(UsbMicDefaults, MissingSnapshotsAndPartialReadsDoNotRevokeRoles) {
+    capture_selection_t session;
+    EXPECT_TRUE(session.plan(std::nullopt).select.empty());
+    EXPECT_EQ(session.plan(saved).select.size(), 3U);
+    EXPECT_TRUE(session.plan(std::nullopt).select.empty());
+    auto partial = saved;
+    partial.pop_back();
+    EXPECT_EQ(session.plan(partial).select.size(), 2U);
+    EXPECT_EQ(session.plan(saved).select.size(), 3U);
   }
 
   TEST_F(UsbMicDefaults, RestoresEachRoleAndIgnoresPlayback) {
