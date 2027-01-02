@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <initguid.h>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <thread>
 
 #include <boost/algorithm/string/join.hpp>
@@ -49,6 +51,35 @@ namespace platf::dxgi {
 
   namespace {
     std::atomic<std::uint64_t> next_capture_source_generation { 1 };
+
+    // The outputs the live capture instances have open, counted by device name: a session and a probe can hold
+    // the same output at once, and a probe instance registers on its own, so it never touches the registration of a
+    // running capture. display_names() uses this to keep an output in the enumeration when a second
+    // DuplicateOutput() test on it fails.
+    std::mutex captured_display_mutex;
+    std::map<std::wstring, std::size_t> captured_display_counts;
+
+    void
+    note_capture_started(const std::wstring &name) {
+      if (name.empty()) return;
+      std::lock_guard lock { captured_display_mutex };
+      ++captured_display_counts[name];
+    }
+
+    void
+    note_capture_ended(const std::wstring &name) {
+      if (name.empty()) return;
+      std::lock_guard lock { captured_display_mutex };
+      if (auto it = captured_display_counts.find(name); it != captured_display_counts.end() && --it->second == 0) {
+        captured_display_counts.erase(it);
+      }
+    }
+
+    bool
+    is_captured_display_device_name(const std::wstring &name) {
+      std::lock_guard lock { captured_display_mutex };
+      return !name.empty() && captured_display_counts.contains(name);
+    }
 
     std::optional<bool>
     query_advanced_color_enabled(const std::wstring &device_name) {
@@ -1011,6 +1042,21 @@ namespace platf::dxgi {
     return captures_monitor ? to_utf8(display_device_name) : std::string {};
   }
 
+  display_base_t::~display_base_t() {
+    if (capture_registered) {
+      note_capture_ended(display_device_name);
+    }
+  }
+
+  void
+  display_base_t::register_captured_output() {
+    if (capture_registered) {
+      return;
+    }
+    note_capture_started(display_device_name);
+    capture_registered = true;
+  }
+
   bool
   display_base_t::is_hdr() {
     dxgi::output6_t output6 {};
@@ -1352,6 +1398,12 @@ namespace platf {
 
     auto try_init = [&](auto disp) -> std::shared_ptr<display_t> {
       if (!disp->init(config, display_name)) {
+        // The backend's own init has succeeded, so the output is being captured from now on (a capture that
+        // ends later is destroyed, and the destructor takes the registration back). A window capture keeps no
+        // monitor and is not registered.
+        if (disp->captures_monitor) {
+          disp->register_captured_output();
+        }
         return disp;
       }
       return nullptr;
@@ -1523,6 +1575,14 @@ namespace platf {
           can_capture = dxgi::test_dxgi_duplication(adapter, output, true);
           if (can_capture) {
             BOOST_LOG(debug) << "[Display] Desktop Duplication test passed: " << device_name;
+          }
+          else if (dxgi::is_captured_display_device_name(desc.DeviceName)) {
+            // An output that is being captured right now is capturable by definition. A second
+            // DuplicateOutput() on an output the capture already duplicates can fail (seen as
+            // E_INVALIDARG), and dropping the only active display leaves clients without a
+            // display target for scale control (#1493).
+            can_capture = true;
+            BOOST_LOG(debug) << "[Display] Keeping captured display despite failed DXGI test: " << device_name;
           }
           else {
             BOOST_LOG(debug) << "[Display] 跳过 DXGI测试失败 不可用显示器: " << device_name;
