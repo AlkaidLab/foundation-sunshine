@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict'
 import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { microphoneTestMessage } from '../utils/microphoneTest.js'
+
+test('live status, USB/IP failures and VB-CABLE failures have distinct guidance', () => {
+  const key = (error_code, mode = 'live', backend = '') => microphoneTestMessage({ error_code, mode, backend })
+  assert.equal(key('MIC_USBIP_TRANSPORT_LOST'), 'config.stream_mic_test_reconnecting')
+  assert.equal(key('MIC_TEST_DEVICE_UNAVAILABLE'), 'config.stream_mic_test_live_failed')
+  assert.equal(key('MIC_TEST_DEVICE_UNAVAILABLE', 'tone', 'usbip_experimental'), 'config.stream_mic_test_usbip_unavailable')
+  assert.equal(key('MIC_TEST_DEVICE_UNAVAILABLE', 'tone', 'vb_cable'), 'config.stream_mic_test_device_unavailable')
+  assert.equal(key('MIC_USBIP_START_TIMEOUT'), 'config.stream_mic_test_timeout')
+  for (const code of ['MIC_TEST_BUSY', 'MIC_USBIP_DEVICE_BUSY']) assert.equal(key(code), 'config.stream_mic_test_busy')
+  assert.equal(microphoneTestMessage({ success: true, mode: 'live' }), 'config.stream_mic_test_success_live')
+})
 
 const localeDirectory = new URL('../public/assets/locale/', import.meta.url)
 const recommendationPatterns = {
@@ -49,6 +61,12 @@ test('reviewed microphone locales do not fall back to English', async () => {
   const english = JSON.parse(await readFile(new URL('en.json', localeDirectory), 'utf8'))
   const microphoneKeys = [
     ...Object.keys(english.config).filter((key) => key.startsWith('microphone_redirect_')),
+    'usb_mic_default_input_requires_usbip',
+    'stream_mic_test_reconnecting',
+    'stream_mic_test_request_failed',
+    'stream_mic_test_live_failed',
+    'stream_mic_test_busy',
+    'stream_mic_test_timeout',
     'stream_mic_test_note_usbip',
     'stream_mic_test_success_usbip',
     'stream_mic_test_usbip_unavailable',

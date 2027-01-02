@@ -631,15 +631,16 @@ const actionHandlers = computed(() => ({
 const pageDocsOf = computed(() => Object.entries(PAGES).filter(([id, p]) => p.icon && p.rail !== 'config' && id !== 'reset').filter(onThisHost).map(([id, p]) => ({ id, title: pageLabel(p), icon: p.icon, route: id, path: railLabel(p.rail), keywords: rowKeywords(ROW_OF_PAGE[id]), aliases: ALIASES['page:' + id] })))
 // the navigation bar itself: 音频, 显示与视频 ... open their list like the rail does (search for what the bar is called)
 const railDocsOf = computed(() => RAIL.map((r) => ({ id: `rail-${r.id}`, title: t(r.label), icon: r.icon, route: r.id, path: '', keywords: labelOf(String(uiLocale.value).startsWith('zh') ? 'en' : 'zh', r.label), railId: r.id })))
+const availableSetting = (entry) => entry.keyName !== 'usb_mic_default_input' || hostPlatform.value === 'windows'
 const searchDocs = computed(() => [
-  ...settingDocs([...railDocsOf.value, ...pageDocsOf.value, ...settingsList.searchItems.value], { prefix: settingsPlace, locale: String(uiLocale.value) }),
+  ...settingDocs([...railDocsOf.value, ...pageDocsOf.value, ...settingsList.searchItems.value.filter(availableSetting)], { prefix: settingsPlace, locale: String(uiLocale.value) }),
   // the big screen opens on the host's own machine: a page anywhere else does not offer the action
   ...actionDocs(String(uiLocale.value), actionHandlers.value, searchT.value.types.action).filter((d) => d.id !== 'action:openDesktop' || bigScreenHere.value),
   ...clientDocs(hostClients.value, { place: railLabel('stream') }),
   ...appDocs(hostApps.value, { place: railLabel('stream') }),
   ...tileDocs(String(uiLocale.value), { exclude: bigScreenHere.value ? [] : ['act-open-desktop'] }),
 ])
-const recentSettingDocs = computed(() => settingDocs(settingsList.recentView.value.items.map((r) => r.entry), { prefix: settingsPlace, locale: String(uiLocale.value) }))
+const recentSettingDocs = computed(() => settingDocs(settingsList.recentView.value.items.map((r) => r.entry).filter(availableSetting), { prefix: settingsPlace, locale: String(uiLocale.value) }))
 const uni = useUnifiedSearch({
   docs: searchDocs,
   onPin: (doc) => pinToHome('web-home', doc.pin),

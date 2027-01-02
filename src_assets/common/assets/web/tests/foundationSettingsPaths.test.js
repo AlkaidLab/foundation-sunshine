@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { createServer } from 'vite'
-import { foundationSettings } from '../../../../../scripts/vite/foundationSettings.js'
 import { foundationUiAliases } from '../../../../../scripts/vite/foundationUi.js'
 
 const dir = realpathSync(process.env.FOUNDATION_UI_DIR || resolve(import.meta.dirname, '../../../../../../ds5-ui-m3e'))
@@ -26,7 +25,6 @@ for (const linked of [false, true]) {
       const server = await createServer({
         configFile: false, logLevel: 'silent', server: { middlewareMode: true, hmr: false, watch: null },
         optimizeDeps: { noDiscovery: true }, resolve: { alias: foundationUiAliases(root) },
-        plugins: [foundationSettings(root)],
       })
       try {
         const { SETTING_META } = await server.ssrLoadModule('foundation-ui/settings/index.js')
