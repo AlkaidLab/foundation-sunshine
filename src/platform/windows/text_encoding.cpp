@@ -128,4 +128,31 @@ namespace platf {
     return to_utf8(text, CP_UTF8);
   }
 
+  std::wstring
+  from_utf8_best_effort(std::string_view text, UINT fallback_code_page) {
+    if (text.empty()) {
+      return {};
+    }
+
+    if (is_valid_utf8(text)) {
+      return from_utf8(std::string { text });
+    }
+
+    const auto utf8 = to_utf8_best_effort(text, fallback_code_page);
+    return utf8.empty() ? std::wstring {} : from_utf8(utf8);
+  }
+
+  std::string
+  merge_path_environment_utf8(std::string_view prefix_utf8, std::string_view inherited_path, UINT fallback_code_page) {
+    const auto prefix = to_utf8_best_effort(prefix_utf8, fallback_code_page);
+    const auto inherited = to_utf8_best_effort(inherited_path, fallback_code_page);
+    if (prefix.empty()) {
+      return inherited;
+    }
+    if (inherited.empty()) {
+      return prefix;
+    }
+    return prefix + ";" + inherited;
+  }
+
 }  // namespace platf
