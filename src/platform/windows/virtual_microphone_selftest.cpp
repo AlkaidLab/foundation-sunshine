@@ -40,7 +40,7 @@ namespace platf::audio {
     virtual_microphone_selftest_result result;
     virtual_microphone_t mic;
     if (const auto error = mic.start(); !error.empty()) {
-      result.error_code = error == "MIC_USBIP_COMPONENT_UNAVAILABLE" ? error : "MIC_TEST_DEVICE_UNAVAILABLE";
+      result.error_code = error;
       return result;
     }
 

@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 namespace spatial_transport {
   struct LiveSession;
 }
@@ -194,7 +195,7 @@ namespace audio {
    * @returns 0 on success, -1 on error.
    */
   int
-  init_mic_redirect_device();
+  init_mic_redirect_device(std::stop_token stop);
 
   /**
    * @brief Release the microphone redirect device.

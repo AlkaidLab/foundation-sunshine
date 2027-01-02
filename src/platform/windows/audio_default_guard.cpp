@@ -6,12 +6,12 @@
 #include "src/virtual_usb/uac1_microphone.h"
 
 #include <audioclient.h>
-#include <endpointvolume.h>
-#include <setupapi.h>
 #include <cfgmgr32.h>
-#include <propidl.h>
+#include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <mmreg.h>
+#include <propidl.h>
+#include <setupapi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -185,10 +185,7 @@ namespace platf::audio {
     return switch_capture_defaults(original, mic_id, restoring, [&](ERole role) -> std::wstring {
       ComPtr<IMMDevice> current;
       if (FAILED(enumerator->GetDefaultAudioEndpoint(eCapture, role, &current))) return {};
-      return endpoint_id(current.Get());
-    }, [&](ERole role, const std::wstring &id) {
-      return SUCCEEDED(policy->SetDefaultEndpoint(id.c_str(), role));
-    });
+      return endpoint_id(current.Get()); }, [&](ERole role, const std::wstring &id) { return SUCCEEDED(policy->SetDefaultEndpoint(id.c_str(), role)); });
   }
 
   std::optional<std::vector<default_endpoint>>

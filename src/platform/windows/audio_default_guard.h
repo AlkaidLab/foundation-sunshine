@@ -21,6 +21,7 @@
 
 #include <mmdeviceapi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <initializer_list>
@@ -50,6 +51,42 @@ namespace platf::audio {
 
   std::wstring
   find_virtual_mic_endpoint(std::wstring_view adapter, const std::optional<std::set<std::wstring>> &before);
+
+  // The device may be attached repeatedly within one session. Once another
+  // input takes a role, reconnects must not claim that role again.
+  struct capture_selection_t {
+    std::optional<std::vector<default_endpoint>> eligible;
+
+    // If the endpoint is still present, a role pointing elsewhere was
+    // changed before detach, possibly back to its original input.
+    void
+    remember_overrides(const std::vector<default_endpoint> &current, const std::wstring &mic_id) {
+      if (!eligible || mic_id.empty()) return;
+      std::erase_if(*eligible, [&](const auto &entry) {
+        return std::any_of(current.begin(), current.end(), [&](const auto &active) {
+          return active.flow == eCapture && active.role == entry.role && !active.id.empty() && active.id != mic_id;
+        });
+      });
+    }
+
+    std::vector<default_endpoint>
+    preserved_roles(const std::vector<default_endpoint> &current) {
+      if (!eligible) eligible = current;
+      const auto contains = [](const auto &list, const default_endpoint &endpoint) {
+        return std::any_of(list.begin(), list.end(), [&](const auto &entry) {
+          return entry.flow == eCapture && entry.role == endpoint.role && entry.id == endpoint.id;
+        });
+      };
+      std::erase_if(*eligible, [&](const auto &entry) {
+        return entry.flow != eCapture || !contains(current, entry);
+      });
+      std::vector<default_endpoint> preserved;
+      for (const auto &entry : current) {
+        if (entry.flow == eCapture && !contains(*eligible, entry)) preserved.push_back(entry);
+      }
+      return preserved;
+    }
+  };
 
   /** Each role has its own original device. Never replace a subsequent manual selection. */
   template <class Current, class Set>

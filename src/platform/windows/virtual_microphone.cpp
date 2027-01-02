@@ -54,6 +54,7 @@ namespace platf::audio {
     std::condition_variable guard_wake;
     bool guard_cancel { false };
     bool make_default_input { false };
+    capture_selection_t selection;
     std::optional<std::set<std::wstring>> prior_endpoints;
     std::wstring selected_input;
     HANDLE host_lock { nullptr };
@@ -175,7 +176,13 @@ namespace platf::audio {
         if (s.make_default_input) {
           s.selected_input = find_virtual_mic_endpoint(kProductName, s.prior_endpoints);
           if (!s.selected_input.empty()) {
-            if (!switch_capture_defaults(s.defaults, s.selected_input, false)) {
+            const auto preserved = s.selection.preserved_roles(s.defaults);
+            // Windows can promote the new endpoint on its own. Undo that only
+            // for roles that changed since the original attach.
+            if (!preserved.empty() && !switch_capture_defaults(preserved, s.selected_input, true)) {
+              BOOST_LOG(warning) << "Could not preserve the user's recording device after reconnect"sv;
+            }
+            if (!switch_capture_defaults(*s.selection.eligible, s.selected_input, false)) {
               BOOST_LOG(warning) << "Could not select the USB microphone for all default recording roles"sv;
             }
             return;
@@ -230,6 +237,12 @@ namespace platf::audio {
     s.prior_endpoints.reset();
     // Restore before detach, while we can still verify ownership by exact endpoint ID.
     if (!s.selected_input.empty()) {
+      if (was_running && !s.recovery_stop.stop_requested()) {
+        const auto active = snapshot_capture_ids();
+        if (active && active->contains(s.selected_input)) {
+          if (auto current = capture_default_endpoints()) s.selection.remember_overrides(*current, s.selected_input);
+        }
+      }
       if (!switch_capture_defaults(s.defaults, s.selected_input, true)) {
         BOOST_LOG(warning) << "Could not restore all default recording roles after USB microphone use"sv;
       }

@@ -333,7 +333,8 @@ namespace platf {
     {
       remote_usb::usbip_host_controller sweeper;
       (void) sweeper.sweep_stale_ports({ identity.vendor_id, identity.product_id, address.busid,
-        static_cast<std::uint16_t>(address.busnum), static_cast<std::uint16_t>(address.devnum) }, stop);
+                                         static_cast<std::uint16_t>(address.busnum), static_cast<std::uint16_t>(address.devnum) },
+        stop);
     }
     if (stop.stop_requested()) return { false, usbip_transport_error::attach_failed, "recovery cancelled" };
 
@@ -527,7 +528,8 @@ namespace platf {
     if (!recovery_stop_.stop_requested()) {
       remote_usb::usbip_host_controller sweeper;
       (void) sweeper.sweep_stale_ports({ s.identity.vendor_id, s.identity.product_id, s.address.busid,
-        static_cast<std::uint16_t>(s.address.busnum), static_cast<std::uint16_t>(s.address.devnum) }, recovery_stop_);
+                                         static_cast<std::uint16_t>(s.address.busnum), static_cast<std::uint16_t>(s.address.devnum) },
+        recovery_stop_);
     }
     // Each failed attempt has already torn down its bridge and host.
     // Calling detach() here would wait for the device node a second time.

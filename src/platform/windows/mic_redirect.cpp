@@ -169,8 +169,9 @@ namespace platf::audio {
   }
 
   int
-  init_mic_redirect(std::wstring &capture_id) {
+  init_mic_redirect(std::wstring &capture_id, std::stop_token stop) {
     capture_id.clear();
+    if (stop.stop_requested()) return -1;
     const auto &backend = config::audio.microphone_redirect_backend;
     std::string usbip_fallback_reason;
     if (backend == "disabled") {
@@ -190,7 +191,10 @@ namespace platf::audio {
 
     if (wants_usbip(backend)) {
       auto session = std::make_unique<virtual_microphone_t>(config::audio.usb_mic_default_input);
+      session->set_recovery_stop(stop);
       usbip_fallback_reason = session->start();
+      // A cancelled group must not fall through to VB-CABLE or report a driver fault.
+      if (stop.stop_requested()) return -1;
       if (usbip_fallback_reason.empty()) {
         usbip_session = std::move(session);
         release_owner.disable();
@@ -209,6 +213,7 @@ namespace platf::audio {
                          << "); trying VB-Cable"sv;
     }
 
+    if (stop.stop_requested()) return -1;
     auto writer = std::make_unique<mic_write_wasapi_t>();
     if (writer->init(capture_id) != 0) {
       BOOST_LOG(warning) << "Failed to initialize client mic redirection device";
@@ -216,6 +221,7 @@ namespace platf::audio {
       report_mic_redirect_backend({}, backend == "auto" && !usbip_fallback_reason.empty() ? usbip_fallback_reason : "MIC_TEST_DEVICE_UNAVAILABLE");
       return -1;
     }
+    if (stop.stop_requested()) return -1;
     mic_redirect_device = std::move(writer);
     release_owner.disable();
     report_mic_redirect_backend("vb_cable", usbip_fallback_reason);

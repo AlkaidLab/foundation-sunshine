@@ -549,7 +549,7 @@ namespace platf {
       }
 
       int
-      init_mic_redirect_device() override {
+      init_mic_redirect_device(std::stop_token) override {
         // No host-side virtual mic on Linux.
         return -1;
       }
