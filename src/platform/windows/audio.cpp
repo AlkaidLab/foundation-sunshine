@@ -2023,9 +2023,9 @@ namespace platf::audio {
     std::mutex last_virtual_sink_notification_mutex;
 
     int
-    init_mic_redirect_device() override {
+    init_mic_redirect_device(std::stop_token stop) override {
       std::wstring capture_id;
-      const auto result = init_mic_redirect(capture_id);
+      const auto result = init_mic_redirect(capture_id, stop);
       if (result != 0 || capture_id.empty()) {
         return result;
       }

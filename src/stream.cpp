@@ -3506,8 +3506,15 @@ namespace stream {
     BOOST_LOG(debug) << "Starting microphone receive thread";
 
     bool had_active_mic_sessions = false;
+    std::stop_token device_owner;
+    const auto mic_stop_token = [&ctx] {
+      boost::lock_guard<boost::mutex> lock(ctx.mic_session_mutex);
+      return ctx.mic_recovery_stop.get_token();
+    };
 
     while (!broadcast_shutdown_event->peek()) {
+      // The last client may have left and a new group joined before the next tick.
+      if (mic_device_initialized && device_owner.stop_requested()) release_mic_device();
       if (ctx.mic_session_count.load(boost::memory_order_acquire) == 0) {
         retry_delay = 300ms;  // 会话结束时重置延迟
         reset_playout_clock_if_pending();
@@ -3551,11 +3558,7 @@ namespace stream {
       // Attach/detach can block. Run only after the old receive cycle drained,
       // outside all socket locks, and recheck shutdown/session count afterwards.
       if (mic_device_initialized && platf::audio::usbip_mic_needs_recovery()) {
-        std::stop_token stop;
-        {
-          boost::lock_guard<boost::mutex> lock(ctx.mic_session_mutex);
-          stop = ctx.mic_recovery_stop.get_token();
-        }
+        const auto stop = device_owner;
         if (!platf::audio::recover_usbip_mic(stop)) {
           if (stop.stop_requested()) continue;
           const auto until = std::chrono::steady_clock::now() + retry_delay;
@@ -3591,20 +3594,23 @@ namespace stream {
           continue;
         }
 
-        if (audio::init_mic_redirect_device() != 0) {
+        const auto stop = mic_stop_token();
+        if (audio::init_mic_redirect_device(stop) != 0) {
           mic_audio_ref = {};
+          if (stop.stop_requested()) continue;
           (void) broadcast_shutdown_event->view(retry_delay);
           retry_delay = std::min(retry_delay * 2, 5000ms);  // 指数退避，最大5秒
           continue;
         }
 
-        if (!ctx.mic_socket_enabled.load() ||
+        if (stop.stop_requested() || !ctx.mic_socket_enabled.load() ||
             ctx.mic_session_count.load(boost::memory_order_acquire) == 0) {
           audio::release_mic_redirect_device();
           mic_audio_ref = {};
           continue;
         }
 
+        device_owner = stop;
         mic_device_initialized = true;
         retry_delay = 300ms;
       }

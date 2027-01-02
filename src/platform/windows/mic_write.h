@@ -82,7 +82,7 @@ namespace platf::audio {
    * On success, capture_id names the endpoint to assign, or is empty for a backend that keeps the defaults.
    */
   int
-  init_mic_redirect(std::wstring &capture_id);
+  init_mic_redirect(std::wstring &capture_id, std::stop_token stop = {});
 
   /** Receive thread only: poll even on silent ticks and retry only the failed USB backend. */
   bool

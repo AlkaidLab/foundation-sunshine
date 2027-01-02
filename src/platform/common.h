@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -1003,7 +1004,7 @@ namespace platf {
      * @returns 0 on success, -1 on error.
      */
     virtual int
-    init_mic_redirect_device() = 0;
+    init_mic_redirect_device(std::stop_token stop) = 0;
 
     /**
      * @brief Release the microphone redirect device.

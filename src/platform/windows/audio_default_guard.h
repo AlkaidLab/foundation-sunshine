@@ -24,6 +24,7 @@
 #include <chrono>
 #include <filesystem>
 #include <initializer_list>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -51,11 +52,61 @@ namespace platf::audio {
   std::wstring
   find_virtual_mic_endpoint(std::wstring_view adapter, const std::optional<std::set<std::wstring>> &before);
 
+  // The device may be attached repeatedly within one session. Once another
+  // input takes a role, reconnects must not claim that role again.
+  struct capture_selection_t {
+    // Baselines and manual overrides belong to the session. Only roles we
+    // actually acquired belong to the current attachment.
+    std::map<ERole, std::wstring> originals;
+    std::set<ERole> overridden;
+    std::set<ERole> acquired;
+
+    // Confirm the endpoint after reading defaults. Windows can fall back to
+    // the original input during unplug, without any user action.
+    template <class Snapshot>
+    void
+    observe_defaults(const std::optional<std::vector<default_endpoint>> &current, const std::wstring &mic_id, Snapshot snapshot) {
+      if (!current || mic_id.empty()) return;
+      bool confirmed = false;
+      for (const auto &active : *current) {
+        if (active.flow != eCapture || !acquired.contains(active.role) || active.id.empty() || active.id == mic_id) continue;
+        if (!confirmed) {
+          const auto ids = snapshot();
+          if (!ids || !ids->contains(mic_id)) return;
+          confirmed = true;
+        }
+        overridden.insert(active.role);
+        acquired.erase(active.role);
+      }
+    }
+
+    struct plan_t {
+      std::vector<default_endpoint> select;
+      std::vector<default_endpoint> preserve;
+    };
+
+    // Missing roles are unknown, not evidence that the user switched them.
+    plan_t
+    plan(const std::optional<std::vector<default_endpoint>> &current) {
+      acquired.clear();
+      plan_t result;
+      if (!current) return result;
+      for (const auto &entry : *current) {
+        if (entry.flow != eCapture || entry.id.empty()) continue;
+        const auto original = originals.try_emplace(entry.role, entry.id).first;
+        if (original->second != entry.id) overridden.insert(entry.role);
+        auto &roles = overridden.contains(entry.role) ? result.preserve : result.select;
+        roles.push_back(entry);
+      }
+      return result;
+    }
+  };
+
   /** Each role has its own original device. Never replace a subsequent manual selection. */
   template <class Current, class Set>
   bool
   switch_capture_defaults(const std::vector<default_endpoint> &original, const std::wstring &mic_id,
-    bool restoring, Current current, Set set) {
+    bool restoring, Current current, Set set, std::set<ERole> *acquired = nullptr) {
     if (mic_id.empty()) return false;
     bool ok = true;
     for (const auto &saved : original) {
@@ -66,14 +117,24 @@ namespace platf::audio {
         ok = false;
         continue;
       }
+      if (!restoring && active == mic_id) {
+        // Windows can promote the endpoint before the first poll.
+        if (acquired) acquired->insert(saved.role);
+        continue;
+      }
       if (active != expected) continue;
-      if (!set(saved.role, restoring ? saved.id : mic_id)) ok = false;
+      if (!set(saved.role, restoring ? saved.id : mic_id)) {
+        ok = false;
+      }
+      else if (!restoring && acquired) {
+        acquired->insert(saved.role);
+      }
     }
     return ok;
   }
 
   bool
-  switch_capture_defaults(const std::vector<default_endpoint> &original, const std::wstring &mic_id, bool restoring);
+  switch_capture_defaults(const std::vector<default_endpoint> &original, const std::wstring &mic_id, bool restoring, std::set<ERole> *acquired = nullptr);
 
   /** The six defaults (render and capture, three roles each) that exist now. */
   std::optional<std::vector<default_endpoint>>

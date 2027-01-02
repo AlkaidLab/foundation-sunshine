@@ -949,7 +949,7 @@ namespace audio {
   }
 
   int
-  init_mic_redirect_device() {
+  init_mic_redirect_device(std::stop_token stop) {
     // 单步原子获取：仅当音频上下文已存在时使用，绝不重新触发 start_audio_control。
     auto ref = try_get_audio_ctx_ref();
     if (!ref) {
@@ -960,7 +960,7 @@ namespace audio {
       BOOST_LOG(error) << "Audio context not available for microphone data writing";
       return -1;
     }
-    return ref->control->init_mic_redirect_device();
+    return ref->control->init_mic_redirect_device(stop);
   }
 
   void
