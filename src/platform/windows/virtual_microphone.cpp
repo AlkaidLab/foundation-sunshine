@@ -62,11 +62,12 @@ namespace platf::audio {
   struct virtual_microphone_t::impl {
     std::unique_ptr<virtual_usb::uac1_microphone> model;
     std::unique_ptr<usbip_device_transport> transport;
+    std::vector<default_endpoint> defaults;
     std::thread guard;
     std::mutex guard_mutex;
     std::condition_variable guard_wake;
     bool guard_cancel { false };
-    std::vector<default_endpoint> defaults;
+    bool make_default_input { false };
     std::optional<std::set<std::wstring>> prior_endpoints;
     std::wstring selected_input;
     HANDLE host_lock { nullptr };
@@ -100,8 +101,10 @@ namespace platf::audio {
     }
   };
 
-  virtual_microphone_t::virtual_microphone_t():
-      impl_(std::make_unique<impl>()) {}
+  virtual_microphone_t::virtual_microphone_t(bool make_default_input):
+      impl_(std::make_unique<impl>()) {
+    impl_->make_default_input = make_default_input;
+  }
 
   virtual_microphone_t::~virtual_microphone_t() { stop(); }
 
@@ -109,7 +112,7 @@ namespace platf::audio {
   virtual_microphone_t::running() const noexcept { return impl_->up.load(std::memory_order_acquire); }
 
   std::string
-  virtual_microphone_t::start(bool make_default_input) {
+  virtual_microphone_t::start() {
     auto &s = *impl_;
     if (s.up.load()) return {};
     s.error_code.clear();
@@ -147,7 +150,12 @@ namespace platf::audio {
     if (!s.transport->available()) return fail("MIC_USBIP_COMPONENT_UNAVAILABLE");
 
     s.defaults = capture_default_endpoints().value_or(std::vector<default_endpoint> {});
-    if (make_default_input) s.prior_endpoints = capture_active_endpoint_ids();
+    if (s.make_default_input) {
+      s.prior_endpoints = snapshot_capture_ids();
+      if (!s.prior_endpoints) {
+        BOOST_LOG(warning) << "Cannot identify pre-existing recording endpoints; skipping default input selection"sv;
+      }
+    }
 
     if (!s.transport->attach(*s.model, 15s)) {
       const auto status = s.transport->status();
@@ -165,12 +173,13 @@ namespace platf::audio {
 
     /* Wait for publication. Opt-in selection runs once, never polling to undo a user change. */
     s.guard_cancel = false;
-    s.guard = std::thread([&s, make_default_input] {
+    s.guard = std::thread([&s] {
+      if (s.make_default_input && !s.prior_endpoints) return;
       std::unique_lock lock(s.guard_mutex);
       for (const auto delay : { 0ms, 250ms, 1000ms, 2500ms, 5000ms }) {
         if (s.guard_wake.wait_for(lock, delay, [&s] { return s.guard_cancel; })) return;
         lock.unlock();
-        if (make_default_input) {
+        if (s.make_default_input) {
           s.selected_input = find_new_capture_endpoint(kProductName, *s.prior_endpoints);
           if (!s.selected_input.empty()) {
             if (!switch_capture_defaults(s.defaults, s.selected_input, false)) {
@@ -184,7 +193,7 @@ namespace platf::audio {
         }
         lock.lock();
       }
-      if (make_default_input) {
+      if (s.make_default_input) {
         BOOST_LOG(warning) << "USB microphone endpoint not found for default input selection"sv;
       }
     });
@@ -219,7 +228,7 @@ namespace platf::audio {
     if (s.prior_endpoints && s.selected_input.empty()) {
       s.selected_input = find_new_capture_endpoint(kProductName, *s.prior_endpoints);
     }
-    if (!s.prior_endpoints) {
+    if (!s.make_default_input) {
       // A short session can end before the guard's first poll.
       (void) restore_default_endpoints(s.defaults, { kProductName });
     }

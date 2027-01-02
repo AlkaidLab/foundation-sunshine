@@ -38,6 +38,10 @@ namespace platf::audio {
     std::wstring id;
   };
 
+  /** No snapshot on even a partial enumeration failure. An empty set is a valid snapshot. */
+  std::optional<std::set<std::wstring>>
+  snapshot_capture_ids();
+
   /** Find a newly published, active recording endpoint by exact USB adapter name. */
   std::wstring
   find_new_capture_endpoint(std::wstring_view adapter, const std::set<std::wstring> &existing);

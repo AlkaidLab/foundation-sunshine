@@ -76,33 +76,62 @@ namespace platf::audio {
       CoTaskMemFree(id);
       return result;
     }
+
+    using Microsoft::WRL::ComPtr;
+
+    ComPtr<IMMDeviceCollection>
+    active_capture_devices(UINT &count) {
+      ComPtr<IMMDeviceEnumerator> enumerator;
+      ComPtr<IMMDeviceCollection> devices;
+      if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
+          FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices)) ||
+          FAILED(devices->GetCount(&count))) return {};
+      return devices;
+    }
   }  // namespace
+
+  std::optional<std::set<std::wstring>>
+  snapshot_capture_ids() {
+    com_scope com;
+    if (!com.usable()) return std::nullopt;
+    UINT count = 0;
+    auto devices = active_capture_devices(count);
+    if (!devices) return std::nullopt;
+    std::set<std::wstring> ids;
+    for (UINT i = 0; i < count; ++i) {
+      ComPtr<IMMDevice> device;
+      if (FAILED(devices->Item(i, &device))) return std::nullopt;
+      auto id = endpoint_id(device.Get());
+      if (id.empty()) return std::nullopt;
+      ids.insert(std::move(id));
+    }
+    return ids;
+  }
 
   std::wstring
   find_new_capture_endpoint(std::wstring_view adapter, const std::set<std::wstring> &existing) {
-    using Microsoft::WRL::ComPtr;
     com_scope com;
     if (!com.usable() || adapter.empty()) return {};
-    ComPtr<IMMDeviceEnumerator> enumerator;
-    ComPtr<IMMDeviceCollection> devices;
     UINT count = 0;
-    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator))) ||
-        FAILED(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices)) ||
-        FAILED(devices->GetCount(&count))) return {};
+    auto devices = active_capture_devices(count);
+    if (!devices) return {};
 
     std::wstring match;
     for (UINT i = 0; i < count; ++i) {
       ComPtr<IMMDevice> device;
+      if (FAILED(devices->Item(i, &device))) return {};
+      const auto id = endpoint_id(device.Get());
+      if (id.empty()) return {};
+      if (existing.contains(id)) continue;
       ComPtr<IPropertyStore> store;
-      if (FAILED(devices->Item(i, &device)) || FAILED(device->OpenPropertyStore(STGM_READ, &store))) continue;
+      if (FAILED(device->OpenPropertyStore(STGM_READ, &store))) return {};
       PROPVARIANT name;
       PropVariantInit(&name);
-      const bool ours = SUCCEEDED(store->GetValue(kAdapterFriendlyName, &name)) &&
-                        name.vt == VT_LPWSTR && name.pwszVal && adapter == name.pwszVal;
+      const auto hr = store->GetValue(kAdapterFriendlyName, &name);
+      const bool ours = name.vt == VT_LPWSTR && name.pwszVal && adapter == name.pwszVal;
       PropVariantClear(&name);
+      if (FAILED(hr)) return {};
       if (!ours) continue;
-      const auto id = endpoint_id(device.Get());
-      if (id.empty() || existing.contains(id)) continue;
       if (!match.empty()) return {};  // Ambiguous: leave selection to the user.
       match = id;
     }
