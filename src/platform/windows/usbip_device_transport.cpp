@@ -9,6 +9,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -68,9 +69,9 @@ namespace platf {
      * stall, so both ends of a lease wait for the node to go.
      */
     std::chrono::milliseconds
-    wait_device_node_gone(std::uint16_t vendor, std::uint16_t product, std::chrono::milliseconds limit) {
+    wait_device_node_gone(std::uint16_t vendor, std::uint16_t product, std::chrono::milliseconds limit, std::stop_token stop) {
       const auto begun = std::chrono::steady_clock::now();
-      while (device_node_present(vendor, product) && std::chrono::steady_clock::now() - begun < limit) {
+      while (!stop.stop_requested() && device_node_present(vendor, product) && std::chrono::steady_clock::now() - begun < limit) {
         std::this_thread::sleep_for(25ms);
       }
       return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begun);
@@ -95,11 +96,12 @@ namespace platf {
     virtual_usb::device_identity identity;
 
     mutable std::mutex mutex;
-    std::condition_variable condition;
+    std::condition_variable_any condition;
     std::optional<remote_usb::endpoint> live_endpoint;
     std::optional<remote_usb::usbip_host_binding> binding;
     virtual_usb::transport_status current;
     bool imported { false };
+    std::atomic<bool> connection_lost { false };
     bool attach_completed { false };
     /* Written by the attach completion, which may run after bring_up() returned. */
     bool attach_ok { false };
@@ -130,9 +132,9 @@ namespace platf {
 
     struct attempt_result;
     attempt_result
-    bring_up(std::chrono::milliseconds budget);
+    bring_up(std::chrono::milliseconds budget, std::stop_token stop);
     void
-    tear_down();
+    tear_down(std::stop_token stop);
 
     static std::vector<std::uint8_t>
     ret_submit(std::uint32_t sequence, std::int32_t status, std::span<const std::uint8_t> payload,
@@ -287,6 +289,21 @@ namespace platf {
   usbip_device_transport::~usbip_device_transport() { detach(); }
 
   bool
+  usbip_device_transport::helper_present() {
+    if (SearchPathW(nullptr, L"usbip.exe", nullptr, 0, nullptr, nullptr) != 0) return true;
+    /* The usbip-win2 installer does not add its directory to the PATH of the service account;
+     * the host controller that runs the attach also probes the machine-wide install directory. */
+    for (const wchar_t *variable : { L"ProgramW6432", L"ProgramFiles" }) {
+      wchar_t base[MAX_PATH];
+      const auto length = GetEnvironmentVariableW(variable, base, MAX_PATH);
+      if (length == 0 || length >= MAX_PATH) continue;
+      const auto attributes = GetFileAttributesW((std::wstring(base) + L"\\USBip\\usbip.exe").c_str());
+      if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return true;
+    }
+    return false;
+  }
+
+  bool
   usbip_device_transport::available() const { return remote_usb::usbip_host_controller().backend_supported(); }
 
   remote_usb::usbip_sweep_result
@@ -302,17 +319,23 @@ namespace platf {
   };
 
   usbip_device_transport::impl::attempt_result
-  usbip_device_transport::impl::bring_up(std::chrono::milliseconds budget) {
-    host = std::make_unique<remote_usb::usbip_host_controller>();
-    if (const auto waited = wait_device_node_gone(identity.vendor_id, identity.product_id, 3000ms); waited > 200ms) {
+  usbip_device_transport::impl::bring_up(std::chrono::milliseconds budget, std::stop_token stop) {
+    remote_usb::usbip_host_controller_config config;
+    // The first recovery tears down the original controller, created before
+    // it had a stop token. Bound every detach, including cleanup retries by
+    // stop() and the destructor, within the session join watchdog budget.
+    config.detach_timeout = 2s;
+    host = std::make_unique<remote_usb::usbip_host_controller>(std::move(config));
+    if (const auto waited = wait_device_node_gone(identity.vendor_id, identity.product_id, 3000ms, stop); waited > 200ms) {
       BOOST_LOG(info) << "waited " << waited.count() << " ms for the previous device node to go";
     }
     if (!host->backend_supported()) return { false, usbip_transport_error::unsupported, "no usbip-win2 host backend" };
     {
       remote_usb::usbip_host_controller sweeper;
       (void) sweeper.sweep_stale_ports({ identity.vendor_id, identity.product_id, address.busid,
-        static_cast<std::uint16_t>(address.busnum), static_cast<std::uint16_t>(address.devnum) });
+        static_cast<std::uint16_t>(address.busnum), static_cast<std::uint16_t>(address.devnum) }, stop);
     }
+    if (stop.stop_requested()) return { false, usbip_transport_error::attach_failed, "recovery cancelled" };
 
     remote_usb::device_info info;
     info.busid = address.busid;
@@ -346,13 +369,16 @@ namespace platf {
       bool expected = false;
       {
         std::lock_guard lock(mutex);
-        imported = false;
         model_ptr = model;
         expected = stopping;
-        if (!stopping && current.state == virtual_usb::transport_state::attached) {
-          current = { virtual_usb::transport_state::failed,
-            static_cast<std::int32_t>(usbip_transport_error::connection_lost), "the USB/IP connection closed" };
+        if (!stopping && (imported || current.state == virtual_usb::transport_state::attached)) {
+          if (current.state == virtual_usb::transport_state::attached) {
+            current = { virtual_usb::transport_state::failed,
+              static_cast<std::int32_t>(usbip_transport_error::connection_lost), "the USB/IP connection closed" };
+          }
+          connection_lost.store(true, std::memory_order_release);
         }
+        imported = false;
         condition.notify_all();
       }
       if (model_ptr != nullptr && !expected) model_ptr->bus_reset();
@@ -373,6 +399,7 @@ namespace platf {
       attach_ok = false;
       attach_detail.clear();
     }
+    if (stop.stop_requested()) return { false, usbip_transport_error::attach_failed, "recovery cancelled" };
     const auto operation = host->attach(remote_usb::usbip_host_request { *endpoint },
       [this](remote_usb::usbip_host_result result) {
         std::lock_guard lock(mutex);
@@ -387,19 +414,26 @@ namespace platf {
       attach_detail = "usbip attach was rejected before it started";
       attach_completed = true;
     }
-    const bool done = condition.wait_for(lock, budget, [this] { return attach_completed || stopping; });
+    const bool done = condition.wait_for(lock, stop, budget, [this] { return attach_completed || stopping; });
     if (!done) {
       lock.unlock();
       /* The helper may still be talking to the listener; end it before anything else reuses the bus. */
       host->cancel(operation);
+      if (stop.stop_requested()) return { false, usbip_transport_error::attach_failed, "recovery cancelled" };
       return { false, usbip_transport_error::attach_timed_out, "usbip attach timed out" };
     }
     if (!attach_ok) return { false, usbip_transport_error::attach_failed, attach_detail };
+    // Publish under the same lock as on_closed. A late helper success must
+    // never overwrite a disconnect after the host imported this device.
+    if (connection_lost.load(std::memory_order_acquire)) {
+      return { false, usbip_transport_error::connection_lost, "USB/IP disconnected during attach" };
+    }
+    current = { virtual_usb::transport_state::attached, 0, {} };
     return { true, usbip_transport_error::none, {} };
   }
 
   void
-  usbip_device_transport::impl::tear_down() {
+  usbip_device_transport::impl::tear_down(std::stop_token stop) {
     std::optional<remote_usb::endpoint> endpoint;
     std::optional<remote_usb::usbip_host_binding> held_binding;
     {
@@ -409,26 +443,40 @@ namespace platf {
     }
     /* Detach while the device still answers, then close the listener: a vanished
      * server makes usbip-win2 treat the device as lost and retry the connection. */
-    if (held_binding && host) {
+    if (held_binding && host && !stop.stop_requested()) {
       const auto begun = std::chrono::steady_clock::now();
-      std::mutex wait_mutex;
-      std::condition_variable wait_condition;
-      std::optional<remote_usb::usbip_host_result> outcome;
-      const auto operation = host->detach(*held_binding, [&](remote_usb::usbip_host_result result) {
-        std::lock_guard lock(wait_mutex);
-        outcome = std::move(result);
-        wait_condition.notify_all();
+      // A broken import can time out here and complete later during host->stop().
+      // Keep the completion independent of the waiting thread's stack.
+      auto completion = std::make_shared<std::promise<remote_usb::usbip_host_result>>();
+      auto future = completion->get_future();
+      const auto operation = host->detach(*held_binding, [completion](remote_usb::usbip_host_result result) {
+        completion->set_value(std::move(result));
       });
+      std::optional<remote_usb::usbip_host_result> outcome;
       if (operation != 0) {
-        std::unique_lock lock(wait_mutex);
-        wait_condition.wait_for(lock, 8s, [&] { return outcome.has_value(); });
+        const auto deadline = begun + 8s;
+        while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+          if (future.wait_for(25ms) == std::future_status::ready) {
+            outcome = future.get();
+            break;
+          }
+        }
+        if (!outcome) host->cancel(operation);
       }
       const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begun).count();
       BOOST_LOG(info) << "usbip detach took " << took << " ms: "
                       << (outcome ? (outcome->ok() ? "ok" : "failed: " + outcome->detail) : std::string("no answer"));
     }
-    bridge.stop();
-    if (host) host->stop();
+    // stop() joins the helper and compensates any accepted binding. On
+    // cancellation keep the bridge available until that cleanup finishes.
+    if (host && stop.stop_requested()) {
+      host->stop();
+      bridge.stop();
+    }
+    else {
+      bridge.stop();
+      if (host) host->stop();
+    }
     replies.clear();
     if (endpoint) remote_usb::forget_protected_endpoint(*endpoint);
     {
@@ -437,7 +485,7 @@ namespace platf {
       host.reset();
       imported = false;
     }
-    const auto waited = wait_device_node_gone(identity.vendor_id, identity.product_id, 5000ms);
+    const auto waited = wait_device_node_gone(identity.vendor_id, identity.product_id, 5000ms, stop);
     BOOST_LOG(info) << "device node removal took " << waited.count() << " ms";
   }
 
@@ -459,27 +507,35 @@ namespace platf {
      * helper process, and the whole bring-up starts again on a fresh port. */
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     impl::attempt_result last;
-    for (int attempt = 0; attempt != 3; ++attempt) {
+    for (int attempt = 0; attempt != 3 && !recovery_stop_.stop_requested(); ++attempt) {
       const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
       if (attempt > 0 && remaining <= 500ms) break;
-      last = s.bring_up(attempt == 2 ? std::max(remaining, 1ms) : std::min(std::max(remaining, 1ms), 6000ms));
-      if (last.ok) {
-        s.set_state(virtual_usb::transport_state::attached);
-        return true;
+      s.connection_lost.store(false, std::memory_order_release);
+      last = s.bring_up(attempt == 2 ? std::max(remaining, 1ms) : std::min(std::max(remaining, 1ms), 6000ms), recovery_stop_);
+      if (last.ok && !recovery_stop_.stop_requested()) return true;
+      if (recovery_stop_.stop_requested()) {
+        detach();
+        return false;
       }
       BOOST_LOG(warning) << "USB/IP device attach attempt " << attempt + 1 << " failed: " << last.detail;
-      s.tear_down();
+      s.tear_down(recovery_stop_);
       if (last.error == usbip_transport_error::unsupported || last.error == usbip_transport_error::bridge_failed) break;
-      std::this_thread::sleep_for(250ms);
+      std::unique_lock lock(s.mutex);
+      s.condition.wait_for(lock, recovery_stop_, 250ms, [] { return false; });
     }
-    /* Leave nothing imported: the abandoned attempt's port is swept by identity. */
-    {
+    // An interrupted sweep is retried by the next attach.
+    if (!recovery_stop_.stop_requested()) {
       remote_usb::usbip_host_controller sweeper;
       (void) sweeper.sweep_stale_ports({ s.identity.vendor_id, s.identity.product_id, s.address.busid,
-        static_cast<std::uint16_t>(s.address.busnum), static_cast<std::uint16_t>(s.address.devnum) });
+        static_cast<std::uint16_t>(s.address.busnum), static_cast<std::uint16_t>(s.address.devnum) }, recovery_stop_);
     }
+    // Each failed attempt has already torn down its bridge and host.
+    // Calling detach() here would wait for the device node a second time.
     s.set_state(virtual_usb::transport_state::failed, last.error, last.detail);
-    detach();
+    {
+      std::lock_guard lock(s.mutex);
+      s.model = nullptr;
+    }
     return false;
   }
 
@@ -492,11 +548,16 @@ namespace platf {
       s.stopping = true;
       s.condition.notify_all();
     }
-    s.tear_down();
+    s.tear_down(recovery_stop_);
     std::lock_guard lock(s.mutex);
     s.model = nullptr;
     if (s.current.state != virtual_usb::transport_state::failed) s.current = {};
     s.stopping = false;
+  }
+
+  bool
+  usbip_device_transport::connection_lost() const noexcept {
+    return impl_->connection_lost.load(std::memory_order_acquire);
   }
 
   virtual_usb::transport_status

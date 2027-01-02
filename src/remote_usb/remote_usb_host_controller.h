@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -236,7 +237,7 @@ public:
   usbip_sweep_result sweep_stale_ds5_ports();
 
   /** The same sweep for any native bridge identity (see stale_port_identity). */
-  usbip_sweep_result sweep_stale_ports(const stale_port_identity &identity);
+  usbip_sweep_result sweep_stale_ports(const stale_port_identity &identity, std::stop_token stop = {});
 
   bool stopped() const noexcept;
   std::size_t active_operations() const noexcept;
