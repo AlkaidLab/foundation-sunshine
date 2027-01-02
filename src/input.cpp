@@ -61,6 +61,7 @@ namespace input {
   constexpr auto VKEY_LMENU = 0xA4;
   constexpr auto VKEY_RMENU = 0xA5;
   constexpr auto VKEY_LWIN = 0x5B;
+  constexpr auto VKEY_RWIN = 0x5C;
 
   enum class button_state_e {
     NONE,  ///< No button state
@@ -2539,14 +2540,52 @@ namespace input {
 
   void
   reset_keyboard_keys() {
+    std::array<bool, 256> released {};
+    int tracked_released = 0;
     for (auto &[key, pressed] : key_press) {
       if (!pressed) {
         continue;
       }
 
-      emit_keyboard_update(map_keycode(vk_from_kpid(key) & 0x00FF), true, flags_from_kpid(key));
+      const auto host_key = static_cast<std::uint16_t>(map_keycode(vk_from_kpid(key) & 0x00FF));
+      emit_keyboard_update(host_key, true, flags_from_kpid(key));
+      if (host_key < released.size()) {
+        released[host_key] = true;
+      }
+      ++tracked_released;
       pressed = false;
     }
+
+    // A modifier can be down on the host without a tracked entry here (for
+    // example a synthetic modifier, or a key-down whose tracking was lost),
+    // and a client that disconnects without sending key-up would then leave
+    // it latched indefinitely. Releasing a modifier that is not down is a
+    // no-op, so sweep every modifier once at session end as a backstop.
+    constexpr std::array<std::uint16_t, 11> modifiers {
+      VKEY_SHIFT,
+      VKEY_LSHIFT,
+      VKEY_RSHIFT,
+      VKEY_CONTROL,
+      VKEY_LCONTROL,
+      VKEY_RCONTROL,
+      VKEY_MENU,
+      VKEY_LMENU,
+      VKEY_RMENU,
+      VKEY_LWIN,
+      VKEY_RWIN,
+    };
+    for (const auto modifier : modifiers) {
+      const auto host_key = static_cast<std::uint16_t>(map_keycode(modifier));
+      if (host_key < released.size() && released[host_key]) {
+        continue;
+      }
+      emit_keyboard_update(host_key, true, 0);
+      if (host_key < released.size()) {
+        released[host_key] = true;
+      }
+    }
+
+    BOOST_LOG(info) << "Released held keyboard keys on session end [tracked="sv << tracked_released << ']';
   }
 
   static void

@@ -944,12 +944,12 @@ namespace platf {
     }
 
     // If we can map this to a scancode, send it as a scancode for maximum game compatibility.
+    // Carry the virtual-key code as well: a scancode-only release was observed
+    // to leave the async key state latched for a held modifier after a client
+    // disconnect, while an event carrying both codes cleared it.
+    ki.wVk = modcode;
     if (ki.wScan) {
       ki.dwFlags = KEYEVENTF_SCANCODE;
-    }
-    else {
-      // If there is no scancode mapping or it's non-normalized, send it as a regular VK event.
-      ki.wVk = modcode;
     }
 
     // https://docs.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input#keystroke-message-flags
