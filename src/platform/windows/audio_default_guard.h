@@ -61,13 +61,22 @@ namespace platf::audio {
     std::set<ERole> overridden;
     std::set<ERole> acquired;
 
+    // Confirm the endpoint after reading defaults. Windows can fall back to
+    // the original input during unplug, without any user action.
+    template <class Snapshot>
     void
-    remember_overrides(const std::vector<default_endpoint> &current, const std::wstring &mic_id) {
-      if (mic_id.empty()) return;
-      for (const auto &active : current) {
-        if (active.flow == eCapture && acquired.contains(active.role) && !active.id.empty() && active.id != mic_id) {
-          overridden.insert(active.role);
+    observe_defaults(const std::optional<std::vector<default_endpoint>> &current, const std::wstring &mic_id, Snapshot snapshot) {
+      if (!current || mic_id.empty()) return;
+      bool confirmed = false;
+      for (const auto &active : *current) {
+        if (active.flow != eCapture || !acquired.contains(active.role) || active.id.empty() || active.id == mic_id) continue;
+        if (!confirmed) {
+          const auto ids = snapshot();
+          if (!ids || !ids->contains(mic_id)) return;
+          confirmed = true;
         }
+        overridden.insert(active.role);
+        acquired.erase(active.role);
       }
     }
 

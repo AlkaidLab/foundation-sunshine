@@ -75,10 +75,22 @@ namespace {
     auto active = saved;
     active[2].id = mic;
     active[3].id = mic;
-    session.remember_overrides(active, mic);
+    session.observe_defaults(active, mic, [&] { return std::optional { std::set { mic } }; });
+    // By stop time Windows has fallen back for every role and the USB ID is gone.
+    session.observe_defaults(saved, mic, [] { return std::optional { std::set<std::wstring> {} }; });
+    EXPECT_EQ(writes, 3);
     const auto preserved = session.plan(saved).preserve;
     ASSERT_EQ(preserved.size(), 1U);
     EXPECT_EQ(preserved.front().role, eConsole);
+  }
+
+  TEST_F(UsbMicDefaults, DisconnectFallbackDoesNotCountAsManualSelection) {
+    capture_selection_t session;
+    session.plan(saved);
+    ASSERT_TRUE(apply(false, ERole_enum_count, &session.acquired));
+    session.observe_defaults(saved, mic, [] { return std::optional<std::set<std::wstring>> {}; });
+    session.observe_defaults(saved, mic, [] { return std::optional<std::set<std::wstring>> { { L"desk" } }; });
+    EXPECT_EQ(session.plan(saved).select.size(), 3U);
   }
 
   TEST_F(UsbMicDefaults, FailedSwitchIsRetriedButManualChangeAfterPromotionIsKept) {
@@ -91,7 +103,7 @@ namespace {
     EXPECT_TRUE(session.acquired.contains(eCommunications));
     auto active = saved;
     active[2].id = mic;
-    session.remember_overrides(active, mic);
+    session.observe_defaults(active, mic, [&] { return std::optional { std::set { mic } }; });
     const auto retry = session.plan(saved);
     ASSERT_EQ(retry.preserve.size(), 1U);
     EXPECT_EQ(retry.preserve.front().role, eCommunications);

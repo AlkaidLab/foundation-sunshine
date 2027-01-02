@@ -65,6 +65,13 @@ namespace platf::audio {
     std::int32_t last_error { 0 };
 
     void
+    observe_inputs() {
+      if (!selection.acquired.empty()) {
+        selection.observe_defaults(capture_default_endpoints(), selected_input, snapshot_capture_ids);
+      }
+    }
+
+    void
     release_lock() {
       if (host_lock) {
         ReleaseMutex(host_lock);
@@ -168,7 +175,7 @@ namespace platf::audio {
 
     /* Wait for publication. Opt-in selection runs once, never polling to undo a user change. */
     s.guard_cancel = false;
-    s.guard = std::thread([&s] {
+    s.guard = std::thread([&s, stop = s.recovery_stop] {
       if (!s.defaults || (s.make_default_input && !s.prior_endpoints)) return;
       std::unique_lock lock(s.guard_mutex);
       for (const auto delay : { 0ms, 250ms, 1000ms, 2500ms, 5000ms }) {
@@ -185,6 +192,15 @@ namespace platf::audio {
             }
             if (!switch_capture_defaults(plan.select, s.selected_input, false, &s.selection.acquired)) {
               BOOST_LOG(warning) << "Could not select the USB microphone for all default recording roles"sv;
+            }
+            // Remember manual changes before a disconnect removes the endpoint.
+            // Never reapply the selection while the user is streaming.
+            lock.lock();
+            while (!s.selection.acquired.empty() && !s.guard_wake.wait_for(lock, 1s, [&s] { return s.guard_cancel; })) {
+              lock.unlock();
+              if (stop.stop_requested() || s.transport->connection_lost()) return;
+              s.observe_inputs();
+              lock.lock();
             }
             return;
           }
@@ -239,10 +255,7 @@ namespace platf::audio {
     // Restore before detach, while we can still verify ownership by exact endpoint ID.
     if (s.defaults && !s.selected_input.empty()) {
       if (was_running && !s.recovery_stop.stop_requested()) {
-        const auto active = snapshot_capture_ids();
-        if (active && active->contains(s.selected_input)) {
-          if (auto current = capture_default_endpoints()) s.selection.remember_overrides(*current, s.selected_input);
-        }
+        s.observe_inputs();
       }
       if (!switch_capture_defaults(*s.defaults, s.selected_input, true)) {
         BOOST_LOG(warning) << "Could not restore all default recording roles after USB microphone use"sv;
