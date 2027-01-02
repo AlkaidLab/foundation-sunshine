@@ -229,10 +229,12 @@ namespace platf::audio {
   }
 
   bool
-  recover_usbip_mic() {
+  recover_usbip_mic(std::stop_token stop) {
     // Retain the session reservation across retries. Re-running auto selection here
     // could send a previously USB-only conversation to a different audio device.
     if (!usbip_mic_needs_recovery()) return true;
+    usbip_session->set_recovery_stop(stop);
+    if (stop.stop_requested()) return false;
     if (usbip_session->running()) {
       report_mic_redirect_backend({}, "MIC_USBIP_TRANSPORT_LOST");
       usbip_session->stop();
@@ -242,6 +244,7 @@ namespace platf::audio {
     }
     const auto error_code = usbip_session->start();
     if (!error_code.empty()) {
+      if (stop.stop_requested()) return false;
       report_mic_redirect_backend({}, error_code);
       BOOST_LOG(warning) << "USB/IP microphone recovery failed: "sv << error_code;
       return false;

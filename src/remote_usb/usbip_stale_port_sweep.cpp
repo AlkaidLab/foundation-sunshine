@@ -345,7 +345,7 @@ namespace remote_usb {
   }
 
   usbip_sweep_result
-  usbip_host_controller::sweep_stale_ports(const stale_port_identity &identity) {
+  usbip_host_controller::sweep_stale_ports(const stale_port_identity &identity, std::stop_token stop) {
     std::lock_guard sweep_lock(sweep_mutex_);
 
     usbip_sweep_result result;
@@ -381,6 +381,11 @@ namespace remote_usb {
     }
 
     auto cancel = std::make_shared<std::atomic_bool>(false);
+    std::stop_callback on_stop(stop, [cancel] { cancel->store(true, std::memory_order_release); });
+    if (stop.stop_requested()) {
+      result.status = usbip_host_status::cancelled;
+      return result;
+    }
     usbip_command_result listing;
     try {
       listing = config_.command_runner(config_.executable, { "port" },
@@ -404,16 +409,23 @@ namespace remote_usb {
       return result;
     }
 
+    if (stop.stop_requested()) {
+      result.status = usbip_host_status::cancelled;
+      return result;
+    }
     const auto ports = parse_usbip_port_output(listing.standard_output);
     const auto stale = select_stale_ports(ports, excluded_endpoints, identity);
     for (const auto &port : stale) {
-      auto detach_cancel = std::make_shared<std::atomic_bool>(false);
+      if (stop.stop_requested()) {
+        result.status = usbip_host_status::cancelled;
+        return result;
+      }
       usbip_command_result detach;
       try {
         detach = config_.command_runner(
           config_.executable,
           { "detach", "--port", std::to_string(port.hub_port) },
-          config_.detach_timeout, detach_cancel, config_.max_output_bytes);
+          config_.detach_timeout, cancel, config_.max_output_bytes);
       }
       catch (const std::exception &exception) {
         result.failed_ports.push_back(port.hub_port);
@@ -430,6 +442,10 @@ namespace remote_usb {
         continue;
       }
 
+      if (stop.stop_requested()) {
+        result.status = usbip_host_status::cancelled;
+        return result;
+      }
       if (detach.cancelled || detach.timed_out || detach.exit_code < 0 ||
           detach.exit_code != 0) {
         result.failed_ports.push_back(port.hub_port);

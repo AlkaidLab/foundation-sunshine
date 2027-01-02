@@ -627,6 +627,9 @@ namespace stream {
     // 写入同一个虚拟麦克风设备。会话 ID 是主身份，IP 和 UDP endpoint 只用于路由。
     std::unordered_map<std::uint32_t, boost::shared_ptr<mic_session_ctx_t>> mic_sessions;
     boost::mutex mic_session_mutex;
+    // One cancellation source per uninterrupted group of microphone users.
+    // A quick reconnect must not revive a pending attach from the old group.
+    std::stop_source mic_recovery_stop;
     boost::atomic<std::uint32_t> mic_session_count { 0 };
     boost::atomic<bool> mic_playout_reset_pending { false };
   };
@@ -1041,6 +1044,7 @@ namespace stream {
   bool
   disable_mic_socket(broadcast_ctx_t &ctx) {
     boost::lock_guard<boost::mutex> session_lock(ctx.mic_session_mutex);
+    ctx.mic_recovery_stop.request_stop();
     ctx.mic_sessions.clear();
     ctx.mic_session_count.store(0, boost::memory_order_release);
 
@@ -1066,6 +1070,7 @@ namespace stream {
     const auto remaining_sessions = static_cast<std::uint32_t>(ctx.mic_sessions.size());
     ctx.mic_session_count.store(remaining_sessions, boost::memory_order_release);
     if (remaining_sessions == 0) {
+      ctx.mic_recovery_stop.request_stop();
       // 记录会话计数经过零点的边沿。即使新会话在 cancel 回调执行前接入，
       // 麦克风线程也必须从新的绝对播放截止时间开始。
       ctx.mic_playout_reset_pending.store(true, boost::memory_order_release);
@@ -1112,6 +1117,7 @@ namespace stream {
         return;
       }
 
+      if (ctx.mic_sessions.empty()) ctx.mic_recovery_stop = std::stop_source {};
       session.audio.mic_registered = true;
       ctx.mic_sessions[session.launch_session_id] = registration;
       ctx.mic_session_count.store(
@@ -3545,8 +3551,17 @@ namespace stream {
       // Attach/detach can block. Run only after the old receive cycle drained,
       // outside all socket locks, and recheck shutdown/session count afterwards.
       if (mic_device_initialized && platf::audio::usbip_mic_needs_recovery()) {
-        if (!platf::audio::recover_usbip_mic()) {
-          (void) broadcast_shutdown_event->view(retry_delay);
+        std::stop_token stop;
+        {
+          boost::lock_guard<boost::mutex> lock(ctx.mic_session_mutex);
+          stop = ctx.mic_recovery_stop.get_token();
+        }
+        if (!platf::audio::recover_usbip_mic(stop)) {
+          if (stop.stop_requested()) continue;
+          const auto until = std::chrono::steady_clock::now() + retry_delay;
+          while (!stop.stop_requested() && std::chrono::steady_clock::now() < until) {
+            if (broadcast_shutdown_event->view(50ms)) break;
+          }
           retry_delay = std::min(retry_delay * 2, 5000ms);
         }
         else {
@@ -3823,6 +3838,8 @@ namespace stream {
       BOOST_LOG(fatal) << "recvThread exception: " << e.what();
       broadcast_shutdown_event->raise(true);
     }
+    boost::lock_guard<boost::mutex> lock(ctx.mic_session_mutex);
+    ctx.mic_recovery_stop.request_stop();
   }
 
   // Count UDP payload bytes (RTP/video or audio headers, FEC parity and the

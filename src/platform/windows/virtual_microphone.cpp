@@ -45,6 +45,7 @@ namespace platf::audio {
   struct virtual_microphone_t::impl {
     std::unique_ptr<virtual_usb::uac1_microphone> model;
     std::unique_ptr<usbip_device_transport> transport;
+    std::stop_token recovery_stop;
     std::vector<default_endpoint> defaults;
     std::thread guard;
     std::mutex guard_mutex;
@@ -125,11 +126,16 @@ namespace platf::audio {
 
     s.model = std::make_unique<virtual_usb::uac1_microphone>();
     s.transport = std::make_unique<usbip_device_transport>();
+    s.transport->set_recovery_stop(s.recovery_stop);
     if (!s.transport->available()) return fail("MIC_USBIP_COMPONENT_UNAVAILABLE");
 
     if (auto captured = capture_default_endpoints()) s.defaults = std::move(*captured);
 
     if (!s.transport->attach(*s.model, 15s)) {
+      if (s.recovery_stop.stop_requested()) {
+        stop();
+        return "MIC_USBIP_TRANSPORT_LOST";
+      }
       const auto status = s.transport->status();
       s.last_error = status.error;
       BOOST_LOG(error) << "Virtual microphone attach failed: "sv << status.detail << " (code "sv << status.error << ')';
@@ -193,6 +199,12 @@ namespace platf::audio {
     s.release_lock();
     s.phase = 0;
     BOOST_LOG(info) << "Virtual microphone removed"sv;
+  }
+
+  void
+  virtual_microphone_t::set_recovery_stop(std::stop_token stop) {
+    impl_->recovery_stop = stop;
+    if (impl_->transport) impl_->transport->set_recovery_stop(stop);
   }
 
   bool

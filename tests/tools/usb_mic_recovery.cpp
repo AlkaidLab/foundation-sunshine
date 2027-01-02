@@ -59,6 +59,10 @@ namespace platf {
 
   namespace audio {
     std::optional<std::vector<default_endpoint>> capture_default_endpoints() { return std::nullopt; }
+    // Keep the recovery harness independent of Windows default input selection.
+    std::optional<std::set<std::wstring>> snapshot_capture_ids() { return std::nullopt; }
+    std::wstring find_new_capture_endpoint(std::wstring_view, const std::set<std::wstring> &) { return {}; }
+    bool switch_capture_defaults(const std::vector<default_endpoint> &, const std::wstring &, bool) { return false; }
     bool restore_default_endpoints(const std::vector<default_endpoint> &, std::initializer_list<std::wstring_view>,
       const std::set<std::wstring> *) { return false; }
     virtual_microphone_selftest_result run_virtual_microphone_selftest() {
@@ -145,6 +149,21 @@ namespace platf {
       EXPECT_EQ(attaches, 2);
       EXPECT_TRUE(try_begin_mic_redirect_test());
       end_mic_redirect_test();
+    }
+
+    TEST_F(UsbMicRecovery, CancelledRecoveryDoesNotAttachOrFallBack) {
+      ASSERT_EQ(init_mic_redirect(capture_id), 0);
+      disconnect_usb();
+      std::stop_source group;
+      EXPECT_FALSE(recover_usbip_mic(group.get_token()));
+      group.request_stop();
+      EXPECT_FALSE(recover_usbip_mic(group.get_token()));
+      EXPECT_EQ(attaches, 1);
+      EXPECT_EQ(wasapi_starts, 0);
+      // A new group may retry, even if it arrived before the next mix tick.
+      std::stop_source next;
+      EXPECT_TRUE(recover_usbip_mic(next.get_token()));
+      EXPECT_EQ(attaches, 2);
     }
 
     TEST_F(UsbMicRecovery, InitialAutoFallbackStillReportsALiveCable) {

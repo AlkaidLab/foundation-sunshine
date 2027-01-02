@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -89,7 +90,7 @@ namespace platf::audio {
 
   /** Run one teardown or attach step. False requests a retry after backoff. */
   bool
-  recover_usbip_mic();
+  recover_usbip_mic(std::stop_token stop = {});
 
   /** Close the session's backend. Restore its defaults before allowing a UI test to start. */
   void

@@ -304,6 +304,26 @@ TEST(UsbipStalePortSelection, MicrophoneImportOfThisProcessIsProtected) {
   EXPECT_TRUE(remote_usb::select_stale_ports(ports, protected_endpoints, kMicrophoneIdentity).empty());
 }
 
+TEST(UsbipStalePortSweep, CancellationReachesTheRunningHelperAndPreventsMoreWork) {
+  command_harness commands;
+  std::stop_source group;
+  auto config = make_config(commands);
+  int calls = 0;
+  config.command_runner = [&](const auto &, const auto &, auto, const auto &cancel, auto) {
+    ++calls;
+    group.request_stop();
+    EXPECT_TRUE(cancel->load());
+    remote_usb::usbip_command_result result;
+    result.exit_code = 0;
+    result.standard_output = std::string { kMixedListing };
+    return result;
+  };
+  remote_usb::usbip_host_controller controller(std::move(config));
+  EXPECT_EQ(controller.sweep_stale_ports(kMicrophoneIdentity, group.get_token()).status, remote_usb::usbip_host_status::cancelled);
+  EXPECT_EQ(controller.sweep_stale_ports(kMicrophoneIdentity, group.get_token()).status, remote_usb::usbip_host_status::cancelled);
+  EXPECT_EQ(calls, 1);
+}
+
 TEST(UsbipStalePortSweep, DetachesOnlyTheMicrophonePortForItsIdentity) {
   command_harness commands;
   commands.behavior = [](const std::vector<std::string> &arguments) {

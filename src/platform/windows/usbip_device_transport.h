@@ -16,6 +16,7 @@
 #pragma once
 
 #include <memory>
+#include <stop_token>
 #include <string>
 
 #include "src/remote_usb/remote_usb_host_controller.h"
@@ -67,6 +68,9 @@ namespace platf {
     virtual_usb::transport_status
     status() const override;
 
+    void
+    set_recovery_stop(std::stop_token stop) { recovery_stop_ = stop; }
+
     /** Nonblocking loss signal for the PCM path. Cleared at the next attach. */
     bool
     connection_lost() const noexcept;
@@ -89,6 +93,7 @@ namespace platf {
     sweep_stale(const virtual_usb::device_identity &identity);
 
   private:
+    std::stop_token recovery_stop_;
     struct impl;
     std::unique_ptr<impl> impl_;
   };
