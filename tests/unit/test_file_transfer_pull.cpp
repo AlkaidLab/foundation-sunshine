@@ -3,6 +3,7 @@
  * @brief Relaying a chunk of a file a client copied, over a real listener.
  */
 #include "src/config.h"
+#include "src/file_transfer/file_drop.h"
 #include "src/file_transfer/file_transfer_http.h"
 #include "src/file_transfer/file_transfer_pull.h"
 
@@ -49,6 +50,7 @@ namespace {
     std::thread listener;
     unsigned short port = 0;
     bool previous_sync = false;
+    file_transfer_pull::drop_ptr drop = std::make_shared<file_transfer_pull::drop_pull_t>();
     std::string session_client;  ///< the client uuid of session 7 (empty over plain HTTP)
     std::chrono::milliseconds chunk_timeout { 0 };  ///< set before SetUp() by a test that needs a short one
 
@@ -77,6 +79,9 @@ namespace {
       };
       server.resource["^/api/v1/file-transfer/chunk/([0-9a-f]{32})$"]["POST"] = [](auto resp, auto req) {
         file_transfer_pull::handle_chunk(*resp, *req);
+      };
+      server.resource["^/drop$"]["GET"] = [this](auto resp, auto) {
+        file_transfer_pull::pull_chunk(resp, 7, std::string(64, 'a'), 0, 1ULL << 32, 4, drop);
       };
       server.config.address = "127.0.0.1";
       server.config.port = 0;
@@ -127,6 +132,37 @@ namespace {
     }
   };
 }  // namespace
+
+TEST(FileDrop, ManifestLimitsAndOrder) {
+  auto manifest = nlohmann::json::parse(R"({"version":1,"sessionRef":"session","requestId":"request","offerId":"","files":[{"index":0,"name":"empty","size":0},{"index":1,"name":"large","size":4294967297}]})");
+  manifest["offerId"] = std::string(64, 'a');
+  constexpr uint64_t limit = (1ULL << 32) + 1;
+  EXPECT_TRUE(file_drop::valid_manifest(manifest, limit, limit));
+  EXPECT_FALSE(file_drop::valid_manifest(manifest, limit - 1, limit));
+  manifest["files"][0]["size"] = 1u;
+  EXPECT_FALSE(file_drop::valid_manifest(manifest, limit, limit));
+  manifest["files"][1]["index"] = 0u;
+  EXPECT_FALSE(file_drop::valid_manifest(manifest, limit, limit + 1));
+  manifest["files"][1]["index"] = 1u;
+  manifest["files"][0]["size"] = -1;
+  EXPECT_FALSE(file_drop::valid_manifest(manifest, limit, limit + 1));
+}
+
+TEST_F(FileTransferPull, DropRejectsShortChunkAndLateReply) {
+  auto first = std::async(std::launch::async, [this] { return raw_request(port, "GET", "/drop"); });
+  auto request = next_frame().second;
+  EXPECT_EQ(request["purpose"], "drop");
+  EXPECT_EQ(request["offset"], 1ULL << 32);
+  EXPECT_TRUE(chunk(request["ticket"].get<std::string>(), "abc").starts_with("HTTP/1.1 410"));
+  EXPECT_TRUE(first.get().starts_with("HTTP/1.1 502"));
+  EXPECT_FALSE(drop->delivered.load());
+
+  auto second = std::async(std::launch::async, [this] { return raw_request(port, "GET", "/drop"); });
+  request = next_frame().second;
+  file_transfer_pull::cancel_drop(drop);
+  EXPECT_TRUE(second.get().starts_with("HTTP/1.1 410"));
+  EXPECT_TRUE(chunk(request["ticket"].get<std::string>(), "abcd").starts_with("HTTP/1.1 404"));
+}
 
 TEST_F(FileTransferPull, RelaysAChunkFromTheClient) {
   auto agent = pull("offset=5&length=10");
