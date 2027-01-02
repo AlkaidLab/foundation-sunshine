@@ -103,12 +103,17 @@ const short = (label) => String(label).split(/\s*[（(]/)[0]
 const optionLabel = (value) => short(props.options.find((o) => String(o.value) === String(value))?.label ?? '')
 const stepLabel = (index) => `${props.prefix ?? meta.value.prefix ?? ''}${stepList.value[index]}`
 const fmt = (n) => (offValue.value !== undefined && n <= lo.value ? t(offText.value === 'auto' ? '_common.auto' : '_common.disabled') : `${Number(n).toFixed(decimals.value)}${unit.value}`)
+const fieldText = computed(() => {
+  const value = text.value
+  if (props.k === 'max_log_size_mb' && (value === 0 || value === '0')) return '0'
+  return String(value || defValue.value || '') || t('_common.auto')
+})
 const valueText = computed(() => {
   switch (kind.value) {
     case 'switch': return bool.value ? t('_common.enabled') : t('_common.disabled')
     case 'seg': case 'sheet': return optionLabel(choice.value)
     case 'slider': return stepList.value ? stepLabel(number.value) : fmt(number.value)
-    default: return String(text.value || defValue.value || '') || t('_common.auto')
+    default: return fieldText.value
   }
 })
 const defText = computed(() => {
@@ -135,7 +140,6 @@ const asSeg = computed(() => kind.value === 'seg' && props.options.length >= 2 &
 const pickerOpen = ref(false)
 const browse = computed(() => (kind.value === 'path' ? browsePath(props.type === 'folder' ? 'folder' : 'file', () => title.value) : null))
 const fieldOpen = ref(false)
-const fieldText = computed(() => String(text.value || defValue.value || '') || t('_common.auto'))
 const check = (value) => constraintText(String(locale.value), validateSetting(props.k, value))
 // a value button beside the title needs room: the title keeps 112 px, the info icon and the pin menu 100 px, the button its name; a row too narrow for all puts the button under the title, the width of the row
 const sheetLike = computed(() => kind.value === 'sheet' || (kind.value === 'seg' && !asSeg.value))
