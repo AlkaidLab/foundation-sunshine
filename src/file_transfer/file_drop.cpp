@@ -65,8 +65,13 @@ namespace file_drop {
       if (user == UINT32_MAX || (req.remote.address().to_string() != "127.0.0.1" && req.remote.address().to_string() != "::ffff:127.0.0.1")) return false;
       ULONG size = 0;
       if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != ERROR_INSUFFICIENT_BUFFER) return false;
-      std::vector<unsigned char> buf(size);
-      if (GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != NO_ERROR) return false;
+      std::vector<unsigned char> buf;
+      DWORD result = ERROR_INSUFFICIENT_BUFFER;
+      for (int attempt = 0; attempt < 3 && result == ERROR_INSUFFICIENT_BUFFER; ++attempt) {
+        buf.resize(size);
+        result = GetExtendedTcpTable(buf.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+      }
+      if (result != NO_ERROR) return false;
       auto table = reinterpret_cast<MIB_TCPTABLE_OWNER_PID *>(buf.data());
       for (DWORD i = 0; i < table->dwNumEntries; ++i) {
         const auto &row = table->table[i];
@@ -87,6 +92,7 @@ namespace file_drop {
       std::string client;
       uint64_t sid;
       json manifest, result;
+      std::string owner;
       size_t next = 0;
       uint64_t end = 0;
       drop_ptr pull;
@@ -126,6 +132,7 @@ namespace file_drop {
     };
     std::mutex mu;
     receiver agent;
+    uint64_t revision = 0;
 
     // Never take the stream lock while holding mu. Session teardown enters stopped() under that lock.
     using sessions = std::map<std::string, uint64_t>;
@@ -138,12 +145,39 @@ namespace file_drop {
       }
       return out;
     }
+    // Session teardown takes the stream lock first. Retry the snapshot if another
+    // request or teardown changed the receiver while we were outside mu.
+    sessions
+    snapshot(std::unique_lock<std::mutex> &lock) {
+      for (;;) {
+        auto before = revision;
+        lock.unlock();
+        auto active = running();
+        lock.lock();
+        if (revision == before) {
+          ++revision;
+          return active;
+        }
+      }
+    }
     void
     prune(const sessions &active) {
       auto now = timer::now();
-      if (agent.until <= now || agent.user != console() || !config::input.clipboard_sync) {
+      if (agent.user != console() || !config::input.clipboard_sync) {
         agent.reset();
         return;
+      }
+      if (agent.until != instant {} && agent.until <= now) {
+        // Expiry revokes all read/write permissions. Keep results and the one
+        // already granted commit so its original owner can acknowledge it.
+        agent.until = {};
+        agent.grants.clear();
+        for (auto &[id, j] : agent.jobs)
+          if (!j.done()) {
+            auto touched = j.touched;
+            j.cancel();
+            if (!j.done()) j.touched = touched;
+          }
       }
       auto stale = [&](const std::string &client, uint64_t sid) {
         auto it = active.find(client);
@@ -186,6 +220,7 @@ namespace file_drop {
   void
   stopped(uint64_t sid) {
     std::lock_guard lock(mu);
+    ++revision;
     std::erase_if(agent.grants, [&](auto &p) { return p.second.sid == sid; });
     std::erase_if(agent.jobs, [&](auto &p) {
       if (p.second.sid != sid) return false;
@@ -195,13 +230,9 @@ namespace file_drop {
   }
   void
   expire() {
-    {
-      std::lock_guard lock(mu);
-      if (agent.jobs.empty()) return;
-    }
-    auto active = running();
-    std::lock_guard lock(mu);
-    prune(active);
+    std::unique_lock lock(mu);
+    if (agent.jobs.empty()) return;
+    prune(snapshot(lock));
   }
   bool
   valid_manifest(const json &m, uint64_t file_limit, uint64_t batch_limit) {
@@ -221,10 +252,10 @@ namespace file_drop {
   }
   void
   device(std::shared_ptr<web::detail::ResponseBuffer> resp, const web::Request &r) {
-    auto active = running();
+    std::unique_lock lock(mu);
+    auto active = snapshot(lock);
     auto client = r.client_uuid;
     auto sid = active[client];
-    std::lock_guard lock(mu);
     prune(active);
     auto &p = agent.policy;
     std::string reason;
@@ -232,11 +263,11 @@ namespace file_drop {
       reason = "clipboard_sync_disabled";
     else if (!sid)
       reason = "no_session";
-    else if (p.is_null())
+    else if (p.is_null() || (agent.until == instant {} && (r.path.ends_with("/capability") || r.path.ends_with("/jobs"))))
       reason = "panel_offline";
     else if (!p["enabled"].get<bool>())
       reason = "disabled";
-    else if (std::find(p["devices"].begin(), p["devices"].end(), client) == p["devices"].end())
+    else if (std::find(p["devices"].begin(), p["devices"].end(), json(client)) == p["devices"].end())
       reason = "unauthorized";
     if (r.path.ends_with("/capability")) {
       json caps = { { "version", 1 }, { "available", reason.empty() }, { "reason", reason } };
@@ -256,14 +287,14 @@ namespace file_drop {
           if (j.manifest != m) return error(*resp, "conflict", status::conflict);
           return reply(*resp, j.result, status::accepted);
         }
-      if (!agent.grants.contains(client) || agent.grants.at(client).ref != m["sessionRef"]) return error(*resp, "expired");
+      if (!agent.grants.contains(client) || agent.grants.at(client).ref != m["sessionRef"].get_ref<const std::string &>()) return error(*resp, "expired");
       if (agent.jobs.size() >= 128) return error(*resp, "busy", status::service_unavailable);
       for (auto &[id, j] : agent.jobs)
         if (!j.done() || j.manifest["offerId"] == m["offerId"]) return error(*resp, "busy", status::conflict);
       auto id = token();
       json result = { { "jobId", id }, { "done", false }, { "items", json::array() } };
       for (auto &f : m["files"]) result["items"].push_back({ { "index", f["index"] }, { "state", "queued" }, { "bytesWritten", 0 }, { "retryable", false } });
-      agent.jobs.emplace(id, job { client, sid, std::move(m), result });
+      agent.jobs.emplace(id, job { client, sid, std::move(m), result, p["agent"].get<std::string>() });
       agent.grants.erase(client);
       return reply(*resp, result, status::accepted);
     }
@@ -286,20 +317,44 @@ namespace file_drop {
     auto a = parse(r);
     if (!a.is_object() || !a["agent"].is_string() || !a["op"].is_string()) return error(*resp, "invalid", status::bad_request);
     auto op = a["op"];
-    auto active = running();
     std::unique_lock lock(mu);
-    prune(active);
+    prune(snapshot(lock));
+    if (user != console()) return error(*resp, "wrong_user");
     if (op == "heartbeat") {
       if (!a["enabled"].is_boolean() || !a["devices"].is_array() || !number(a["maxFileBytes"], 1024 * gib) || !number(a["maxBatchBytes"], 4096 * gib)) return error(*resp, "policy");
       if (agent.policy != a || agent.user != user) {
-        agent.reset();
+        if (agent.user == user && !agent.policy.is_null() && a["enabled"] == true && agent.policy["devices"] == a["devices"] && agent.policy["enabled"] == true) {
+          agent.grants.clear();
+          for (auto &[id, j] : agent.jobs)
+            if (!j.done()) j.cancel();
+        }
+        else
+          agent.reset();
         agent.policy = a;
         agent.user = user;
       }
       agent.until = timer::now() + 8s;
       return reply(*resp, json::object());
     }
-    if (agent.policy.is_null() || a["agent"] != agent.policy["agent"]) return error(*resp, "offline");
+    if (op == "recover") {
+      if (!a["jobId"].is_string() || !number(a["index"], 99) || !a["finalName"].is_string()) return error(*resp, "invalid");
+      auto it = agent.jobs.find(a["jobId"].get<std::string>());
+      if (it == agent.jobs.end() || it->second.owner != a["agent"].get_ref<const std::string &>()) return error(*resp, "expired", status::gone);
+      auto &j = it->second;
+      auto index = a["index"].get<size_t>();
+      if (index >= j.manifest["files"].size()) return error(*resp, "invalid");
+      auto &item = j.result["items"][index];
+      if (item["state"] == "saved" && item["finalName"] == a["finalName"]) return reply(*resp, item);
+      if (item["state"] != "committing" && item["state"] != "unknown") return error(*resp, "state");
+      item["state"] = "saved";
+      item["finalName"] = a["finalName"];
+      if (index == j.next) {
+        ++j.next;
+        j.cancel();
+      }
+      return reply(*resp, item);
+    }
+    if (agent.until == instant {} || agent.policy.is_null() || a["agent"] != agent.policy["agent"]) return error(*resp, "offline");
     if (op == "claim") {
       for (auto &[id, j] : agent.jobs) {
         if (j.done() || j.item()["state"] != "queued") continue;

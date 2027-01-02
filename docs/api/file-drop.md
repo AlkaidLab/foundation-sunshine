@@ -25,4 +25,4 @@
 
 POST /api/v1/file-drop/agent 需要本机 Panel 凭据和当前控制台会话的回环 TCP 连接。所有请求携带 agent 实例标识及 op。heartbeat 登记 enabled、devices、maxFileBytes 和 maxBatchBytes，租约八秒。claim 领取一项。后续消息带 jobId 和 index。pull 和 commit 使用 offset 确认已写入字节，saved 报告 finalName，failed 报告 error。
 
-每个接收端同时处理一批。Core 根据清单和已确认偏移生成不超过 1 MiB 的定向 kind 5 请求，附加 purpose 值 drop。数据通过现有 /api/v1/file-transfer/chunk/{ticket} 返回，严格匹配长度。空文件直接请求提交。断线后不续传，旧版客户端和主机仍可使用原有文件复制功能。
+每个接收端同时处理一批。Core 根据清单和已确认偏移生成不超过 1 MiB 的定向 kind 5 请求，附加 purpose 值 drop。数据通过现有 /api/v1/file-transfer/chunk/{ticket} 返回，严格匹配长度。空文件直接请求提交。若保存回执丢失，Panel 使用原 agent、jobId、index 和核对文件身份后的 finalName 发送 recover。只允许原控制台用户在原串流内确认已获提交许可的项，不签发新票据。Core 重启或会话结束后无法确认时，Panel 保留记录，用户核对后可手动清除。断线后不续传，旧版客户端和主机仍可使用原有文件复制功能。
