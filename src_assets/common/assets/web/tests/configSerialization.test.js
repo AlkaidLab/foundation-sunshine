@@ -167,6 +167,35 @@ test('toggling boolean switches back to initial values leaves no unsaved changes
   assert.deepEqual(state.changedEntries(), [])
 })
 
+test('DSCP defaults on, persists an opt-out and drops the key when re-enabled', async (t) => {
+  const previousWindow = globalThis.window
+  globalThis.window = { dispatchEvent() {} }
+  t.after(() => {
+    globalThis.window = previousWindow
+    resetBootstrapDataCache()
+  })
+  let saved = {}
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/config')
+    if (options?.method === 'POST') saved = JSON.parse(options.body)
+    return Response.json({ ...saved, platform: 'windows', status: true })
+  })
+  const state = useConfig()
+  state.initTabs()
+  resetBootstrapDataCache()
+  await state.loadConfig()
+  assert.equal(state.config.value.dscp_tagging, 'enabled')
+  state.config.value.dscp_tagging = 'disabled'
+  assert.equal(await state.save(), true)
+  assert.equal(saved.dscp_tagging, 'disabled')
+  resetBootstrapDataCache()
+  await state.loadConfig()
+  assert.equal(state.config.value.dscp_tagging, 'disabled')
+  state.config.value.dscp_tagging = 'enabled'
+  assert.equal(await state.save(), true)
+  assert.equal('dscp_tagging' in saved, false)
+})
+
 test('VPE defaults off, loads boolean values, and survives settings save and reload', async (t) => {
   const previousWindow = globalThis.window
   globalThis.window = { dispatchEvent() {} }

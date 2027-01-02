@@ -2057,8 +2057,9 @@ namespace rtsp_stream {
       BOOST_LOG(debug) << "Moonlight feature flags: 0x" << std::hex << config.mlFeatureFlags
                        << std::dec << ", remote_text_context="
                        << ((config.mlFeatureFlags & ML_FF_REMOTE_TEXT_CONTEXT) != 0);
-      config.audioQosType = getArg("x-nv-aqos.qosTrafficType"sv);
-      config.videoQosType = getArg("x-nv-vqos[0].qosTrafficType"sv);
+      // Keep the same DSCP policy for the initial sockets and any subsequent endpoint refresh.
+      config.audio_dscp = config::stream.use_dscp(getArg("x-nv-aqos.qosTrafficType"sv));
+      config.video_dscp = config::stream.use_dscp(getArg("x-nv-vqos[0].qosTrafficType"sv));
       config.encryptionFlagsEnabled = getArg("x-ss-general.encryptionEnabled"sv);
       const auto ccfb = args.find(CCFB_CLIENT_ATTRIBUTE);
       config.video_ccfb = supports_video_ccfb(session) && session.setup_video && config.controlProtocolType == 13 &&
