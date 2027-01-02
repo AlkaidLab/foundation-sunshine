@@ -1417,6 +1417,14 @@ if (WIN32)
             LINK_SEARCH_START_STATIC 1)
     add_test(NAME vdd_prerequisite_unit_tests COMMAND vdd_prerequisite_unit_tests)
 
+    add_executable(vdd_idle_restart_unit_tests unit/test_vdd_idle_restart.cpp)
+    target_include_directories(vdd_idle_restart_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(vdd_idle_restart_unit_tests PRIVATE gtest_main Boost::optional
+            nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
+    set_target_properties(vdd_idle_restart_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME vdd_idle_restart_unit_tests COMMAND vdd_idle_restart_unit_tests)
+    set_tests_properties(vdd_idle_restart_unit_tests PROPERTIES TIMEOUT 15)
+
     add_executable(credential_store_unit_tests
             ${CMAKE_SOURCE_DIR}/src/ai/credential_store.cpp
             ${CMAKE_SOURCE_DIR}/tests/unit/test_credential_store.cpp)

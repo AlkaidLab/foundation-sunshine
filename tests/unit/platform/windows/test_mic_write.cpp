@@ -36,9 +36,10 @@ TEST(MicWrite, RejectsDefaultPlaybackWithoutVbCable) {
 
   // Exercise the live path too. Never submit samples, even if the regression returns.
   platf::audio::mic_write_wasapi_t live;
-  EXPECT_EQ(live.init(), -1);
+  std::wstring capture_id;
+  EXPECT_EQ(live.init(capture_id), -1);
   platf::audio::mic_write_wasapi_t test;
-  EXPECT_EQ(test.init(true), -1);
+  EXPECT_EQ(test.init(capture_id, true), -1);
 }
 
 #endif

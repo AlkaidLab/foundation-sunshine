@@ -100,7 +100,7 @@ namespace audio {
     // We want to change the sink for the first stream only
     std::unique_ptr<std::atomic_bool> sink_flag;
 
-    std::unique_ptr<platf::audio_control_t> control;
+    std::shared_ptr<platf::audio_control_t> control;
 
     bool restore_sink;
     platf::sink_t sink;
@@ -113,6 +113,14 @@ namespace audio {
     // Guards `sink` against the capture thread that fills it in when the device appears.
     mutable std::mutex sink_mutex;
   };
+
+  /// Drop an idle control when its last pending endpoint has returned.
+  void
+  release_restored_control(const platf::audio_control_t *control);
+
+  /// Unregister any remaining audio notifications before COM and the task pool shut down.
+  void
+  shutdown_audio_control();
 
   /**
    * @brief Block until the system has a default playback device, then fill in the sink information.

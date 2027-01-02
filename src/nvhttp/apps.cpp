@@ -28,6 +28,10 @@
 #include "src/utility.h"
 #include "src/video.h"
 
+#ifdef _WIN32
+  #include "src/platform/windows/misc.h"
+#endif
+
 using json = nlohmann::json;
 using namespace std::literals;
 
@@ -207,16 +211,33 @@ namespace nvhttp::apps {
         return;
       }
       const auto cover_style = config::generated_cover_style();
-      const auto cover = generated_cover::describe(proc::cover_app(*app), cover_style, platf::appdata());
+      const auto art = proc::cover_app(*app);
+      std::optional<poster::representation_t> cached_wallpaper;
+#ifdef _WIN32
+      std::wstring owner;
+      std::filesystem::path setting;
+      if (type == "poster" && app->image_path == "desktop") {
+        setting = platf::user_wallpaper_setting(owner);
+        std::error_code error;
+        if (art.poster_path.empty() || !std::filesystem::is_regular_file(file_handler::path_from_utf8(art.poster_path), error)) {
+          cached_wallpaper = poster::cached_wallpaper(setting, owner);
+          BOOST_LOG(debug) << "Desktop wallpaper unavailable, matching cached preview: " << (cached_wallpaper ? "hit" : "miss");
+        }
+      }
+#endif
+      const auto cover = generated_cover::describe(art, cover_style, platf::appdata(), !cached_wallpaper);
       std::string app_image;
-      if (type == "poster" && cover.source == generated_cover::source_e::generated && !cover.portrait.path.empty()) {
+      if (cached_wallpaper) {
+        app_image = file_handler::path_to_utf8(cached_wallpaper->path);
+      }
+      else if (type == "poster" && cover.source == generated_cover::source_e::generated && !cover.portrait.path.empty()) {
         app_image = file_handler::path_to_utf8(cover.portrait.path);
       }
       else if (type == "hero" && cover.source == generated_cover::source_e::generated && !cover.landscape.path.empty()) {
         app_image = file_handler::path_to_utf8(cover.landscape.path);
       }
       else {
-        app_image = proc::app_art_asset_path(*app, type);
+        app_image = type == "poster" ? art.poster_path : proc::app_art_asset_path(*app, type);
       }
       if (app_image.empty()) {
         response->write(web::StatusCode::not_found, "App asset not found");
@@ -228,8 +249,8 @@ namespace nvhttp::apps {
         serve_other_art(response, request, args, *app, source, type, cover_style);
         return;
       }
-      poster::schedule(source);
-      const auto full = poster::full(source);
+      if (!cached_wallpaper) poster::schedule(source);
+      const auto full = cached_wallpaper ? cached_wallpaper : poster::full(source);
       if (!full) {
         response->write(web::StatusCode::not_found, "App asset not found");
         return;
@@ -240,7 +261,18 @@ namespace nvhttp::apps {
       std::optional<poster::representation_t> preview;
       bool default_cover = false;
       if (preview_only) {
-        preview = poster::preview_when_ready(source);
+        preview = cached_wallpaper ? cached_wallpaper : poster::preview_when_ready(source);
+#ifdef _WIN32
+        if (!cached_wallpaper && !owner.empty() && cover.source == generated_cover::source_e::poster) {
+          if (preview && source == setting) {
+            (void) poster::cached_wallpaper(source, owner);
+          }
+          else if (!preview) {
+            cached_wallpaper = poster::cached_wallpaper(setting, owner);
+            preview = cached_wallpaper;
+          }
+        }
+#endif
         if (!preview) {
           preview = poster::full(file_handler::path_from_utf8(proc::default_app_image_path()));
           default_cover = true;
@@ -266,7 +298,7 @@ namespace nvhttp::apps {
         headers.emplace("X-FS-Poster-Full-Length", std::to_string(full->length));
       }
       // Do not let the fallback cover become the immutable representation for this art version.
-      if (default_cover) {
+      if (default_cover || cached_wallpaper) {
         headers.emplace("Cache-Control", "no-store");
       }
       else if (args.find("v") != args.end()) {

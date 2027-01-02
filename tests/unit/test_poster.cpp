@@ -140,6 +140,39 @@ TEST(Poster, BackgroundPreviewIsBoundedAndScaled) {
 }
 
 #ifdef _WIN32
+TEST(Poster, WallpaperFallbackMatchesOnlyTheOwnersCachedPreview) {
+  using namespace nvhttp::apps::poster;
+  const auto root = test_root();
+  const auto source = write_png(root / utf8_path(u8"壁纸.png"), 800, 450, true);
+  const auto other = write_png(root / "other.png", 450, 800, true);
+  schedule(source);
+  schedule(other);
+  ASSERT_TRUE(wait_idle());
+  const auto current = preview(source);
+  ASSERT_TRUE(current);
+  EXPECT_FALSE(cached_wallpaper(source, L""));
+  const auto match = cached_wallpaper(source, L"user-a");
+  ASSERT_TRUE(match);
+  EXPECT_EQ(match->path, current->path);
+  EXPECT_EQ(match->etag, current->etag);
+  EXPECT_FALSE(cached_wallpaper({}, L"user-b"));
+  auto legacy = current->path;
+  const auto name = legacy.filename().string();
+  legacy.replace_filename(name.substr(0, name.find('-')) + "-desktop-v1-preview.webp");
+  std::filesystem::rename(current->path, legacy);
+  const auto old = cached_wallpaper(source, L"user-a");
+  ASSERT_TRUE(old);
+  EXPECT_EQ(old->path, legacy);
+  std::filesystem::remove(source);
+  const auto offline = cached_wallpaper({}, L"user-a");
+  ASSERT_TRUE(offline);
+  EXPECT_EQ(offline->path, legacy);
+  std::filesystem::resize_file(legacy, 8);
+  EXPECT_FALSE(cached_wallpaper({}, L"user-a"));
+  EXPECT_FALSE(cached_wallpaper(write_png(root / "small.png", 8, 8, false), L"user-a"));
+  test_support::remove_tree_quiet(root);
+}
+
 TEST(Poster, TruncatedWebpIsRejectedAndRebuilt) {
   using namespace nvhttp::apps::poster;
   const auto root = test_root();

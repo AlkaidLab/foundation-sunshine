@@ -675,6 +675,38 @@ namespace nvhttp::apps::poster {
     return representation(source, true);
   }
 
+#ifdef _WIN32
+  std::optional<representation_t>
+  cached_wallpaper(const std::filesystem::path &setting, const std::wstring &owner) {
+    if (owner.empty()) return std::nullopt;
+    // Retain only the last verified desktop key, never a raw source path or an unrelated poster.
+    static std::mutex mutex;
+    static std::wstring last_owner;
+    static std::string last_key;
+    auto source = setting.empty() ? std::nullopt : source_info(setting);
+    if (!source) {
+      std::lock_guard lock(mutex);
+      if (last_owner != owner || last_key.empty()) return std::nullopt;
+      source.emplace();
+      source->key = last_key;
+    }
+    auto path = cached_preview(*source);
+    if (!path) {
+      // Earlier desktop previews used the same source key and a dedicated suffix.
+      source->key += "-desktop-v1";
+      path = cached_preview(*source);
+    }
+    if (!path) return std::nullopt;
+    auto result = full(*path);
+    if (result) {
+      std::lock_guard lock(mutex);
+      last_owner = owner;
+      last_key = source->key;
+    }
+    return result;
+  }
+#endif
+
   std::optional<representation_t>
   preview_when_ready(const std::filesystem::path &source, std::chrono::milliseconds limit) {
     const auto info = source_info(source);

@@ -73,13 +73,6 @@ namespace platf::audio {
 
   // mic_write_wasapi_t implementation
   mic_write_wasapi_t::~mic_write_wasapi_t() {
-    cleanup();
-  }
-
-  void
-  mic_write_wasapi_t::cleanup() {
-    is_cleaning_up.store(true);
-
     // 停止音频客户端，不在清理路径等待尾部数据。
     if (audio_client) {
       // 停止后 endpoint 不再消费已排队帧，因此不能在这里轮询 padding 等待清空。
@@ -90,23 +83,16 @@ namespace platf::audio {
     // 1. audio_render (从 audio_client 获取的子接口)
     // 2. audio_client
     // 3. device_enum
-    if (audio_render) {
-      audio_render->Release();
-      audio_render = nullptr;
-    }
-
-    // 显式释放 audio_client 和 device_enum，确保正确的释放顺序
+    audio_render.reset();
     audio_client.reset();
     device_enum.reset();
-    buffer_frame_count = 0;
-    pcm_output_buffer.clear();
 
+    // MMCSS 必须在注册它的线程上撤销，不能交给后台恢复任务。
     if (mmcss_task_handle) {
       AvRevertMmThreadCharacteristics(mmcss_task_handle);
-      mmcss_task_handle = nullptr;
     }
 
-    // 注意: 不在析构函数的 cleanup 中使用 BOOST_LOG，避免静态对象析构顺序问题
+    // 注意: 不在析构函数中使用 BOOST_LOG，避免静态对象析构顺序问题
   }
 
   capture_e
@@ -116,7 +102,8 @@ namespace platf::audio {
   }
 
   int
-  mic_write_wasapi_t::init(bool test_mode) {
+  mic_write_wasapi_t::init(std::wstring &capture_id, bool test_mode) {
+    capture_id.clear();
     // 初始化设备枚举器
     HRESULT hr = CoCreateInstance(
       CLSID_MMDeviceEnumerator,
@@ -127,7 +114,6 @@ namespace platf::audio {
 
     if (FAILED(hr)) {
       BOOST_LOG(error) << "Couldn't create Device Enumerator for mic write: [0x" << util::hex(hr).to_string_view() << "]";
-      cleanup();
       return -1;
     }
 
@@ -138,7 +124,6 @@ namespace platf::audio {
     const auto capture = find_capture_device_id(cable);
     if (!render || !capture) {
       BOOST_LOG(warning) << "Microphone redirection requires active VB-Cable render and capture endpoints";
-      cleanup();
       return -1;
     }
 
@@ -146,7 +131,6 @@ namespace platf::audio {
     hr = device_enum->GetDevice(render->second.c_str(), &device);
     if (FAILED(hr) || !device) {
       BOOST_LOG(error) << "Failed to open VB-Cable render endpoint: [0x" << util::hex(hr).to_string_view() << "]";
-      cleanup();
       return -1;
     }
 
@@ -166,7 +150,6 @@ namespace platf::audio {
       device->GetId(&device_id);
       BOOST_LOG(error) << "Device ID: " << platf::to_utf8(device_id.get());
 
-      cleanup();
       return -1;
     }
 
@@ -206,7 +189,6 @@ namespace platf::audio {
 
     if (FAILED(init_status)) {
       BOOST_LOG(error) << "Failed to initialize IAudioClient with any supported format: [0x" << util::hex(init_status).to_string_view() << "]";
-      cleanup();
       return -1;
     }
 
@@ -216,7 +198,6 @@ namespace platf::audio {
     status = audio_client->GetBufferSize(&buffer_frame_count);
     if (FAILED(status) || buffer_frame_count == 0) {
       BOOST_LOG(error) << "Failed to get buffer size for mic write: [0x" << util::hex(status).to_string_view() << "]";
-      cleanup();
       return -1;
     }
 
@@ -224,7 +205,6 @@ namespace platf::audio {
     status = audio_client->Start();
     if (FAILED(status)) {
       BOOST_LOG(error) << "Failed to start IAudioClient for mic write: [0x" << util::hex(status).to_string_view() << "]";
-      cleanup();
       return -1;
     }
 
@@ -232,17 +212,13 @@ namespace platf::audio {
     status = audio_client->GetService(IID_IAudioRenderClient, (void **) &audio_render);
     if (FAILED(status) || !audio_render) {
       BOOST_LOG(error) << "Failed to get IAudioRenderClient for mic write: [0x" << util::hex(status).to_string_view() << "]";
-      audio_client->Stop();
-      cleanup();
       return -1;
     }
 
-    // Only change defaults once the cable is open and ready for writes.
+    // 写入器初始化成功后才交给音频控制器设置默认录音设备，避免初始化失败时留下已切换的默认设备。
     if (!test_mode) {
-      store_original_audio_settings();
-      if (setup_vb_cable_mic_loopback(render->second, capture->second) != 0) {
-        BOOST_LOG(warning) << "Failed to configure VB-Cable defaults";
-      }
+      capture_id = capture->second;
+      avoid_vb_cable_playback(render->second);
     }
 
     // 设置MMCSS优先级
@@ -375,7 +351,7 @@ namespace platf::audio {
     }
 
     // The writer finishes ahead of playback, so the last packets are still
-    // queued. cleanup() stops the audio client outright, which would clip the
+    // queued. Destroying the writer stops the client, which would clip the
     // tail off the tone; wait for the endpoint to drain first.
     for (int drain_attempt = 0; drain_attempt < 40; ++drain_attempt) {
       UINT32 padding = 0;
@@ -398,7 +374,7 @@ namespace platf::audio {
 
     collection_t collection;
     auto status = device_enum->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &collection);
-    if (FAILED(status) || !collection) {
+    if (FAILED(status)) {
       BOOST_LOG(error) << "Couldn't enumerate render devices: [0x"sv << util::hex(status).to_string_view() << ']';
       return std::nullopt;
     }
@@ -414,7 +390,7 @@ namespace platf::audio {
 
     collection_t collection;
     auto status = device_enum->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &collection);
-    if (FAILED(status) || !collection) {
+    if (FAILED(status)) {
       BOOST_LOG(error) << "Couldn't enumerate capture devices: [0x"sv << util::hex(status).to_string_view() << ']';
       return std::nullopt;
     }
@@ -429,16 +405,16 @@ namespace platf::audio {
     collection->GetCount(&count);
 
     std::vector<std::wstring> matched(match_list.size());
-    for (auto x = 0; x < count; ++x) {
+    for (UINT x = 0; x < count; ++x) {
       device_t device;
-      if (FAILED(collection->Item(x, &device)) || !device) continue;
-
       wstring_t wstring_id;
-      if (FAILED(device->GetId(&wstring_id)) || !wstring_id) continue;
-      std::wstring device_id = wstring_id.get();
-
       prop_t prop;
-      if (FAILED(device->OpenPropertyStore(STGM_READ, &prop)) || !prop) continue;
+      if (FAILED(collection->Item(x, &device)) || !device ||
+          FAILED(device->GetId(&wstring_id)) || !wstring_id ||
+          FAILED(device->OpenPropertyStore(STGM_READ, &prop)) || !prop) {
+        continue;
+      }
+      std::wstring device_id = wstring_id.get();
 
       prop_var_t adapter_friendly_name;
       prop_var_t device_friendly_name;
@@ -461,7 +437,7 @@ namespace platf::audio {
               break;
 
             case match_field_e::adapter_friendly_name:
-              if (adapter_friendly_name.prop.vt == VT_LPWSTR) match_value = adapter_friendly_name.prop.pwszVal;
+              match_value = adapter_friendly_name.prop.pwszVal;
               break;
 
             case match_field_e::device_description:
@@ -516,15 +492,7 @@ namespace platf::audio {
   }
 
   int
-  mic_write_wasapi_t::setup_vb_cable_mic_loopback(const std::wstring &render_id, const std::wstring &capture_id) {
-    HRESULT hr = set_default_device_all_roles(capture_id);
-    if (FAILED(hr)) {
-      BOOST_LOG(error) << "Failed to set VB-Cable as default device: [0x" << util::hex(hr).to_string_view() << "]";
-      return -1;
-    }
-    restoration_state.input_device_changed = true;
-    BOOST_LOG(info) << "Successfully set VB-Cable as default recording device";
-
+  mic_write_wasapi_t::avoid_vb_cable_playback(const std::wstring &vb_output) {
     // 检查 VB-Cable 是否是默认播放设备
     device_t default_device;
     if (FAILED(device_enum->GetDefaultAudioEndpoint(eRender, eConsole, &default_device)) || !default_device) {
@@ -538,7 +506,7 @@ namespace platf::audio {
       return 0;
     }
 
-    if (default_id.get() != render_id) {
+    if (default_id.get() != vb_output) {
       BOOST_LOG(info) << "VB-Cable is not the default playback device, no need to switch";
       return 0;
     }
@@ -565,10 +533,9 @@ namespace platf::audio {
         continue;
       }
 
-      if (device_id.get() != render_id) {
+      if (device_id.get() != vb_output) {
         if (SUCCEEDED(set_default_device_all_roles(device_id.get()))) {
           BOOST_LOG(info) << "Successfully changed default playback device to: " << platf::to_utf8(device_id.get());
-          // restoration_state.output_device_changed = true;
           BOOST_LOG(info) << "VB-Cable virtual microphone loopback successfully configured";
           return 0;
         }
@@ -578,81 +545,4 @@ namespace platf::audio {
     BOOST_LOG(error) << "No alternative playback device available";
     return -1;
   }
-
-  void
-  mic_write_wasapi_t::store_original_audio_settings() {
-    if (restoration_state.settings_stored) {
-      return;
-    }
-
-    if (!device_enum) {
-      BOOST_LOG(warning) << "Device enumerator not available, skipping audio settings storage";
-      return;
-    }
-
-    // 获取并存储当前默认输入设备ID
-    device_t default_input;
-    if (SUCCEEDED(device_enum->GetDefaultAudioEndpoint(eCapture, eConsole, &default_input)) && default_input) {
-      wstring_t device_id;
-      if (SUCCEEDED(default_input->GetId(&device_id))) {
-        restoration_state.original_input_device_id = device_id.get();
-        BOOST_LOG(debug) << "已存储原始输入设备: " << platf::to_utf8(restoration_state.original_input_device_id);
-      }
-      else {
-        BOOST_LOG(warning) << "获取输入设备ID失败";
-      }
-    }
-    else {
-      BOOST_LOG(warning) << "获取默认输入设备失败";
-    }
-
-    restoration_state.settings_stored = true;
-    BOOST_LOG(info) << "原始音频设备设置存储完成";
-  }
-
-  int
-  mic_write_wasapi_t::restore_audio_devices() {
-    if (!restoration_state.settings_stored) {
-      BOOST_LOG(debug) << "No audio device settings to restore";
-      return 0;
-    }
-
-    BOOST_LOG(info) << "Restoring audio devices to original state";
-
-    int result = 0;
-
-    // 恢复输入设备
-    if (restoration_state.input_device_changed) {
-      if (restore_original_input_device() != 0) {
-        result = -1;
-      }
-    }
-
-    // 重置恢复状态
-    restoration_state.input_device_changed = false;
-    restoration_state.settings_stored = false;
-
-    BOOST_LOG(info) << "Audio device restoration " << (result == 0 ? "completed successfully" : "completed with errors");
-    return result;
-  }
-
-  int
-  mic_write_wasapi_t::restore_original_input_device() {
-    if (restoration_state.original_input_device_id.empty()) {
-      BOOST_LOG(warning) << "No original input device ID stored";
-      return -1;
-    }
-
-    BOOST_LOG(info) << "Restoring original input device: " << platf::to_utf8(restoration_state.original_input_device_id);
-
-    HRESULT hr = set_default_device_all_roles(restoration_state.original_input_device_id);
-    if (FAILED(hr)) {
-      BOOST_LOG(error) << "Failed to restore original input device: [0x" << util::hex(hr).to_string_view() << "]";
-      return -1;
-    }
-
-    BOOST_LOG(info) << "Successfully restored original input device";
-    return 0;
-  }
-
 }  // namespace platf::audio

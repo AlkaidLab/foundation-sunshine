@@ -643,6 +643,8 @@
     "downscaling_quality_high_quality": "Yüksek kalite",
     "ds4_back_as_touchpad_click": "Geri/Seçimi Dokunmatik Yüzeye Eşle Tıklama",
     "ds4_back_as_touchpad_click_desc": "DS4 emülasyonunu zorlarken, Geri/Seç'i Dokunmatik Yüzey Tıklaması ile eşleyin",
+    "dscp_tagging": "DSCP işaretleme",
+    "dscp_tagging_desc": "İstemci istediğinde ana bilgisayar ses ve videoyu işaretler. Böylece uyumlu yönlendiriciler ağ yoğunken bu trafiğe öncelik verebilir. Wi-Fi üzerinden seste çıtırtı veya kesinti olursa bu seçeneği kapatmayı deneyin. Windows’ta bu işlem ses ve videonun yerel önceliğini de kaldırır.",
     "dsu_server_port": "DSU Sunucu Portu",
     "dsu_server_port_desc": "DSU sunucu dinleme portu (varsayılan 26760). Sunshine, istemci bağlantılarını almak ve hareket verilerini göndermek için bir DSU sunucusu olarak hareket edecektir. İstemcinizde (Yuzu, Ryujinx vb.) DSU sunucusunu etkinleştirin ve DSU sunucu adresini (127.0.0.1) ve portunu (26760) ayarlayın",
     "dynamic_resolution_follow_display": "Yayın sırasında ana makinenin çözünürlük değişimini izle",

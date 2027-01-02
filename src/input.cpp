@@ -129,11 +129,14 @@ namespace input {
     static std::function<void(const testing::keyboard_event_t &)> sink;
     return sink;
   }
+
+  static std::function<void(int, bool)> mouse_button_sink;
 #endif
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
   static std::unordered_map<key_press_id_t, bool> key_press {};
-  static std::array<std::uint8_t, 5> mouse_press {};
+  // Moonlight button IDs run from BUTTON_LEFT (1) through BUTTON_X2 (5). Slot 0 is unused.
+  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
 
   static platf::input_t platf_input;
   static std::bitset<platf::MAX_GAMEPADS> gamepadMask {};
@@ -870,6 +873,17 @@ namespace input {
     platf::abs_mouse(platf_input, abs_port, tpcoords->first, tpcoords->second);
   }
 
+  static void
+  emit_mouse_button(int button, bool release) {
+#ifdef SUNSHINE_TESTS
+    if (mouse_button_sink) {
+      mouse_button_sink(button, release);
+      return;
+    }
+#endif
+    platf::button_mouse(platf_input, button, release);
+  }
+
   void
   passthrough(std::shared_ptr<input_t> &input, PNV_MOUSE_BUTTON_PACKET packet) {
     if (!config::input.mouse) {
@@ -931,7 +945,7 @@ namespace input {
           // Already released left button
           return;
         }
-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
+        emit_mouse_button(BUTTON_LEFT, release);
 
         mouse_press[BUTTON_LEFT] = false;
         input->mouse_left_button_timeout = nullptr;
@@ -944,15 +958,15 @@ namespace input {
     if (
       button == BUTTON_RIGHT && !release &&
       input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY) {
-      platf::button_mouse(platf_input, BUTTON_RIGHT, false);
-      platf::button_mouse(platf_input, BUTTON_RIGHT, true);
+      emit_mouse_button(BUTTON_RIGHT, false);
+      emit_mouse_button(BUTTON_RIGHT, true);
 
       mouse_press[BUTTON_RIGHT] = false;
 
       return;
     }
 
-    platf::button_mouse(platf_input, button, release);
+    emit_mouse_button(button, release);
   }
 
   short
@@ -2535,15 +2549,19 @@ namespace input {
     }
   }
 
-  void
-  reset_input_state() {
+  static void
+  reset_mouse_buttons() {
     for (int x = 0; x < mouse_press.size(); ++x) {
       if (mouse_press[x]) {
-        platf::button_mouse(platf_input, x, true);
+        emit_mouse_button(x, true);
         mouse_press[x] = false;
       }
     }
+  }
 
+  void
+  reset_input_state() {
+    reset_mouse_buttons();
     reset_keyboard_keys();
   }
 
@@ -2641,6 +2659,25 @@ namespace input {
     void
     set_keyboard_sink(std::function<void(const keyboard_event_t &)> sink) {
       keyboard_sink() = std::move(sink);
+    }
+
+    void
+    set_mouse_button_sink(std::function<void(int, bool)> sink) {
+      mouse_button_sink = std::move(sink);
+    }
+
+    void
+    send_mouse_button_packet(std::shared_ptr<input_t> &input, std::uint8_t button, bool release) {
+      NV_MOUSE_BUTTON_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5 : MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+      packet.button = button;
+      passthrough(input, &packet);
+    }
+
+    void
+    release_held_mouse_buttons() {
+      reset_mouse_buttons();
     }
 
     void
