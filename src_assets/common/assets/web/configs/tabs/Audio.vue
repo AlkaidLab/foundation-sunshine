@@ -82,13 +82,16 @@ const refreshMicrophoneStatus = async ({ quiet = false, afterPending = false } =
     if (!quiet || afterPending) micStatusRetry = micStatusRetry === false ? false : quiet
     return
   }
+  // A queued refresh will sample the route again after the test completes.
+  // A poll already in flight can only invalidate the result it started with.
+  const resultAtStart = micTestResult.value
   micStatusPending = true
   if (!quiet) micStatusLoading.value = true
   try {
     const status = await apiJson('/api/microphone/status')
-    if (micStatusActive) micStatus.value = status
+    if (micStatusActive && micTestResult.value === resultAtStart) micStatus.value = status
   } catch {
-    if (micStatusActive && !quiet) micStatus.value = null
+    if (micStatusActive && !quiet && micTestResult.value === resultAtStart) micStatus.value = null
   } finally {
     micStatusPending = false
     if (!quiet) micStatusLoading.value = false
@@ -139,7 +142,7 @@ watch(micStatus, (status) => {
   if (healthy !== last.success || (status.error_code && status.error_code !== last.errorCode)) {
     micTestResult.value = null
   }
-})
+}, { flush: 'sync' })
 
 watch(microphoneBackend, () => {
   micTestResult.value = null
