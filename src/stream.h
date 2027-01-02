@@ -73,8 +73,8 @@ namespace stream {
     /// ds5::control_extension::mask_* directions the client offered in x-ml-general.ds5Extensions.
     std::uint32_t ds5ExtensionMask = 0;
     int controlProtocolType;
-    int audioQosType;
-    int videoQosType;
+    bool audio_dscp = false;
+    bool video_dscp = false;
 
     uint32_t encryptionFlagsEnabled;
 
@@ -178,6 +178,14 @@ namespace stream {
     bool
     has_active_video_sessions();
 
+    // Ordered by priority. A tray stop preserves standalone apps, even when
+    // it supersedes automatic termination. Only an explicit /cancel outranks it.
+    enum class cancel_e { idle, auto_keep, auto_terminate, tray, client };
+
+    /// Only the caller changing idle to a pending request posts an RTSP task.
+    bool
+    merge_cancel(std::atomic<cancel_e> &pending, cancel_e request);
+
     /**
      * @brief 请求统一的异步应用取消流程。
      *
@@ -186,10 +194,10 @@ namespace stream {
      * 执行上下文中重新检查条件，并由完成回调释放去重标记、终止应用和恢复显示状态。
      *
      * @param source 用于本地日志的触发原因，不会作为外部协议数据发送。
-     * @param require_no_video_session 是否要求任务执行时仍没有视频会话和待处理的 RTSP 票据。
+     * @param request 区分客户端退出、托盘结束和自动结束的应用关闭策略。
      */
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session = false, bool terminate_app = true);
+    request_global_cancel(std::string_view source, cancel_e request = cancel_e::client);
 
     /**
      * @brief Send dynamic parameter change event to a specific client session.

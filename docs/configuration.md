@@ -1860,6 +1860,17 @@ provide the desktop of a separate RDP session.
     </tr>
 </table>
 
+### [dscp_tagging](https://localhost:47990/config/#dscp_tagging)
+
+Allow clients to request DSCP priority tags for audio and video packets. Enabled by default.
+If a router handles tagged traffic poorly, disabling this option may reduce audio crackling or stuttering on Wi-Fi.
+On Windows, disabling DSCP also disables local traffic prioritization for audio and video.
+Control traffic is unaffected. Restart Sunshine after changing this setting.
+
+```ini
+dscp_tagging = disabled
+```
+
 ### [ping_timeout](https://localhost:47990/config/#ping_timeout)
 
 <table>
