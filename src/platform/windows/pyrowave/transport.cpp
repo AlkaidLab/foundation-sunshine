@@ -4,6 +4,7 @@
 #include "src/pyrowave/dynamic_hdr.h"
 #include "src/streaming/fec.h"
 #include "src/logging.h"
+#include "src/utility.h"
 
 extern "C" {
 #include "third-party/moonlight-common-c/src/PyrowaveProtocol.h"
@@ -78,7 +79,8 @@ namespace platf::pyrowave_windows {
     std::uint64_t channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<platf::frame_pipeline_trace_t> pipeline_trace,
-    const pyrowave::hdr_frame_metadata_t *dynamic_metadata) noexcept {
+    const pyrowave::hdr_frame_metadata_t *dynamic_metadata,
+    const progressive_input_t *progressive) noexcept {
     transport_publish_result_t result;
     const auto input_bytes = bitstream.size();
     const auto boundary_overflow = packet_boundary >
@@ -156,13 +158,36 @@ namespace platf::pyrowave_windows {
         return result;
       }
 
+      std::shared_ptr<video::pyrowave_prefix_t> prefix;
+      auto cancel_on_failure = util::fail_guard([&] {
+        if (prefix) prefix->cancelled.store(true, std::memory_order_relaxed);
+      });
+      std::optional<pyrowave::packetization_feed_t> feed;
+      if (progressive) {
+        feed.emplace(progressive->ready_bytes, [&](std::span<const std::uint8_t> wire) {
+          // The complete frame can replace a waiting job. A prefix never displaces one.
+          if (!wire.empty() && !packets->peek()) {
+            auto storage = std::make_shared<std::vector<std::uint8_t>>(wire.begin(), wire.end());
+            auto early = std::make_unique<video::packet_raw_shared>(std::move(storage), frame_number, true);
+            prefix = std::make_shared<video::pyrowave_prefix_t>();
+            prefix->bytes = wire.size();
+            prefix->frame_bytes = *packet_count * (packet_boundary + LI_PYROWAVE_WIRE_FEC_HEADER_SIZE);
+            early->channel_data = channel_data;
+            early->frame_timestamp = frame_timestamp;
+            early->pyrowave_prefix = prefix;
+            early->pyrowave_pending_replace = true;
+            if (!packets->try_raise(std::move(early))) prefix.reset();
+          }
+          return progressive->read_detail();
+        });
+      }
       auto packetized = pyrowave::make_transport_packetizer()->packetize_borrowed(frame, bitstream, {
         .packet_boundary = packet_boundary + LI_PYROWAVE_WIRE_FEC_HEADER_SIZE,
         .rtp_timestamp = rtp_timestamp,
         .block_aware_fec = true,
         .metadata = std::move(metadata),
         .metadata_flags = metadata_flags,
-      });
+      }, feed ? &*feed : nullptr);
       result.bytes = packetized.bitstream.storage ? packetized.bitstream.storage->size() : 0;
       result.blocks = packetized.packets.size();
       const auto packetized_valid = pyrowave::validate(packetized);
@@ -202,22 +227,27 @@ namespace platf::pyrowave_windows {
         true);
       output->channel_data = channel_data;
       output->pyrowave_pending_replace = true;
+      output->pyrowave_prefix = prefix;
       output->frame_timestamp = frame_timestamp;
       if (pipeline_trace) {
         pipeline_trace->packet_ready = std::chrono::steady_clock::now();
       }
       output->pipeline_trace = std::move(pipeline_trace);
       using queue_result = safe::queue_t<video::packet_t>::replace_result_e;
-      const auto queue_status = packets->raise_or_replace(std::move(output), [channel_data](const video::packet_t &pending) {
-        return pending && pending->pyrowave_pending_replace && pending->channel_data == channel_data;
+      bool replaced_own_prefix = false;
+      const auto queue_status = packets->raise_or_replace(std::move(output), [&](const video::packet_t &pending) {
+        if (!pending || !pending->pyrowave_pending_replace || pending->channel_data != channel_data) return false;
+        replaced_own_prefix = prefix && prefix == pending->pyrowave_prefix;
+        return true;
       });
       if (queue_status == queue_result::full || queue_status == queue_result::stopped) {
         result.status = queue_status == queue_result::stopped
           ? transport_publish_status_e::stopped : transport_publish_status_e::dropped_full;
         return result;
       }
-      result.status = queue_status == queue_result::replaced
+      result.status = queue_status == queue_result::replaced && !replaced_own_prefix
         ? transport_publish_status_e::replaced : transport_publish_status_e::queued;
+      cancel_on_failure.disable();
       return result;
     }
     catch (const std::exception &) {

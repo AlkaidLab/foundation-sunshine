@@ -2,6 +2,7 @@ import i18n from './config/i18n.js'
 import { markWebUiReady } from './utils/appReady.js'
 import { installExternalLinkHandler } from './utils/helpers.js'
 import { registerModeHandler } from 'foundation-ui/vue/useAppearance.js'
+import { registerViviAssets } from 'foundation-ui/brand-assets'
 import { configureDevBackend } from 'foundation-ui/devmode/config.js'
 import { applyDevBackend } from './devBackendConfig.js'
 import { setStoredTheme, setTheme } from './utils/theme.js'
@@ -35,6 +36,7 @@ export async function initApp(app, config) {
         app.use(i18nInstance)
         app.provide('i18n', i18nInstance.global)
         setPlatformI18n(i18nInstance.global)
+        registerViviAssets()
         const root = app.mount('#app')
         void import('./utils/appearanceBoot.js').then((boot) => boot.startAppearance())
         // First run: the guide opens by itself when the host has no setup and no paired client (never throws)

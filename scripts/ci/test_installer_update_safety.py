@@ -75,6 +75,22 @@ class WebFolderIsNeverDeletedUpFront(unittest.TestCase):
         self.assertIn("RenameFile(WebUiBackupDir(), WebUiDir())", procedure("RecoverWebUi"))
 
 
+class ThePreviousEasytierRuntimeOutlivesARolledBackUpdate(unittest.TestCase):
+    """The remote-access runtime moved from tools\\EasyTier-Strict to tools\\foundation-easytier."""
+
+    def test_install_delete_keeps_the_previous_runtime(self):
+        # [InstallDelete] runs as the first step and is not rolled back;
+        # the previous version starts its runtime from that folder
+        entries = [line for line in section("InstallDelete").splitlines() if line.startswith("Type:")]
+        for entry in entries:
+            self.assertNotIn("EasyTier-Strict", entry, entry)
+
+    def test_the_previous_runtime_is_removed_only_once_the_new_one_is_in_place(self):
+        step = procedure("CurStepChanged")
+        self.assertIn(r"FileExists(ExpandConstant('{app}\tools\foundation-easytier\easytier-core.exe'))", step)
+        self.assertIn(r"DelTree(ExpandConstant('{app}\tools\EasyTier-Strict'), True, True, True)", step)
+
+
 class TheFolderIsMadeSafeBeforeAnythingIsCopied(unittest.TestCase):
     def test_the_script_is_embedded_and_run_from_prepare_to_install(self):
         self.assertRegex(

@@ -468,10 +468,9 @@ namespace platf {
     msg.msg_control = cmbuf.buf;
     msg.msg_controllen = sizeof(cmbuf.buf);
 
-    // The PKTINFO option will always be first, then we will conditionally
-    // append the UDP_SEGMENT option next if applicable.
-    auto pktinfo_cm = CMSG_FIRSTHDR(&msg);
-    if (send_info.source_address.is_v6()) {
+    // With no pinned source, UDP_SEGMENT can be the only control message.
+    auto pktinfo_cm = send_info.source_address.is_unspecified() ? nullptr : CMSG_FIRSTHDR(&msg);
+    if (pktinfo_cm && send_info.source_address.is_v6()) {
       struct in6_pktinfo pktInfo;
 
       struct sockaddr_in6 saddr_v6 = to_sockaddr(send_info.source_address.to_v6(), 0);
@@ -485,7 +484,7 @@ namespace platf {
       pktinfo_cm->cmsg_len = CMSG_LEN(sizeof(pktInfo));
       memcpy(CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
     }
-    else {
+    else if (pktinfo_cm) {
       struct in_pktinfo pktInfo;
 
       struct sockaddr_in saddr_v4 = to_sockaddr(send_info.source_address.to_v4(), 0);
@@ -542,16 +541,18 @@ namespace platf {
 
         // We should not use GSO if the data is <= one full block size
         if (segs_in_batch > 1) {
+          msg.msg_control = cmbuf.buf;
           msg.msg_controllen = cmbuflen + CMSG_SPACE(sizeof(uint16_t));
 
           // Enable GSO to perform segmentation of our buffer for us
-          auto cm = CMSG_NXTHDR(&msg, pktinfo_cm);
+          auto cm = pktinfo_cm ? CMSG_NXTHDR(&msg, pktinfo_cm) : CMSG_FIRSTHDR(&msg);
           cm->cmsg_level = SOL_UDP;
           cm->cmsg_type = UDP_SEGMENT;
           cm->cmsg_len = CMSG_LEN(sizeof(uint16_t));
           *((uint16_t *) CMSG_DATA(cm)) = msg_size;
         }
         else {
+          msg.msg_control = cmbuflen ? cmbuf.buf : nullptr;
           msg.msg_controllen = cmbuflen;
         }
 
@@ -580,11 +581,14 @@ namespace platf {
           break;
         }
 
-        seg_index += bytes_sent / msg_size;
+        const auto accepted = bytes_sent / msg_size;
+        send_info.notify_submitted(seg_index, accepted);
+        seg_index += accepted;
       }
 
       // If we sent something, return the status and don't fall back to the non-GSO path.
       if (seg_index != 0) {
+        send_info.submitted_prefix = seg_index;
         return seg_index >= send_info.block_count;
       }
     }
@@ -611,7 +615,7 @@ namespace platf {
 
         msgs[i].msg_hdr.msg_name = msg.msg_name;
         msgs[i].msg_hdr.msg_namelen = msg.msg_namelen;
-        msgs[i].msg_hdr.msg_control = cmbuf.buf;
+        msgs[i].msg_hdr.msg_control = cmbuflen ? cmbuf.buf : nullptr;
         msgs[i].msg_hdr.msg_controllen = cmbuflen;
       }
 
@@ -637,13 +641,16 @@ namespace platf {
           }
 
           BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
-          return false;
+          break;
         }
 
+        if (msgs_sent == 0) break;
+        send_info.notify_submitted(blocks_sent, msgs_sent);
         blocks_sent += msgs_sent;
       }
 
-      return true;
+      send_info.submitted_prefix = blocks_sent;
+      return blocks_sent == send_info.block_count;
     }
   }
 
@@ -677,8 +684,8 @@ namespace platf {
     msg.msg_control = cmbuf.buf;
     msg.msg_controllen = sizeof(cmbuf.buf);
 
-    auto pktinfo_cm = CMSG_FIRSTHDR(&msg);
-    if (send_info.source_address.is_v6()) {
+    auto pktinfo_cm = send_info.source_address.is_unspecified() ? nullptr : CMSG_FIRSTHDR(&msg);
+    if (pktinfo_cm && send_info.source_address.is_v6()) {
       struct in6_pktinfo pktInfo;
 
       struct sockaddr_in6 saddr_v6 = to_sockaddr(send_info.source_address.to_v6(), 0);
@@ -692,7 +699,7 @@ namespace platf {
       pktinfo_cm->cmsg_len = CMSG_LEN(sizeof(pktInfo));
       memcpy(CMSG_DATA(pktinfo_cm), &pktInfo, sizeof(pktInfo));
     }
-    else {
+    else if (pktinfo_cm) {
       struct in_pktinfo pktInfo;
 
       struct sockaddr_in saddr_v4 = to_sockaddr(send_info.source_address.to_v4(), 0);
@@ -721,6 +728,7 @@ namespace platf {
     msg.msg_iov = iovs;
     msg.msg_iovlen = iovlen;
 
+    msg.msg_control = cmbuflen ? cmbuf.buf : nullptr;
     msg.msg_controllen = cmbuflen;
 
     auto bytes_sent = sendmsg(sockfd, &msg, 0);

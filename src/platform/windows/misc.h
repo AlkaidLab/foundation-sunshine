@@ -156,6 +156,14 @@ namespace platf {
   HANDLE
   retrieve_interactive_users_token(bool elevated);
 
+  /** Resolve the credential file owner. Success with a null token means no interactive user. */
+  bool
+  query_local_credential_owner(bool &system, HANDLE &token);
+
+  /** The interactive user's wallpaper setting, for matching existing previews only. */
+  std::wstring
+  user_wallpaper_setting(std::wstring &owner);
+
   /**
    * @brief Impersonate the current user and execute a callback.
    * @param user_token The user's token to impersonate.

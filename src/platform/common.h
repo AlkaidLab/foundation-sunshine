@@ -896,7 +896,7 @@ namespace platf {
     virtual ~mic_t() = default;
   };
 
-  class audio_control_t {
+  class audio_control_t: public std::enable_shared_from_this<audio_control_t> {
   public:
     virtual int
     set_sink(const std::string &sink) = 0;
@@ -917,6 +917,21 @@ namespace platf {
     has_assigned_sink() {
       return false;
     }
+
+    /// A playback or capture default still needs a device notification after the last session.
+    virtual bool
+    has_pending_restore() const {
+      return false;
+    }
+
+    /**
+     * @brief Snapshot the current default playback roles right before a display change may remove
+     *        the device they belong to. The next set_sink() uses the snapshot as the original
+     *        roles, since the platform moves the default away before a live capture would run.
+     *        No-op by default; platforms with a default-sink switch implement it.
+     */
+    virtual void
+    capture_original_defaults() {}
 
     virtual std::unique_ptr<mic_t>
     microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous) = 0;

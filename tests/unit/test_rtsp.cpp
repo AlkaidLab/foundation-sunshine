@@ -4,11 +4,18 @@
  */
 
 #include <array>
+#include <future>
 #include <limits>
+#include <memory>
 #include <string>
 
+#include <boost/asio/ip/udp.hpp>
+#include <enet/enet.h>
+
+#include "src/encoder_snapshot.h"
 #include "src/launch_session_manager.h"
 #include "src/rtsp.h"
+#include "src/thread_safe.h"
 
 #include "../tests_common.h"
 
@@ -32,6 +39,203 @@ namespace {
     return session;
   }
 }  // namespace
+
+TEST(LaunchSessionManager, ControlOnlyDepthRequestDoesNotPinCapture) {
+  auto session = make_session(1, "cert-a", "192.0.2.10");
+  session->control_only = true;
+  encoder_snapshot::slot_t<int> slot;
+  slot.publish(std::make_shared<int>(1));
+  std::shared_ptr<const int> held;
+  auto reserve = [&] { held = slot.acquire_capture(); return true; };
+  EXPECT_EQ(session->select_depth("10", 1, 0, reserve).bits, 8);
+  EXPECT_FALSE(held);
+  slot.publish(std::make_shared<int>(2));
+  session->control_only = false;
+  EXPECT_EQ(session->select_depth("10", 2, 0, reserve).bits, 10);
+  ASSERT_TRUE(held);
+  EXPECT_EQ(*held, 2);
+}
+
+TEST(RtspBroadcast, GuardedResumeDoesNotWaitForLastReferenceTeardown) {
+  std::promise<void> closing, release;
+  auto released = release.get_future();
+  int starts = 0;
+  auto broadcast = safe::make_shared<int>(
+    [&](int &) { ++starts; return 0; },
+    [&](int &) {
+      if (starts == 1) {
+        closing.set_value();
+        released.wait_for(5s);  // A regression must fail without hanging CI.
+      }
+    });
+  auto last = broadcast.ref();
+  auto cleanup = std::async(std::launch::async, [last = std::move(last)]() mutable {
+    last.release();
+  });
+  ASSERT_EQ(closing.get_future().wait_for(5s), std::future_status::ready);
+  auto busy = broadcast.ref(std::try_to_lock);
+  release.set_value();
+  cleanup.get();
+  EXPECT_FALSE(busy.has_value());
+  EXPECT_EQ(starts, 1);
+
+  auto retry = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(retry && *retry);
+  auto concurrent = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(concurrent && *concurrent);
+  EXPECT_EQ(retry->get(), concurrent->get());
+  EXPECT_EQ(starts, 2);
+}
+
+TEST(RtspBroadcast, BindFailureIsDistinctFromContention) {
+  auto broadcast = safe::make_shared<int>([](int &) { return -1; }, [](int &) {});
+  auto failed = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(failed.has_value());
+  EXPECT_FALSE(*failed);
+  EXPECT_FALSE(broadcast.has_ref());
+}
+
+TEST(RtspBroadcast, FailedStartReleasesResourcesBeforeRetry) {
+  std::weak_ptr<int> resource;
+  int starts = 0;
+  int stops = 0;
+  auto broadcast = safe::make_shared<std::shared_ptr<int>>(
+    [&](std::shared_ptr<int> &context) {
+      context = std::make_shared<int>(42);
+      resource = context;
+      return ++starts == 1 ? -1 : 0;
+    },
+    [&](std::shared_ptr<int> &) { ++stops; });
+
+  EXPECT_FALSE(broadcast.ref());
+  EXPECT_TRUE(resource.expired());
+  EXPECT_EQ(stops, 0);
+
+  {
+    auto retry = broadcast.ref(std::try_to_lock);
+    ASSERT_TRUE(retry && *retry);
+    EXPECT_FALSE(resource.expired());
+    EXPECT_EQ(starts, 2);
+  }
+  EXPECT_TRUE(resource.expired());
+  EXPECT_EQ(stops, 1);
+}
+
+TEST(RtspBroadcast, AudioPortConflictReleasesControlAndVideoForRetry) {
+  using boost::asio::ip::udp;
+  struct sockets_t {
+    util::safe_ptr<ENetHost, enet_host_destroy> control;
+    boost::asio::io_context io;
+    udp::socket video { io, udp::v4() };
+    udp::socket audio { io, udp::v4() };
+  };
+
+  ASSERT_EQ(enet_initialize(), 0);
+  auto cleanup = util::fail_guard([] { enet_deinitialize(); });
+  boost::asio::io_context io;
+  udp::endpoint video { boost::asio::ip::address_v4::loopback(), 0 };
+  udp::socket blocker { io, video };
+  const auto audio = blocker.local_endpoint();
+  ENetAddress control {};
+  ASSERT_EQ(enet_address_set_address(&control, video.data(), static_cast<socklen_t>(video.size())), 0);
+  auto unbound = control;
+
+  boost::system::error_code audio_error;
+  auto broadcast = safe::make_shared<sockets_t>(
+    [&](sockets_t &sockets) {
+      sockets.control.reset(enet_host_create(AF_INET, &control, 1, 1, 0, 0));
+      if (!sockets.control) return -1;
+      // Keep the OS-assigned endpoints for the second attempt.
+      control = sockets.control->address;
+      boost::system::error_code ec;
+      sockets.video.bind(video, ec);
+      if (ec) return -1;
+      video = sockets.video.local_endpoint();
+      sockets.audio.bind(audio, audio_error);
+      return audio_error ? -1 : 0;
+    },
+    [](sockets_t &) {});
+
+  EXPECT_FALSE(broadcast.ref());
+  ASSERT_EQ(audio_error, boost::asio::error::address_in_use);
+  ASSERT_FALSE(enet_address_equal(&control, &unbound));
+  ASSERT_NE(video.port(), 0);
+  auto first_control = control;
+  const auto first_video = video;
+  blocker.close();
+  auto retry = broadcast.ref(std::try_to_lock);
+  ASSERT_TRUE(retry && *retry);
+  EXPECT_TRUE(enet_address_equal(&(*retry)->control->address, &first_control));
+  EXPECT_EQ((*retry)->video.local_endpoint(), first_video);
+  EXPECT_EQ((*retry)->audio.local_endpoint(), audio);
+}
+
+TEST(LaunchSessionManager, InvalidatedResumeCannotBeRequeuedByClosingSockets) {
+  rtsp_stream::launch_session_manager_t manager { 1, 1 };
+  const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();
+  auto ticket = make_session(1, "cert-a", "192.0.2.10");
+  ticket->require_same_instance = true;
+  ticket->appid = 7;
+  ticket->app_instance = "101";
+  ASSERT_EQ(manager.register_session(ticket, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+  ASSERT_TRUE(manager.claim_plaintext(ticket->rtsp_peer_address, now));
+  // A temporary lock conflict preserves the ticket for the next connection.
+  ASSERT_TRUE(manager.release(ticket->id, 10s, now));
+  ASSERT_TRUE(manager.claim_plaintext(ticket->rtsp_peer_address, now));
+  ASSERT_FALSE(ticket->matches_instance(7, "102"));
+  ASSERT_TRUE(manager.erase(ticket->id));
+  ASSERT_EQ(manager.register_session(make_session(2, "cert-b", "192.0.2.11"), 10s, now),
+            rtsp_stream::launch_ticket_register_e::accepted);
+  EXPECT_FALSE(manager.release(ticket->id, 10s, now));
+  EXPECT_EQ(manager.size(now), 1U);
+  EXPECT_TRUE(manager.claim_plaintext("192.0.2.11", now));
+}
+
+TEST(LaunchSessionManager, OnlySameInstanceRetriesInheritDisplayRollback) {
+  const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();
+  auto retry_owns_display = [&](int appid, const char *instance, bool guarded, bool privacy) {
+    rtsp_stream::launch_session_manager_t manager;
+    auto original = make_session(1, "cert-a", "192.0.2.10");
+    original->appid = 7;
+    original->app_instance = "101";
+    original->require_same_instance = true;
+    original->owns_resume_display = true;
+    EXPECT_EQ(manager.register_session(original, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+
+    auto retry = make_session(2, "cert-a", "192.0.2.10");
+    retry->appid = appid;
+    retry->app_instance = instance;
+    retry->require_same_instance = guarded;
+    if (privacy) retry->privacy_lease = std::make_shared<std::atomic_bool>(true);
+    EXPECT_EQ(manager.register_session(retry, 10s, now), rtsp_stream::launch_ticket_register_e::replaced);
+    EXPECT_EQ(manager.claim_plaintext(retry->rtsp_peer_address, now), retry);
+    return retry->owns_resume_display;
+  };
+  EXPECT_TRUE(retry_owns_display(7, "101", true, false));
+  EXPECT_FALSE(retry_owns_display(7, "102", true, false));
+  EXPECT_FALSE(retry_owns_display(8, "101", true, false));
+  EXPECT_FALSE(retry_owns_display(7, "101", false, false));
+  EXPECT_FALSE(retry_owns_display(7, "101", true, true));
+}
+
+TEST(LaunchSessionManager, GuardedResumeKeepsOriginalInstanceAcrossClaim) {
+  rtsp_stream::launch_session_manager_t manager;
+  const auto now = rtsp_stream::launch_session_manager_t::clock_t::now();
+  auto ticket = make_session(1, "cert-a", "192.0.2.10");
+  ticket->appid = 7;
+  ticket->app_instance = "101";
+  EXPECT_TRUE(ticket->matches_instance(0, ""));  // Legacy resume.
+  ticket->require_same_instance = true;
+  EXPECT_TRUE(ticket->matches_instance(7, "101"));
+  EXPECT_FALSE(ticket->matches_instance(7, "102"));
+  ASSERT_EQ(manager.register_session(ticket, 10s, now), rtsp_stream::launch_ticket_register_e::accepted);
+  const auto claimed = manager.claim_plaintext("192.0.2.10", now);
+  ASSERT_TRUE(claimed);
+  EXPECT_TRUE(claimed->matches_instance(7, "101"));
+  EXPECT_FALSE(claimed->matches_instance(0, ""));
+  EXPECT_FALSE(claimed->matches_instance(8, "101"));
+  EXPECT_FALSE(claimed->matches_instance(7, "102"));
+}
 
 TEST(LaunchSessionManager, RoutesConcurrentPlaintextClientsAndRejectsCrossAddressClaim) {
   rtsp_stream::launch_session_manager_t manager;

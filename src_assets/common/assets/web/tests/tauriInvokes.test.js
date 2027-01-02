@@ -8,7 +8,7 @@ import path from 'node:path'
 // capability is src-tauri/webui-permissions.json in the control panel's repository, which this repository does not contain. So the commands the Web UI invokes are written down here, and a new
 // one fails this test until it is added here AND to webui-permissions.json (the panel's capabilityAudit.test.js checks that list against the file).
 const WEBUI_INVOKES = ['scan_directory_for_apps', 'scan_game_libraries', 'list_display_modes', 'set_display_mode', 'get_current_dpi', 'set_desktop_dpi', 'is_sunshine_running_in_user_mode', 'toggle_sunshine_mode',
-  'launch_windows_hdr_calibration', 'set_vdd_keep_enabled', 'set_vdd_headless_create_enabled', 'refresh_sunshine_target', 'open_external_url', 'open_device_manager', 'save_text_file']
+  'launch_windows_hdr_calibration', 'set_vdd_keep_enabled', 'set_vdd_headless_create_enabled', 'refresh_sunshine_target', 'check_foundation_star', 'open_external_url', 'open_device_manager', 'save_text_file']
 const root = fileURLToPath(new URL('../', import.meta.url))
 const walk = (dir, out = []) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {

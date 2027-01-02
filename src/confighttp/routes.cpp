@@ -13,6 +13,7 @@
 #include "src/confighttp/clients.h"
 #include "src/confighttp/common.h"
 #include "src/confighttp/configuration.h"
+#include "src/confighttp/credentials.h"
 #include "src/confighttp/diagnostics.h"
 #include "src/confighttp/doctor.h"
 #include "src/confighttp/gpu_driver_guard.h"
@@ -25,6 +26,7 @@
 #include "src/confighttp/sparxie.h"
 #include "src/confighttp/systeminfo.h"
 #include "src/confighttp/telemetry.h"
+#include "src/confighttp/ui_layout.h"
 #include "src/file_mapping/config_http.h"
 #include "src/file_transfer/file_transfer_http.h"
 #include "src/network.h"
@@ -53,6 +55,7 @@ namespace confighttp {
     confighttp::network::register_routes(server);
     confighttp::systeminfo::register_routes(server);
     confighttp::telemetry_api::register_routes(server);
+    confighttp::ui_layout::register_routes(server);
     confighttp::proxies::register_routes(server);
     file_mapping::config_http::register_routes(server);
     ai::http::register_routes(server);
@@ -80,7 +83,7 @@ namespace confighttp {
       });
     tray_http::auth_fn tray_local_auth = [](tray_http::resp_https_t resp, tray_http::req_https_t req) {
       const auto address = net::addr_to_normalized_string(req->remote_endpoint().address());
-      if (config::sunshine.username.empty() && net::from_address(address) == net::PC) {
+      if (!has_username() && net::from_address(address) == net::PC) {
         return authorize_browser_request(std::move(resp), std::move(req));
       }
       return authenticate(std::move(resp), std::move(req));

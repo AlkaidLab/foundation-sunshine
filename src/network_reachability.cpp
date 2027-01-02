@@ -959,7 +959,7 @@ namespace reachability {
   std::string
   test_endpoints_option(std::string_view raw) {
     // The query value is the caller's: bound it before parsing.
-    if (raw.size() > 1024) raw = raw.substr(0, 1024);
+    if (raw.size() > 1024) return {};  // Truncating a host or port could select a different target.
     return public_address::join_endpoints(public_address::parse_endpoint_list(raw).endpoints);
   }
 

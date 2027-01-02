@@ -96,7 +96,7 @@ runs:
     # pinned name is never passed to `pacman -S`, source msys2-package-management-20261116). crt/headers/winpthreads are
     # the package names; the *-git names this list used to install are provides of them now.
     # NOTE: gcc/gcc-libs were once pinned to 15.1.0-5 to work around a broken upstream gcc 15.x. The pins file carries
-    # 16.2.0-7, the current line; an old gcc-libs makes cmake.exe fail to load (exit 127).
+    # matching GCC and runtime packages; an old gcc-libs makes cmake.exe fail to load (exit 127).
     - name: Build tools
       shell: msys2 {0}
       env:

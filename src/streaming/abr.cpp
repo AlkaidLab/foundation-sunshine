@@ -737,6 +737,12 @@ namespace abr {
       }
     }
 
+    // A non-healthy report breaks the probe-up streak even when the next
+    // bitrate decision is rate-limited. Only consecutive healthy ticks count.
+    if (feedback.packet_loss >= 0.5) {
+      state.stable_ticks = 0;
+    }
+
     // ── Phase 2: Fallback decisions (real-time, rate-limited to FALLBACK_INTERVAL_SECONDS) ──
     action_t result_action;
     auto since_last_fallback = std::chrono::duration_cast<std::chrono::seconds>(now - state.last_fallback_time).count();
@@ -939,5 +945,45 @@ TEST(AbrConfigTests, PreservesExplicitMaxBitrateWhenMinIsOmitted) {
 
   abr::cleanup(client_name);
 }
+
+
+TEST(AbrFallbackTests, IntermediateLossBreaksProbeUpStreak) {
+  // Exercise both an eligible decision and a report inside the rate limit.
+  for (bool rate_limited : {false, true}) {
+    const std::string client_name = rate_limited ? "abr-probe-limited-test" : "abr-probe-due-test";
+    abr::config_t cfg;
+    cfg.enabled = true;
+    cfg.min_bitrate_kbps = 2000;
+    cfg.max_bitrate_kbps = 50000;
+    abr::enable(client_name, cfg, 20000, "Test Game");
+
+    auto report = [&](double loss, bool limited) {
+      {
+        std::lock_guard lock(abr::sessions_mutex);
+        auto &state = abr::sessions.at(client_name);
+        state.last_fallback_time = limited
+          ? std::chrono::steady_clock::now()
+          : std::chrono::steady_clock::time_point {};
+      }
+      return abr::process_feedback(client_name, {
+        .packet_loss = loss,
+        .rtt_ms = 10.0,
+        .decode_fps = 60.0,
+        .dropped_frames = 0,
+        .current_bitrate_kbps = 20000,
+      });
+    };
+
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_EQ(report(0.0, false).new_bitrate_kbps, 0);
+    }
+    EXPECT_EQ(report(1.0, rate_limited).new_bitrate_kbps, 0);
+    // Without resetting the streak, this first healthy report would probe up.
+    EXPECT_EQ(report(0.0, false).new_bitrate_kbps, 0);
+
+    abr::cleanup(client_name);
+  }
+}
+
 
 #endif

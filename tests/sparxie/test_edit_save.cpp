@@ -4,6 +4,7 @@
 #include <fstream>
 #include <future>
 #include <gtest/gtest.h>
+#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   // An apps.json and Sparxie config.json captured from a real host (sanitized: the games' folders only). Index 2 is the plain 原神 app, saved before Sparxie was in use.
@@ -31,7 +32,7 @@ namespace {
     fs::path root;
     sparxie::HostEnv env;
     explicit Sample(const std::string &name) {
-      root = fs::temp_directory_path() / name;
+      root = sparxie_test_root() / name;
       fs::remove_all(root);
       fs::create_directories(root / "sparxie-data");
       std::ofstream(root / "apps.json", std::ios::binary) << fixture_text("sample-apps.json");
@@ -149,10 +150,17 @@ TEST(EditSave, TheCreateThatFailsToSaveLeavesNoProfile) {
   std::ofstream(game / "StarRail.exe") << "x";
   const std::string config_before = sample.config().dump();
   fs::create_directories(sample.root / "apps.json.tmp");
-  const auto made = sparxie::create_app(sample.env, { { "path", (game / "StarRail.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "星铁" } });
+  const sparxie::json request = { { "path", (game / "StarRail.exe").string() }, { "region", "cn" }, { "mode", "touch" }, { "name", "星铁" } };
+  const auto made = sparxie::create_app(sample.env, request);
   ASSERT_FALSE(made.status.ok);
   EXPECT_EQ(made.status.error_code, "apps_write_failed");
   EXPECT_EQ(sample.config().dump(), config_before);
+  std::ofstream(sample.env.apps_file) << "{broken";
+  const auto unreadable = sparxie::create_app(sample.env, request);
+  EXPECT_EQ(unreadable.status.error_code, "apps_read_failed");
+  EXPECT_EQ(sample.config().dump(), config_before);
+  std::ifstream in(sample.env.apps_file);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "{broken");
 }
 
 TEST(EditSave, ProfilesNoApplicationUsesGoAtHostStart) {

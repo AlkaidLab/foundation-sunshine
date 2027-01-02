@@ -11,6 +11,7 @@
 #include <set>
 #include <thread>
 
+#include "src/crash/crash_context.h"
 #include "src/log_text.h"
 #include "src/telemetry/device_facts.h"
 #include "src/telemetry/error_code.h"
@@ -54,6 +55,7 @@ namespace {
     std::vector<std::string> shot_images;  ///< the picture each upload was given
     std::vector<std::string> log_ids;  ///< the install id (or the one-time report id) each session log upload was made under
     std::function<void()> before_queue_write;  ///< what the service calls before each batch write of a flush: a test moves a consent change into the middle of one
+    std::function<void()> before_log_post;
     std::unique_ptr<service_t> svc;
 
     explicit harness_t(service_options_t options = {}, double tier1_rate = 1.0) {
@@ -83,6 +85,12 @@ namespace {
         post_result_t answer { next_status };
         answer.body = next_body;
         return answer;
+      };
+      deps.post_log = [this, post = deps.post](const std::string &url, const std::string &body, const write_permission_t &permission) {
+        if (before_log_post) before_log_post();
+        auto admission = permission();
+        if (!admission) return post_result_t {};
+        return post(url, body);
       };
       svc = std::make_unique<service_t>(options, deps);
       context_t c;
@@ -884,10 +892,158 @@ TEST(TelemetryStream, NothingIsCountedForAStreamWithConsentOff) {
   h.consent = { false, false };
   stream_dims_t dims;
   h.svc->stream_begin(dims, 3, "c");
+  EXPECT_FALSE(h.svc->streams_active());
   h.svc->stream_end(3, "client_cancel");
   h.svc->flush(true);
   EXPECT_EQ(h.svc->pump(), 0);
   EXPECT_TRUE(h.posted.empty());
+}
+
+TEST(TelemetryRemote, OnlyFixedFieldsAndBucketsCanLeaveTheHost) {
+  harness_t h;
+  using enum remote::action_e;
+  h.svc->record_remote({ .action = config, .enabled = true, .nodes = 3, .devices = 17 });
+  h.svc->record_remote({ approval_requested, remote::method_e::invite });
+  h.svc->record_remote({ credential_refresh, remote::method_e::unknown, false, std::chrono::milliseconds(42) });
+  const auto events = h.svc->preview();
+  ASSERT_EQ(events.size(), 4u);
+  EXPECT_EQ(events[0]["props"], (json { { "enabled", true }, { "bound_nodes", 3 }, { "devices", 4 } }));
+  EXPECT_EQ(events[1]["props"], (json { { "action", "approval_requested" }, { "method", "invite" } }));
+  EXPECT_EQ(events[2]["props"], (json { { "stage", "credential_refresh" }, { "result", "failed" }, { "duration_ms", 42 } }));
+  EXPECT_EQ(events[3]["name"], "error");
+  EXPECT_EQ(events[3]["props"], (json { { "component", "remote_connect" }, { "code", "E_REMOTE_CREDENTIAL_REFRESH" },
+                                       { "severity", "error" }, { "count", 1 } }));
+  EXPECT_FALSE(client_may_send("web", kind_e::usage, "remote_enrollment"));
+  EXPECT_FALSE(client_may_send("panel", kind_e::experience, "remote_core_health"));
+  EXPECT_FALSE(shape_event(kind_e::usage, "remote_enrollment", { { "action", "invite_created" }, { "method", "custom address" } }, 1));
+  EXPECT_FALSE(shape_event(kind_e::experience, "remote_core_health", { { "stage", "unfiltered" }, { "result", "ok" } }, 1));
+  for (const auto result : { "ok", "failed" }) {
+    const auto event = shape_event(kind_e::experience, "remote_core_health",
+      { { "stage", "start" }, { "result", result }, { "ip", "192.0.2.1" }, { "pin", "1234" } }, 1);
+    ASSERT_TRUE(event);
+    EXPECT_TRUE(sampled_family(*event));
+    EXPECT_EQ(event->props.size(), 2u);
+  }
+}
+
+TEST(TelemetryRemote, UsageAndErrorReportsStayIndependent) {
+  for (const auto usage : { false, true }) {
+    for (const auto errors : { false, true }) {
+      harness_t h;
+      h.consent = { usage, errors };
+      h.svc->record_remote({ remote::action_e::core_start, remote::method_e::unknown, false });
+      h.svc->record_remote({ remote::action_e::invite_created, remote::method_e::invite });
+      const auto events = h.svc->preview();
+      EXPECT_EQ(events.size(), (usage ? 2u : 0u) + (errors ? 1u : 0u));
+      for (const auto &event : events) {
+        EXPECT_TRUE(event["kind"] == "error" ? errors : usage);
+      }
+    }
+  }
+}
+
+TEST(TelemetryRemote, RepeatedFailuresShareOneCounterPerOutcomeAndOneFeedbackFault) {
+  service_options_t options;
+  options.aggregate_interval_ms = 6 * 60 * 60 * 1000;
+  harness_t h(options);
+  using enum remote::action_e;
+  for (int i = 0; i < 30; ++i) {
+    h.svc->record_remote({ core_recovery, remote::method_e::unknown, false, std::chrono::milliseconds(10 + 2 * i) });
+    h.svc->flush();
+  }
+  EXPECT_EQ(h.svc->pump(), 0);
+  h.svc->record_remote({ core_recovery, remote::method_e::unknown, true, std::chrono::milliseconds(25) });
+  h.svc->flush(true);
+  while (h.svc->pump() > 0) {}
+  ASSERT_EQ(h.sent_events(), 3);
+  std::set<std::string> outcomes;
+  for (const auto &batch : h.posted) {
+    for (const auto &event : batch["events"]) {
+      const auto &props = event["props"];
+      if (event["name"] == "error") {
+        EXPECT_EQ(props["code"], "E_REMOTE_CORE_RECOVERY");
+        EXPECT_EQ(props["count"], 30);
+        EXPECT_FALSE(event.contains("count"));
+        outcomes.insert("fault");
+      }
+      else {
+        EXPECT_EQ(event["name"], "remote_core_health");
+        const auto result = props["result"].get<std::string>();
+        outcomes.insert(result);
+        EXPECT_EQ(event.value("count", 1), result == "ok" ? 1 : 30);
+        EXPECT_EQ(props["duration_ms"], result == "ok" ? 25 : 39);
+      }
+    }
+  }
+  EXPECT_EQ(outcomes, (std::set<std::string> { "ok", "failed", "fault" }));
+}
+
+TEST(TelemetryRemote, MergingKeepsDaysSourcesAndConfigurationBucketsSeparate) {
+  service_options_t options;
+  options.aggregate_interval_ms = 6 * 60 * 60 * 1000;
+  harness_t h(options);
+  using enum remote::action_e;
+  h.now = 86'400'000 - 1;
+  for (int i = 0; i < 2; ++i) h.svc->record_remote({ approval_requested, remote::method_e::lan });
+  h.svc->record_remote({ approval_requested, remote::method_e::invite });
+  h.svc->record_remote({ .action = config, .enabled = true, .nodes = 1, .devices = 1 });
+  h.svc->record_remote({ .action = config, .enabled = true, .nodes = 3, .devices = 4 });
+  ++h.now;
+  h.svc->record_remote({ approval_requested, remote::method_e::lan });
+  h.svc->flush();
+  const auto events = h.svc->preview();
+  ASSERT_EQ(events.size(), 5u);
+  EXPECT_EQ(events[0]["count"], 2);
+  EXPECT_EQ(events[1]["props"]["method"], "invite");
+  EXPECT_EQ(events[2]["props"]["bound_nodes"], 1);
+  EXPECT_EQ(events[3]["props"]["devices"], 4);
+  EXPECT_FALSE(events[4].contains("count"));
+}
+
+TEST(TelemetryStream, ConsentChangesDoNotSignalSuccessfulVideoTeardown) {
+  harness_t h;
+  static std::atomic_int finished;
+  finished = 0;
+  const auto previous = crash::context::g_stream_end_hook.exchange(+[]() noexcept { ++finished; });
+  h.svc->stream_begin(stream_dims_t {}, 71, "client");
+  h.consent.errors = false;
+  h.svc->consent_changed();
+  EXPECT_EQ(crash::context::state().streaming.load(), 0);
+  h.svc->consent_changed();
+  h.svc->stream_end(71, "client_cancel");
+  EXPECT_EQ(finished.load(), 0);
+  crash::context::notify_last_video_stream_ended();
+  EXPECT_EQ(finished.load(), 1);
+  crash::context::g_stream_end_hook.store(previous);
+}
+
+TEST(TelemetryRemote, AReenabledSenderDoesNotResumeAnOldStream) {
+  harness_t h;
+  stream_dims_t dims;
+  dims.network_path = remote::path_e::easytier;
+  h.svc->stream_begin(dims, 51, "sample");
+  h.consent.usage = false;
+  h.svc->consent_changed();
+  h.svc->stream_begin(dims, 52, "sample");
+  EXPECT_TRUE(h.svc->streams_active());  // Error detection still needs its timer.
+  h.now += 60000;
+  h.consent.usage = true;
+  h.svc->consent_changed();
+  h.svc->stream_end(51, "client_cancel");
+  h.svc->stream_end(52, "client_cancel");
+  EXPECT_FALSE(h.svc->streams_active());
+  EXPECT_TRUE(h.svc->preview().empty());
+  h.svc->stream_begin(dims, 53, "sample");
+  h.svc->video_peer_changed(53);
+  h.svc->stream_end(53, "client_cancel");
+  const auto events = h.svc->preview();
+  ASSERT_GE(events.size(), 3u);
+  EXPECT_EQ(events[0]["props"]["network_path"], "easytier");
+  for (const auto &event : events) {
+    if (event["name"] == "stream_start") continue;
+    EXPECT_EQ(event["props"]["network_path"], "unknown");
+    EXPECT_EQ(event["props"]["transport"], "enet");
+  }
 }
 
 TEST(TelemetryStats, PercentilesAndHistogram) {
@@ -1386,7 +1542,7 @@ namespace {
 TEST(TelemetryUserReport, AReportIsOnDiskWhenTheAnswerIsGivenEvenWhileAnotherThreadKeepsFlushing) {
   harness_t h;
   h.consent = { false, true };
-  const json report = json::array({ json { { "kind", "error" }, { "name", "user_report" }, { "props", json { { "category", "bug" }, { "component", "panel" }, { "message", "kept" } } } } });
+  json report = json::array({ json { { "kind", "error" }, { "name", "user_report" }, { "props", json { { "category", "bug" }, { "component", "panel" } } } } });
   // a guard, so that a failed assertion leaves through here as well: the thread is stopped and joined before the harness it uses goes away (a joinable thread that is destroyed ends the program)
   struct flusher_t {
     std::atomic<bool> stop { false };
@@ -1399,10 +1555,24 @@ TEST(TelemetryUserReport, AReportIsOnDiskWhenTheAnswerIsGivenEvenWhileAnotherThr
       if (thread.joinable()) thread.join();
     }
   } flusher { *h.svc };
+  std::set<fs::path> seen;
   for (std::size_t i = 1; i <= 40; ++i) {
+    const auto message = "report " + std::to_string(i);
+    report[0]["props"]["message"] = message;
     ASSERT_EQ(h.svc->ingest("web", "1", report), 1u);
-    // the process could end right here: the report must already be in the queue directory, not only in a buffer that another thread holds
-    EXPECT_GE(queue_files(h.dir.path), i) << "report " << i << " is not on disk when the page was told it was accepted";
+    // Older reports can be evicted and the flusher can add unrelated batches.
+    // Check this report on disk immediately, before any further submission.
+    bool found = false;
+    for (const auto &file : fs::directory_iterator(h.dir.path / "queue")) {
+      const auto &path = file.path();
+      if (path.extension() != ".json" || disk_queue_t::delivery_of_name(path) != delivery_e::feedback || !seen.insert(path).second) continue;
+      const auto batch = json::parse(std::ifstream(path));
+      const auto &event = batch.at("events").at(0);
+      ASSERT_EQ(event.at("name"), "user_report");
+      ASSERT_EQ(event.at("props").at("message"), message);
+      found = true;
+    }
+    ASSERT_TRUE(found) << message << " is not on disk when the page was told it was accepted";
   }
 }
 
@@ -1945,9 +2115,66 @@ namespace {
   }
 }  // namespace
 
+TEST(TelemetryStreamHealth, ErrorsOnlyReportsASevereWindowWithoutUsageOrExperience) {
+  harness_t h;
+  h.consent = { false, true };
+  h.svc->stream_begin(stream_dims_t {}, 9, "client");
+  h.svc->note_log_line(2, "queue cleared");
+  feed_stream(h, 9, 60, 20, true);
+  h.now += 60'000;
+  h.svc->tick_streams({});
+  ASSERT_EQ(h.svc->pump_logs(), 1);
+  ASSERT_EQ(h.posted.size(), 1u);
+  EXPECT_TRUE(h.urls.front().ends_with("/v1/anomaly-log"));
+  EXPECT_EQ(h.posted.front()["code"], "XP_QUEUE_FLUSH");
+  EXPECT_FALSE(h.posted.front().contains("events"));
+  h.svc->stream_end(9, "client_cancel");
+  EXPECT_FALSE(h.svc->streams_active());
+  EXPECT_TRUE(h.svc->preview().empty());
+  EXPECT_FALSE(fs::exists(h.dir.path / "stream_baseline.json"));
+}
+
+TEST(TelemetryStreamHealth, DisablingErrorsDropsDiagnosticWindowsAndPendingExcerpts) {
+  harness_t h;
+  h.consent = { false, true };
+  h.svc->stream_begin(stream_dims_t {}, 9, "client");
+  h.svc->note_log_line(2, "queue cleared");
+  feed_stream(h, 9, 60, 20, true);
+  h.now += 60'000;
+  h.svc->tick_streams({});
+  ASSERT_TRUE(h.svc->streams_active());
+  h.consent.errors = false;
+  h.svc->consent_changed();
+  EXPECT_FALSE(h.svc->streams_active());
+  h.consent.errors = true;
+  h.svc->consent_changed();
+  h.svc->stream_end(9, "client_cancel");
+  EXPECT_EQ(h.svc->pump_logs(), 0);
+  EXPECT_TRUE(h.urls.empty());
+}
+
+TEST(TelemetryStreamHealth, TurningOffUsageKeepsErrorDetectionUntilTheStreamEnds) {
+  harness_t h;
+  h.svc->stream_begin(stream_dims_t {}, 9, "client");
+  h.consent.usage = false;
+  h.svc->consent_changed();
+  h.svc->note_log_line(2, "capture stalled");
+  feed_stream(h, 9, 60, 20, false);
+  h.svc->record_capture_ms(9, 5000);
+  h.now += 10'000;
+  h.consent.usage = true;
+  h.svc->consent_changed();
+  h.svc->stream_end(9, "client_cancel");
+  ASSERT_EQ(h.svc->pump_logs(), 1);
+  EXPECT_EQ(h.posted.back()["code"], "XP_CAPTURE_STALL");
+  EXPECT_TRUE(h.svc->preview().empty());
+  EXPECT_FALSE(h.svc->streams_active());
+}
+
 TEST(TelemetryStreamHealth, ASevereWindowEmitsTheAnomalyAndTheStreamEndSendsTheChunk) {
   harness_t h;
   stream_dims_t dims;
+  dims.network_path = remote::path_e::easytier;
   dims.codec = "hevc";
   dims.width = 2560;
   dims.height = 1440;
@@ -1973,6 +2200,7 @@ TEST(TelemetryStreamHealth, ASevereWindowEmitsTheAnomalyAndTheStreamEndSendsTheC
     if (!b.contains("events")) continue;
     for (const auto &e : b["events"]) {
       if (e["name"] == "stream_anomaly") {
+        EXPECT_EQ(e["props"]["network_path"], "easytier");
         codes.insert(e["props"]["code"].get<std::string>());
         if (e["props"]["log"] == true) anomaly_with_log = e;
       }
@@ -1982,6 +2210,7 @@ TEST(TelemetryStreamHealth, ASevereWindowEmitsTheAnomalyAndTheStreamEndSendsTheC
   EXPECT_TRUE(codes.count("XP_QUEUE_FLUSH"));
   EXPECT_TRUE(codes.count("XP_SEND_BACKLOG"));
   EXPECT_FALSE(anomaly_with_log.is_null());
+  EXPECT_EQ(chunk["props"]["network_path"], "easytier");
   EXPECT_EQ(chunk["props"]["queue_flushes"], 1);
   EXPECT_EQ(chunk["props"]["queue_frames_dropped"], 32);
   EXPECT_EQ(chunk["props"]["gpu_driver"], "32.0.15.6094");  // digits and dots only
@@ -2025,6 +2254,55 @@ TEST(TelemetryStreamHealth, TheExcerptIsScrubbedRelativeInTimeAndLimitedPerDay) 
     allowed += h.svc->pump_logs();
   }
   EXPECT_EQ(allowed, 6);
+}
+
+TEST(TelemetryStreamHealth, DisablingErrorsClearsPendingExcerptsAndIgnoresLogsUntilOptIn) {
+  harness_t h;
+  stream_dims_t dims;
+  dims.fps = 60;
+  h.svc->stream_begin(dims, 9, "c");
+  h.svc->note_log_line(2, "before");
+  feed_stream(h, 9, 3600, 20, true);
+  h.now += 60000;
+  h.svc->tick_streams({});
+  h.consent.errors = false;
+  h.svc->consent_changed();
+  h.now += 11 * 60000;
+  h.svc->note_log_line(2, "disabled");
+  h.svc->note_log(4, "disabled");
+  h.consent.errors = true;
+  h.svc->consent_changed();
+  EXPECT_EQ(h.svc->pump_logs(), 0);
+  feed_stream(h, 9, 3600, 20, true);
+  h.now += 60000;
+  h.svc->tick_streams({});
+  EXPECT_EQ(h.svc->pump_logs(), 0);
+  h.svc->flush(true);
+  while (h.svc->pump() > 0) {}
+  EXPECT_FALSE(names_of(h.posted).contains("error"));
+  EXPECT_FALSE(names_of(h.posted).contains("log_summary"));
+}
+
+TEST(TelemetryStreamHealth, OptOutAfterDequeueDiscardsThePreparedExcerptEvenAfterOptIn) {
+  harness_t h;
+  stream_dims_t dims;
+  dims.fps = 60;
+  h.svc->stream_begin(dims, 9, "c");
+  h.svc->note_log_line(2, "before");
+  feed_stream(h, 9, 3600, 20, true);
+  h.now += 60000;
+  h.svc->tick_streams({});
+  bool prepared = false;
+  h.before_log_post = [&] {
+    prepared = true;
+    h.consent.errors = false;
+    h.svc->consent_changed();
+    h.consent.errors = true;
+    h.svc->consent_changed();
+  };
+  EXPECT_EQ(h.svc->pump_logs(), 0);
+  EXPECT_TRUE(prepared);
+  EXPECT_TRUE(h.urls.empty());
 }
 
 TEST(TelemetryStreamHealth, NoExcerptLeavesWhileErrorReportsAreOff) {

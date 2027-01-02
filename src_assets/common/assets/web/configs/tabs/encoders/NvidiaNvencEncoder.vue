@@ -35,7 +35,7 @@ const presets = computed(() => [1, 2, 3, 4, 5, 6, 7].map((n) => ({
   label: [1, 4, 7].includes(n) ? `P${n} ${t(`config.nvenc_preset_${n}`)}` : `P${n}`,
 })))
 const presetSegments = computed(() => presets.value.map((o) => ({ value: o.value, label: `P${o.value}` })))
-const twopass = computed(() => keyedOptions(t, [['disabled', 'config.nvenc_twopass_disabled'], ['quarter_res', 'config.nvenc_twopass_quarter_res'], ['full_res', 'config.nvenc_twopass_full_res']]))
+const twopass = computed(() => keyedOptions(t, [['auto', 'config.nvenc_twopass_auto'], ['disabled', 'config.nvenc_twopass_disabled'], ['quarter_res', 'config.nvenc_twopass_quarter_res'], ['full_res', 'config.nvenc_twopass_full_res']]))
 const rateControl = computed(() => keyedOptions(t, [['cbr', 'config.nvenc_rate_control_cbr'], ['vbr', 'config.nvenc_rate_control_vbr']]))
 const splitEncode = computed(() => keyedOptions(t, [
   ['disabled', '_common.disabled'],
@@ -64,12 +64,12 @@ const driverOff = computed(() => config.value.nvenc_manage_driver_settings === '
 
   <MSection>
     <MGroup>
-      <CfgSteps :config="config" k="nvenc_preset" :options="presetSegments" def="4" :axis-start="$t('config.preset_faster')" :axis-end="$t('config.preset_better')" icon="speed" />
+      <CfgSteps :config="config" k="nvenc_preset" :options="presetSegments" def="1" :axis-start="$t('config.preset_faster')" :axis-end="$t('config.preset_better')" icon="speed" />
     </MGroup>
   </MSection>
   <MSection :title="$t('tabs.advanced')">
     <MGroup>
-      <CfgExpert control="switch" :config="config" k="nvenc_frame_budget_guard" def="enabled" />
+      <CfgExpert control="switch" :config="config" k="nvenc_frame_budget_guard" def="disabled" />
       <CfgExpert control="seg" :config="config" k="nvenc_twopass" :options="twopass" />
       <CfgExpert control="switch" :config="config" k="nvenc_spatial_aq" def="enabled" />
       <CfgExpert control="seg" :config="config" k="nvenc_rate_control" :options="rateControl" />

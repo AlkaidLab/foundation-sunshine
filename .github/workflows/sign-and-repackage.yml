@@ -24,17 +24,64 @@ on:
         required: true
 
 jobs:
+  signing-plan:
+    name: Check release signing inputs
+    runs-on: ubuntu-latest
+    if: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || github.event_name == 'workflow_dispatch' }}
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.inputs.outputs.commit }}
+      allowed: ${{ steps.inputs.outputs.allowed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+          persist-credentials: false
+          sparse-checkout: scripts/installer-inputs.json
+          sparse-checkout-cone-mode: false
+
+      - name: Check pinned Windows runtime
+        id: inputs
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], encoding="utf-8")
+
+          commit = git("rev-parse", "HEAD").strip()
+          manifest = "scripts/installer-inputs.json"
+          entry = git("ls-tree", commit, "--", manifest)
+          bundled = False
+          if entry:
+              if not entry.startswith(("100644 blob ", "100755 blob ")):
+                  raise SystemExit(f"Expected a regular {manifest} in {commit}")
+              inputs = json.loads(git("show", f"{commit}:{manifest}"))
+              if not isinstance(inputs, dict):
+                  raise SystemExit(f"Expected an installer inputs object in {manifest}")
+              bundled = any(name.casefold() == "strict_easytier" and pin is not None for name, pin in inputs.items())
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              if bundled:
+                  print("Keep the tested release workflow packages for the pinned strict EasyTier runtime.")
+                  output.write("allowed=false\n")
+              else:
+                  output.write(f"commit={commit}\nallowed=true\n")
+
   sign-and-repackage:
     name: Sign Files and Repackage
     runs-on: windows-latest
-    # 只在正式发布时运行（不是预发布）
-    if: ${{ (github.event_name == 'release' && !github.event.release.prerelease) || github.event_name == 'workflow_dispatch' }}
+    needs: signing-plan
+    if: ${{ needs.signing-plan.outputs.allowed == 'true' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.ref || github.ref }}
+          ref: ${{ needs.signing-plan.outputs.commit }}
           submodules: recursive
 
       - name: Resolve checked-out commit

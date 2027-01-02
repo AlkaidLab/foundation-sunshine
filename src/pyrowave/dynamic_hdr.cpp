@@ -33,7 +33,8 @@ namespace pyrowave {
   }  // namespace
 
   bool
-  hdr_metadata_producer_t::configure(int format, const SS_HDR_METADATA &source, std::uint16_t target_peak_nits) {
+  hdr_metadata_producer_t::configure(int format, const SS_HDR_METADATA &source, std::uint16_t target_peak_nits,
+                                     std::uint16_t hlg_nominal_peak_nits) {
     format_ = 0;
     frame_ = {};
     builder_.reset();
@@ -53,7 +54,9 @@ namespace pyrowave {
         format == static_cast<int>(hdr::dynamic_hdr_format_e::dolby_vision_profile_84)) {
       // Match display_vram's HLG inverse OOTF reference, not the receiving
       // display target and not the content's 99th-percentile statistic.
-      frame_.hlg_nominal_peak_nits = source.maxDisplayLuminance != 0 ? source.maxDisplayLuminance : 1000;
+      frame_.hlg_nominal_peak_nits = hlg_nominal_peak_nits != 0 ?
+                                        hlg_nominal_peak_nits :
+                                        (source.maxDisplayLuminance != 0 ? source.maxDisplayLuminance : 1000);
     }
     builder_.configure({
       .hdr10plus = format == static_cast<int>(hdr::dynamic_hdr_format_e::hdr10_plus),

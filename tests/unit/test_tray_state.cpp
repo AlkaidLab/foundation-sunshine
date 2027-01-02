@@ -86,6 +86,8 @@ TEST_F(TrayStateTest, TouchKeyboardPreferenceFollowsOwningSessions) {
 
 TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   const auto initial_revision = tray_state::get().revision;
+  // The RTSP handshake may never complete after display preparation.
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
   tray_state::set_streaming("Desktop");
   auto state = tray_state::get();
@@ -101,10 +103,12 @@ TEST_F(TrayStateTest, PublishesStreamingLifecycle) {
   EXPECT_EQ(state.status, tray_state::status_e::paused);
   EXPECT_EQ(state.icon, "pausing");
   EXPECT_EQ(state.tooltip, "Stream paused: Desktop");
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
 
   tray_state::set_idle("Desktop");
   state = tray_state::get();
   EXPECT_EQ(state.status, tray_state::status_e::idle);
+  EXPECT_EQ(tray_state::to_json().at("can_end_stream"), true);
   EXPECT_EQ(state.icon, "default");
   EXPECT_EQ(state.tooltip, "Sunshine");
   EXPECT_EQ(state.app_name, "Desktop");
@@ -207,6 +211,20 @@ TEST_F(TrayStateTest, NotificationDoesNotDestroyStreamingState) {
   EXPECT_EQ(json.at("status"), "streaming");
   EXPECT_EQ(json.at("icon"), "playing");
   EXPECT_EQ(json.at("tooltip"), "Streaming Desktop");
+}
+
+TEST_F(TrayStateTest, StreamNoticeWaitsForVideoAndNeverReplacesPendingNotifications) {
+  auto notify = [] { return tray_state::set_notification("Privacy", "Virtual touch allowed", "default", {}, tray_state::notification_policy_e::when_streaming_and_free); };
+  EXPECT_EQ(notify(), 0u);
+  tray_state::set_streaming("Desktop");
+  tray_state::set_pairing_required("Phone");
+  EXPECT_EQ(notify(), 0u);
+  EXPECT_EQ(tray_state::get().notification.action, "open_pin");
+  tray_state::clear_pairing_required();
+  const auto id = notify();
+  ASSERT_NE(id, 0u);
+  EXPECT_EQ(notify(), 0u);
+  EXPECT_EQ(tray_state::get().notification.id, id);
 }
 
 TEST_F(TrayStateTest, OldNotificationTimerCannotClearNewNotification) {

@@ -54,7 +54,7 @@ error reports are on; the host then says the failure was the driver's and protec
   off removes every waiting report; nothing is written while it is off. The consent is re-read every 30 s.
 * `install_id`: the host's `<config>/telemetry/install_id` (one line, UUID). The host creates it when absent; the Panel and `sparxie-launch` only read it.
 * Upload: first pass 20 s after the start (`SUNSHINE_CRASH_UPLOAD_DELAY_S`), then every 30 min, on its own thread. Endpoint:
-  env `SUNSHINE_TELEMETRY_ENDPOINT`, else the key `telemetry_endpoint`, else `https://api.alkaidlab.com`.
+  env `SUNSHINE_TELEMETRY_ENDPOINT`, else the key `telemetry_endpoint`, else `https://api.example.com`.
 * 2xx (`ok`, `duplicate`, any `dump` value) and a 4xx other than 408/429: the report and its dump are deleted. 429 and 503: everything is kept
   and the pass stops. A network failure or another 5xx: kept for the next pass. At most 20 reports stay; older than 30 days go.
 * A report the process itself wrote less than 10 s ago is not taken (a hang report is written while the process lives).

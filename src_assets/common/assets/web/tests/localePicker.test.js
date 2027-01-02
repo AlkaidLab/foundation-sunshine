@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { LOCALES } from '../config/localeOptions.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
@@ -19,8 +20,7 @@ test('welcome and settings offer all 20 languages by their own names, and zh_TW 
   for (const code of CODES) {
     assert.match(welcome, new RegExp("value: '" + code + "'"), 'welcome ' + code)
     assert.ok(welcome.includes(NAMES[code]), 'welcome name ' + code)
-    assert.match(general, new RegExp("'" + code + "'"), 'settings ' + code)
-    assert.ok(general.includes(NAMES[code]), 'settings name ' + code)
+    assert.equal(LOCALES.find(option => option.value === code)?.label, NAMES[code])
     assert.match(i18n, new RegExp("'" + code + "'"), 'supported ' + code)
   }
   assert.match(i18n, /zh_TW: \['zh', 'en'\]/)

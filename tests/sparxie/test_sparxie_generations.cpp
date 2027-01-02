@@ -5,6 +5,7 @@
 #include "src/sparxie/sha256.h"
 #include "src/sparxie/sparxie_build.h"
 #include "src/sparxie/store.h"
+#include "test_paths.h"
 namespace fs = std::filesystem;
 using sparxie::json;
 
@@ -32,7 +33,7 @@ namespace {
   }
   fs::path
   fresh(const char *name) {
-    const fs::path root = fs::temp_directory_path() / name;
+    const fs::path root = sparxie_test_root() / name;
     fs::remove_all(root);
     fs::create_directories(root);
     return root;
@@ -243,8 +244,10 @@ TEST(SparxieGenerations, WithoutThePluginNoEndfieldProfileIsMadeAndNothingIsTouc
   EXPECT_EQ(refused.status.http, 409);
   EXPECT_EQ(refused.state, "refused_endfield");
   EXPECT_NE(refused.status.error.find("需要终末地插件"), std::string::npos);
-  std::ifstream in(dir / "config.json");
-  EXPECT_EQ(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), before) << "the file is byte for byte what it was";
+  {
+    std::ifstream in(dir / "config.json");
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), before) << "the file is byte for byte what it was";
+  }
   for (const auto &entry : fs::directory_iterator(dir)) EXPECT_NE(entry.path().filename().string().rfind("config.backup-", 0), 0u) << "no backup for a write that did not happen";
   // the other titles are still written, in their own spelling
   sparxie::ProfileDraft genshin;

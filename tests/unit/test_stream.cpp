@@ -3,21 +3,60 @@
  * @brief Test src/stream.*
  */
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include <src/config.h>
+#include <src/network.h>
 #include <src/stream.h>
 
 namespace stream {
+  std::optional<std::array<std::uint32_t, 3>>
+  test_accepted_peer_timeout();
+
   std::vector<uint8_t>
   concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2);
-}
+}  // namespace stream
 
 #include "../tests_common.h"
+
+TEST(StreamControlTests, ConfiguresPeerTimeoutOnConnect) {
+  using namespace std::chrono_literals;
+  const auto original_timeout = config::stream.ping_timeout;
+  const auto original_address = config::sunshine.bind_address;
+  auto restore = util::fail_guard([&] {
+    config::stream.ping_timeout = original_timeout;
+    config::sunshine.bind_address = original_address;
+  });
+  config::sunshine.bind_address = "127.0.0.1";
+
+  struct expected_t {
+    std::chrono::milliseconds ping_timeout;
+    std::uint32_t minimum;
+    std::uint32_t maximum;
+  };
+  for (const auto &[timeout, minimum, maximum] : {
+         expected_t { 0ms, 5000, 30000 },
+         expected_t { 1000ms, 5000, 30000 },
+         expected_t { 10000ms, 10000, 30000 },
+         expected_t { 45000ms, 45000, 45000 },
+       }) {
+    SCOPED_TRACE(timeout.count());
+    config::stream.ping_timeout = timeout;
+    const auto peer = stream::test_accepted_peer_timeout();
+    ASSERT_TRUE(peer);
+    const auto &[actual_minimum, actual_maximum, limit] = *peer;
+    EXPECT_EQ(actual_minimum, minimum);
+    EXPECT_EQ(actual_maximum, maximum);
+    EXPECT_EQ(limit, ENET_PEER_TIMEOUT_LIMIT);
+  }
+}
 
 TEST(ConcatAndInsertTests, ConcatNoInsertionTest) {
   char b1[] = { 'a', 'b' };

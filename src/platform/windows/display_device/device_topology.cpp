@@ -350,23 +350,25 @@ namespace display_device {
       }
 
       const auto &path { display_data->paths[*path_index] };
+      const auto name = w_utils::get_friendly_name(path);
+      const bool physical = w_utils::is_physical_artwork_output(path, name);
 
       if (w_utils::is_active(path)) {
         const auto mode { w_utils::get_source_mode(w_utils::get_source_index(path, display_data->modes), display_data->modes) };
 
         available_devices[device_id] = device_info_t {
           w_utils::get_display_name(path),
-          w_utils::get_friendly_name(path),
+          name,
           mode && w_utils::is_primary(*mode) ? device_state_e::primary : device_state_e::active,
-          w_utils::get_hdr_state(path)
+          w_utils::get_hdr_state(path), physical
         };
       }
       else {
         available_devices[device_id] = device_info_t {
           std::string {},  // Inactive devices can have multiple display names, so it's just meaningless use any
-          w_utils::get_friendly_name(path),
+          name,
           device_state_e::inactive,
-          hdr_state_e::unknown
+          hdr_state_e::unknown, physical
         };
       }
     }

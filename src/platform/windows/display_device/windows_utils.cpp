@@ -14,6 +14,7 @@
 
 // local includes
 #include "display_scale_steps.h"
+#include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/windows/misc.h"
@@ -521,6 +522,12 @@ namespace display_device::w_utils {
   std::string
   get_monitor_device_path(const DISPLAYCONFIG_PATH_INFO &path) {
     return platf::to_utf8(get_monitor_device_path_wstr(path));
+  }
+
+  bool
+  is_physical_artwork_output(const DISPLAYCONFIG_PATH_INFO &path, const std::string &name) {
+    return path.targetInfo.targetAvailable && !name.empty() && name != ZAKO_NAME &&
+           path.targetInfo.outputTechnology != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL;
   }
 
   std::string

@@ -14,6 +14,7 @@
  */
 
 #include "display.h"
+#include "display_cursor.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device/vdd_ioctl.h"
@@ -1019,10 +1020,18 @@ namespace platf::dxgi {
   }
 
   bool
-  vdd_capture_t::poll_cursor(cursor_snapshot &out) {
+  vdd_capture_t::poll_cursor(cursor_snapshot &out,
+    DXGI_MODE_ROTATION display_rotation,
+    UINT32 display_width,
+    UINT32 display_height) {
     out = {};
     if (!m_pCursorMeta && !ensure_cursor_channel_attached()) {
       return false;
+    }
+
+    if (display_rotation != m_lastCursorDisplayRotation) {
+      m_lastSeenCursorShapeId = 0xFFFFFFFFu;
+      m_lastCursorDisplayRotation = display_rotation;
     }
 
     auto *meta = static_cast<const CursorSharedMetadata *>(m_pCursorMeta);
@@ -1125,6 +1134,10 @@ namespace platf::dxgi {
       out.position_updated = header.PositionId != m_lastSeenCursorPositionId;
       out.shape_updated = shape_updated;
       out.shape_buffer = std::move(shape_buffer);
+
+      if (!unrotate_vdd_cursor(out, display_rotation, display_width, display_height)) {
+        return false;
+      }
 
       if (out.position_updated) {
         m_lastSeenCursorPositionId = header.PositionId;
@@ -1455,6 +1468,13 @@ namespace platf::dxgi {
       BOOST_LOG(debug) << "[vdd] VDD capture attach is not stable yet; retrying monitor "sv
                        << monitor_idx;
       std::this_thread::sleep_for(vdd_producer_discovery_retry_delay);
+    }
+
+    // Automatic capture must not silently lose the cursor on an existing VDD
+    // whose driver was not prepared by this session. Do not reload it here.
+    if (config::video.capture.empty() && config.capture_backend_override.empty() && !dup.cursor_channel_available()) {
+      BOOST_LOG(info) << "[vdd] cursor channel is not ready; using automatic capture fallback"sv;
+      return -1;
     }
 
     // Use producer-reported format as our capture format. complete_img() / image

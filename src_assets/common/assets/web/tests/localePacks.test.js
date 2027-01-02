@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { computed } from 'vue'
-import { createLocalePacks } from '../config/localePacks.js'
+import { computed, shallowReactive } from 'vue'
+import { createLocalePacks } from 'foundation-ui/locale/packs.js'
 
 test('shared texts load only the requested locale and reuse its pending and completed read', async () => {
   let reads = 0
   const gate = Promise.withResolvers()
-  const packs = createLocalePacks({ zh_TW: () => { reads++; return gate.promise } })
+  const packs = createLocalePacks({ zh_TW: () => { reads++; return gate.promise } }, shallowReactive({}))
   const en = { title: 'Title', hint: 'Hint' }
   const zh = { title: '标题', hint: '提示' }
   assert.equal(packs.textTable('guide', 'en', en, zh), en)
@@ -29,7 +29,7 @@ test('a failed language chunk uses the base texts until an explicit retry succee
   const packs = createLocalePacks({ fr: async () => {
     if (++reads === 1) throw new Error('offline')
     return { guide: { title: 'Guide' } }
-  } })
+  } }, shallowReactive({}))
   await packs.loadLocale('fr')
   assert.equal(packs.partialFor('fr', 'guide'), null)
   assert.equal(reads, 1)

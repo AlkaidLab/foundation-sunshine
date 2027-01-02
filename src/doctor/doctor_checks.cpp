@@ -216,9 +216,10 @@ namespace doctor {
     std::vector<item_t>
     check_vdd(lang_e lang) {
       vdd_fact_t facts;
-      facts.capture = config::video.capture;
 #ifdef _WIN32
       facts.supported_platform = true;
+      facts.required = config::video.output_name == VDD_NAME ||
+                       (!config::video.output_name.empty() && display_device::get_display_friendly_name(config::video.output_name) == ZAKO_NAME);
       const auto status = display_device::vdd_utils::get_vdd_status();
       facts.installed = status.installed;
       facts.running = status.running;
@@ -421,6 +422,7 @@ namespace doctor {
         snapshot.public_reachability.configured.kind == public_address::kind_e::empty &&
         snapshot.public_reachability.endpoints.empty();
       facts.mesh_verdict = std::string { reachability::to_string(snapshot.mesh.verdict) };
+      facts.mesh_adapter_down = std::ranges::find(snapshot.mesh.reasons, "mesh_adapter_down") != snapshot.mesh.reasons.end();
       for (const auto &e : snapshot.public_reachability.evidence) facts.evidence_kinds.push_back(e.kind);
       for (const auto &e : snapshot.mesh.evidence) facts.evidence_kinds.push_back(e.kind);
       // global unicast IPv6 (2000::/3) of the adapters that are up

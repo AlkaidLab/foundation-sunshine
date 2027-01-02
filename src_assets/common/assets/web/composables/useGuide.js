@@ -26,7 +26,7 @@ export const GUIDE_STORAGE_KEY = 'foundation.guide.web'
  * `/api/network/listeners`, `/api/clients/list`, `/api/runtime/sessions`); a source that cannot be read leaves its field empty
  * (`null`) and the guide shows its fallback instead of a made-up value.
  */
-export function useGuide() {
+export function useGuide(choosePinTarget) {
   const state = reactive({
     account: { exists: true },
     setup: { completed: false, locale: '', showLanguage: true, adapters: [], displayDevices: [], adapter: '', display: '', prep: 'ensure_only_display', virtual: true },
@@ -197,7 +197,10 @@ export function useGuide() {
   }
 
   async function pair(pin, name) {
-    const ok = await pairClient(pin, name)
+    let id
+    try { id = await choosePinTarget?.() } catch (error) { return { ok: false, error: error.message } }
+    if (!id) return { ok: false }
+    const ok = await pairClient(pin, name, id)
     return ok ? { ok: true } : { ok: false, error: clientError.value }
   }
 
@@ -307,10 +310,12 @@ export function useGuide() {
   return { state, callbacks }
 }
 
-/** The account step of the welcome page: the host's own password route; the caller leaves for the sign-in afterwards. */
+/** The account step of the welcome page: the host's session setup route; it signs this browser in and the caller leaves for the app afterwards. */
 export const createAccountCallback = (translate, { redirectMs = 2000, navigate = (to) => { window.location.href = to } } = {}) => async (form) => {
-  const result = await postCredentials({ newUsername: form.username, newPassword: form.password, confirmNewPassword: form.confirm })
-  if (!result.ok) return { ok: false, error: `${translate('welcome.error')} ${result.error?.startsWith?.('welcome.') ? translate(result.error) : result.error}` }
+  const result = await postCredentials(form)
+  // the account was created in another browser meanwhile: this one goes to the sign-in instead
+  if (result.alreadyDone) { navigate('/login'); return { ok: false } }
+  if (!result.ok) return { ok: false, error: `${translate('welcome.error')} ${translate(result.error)}` }
   const timer = setTimeout(() => navigate('/'), redirectMs)
   // 立即跳转: the redirect at once (the old page counted 8 s down and had this button)
   return { ok: true, leave: true, now: () => { clearTimeout(timer); navigate('/') } }

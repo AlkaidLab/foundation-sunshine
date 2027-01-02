@@ -3,8 +3,8 @@
  * @brief Second-pass GPU reduction shader for HDR luminance analysis.
  *
  * Reduces per-group scalar results from the first-pass analysis shader into a single
- * final result. The 256-bin histogram is not merged here — pass 1 already accumulated
- * it into a frame-global buffer via atomics, so this shader only copies it out.
+ * final result. The pixel scan already accumulated the 256-bin histogram in a
+ * frame-global buffer, so this shader only copies it out.
  *
  * Input:  StructuredBuffer of GroupResult from first pass (N groups, 20 bytes each)
  *         RWBuffer of the frame-global 256-bin PQ-domain histogram
@@ -43,7 +43,7 @@ StructuredBuffer<GroupResult> groupResults : register(t0);
 // Output: single merged result (UAV)
 RWStructuredBuffer<FinalResult> finalResult : register(u0);
 
-// Frame-global histogram already accumulated by pass 1's atomics — just copied out here.
+// Frame-global histogram from the active pixel scan.
 RWBuffer<uint> globalHistogram : register(u1);
 
 // Number of groups to reduce

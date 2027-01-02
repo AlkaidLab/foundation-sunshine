@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 
@@ -38,6 +39,11 @@ namespace platf::pyrowave_windows {
     std::size_t blocks = 0;
   };
 
+  struct progressive_input_t {
+    std::size_t ready_bytes;
+    std::function<bool()> read_detail;
+  };
+
   // Borrowed bytes are consumed synchronously before the function returns.
   [[nodiscard]] transport_publish_result_t
   publish_transport_frame(
@@ -49,6 +55,7 @@ namespace platf::pyrowave_windows {
     std::uint64_t channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<platf::frame_pipeline_trace_t> pipeline_trace,
-    const pyrowave::hdr_frame_metadata_t *dynamic_metadata = nullptr) noexcept;
+    const pyrowave::hdr_frame_metadata_t *dynamic_metadata = nullptr,
+    const progressive_input_t *progressive = nullptr) noexcept;
 
 }  // namespace platf::pyrowave_windows

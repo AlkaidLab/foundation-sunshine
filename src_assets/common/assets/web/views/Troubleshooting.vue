@@ -1,6 +1,7 @@
 <template>
   <div class="m-app m-root troubleshooting-page">
     <MDiagnostics
+      :product="PRODUCT_NAME"
       :title="diagnosticsTexts(String(locale)).title"
       :text="diag.text.value"
       v-model:live="diag.live.value"
@@ -77,6 +78,7 @@
 </template>
 
 <script setup>
+import { PRODUCT_NAME } from '../config/resources.js'
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MDiagnostics, MButton, MRemoteWindow, coachTexts, guideTexts, homeTexts, remoteTexts, diagnosticsTexts, useGuideCard } from 'foundation-ui/vue'

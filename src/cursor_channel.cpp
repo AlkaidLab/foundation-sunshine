@@ -17,6 +17,7 @@ namespace cursor_channel {
     std::atomic_bool producer_is_available {false};
     snapshot_t latest;
     std::uint64_t next_revision = 1;
+    std::uint64_t next_shape_revision = 1;
 
     void
     clear_latest() {
@@ -77,6 +78,7 @@ namespace cursor_channel {
 
     if (latest.shape_id != shape_id) {
       latest.has_shape = false;
+      latest.shape_revision = 0;
       latest.width = 0;
       latest.height = 0;
       latest.hotspot_x = 0;
@@ -112,6 +114,7 @@ namespace cursor_channel {
     latest.hotspot_y = hotspot_y;
     latest.bgra = std::move(bgra);
     latest.revision = next_revision++;
+    latest.shape_revision = next_shape_revision++;
   }
 
   bool

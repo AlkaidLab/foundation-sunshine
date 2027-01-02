@@ -36,6 +36,15 @@ namespace video_fec {
     std::size_t count = 0;
     bool skipped = false;
   };
+  struct block_slice_t {
+    std::string_view payload;
+    std::size_t first_shard = 0;
+  };
+
+  // Map a contiguous run of framed RTP shards back to the complete frame's
+  // block numbering. The last shard may be short before transport padding.
+  std::array<block_slice_t, max_blocks>
+  slice_blocks(const frame_t &frame, std::string_view segment, std::size_t first_packet, std::size_t packet_bytes);
   std::optional<block_t>
   plan_block(std::size_t data, unsigned percentage, unsigned minimum_parity);
   std::optional<frame_t>

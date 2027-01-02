@@ -7,6 +7,8 @@
  */
 #pragma once
 
+#include "remote.h"
+
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -37,6 +39,7 @@ namespace telemetry {
     std::string encoder;  ///< the encoder family: nvenc | quicksync | amdvce | vaapi | videotoolbox | software
     std::string capture_backend;  ///< wgc | ddx | dxgi | nvfbc | kms | x11 | wlr
     std::string gpu_driver;  ///< digits and dots of the adapter driver version
+    remote::path_e network_path = remote::path_e::unknown;
   };
 
   /** What the host knows about a session at one tick, read from its own state and the client's reports. */
@@ -119,6 +122,10 @@ namespace telemetry {
 
     std::uint32_t session_id() const noexcept { return session_id_; }
     const stream_dims_t &dims() const noexcept { return dims_; }
+    void video_peer_changed() noexcept { different_peer_.store(true, std::memory_order_relaxed); }
+    std::string_view network_path() const noexcept {
+      return remote::path_name(different_peer_.load(std::memory_order_relaxed) ? remote::path_e::unknown : dims_.network_path);
+    }
     std::int64_t start_ms() const noexcept { return start_ms_; }
 
     /** The props of the stream_quality event for the session so far. */
@@ -127,6 +134,7 @@ namespace telemetry {
   private:
     std::uint32_t session_id_;
     stream_dims_t dims_;
+    std::atomic<bool> different_peer_ { false };
     std::int64_t start_ms_;
     health::stream_health_t health_;
     bool detail_ = true;

@@ -12,6 +12,7 @@
 #include "src/confighttp.h"
 #include "src/confighttp/auth.h"
 #include "src/confighttp/common.h"
+#include "src/confighttp/credentials.h"
 #include "src/file_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -122,6 +123,11 @@ namespace confighttp::assets {
       getHtmlPage(response, request, "pin.html");
     }
 
+      void
+      getRemoteConnectPage(resp_https_t response, req_https_t request) {
+        getHtmlPage(response, request, "pin.html");
+      }
+
     void
     getAppsPage(resp_https_t response, req_https_t request) {
       getHtmlPage(response, request, "apps.html");
@@ -151,7 +157,7 @@ namespace confighttp::assets {
     getWelcomePage(resp_https_t response, req_https_t request) {
       // 如果已经有用户名，要求认证后才能访问（防止未授权访问）
       // 认证通过后重定向到首页，认证失败则拒绝访问
-      if (!config::sunshine.username.empty()) {
+      if (has_username()) {
         if (!authenticate(response, request)) {
           return;  // authenticate已经发送了401响应
         }
@@ -215,7 +221,7 @@ namespace confighttp::assets {
       if (path.find("/boxart/") == 0) {
         path = path.substr(8);  // Remove "/boxart/" prefix
       }
-      path = web::Percent::decode(path);
+      path = web::Percent::decode_path(path);
 
       BOOST_LOG(debug) << "getBoxArt: Requested file: " << path;
 
@@ -274,6 +280,33 @@ namespace confighttp::assets {
       }
     }
 
+#ifdef _WIN32
+    void
+    getPrivacyPoster(resp_https_t response, req_https_t request) {
+      if (!authenticate(response, request)) return;
+
+      // The route supplies a packaged poster path. Custom artwork is read only by the host.
+      std::error_code ec;
+      const auto root = fs::weakly_canonical(file_handler::path_from_utf8(SUNSHINE_ASSETS_DIR), ec);
+      if (!ec && !root.empty()) {
+        const auto poster = root / file_handler::path_from_utf8(request->path_match[1].str());
+        if (is_child_path(poster, root) && fs::is_regular_file(poster, ec) && !ec) {
+          if (const auto contents = read_snapshot(poster)) {
+            web::CaseInsensitiveMultimap headers;
+            headers.emplace("Content-Type", "image/jpeg");
+            headers.emplace("Cache-Control", "private, no-cache");
+            headers.emplace("X-Content-Type-Options", "nosniff");
+            if (!respond_if_cached(response, request, headers, *contents)) {
+              response->write(web::StatusCode::ok, *contents, headers);
+            }
+            return;
+          }
+        }
+      }
+      response->write(web::StatusCode::not_found);
+    }
+#endif
+
     /**
      * 处理静态资源文件
      */
@@ -284,7 +317,7 @@ namespace confighttp::assets {
       fs::path nodeModulesPath(webDirPath / "assets");
 
       // .relative_path is needed to shed any leading slash that might exist in the request path
-      const auto decodedRequestPath = web::Percent::decode(request->path);
+      const auto decodedRequestPath = web::Percent::decode_path(request->path);
       std::error_code path_error;
       nodeModulesPath = fs::weakly_canonical(nodeModulesPath, path_error);
       if (path_error) {
@@ -452,6 +485,7 @@ namespace confighttp::assets {
   register_routes(https_server_t &server) {
     server.resource["^/$"]["GET"] = getIndexPage;
     server.resource["^/pin/?$"]["GET"] = getPinPage;
+    server.resource["^/remote-connect/?$"]["GET"] = getRemoteConnectPage;
     server.resource["^/apps/?$"]["GET"] = getAppsPage;
     server.resource["^/downloads/?$"]["GET"] = getDownloadsPage;
     server.resource["^/config/?$"]["GET"] = getConfigPage;
@@ -464,6 +498,9 @@ namespace confighttp::assets {
     server.resource["^/images/logo-alkaidlab.png$"]["GET"] = getAlkaidLabLogoImage;
     server.resource["^/images/logo-natpierce.png$"]["GET"] = getNatPierceLogoImage;
     server.resource["^/boxart/.+$"]["GET"] = getBoxArt;
+#ifdef _WIN32
+    server.resource[R"(^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic)|minimal/(?:soft-gold|pine-mist|dawn-arc))\.jpg)$)"]["GET"] = getPrivacyPoster;
+#endif
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
   }
 

@@ -3,6 +3,7 @@
 // standard includes
 #include <filesystem>
 #include <memory>
+#include <optional>
 
 // local includes
 #include "parsed_config.h"
@@ -171,7 +172,16 @@ namespace display_device {
     apply_config(
       const parsed_config_t &config,
       const rtsp_stream::launch_session_t &session,
-      const boost::optional<active_topology_t> &pre_saved_initial_topology = boost::none);
+      const boost::optional<active_topology_t> &pre_saved_initial_topology = boost::none,
+      bool force_commit_vdd_hdr = false);
+
+    /** Empty if the current mode is not readable yet. */
+    std::optional<bool>
+    active_mode_change_needed(const parsed_config_t &config) const;
+
+    /** Apply only the requested mode. Empty means no write was attempted. */
+    std::optional<bool>
+    apply_active_display_mode(const parsed_config_t &config);
 
     /**
      * @brief Revert the applied configuration and restore the previous settings.
@@ -227,6 +237,12 @@ namespace display_device {
      */
     bool
     has_persistent_data() const;
+
+#ifdef _WIN32
+    // Persist before Windows can move the primary or reassign outputs during VDD creation.
+    bool save_privacy_baseline();
+    bool load_privacy_baseline();
+#endif
 
     /**
      * @brief Check if VDD is in the initial topology.

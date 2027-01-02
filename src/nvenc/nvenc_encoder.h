@@ -62,18 +62,18 @@ namespace nvenc {
      * @brief Perform reference frame invalidation (RFI) procedure.
      * @param first_frame First frame index of the invalidation range.
      * @param last_frame Last frame index of the invalidation range.
-     * @return `true` on success, `false` on error.
-     *         After error next frame must be encoded with `force_idr = true`.
+     * @return Recovery P frame or the reason an IDR is needed.
      */
-    virtual bool
+    virtual video::rfi_result_e
     invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) = 0;
 
     /**
      * @brief Set the bitrate for the encoder.
      * @param bitrate_kbps Bitrate in kilobits per second.
+     * @param requested_idr Whether the accepted configuration forces the next IDR.
      */
     virtual bool
-    set_bitrate(int bitrate_kbps) = 0;
+    set_bitrate(int bitrate_kbps, bool &requested_idr) = 0;
 
     /**
      * @brief Set HDR metadata for the encoder.

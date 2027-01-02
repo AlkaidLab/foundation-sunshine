@@ -15,13 +15,12 @@
 #include <string>
 #include <vector>
 
-#include <openssl/evp.h>
-
 #include <nlohmann/json.hpp>
 
 #include "clipboard_bridge.h"
 #include "clipboard_blob_store.h"
 #include "config.h"
+#include "http/types.h"
 #include "logging.h"
 
 namespace clipboard_http {
@@ -41,28 +40,10 @@ namespace clipboard_http {
     std::vector<std::shared_ptr<subscriber_t>> g_subs;
     bool g_inbound_sink_installed = false;
 
-    std::string
-    base64_encode(const std::uint8_t *data, std::size_t len) {
-      if (!len) {
-        return {};
-      }
-      std::string out;
-      out.resize(4 * ((len + 2) / 3));
-      const int n = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char *>(out.data()),
-        data,
-        static_cast<int>(len));
-      if (n < 0) {
-        return {};
-      }
-      out.resize(static_cast<std::size_t>(n));
-      return out;
-    }
-
     /// Build the SSE frame for a single inbound payload.
     std::string
     build_event(clipboard_bridge::session_id sid, const clipboard_bridge::payload_t &bytes) {
-      const std::string b64 = base64_encode(bytes.data(), bytes.size());
+      const std::string b64 = web::encode_base64(bytes);
       std::string frame;
       frame.reserve(b64.size() + 64);
       frame += "event: clipboard\n";

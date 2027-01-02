@@ -7,9 +7,21 @@
  */
 #pragma once
 
+#include "nvenc_config.h"
+
 #include <optional>
 
 namespace nvenc {
+
+  struct split_frame_params {
+    int video_format;  ///< 0 H.264, 1 HEVC, 2 AV1.
+    nvenc_split_frame_encoding mode;
+    bool weighted_prediction;
+  };
+
+  /// Resolve once per native session, for both CBR and VBR, independently of preset clamping.
+  nvenc_two_pass
+  resolve_two_pass(nvenc_two_pass requested, int video_format, double fps);
 
   /**
    * @brief Result of evaluating the configured preset against the frame budget
@@ -26,7 +38,7 @@ namespace nvenc {
     double budget_ms = 0.0;  ///< Allotted encode time per frame (fraction of the frame interval).
     double estimated_ms = 0.0;  ///< Estimated encode time at the effective preset.
     double configured_estimated_ms = 0.0;  ///< Estimated encode time at the configured preset.
-    int num_engines = 1;
+    int num_engines = 1;  ///< Engines eligible for one picture at the effective preset.
   };
 
   /**
@@ -39,9 +51,10 @@ namespace nvenc {
    * @param num_engines Number of NVENC engines reported by the driver (>=1).
    * @param guard_enabled When false the configured preset is kept and the estimate
    *        fields describe it; the budget fields are still computed for reporting.
+   * @param split Codec and split settings actually supplied to the driver.
    */
   frame_budget_verdict
-  evaluate_frame_budget(int configured_preset, int width, int height, double fps, int num_engines, bool guard_enabled);
+  evaluate_frame_budget(int configured_preset, int width, int height, double fps, int num_engines, bool guard_enabled, const split_frame_params &split);
 
   /**
    * @brief Publish the verdict of the latest real (non-probe) session so that the

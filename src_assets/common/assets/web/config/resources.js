@@ -1,3 +1,4 @@
+export const PRODUCT_NAME = 'Foundation Sunshine'
 export const HARMONY_CLIENT_URL = 'https://github.com/AlkaidLab/moonlight-harmony'
 
 const ALKAIDLAB_WEBSITE_URL = 'https://www.alkaidlab.com/'
@@ -23,7 +24,7 @@ export const OFFICIAL_RESOURCES = [
     id: 'foundation-github',
     href: 'https://github.com/AlkaidLab/foundation-sunshine',
     icon: 'code',
-    title: 'Foundation Sunshine',
+    title: PRODUCT_NAME,
     variant: 'github',
     arrowIcon: 'star',
     arrowClass: 'text-warning',

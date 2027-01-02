@@ -40,8 +40,8 @@ option(DRIVER_DEPS_REQUIRED "Treat missing driver dependencies as a fatal error"
 
 # Version pins
 set(VMOUSE_DRIVER_VERSION "v1.3.2" CACHE STRING "ZakoVirtualMouse driver version tag")
-set(VDD_DRIVER_VERSION "v0.18.2" CACHE STRING "ZakoVDD driver version tag")
-set(VDD_WIN10_DRIVER_VERSION "v0.15.10" CACHE STRING "Win10-pinned ZakoVDD driver version tag")
+set(VDD_DRIVER_VERSION "v0.18.5" CACHE STRING "ZakoVDD driver version tag")
+set(VDD_WIN10_DRIVER_VERSION "v0.15.12" CACHE STRING "Win10-pinned ZakoVDD driver version tag")
 set(VDD_DRIVER_ASSET_NAME "zakovdd.zip" CACHE STRING "Latest ZakoVDD release asset name")
 set(VDD_WIN10_DRIVER_ASSET_NAME "zakovdd.zip" CACHE STRING "Win10-pinned ZakoVDD release asset name")
 set(NEFCON_VERSION "v1.18.74" CACHE STRING "nefcon version tag")
@@ -74,6 +74,10 @@ else()
   set(NEFCON_CUSTOM_SHA256_VALUE "${NEFCON_SHA256}" CACHE INTERNAL
       "last accepted custom nefcon SHA256" FORCE)
 endif()
+set(VBCABLE_ASSET_NAME "VBCABLE_Driver_Pack43.zip" CACHE STRING "Original VB-CABLE package")
+set(VBCABLE_SHA256 "66fd0a4d9f4896ff41632b7e3d53892c085c4561f53e8ae8d0f0bc10eedd1cdd"
+    CACHE STRING "SHA256 of the VB-CABLE archive verified by the Panel")
+
 set(VIGEMBUS_VERSION "v1.22.0" CACHE STRING "ViGEmBus release tag")
 set(VIGEMBUS_ASSET_NAME "ViGEmBus_1.22.0_x64_x86_arm64.exe"
     CACHE STRING "ViGEmBus release asset name")
@@ -97,6 +101,7 @@ set(VMOUSE_DRIVER_DIR "${DRIVER_DEPS_CACHE}/vmouse" CACHE PATH "" FORCE)
 set(VDD_DRIVER_DIR "${DRIVER_DEPS_CACHE}/vdd" CACHE PATH "" FORCE)
 set(VDD_WIN10_DRIVER_DIR "${DRIVER_DEPS_CACHE}/vdd-win10" CACHE PATH "" FORCE)
 set(NEFCON_DRIVER_DIR "${DRIVER_DEPS_CACHE}/nefcon" CACHE PATH "" FORCE)
+set(VBCABLE_ARCHIVE "${DRIVER_DEPS_CACHE}/vbcable/${VBCABLE_ASSET_NAME}")
 set(VIGEMBUS_DIR "${DRIVER_DEPS_CACHE}/vigembus" CACHE PATH "" FORCE)
 set(VIGEMBUS_INSTALLER "${VIGEMBUS_DIR}/${VIGEMBUS_ASSET_NAME}"
     CACHE FILEPATH "Pinned ViGEmBus installer" FORCE)
@@ -114,6 +119,7 @@ set(_DRIVER_DOWNLOAD_INACTIVITY_TIMEOUT_SECONDS 15)
 if(NOT FETCH_DRIVER_DEPS)
   message(STATUS "Driver dependency downloads disabled (FETCH_DRIVER_DEPS=OFF)")
   # A cache left by an earlier configure with downloads ON must not make the install step ship an unverified payload.
+  unset(VBCABLE_AVAILABLE CACHE)
   unset(USBIP_AVAILABLE CACHE)
   return()
 endif()
@@ -417,6 +423,11 @@ function(_fetch_nefcon)
 endfunction()
 
 # Pinned installer bundled into the package so installation never downloads it.
+function(_fetch_vbcable)
+  _driver_download("https://download.vb-audio.com/Download_CABLE/${VBCABLE_ASSET_NAME}"
+                   "${VBCABLE_ARCHIVE}" "${VBCABLE_SHA256}")
+endfunction()
+
 function(_fetch_vigembus)
   set(_url
     "https://github.com/nefarius/ViGEmBus/releases/download/${VIGEMBUS_VERSION}/${VIGEMBUS_ASSET_NAME}")
@@ -448,6 +459,7 @@ endfunction()
 _fetch_vmouse()
 _fetch_vdd()
 _fetch_nefcon()
+_fetch_vbcable()
 _fetch_vigembus()
 _fetch_usbip()
 
@@ -496,6 +508,7 @@ _check_driver("vdd (win10)" VDD_WIN10_DRIVER_AVAILABLE
     "${VDD_WIN10_DRIVER_DIR}/ZakoVDD.cer")
 _check_driver("nefcon" NEFCON_DRIVER_AVAILABLE
     "${NEFCON_DRIVER_DIR}/nefconw.exe")
+_check_driver("VB-CABLE" VBCABLE_AVAILABLE "${VBCABLE_ARCHIVE}")
 _check_driver("ViGEmBus" VIGEMBUS_AVAILABLE
     "${VIGEMBUS_INSTALLER}")
 _check_driver("usbip-win2" USBIP_AVAILABLE

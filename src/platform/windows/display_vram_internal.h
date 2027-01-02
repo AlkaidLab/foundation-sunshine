@@ -27,6 +27,7 @@ namespace platf::dxgi {
    */
   class shared_yuv_encode_device_t: public platf::encode_device_t {
   public:
+    std::uint16_t hlg_nominal_peak_nits = 0;
     virtual ID3D11Device *d3d_device() noexcept = 0;
     virtual ID3D11DeviceContext *d3d_context() noexcept = 0;
     virtual const std::array<shared_yuv_plane_t, 3> &yuv_planes() const noexcept = 0;

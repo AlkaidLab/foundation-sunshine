@@ -19,6 +19,7 @@
 #include "audio.h"
 #include "crypto.h"
 #include "session_info.h"
+#include "telemetry/remote.h"
 #include "video.h"
 
 namespace rtsp_stream {
@@ -65,17 +66,19 @@ namespace stream {
     int minRequiredFecPackets;
     std::shared_ptr<video_fec::controller_t> fec_control;
     bool fec_feedback = false;
+    bool video_ccfb = false;  ///< Negotiated RFC 8888 feedback on the encrypted control channel.
     bool endpoint_auto_refresh = false;
     int mlFeatureFlags;
     /// ds5::control_extension::mask_* directions the client offered in x-ml-general.ds5Extensions.
     std::uint32_t ds5ExtensionMask = 0;
     int controlProtocolType;
-    int audioQosType;
-    int videoQosType;
+    bool audio_dscp = false;
+    bool video_dscp = false;
 
     uint32_t encryptionFlagsEnabled;
 
     std::optional<int> gcmap;
+    telemetry::remote::path_e network_path = telemetry::remote::path_e::unknown;
   };
 
   namespace session {
@@ -152,6 +155,9 @@ namespace stream {
   namespace session {
     std::shared_ptr<session_t>
     alloc(config_t &config, rtsp_stream::launch_session_t &launch_session);
+    enum class broadcast_result_e { ready, busy, failed };
+    broadcast_result_e
+    acquire_broadcast(session_t &session, bool guarded_resume);
     int
     start(session_t &session, const std::string &addr_string);
     void
@@ -171,6 +177,14 @@ namespace stream {
     bool
     has_active_video_sessions();
 
+    // Ordered by priority. A tray stop preserves standalone apps, even when
+    // it supersedes automatic termination. Only an explicit /cancel outranks it.
+    enum class cancel_e { idle, auto_keep, auto_terminate, tray, client };
+
+    /// Only the caller changing idle to a pending request posts an RTSP task.
+    bool
+    merge_cancel(std::atomic<cancel_e> &pending, cancel_e request);
+
     /**
      * @brief 请求统一的异步应用取消流程。
      *
@@ -179,10 +193,10 @@ namespace stream {
      * 执行上下文中重新检查条件，并由完成回调释放去重标记、终止应用和恢复显示状态。
      *
      * @param source 用于本地日志的触发原因，不会作为外部协议数据发送。
-     * @param require_no_video_session 是否要求任务执行时仍没有视频会话和待处理的 RTSP 票据。
+     * @param request 区分客户端退出、托盘结束和自动结束的应用关闭策略。
      */
     void
-    request_global_cancel(std::string_view source, bool require_no_video_session = false);
+    request_global_cancel(std::string_view source, cancel_e request = cancel_e::client);
 
     /**
      * @brief Send dynamic parameter change event to a specific client session.

@@ -49,6 +49,7 @@ namespace display_device {
     std::string friendly_name; /**< A human-readable name for the device. */
     device_state_e device_state; /**< Device's state. @see device_state_e */
     hdr_state_e hdr_state; /**< Device's HDR state. @see hdr_state_e */
+    bool physical_artwork_output = false;
   };
 
   /**
@@ -176,6 +177,10 @@ namespace display_device {
    */
   device_display_mode_map_t
   get_current_display_modes(const std::unordered_set<std::string> &device_ids);
+
+  /** Compare requested modes using the same refresh-rate tolerance as SetDisplayConfig verification. */
+  bool
+  display_modes_match(const device_display_mode_map_t &current, const device_display_mode_map_t &requested);
 
   /**
    * @brief Set new display modes for the devices.

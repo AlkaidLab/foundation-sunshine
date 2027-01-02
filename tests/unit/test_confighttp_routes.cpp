@@ -20,10 +20,14 @@
 
 #include "src/config.h"
 #include "src/confighttp/auth.h"
+#include "src/confighttp/local_auth_token.h"
+#include "src/confighttp/network.h"
 #include "src/confighttp/routes.h"
 #include "src/crypto.h"
 #include "src/file_handler.h"
+#include "src/file_mapping/file_mapping_store.h"
 #include "src/httpcommon.h"
+#include "src/log_generation.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 
@@ -183,13 +187,41 @@ TEST_F(ConfigHttpRoutes, LocaleRemainsPublicAndKeepsLegacyResponseShape) {
   EXPECT_EQ(body["locale"], config::sunshine.locale);
 }
 
-TEST_F(ConfigHttpRoutes, LocalAuthenticatedApiKeepsItsResponseShape) {
+TEST_F(ConfigHttpRoutes, OrdinaryWebUiCredentialsCannotManageFileMappings) {
   auto client = connect();
-  const auto response = client->request("GET", "/api/v1/file-mapping/mappings", "", { { "Authorization", authorization() } });
-  EXPECT_EQ(response->status_code, "200 OK");
-  const auto body = nlohmann::json::parse(response->content.string());
-  EXPECT_EQ(body["ok"], true);
-  EXPECT_TRUE(body["mappings"].is_array());
+  for (const std::string method : { "GET", "POST", "PATCH", "DELETE" }) {
+    std::string path = "/api/v1/file-mapping/mappings";
+    if (method == "PATCH" || method == "DELETE") path += "/test";
+    EXPECT_EQ(client->request(method, path, "{}", { { "Authorization", authorization() }, { "Content-Type", "application/json" } })->status_code, "403 Forbidden") << method;
+  }
+}
+
+TEST_F(ConfigHttpRoutes, RemoteInvitationsAndEnrollmentApprovalRequireLocalPanelCredentials) {
+  auto client = connect();
+  for (const std::string path : { "/api/remote-connect/invite", "/api/remote-connect/invite/cancel", "/api/clients/approve-remote-enrollment", "/api/clients/undo-remote-enrollment" }) {
+    EXPECT_EQ(client->request("POST", path, "{}", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+    EXPECT_EQ(client->request("POST", path, "{}", { { "Authorization", authorization() }, { "Content-Type", "application/json" } })->status_code, "403 Forbidden");
+  }
+}
+
+TEST_F(ConfigHttpRoutes, RevokeRemoteAccessRequiresAuthenticationAndExactlyOneDevice) {
+  auto client = connect();
+  const std::string path = "/api/clients/revoke-remote-access";
+  EXPECT_EQ(client->request("POST", path, R"({"uuid":"phone"})", { { "Content-Type", "application/json" } })->status_code, "401 Unauthorized");
+  const auto cross_site = client->request("POST", path, R"({"uuid":"phone"})", {
+    { "Authorization", authorization() }, { "Content-Type", "application/json" }, { "Sec-Fetch-Site", "cross-site" },
+  });
+  EXPECT_EQ(cross_site->status_code, "403 Forbidden");
+  const auto admin = client->request("POST", path, R"({"uuid":"unknown"})", {
+    { "Authorization", authorization() }, { "Content-Type", "application/json" },
+  });
+  ASSERT_EQ(admin->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(admin->content.string())["code"], "revoke_failed");
+  for (const std::string body : { "{}", R"({"uuid":""})", R"({"uuid":null})", R"({"uuid":["phone"]})", R"({"uuid":"phone","enabled":false})" }) {
+    const auto response = client->request("POST", path, body, { { "Authorization", authorization() }, { "Content-Type", "application/json" } });
+    EXPECT_EQ(response->status_code, "400 Bad Request");
+    EXPECT_EQ(nlohmann::json::parse(response->content.string())["code"], "invalid_request");
+  }
 }
 
 TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
@@ -198,6 +230,136 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(response->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");
+}
+
+TEST_F(ConfigHttpRoutes, RemoteConnectPeersRequiresAuthenticationAndReportsNoSnapshotWhileNotRunning) {
+  auto client = connect();
+  const auto response = client->request("GET", "/api/remote-connect/peers");
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+  // Remote access is off in this fixture, so there is no core to describe the peers.
+  const auto authorized = client->request("GET", "/api/remote-connect/peers", "", { { "Authorization", authorization() } });
+  ASSERT_EQ(authorized->status_code, "200 OK");
+  ASSERT_TRUE(authorized->header.contains("Cache-Control"));
+  EXPECT_EQ(authorized->header.find("Cache-Control")->second, "no-store");
+  const auto body = nlohmann::json::parse(authorized->content.string());
+  EXPECT_EQ(body["status"], true);
+  EXPECT_EQ(body["known"], false);
+  ASSERT_TRUE(body["peers"].is_array());
+  EXPECT_TRUE(body["peers"].empty());
+}
+
+TEST(NetworkProbeRequest, TestOverridesBothSavedAddressesEvenWithMixedCaseAndRefresh) {
+  auto restore = util::fail_guard([saved = config::nvhttp.external_endpoints, legacy = config::nvhttp.external_ip] {
+    config::nvhttp.external_endpoints = saved;
+    config::nvhttp.external_ip = legacy;
+  });
+  config::nvhttp.external_endpoints = "saved.example.net";
+  config::nvhttp.external_ip = "192.0.2.1";
+  web::Request request;
+  for (const auto *query : { "refresh=1&TEST=Temp.example.net%3A57989", "Te%53t=temp.example.net:57989" }) {
+    request.query_string = query;
+    const auto test = confighttp::network::probe_for_request(request);
+    ASSERT_TRUE(test);
+    EXPECT_TRUE(test->refresh);
+    EXPECT_EQ(test->options.external_endpoints, "temp.example.net:57989");
+    EXPECT_TRUE(test->options.external_ip.empty());
+  }
+  request.query_string.clear();
+  const auto normal = confighttp::network::probe_for_request(request);
+  ASSERT_TRUE(normal);
+  EXPECT_FALSE(normal->refresh);
+  EXPECT_EQ(normal->options.external_endpoints, "saved.example.net");
+  EXPECT_EQ(normal->options.external_ip, "192.0.2.1");
+}
+
+TEST_F(ConfigHttpRoutes, InvalidProbeTargetsCannotFallBackToSavedAddresses) {
+  auto client = connect();
+  const web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+  for (const auto *query : { "refresh=1&TEST=", "refresh=1&Test=http%3A%2F%2Fexample.net",
+                             "test=a.example.net&TEST=b.example.net", "refresh=1&Refresh=0" }) {
+    const auto response = client->request("GET", std::string("/api/network/reachability?") + query, "", headers);
+    ASSERT_EQ(response->status_code, "400 Bad Request") << query;
+    EXPECT_EQ(nlohmann::json::parse(response->content.string())["error"], "invalid_probe_query");
+  }
+}
+
+TEST_F(ConfigHttpRoutes, MixedCaseDoctorFilterDoesNotRunEveryGroup) {
+  auto client = connect();
+  const auto response = client->request("GET", "/api/doctor?ONLY=missing-group", "", { { "Authorization", authorization() } });
+  EXPECT_EQ(response->status_code, "400 Bad Request");
+}
+
+TEST_F(ConfigHttpRoutes, NetworkCheckRecognizesLegacyRunIdsAndRejectsAmbiguousSelectors) {
+  auto client = connect();
+  const web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+  const auto missing = client->request("GET", "/api/network/check?ID=missing", "", headers);
+  ASSERT_EQ(missing->status_code, "404 Not Found");
+  EXPECT_EQ(nlohmann::json::parse(missing->content.string())["error"], "no_run");
+  for (const auto *query : { "?ID=", "?id=first&Id=second" }) {
+    const auto invalid = client->request("GET", std::string("/api/network/check") + query, "", headers);
+    EXPECT_EQ(invalid->status_code, "400 Bad Request");
+  }
+}
+
+TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
+  const auto old_origin = http::origin_web_ui_allowed;
+  auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });
+  http::origin_web_ui_allowed = net::WAN;
+  auto client = connect();
+  web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
+
+  const auto local = client->request("GET", "/api/runtime/sessions", "", headers);
+  ASSERT_EQ(local->status_code, "200 OK");
+  ASSERT_NE(local->header.find("Cache-Control"), local->header.end());
+  EXPECT_EQ(local->header.find("Cache-Control")->second, "no-store");
+  EXPECT_EQ(nlohmann::json::parse(local->content.string())["local_runtime_allowed"], true);
+
+  headers.emplace("X-Forwarded-For", "127.0.0.1");
+  const auto forwarded = client->request("GET", "/api/runtime/sessions", "", headers);
+  ASSERT_EQ(forwarded->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(forwarded->content.string())["local_runtime_allowed"], false);
+  for (const auto *path : { "/api/perf/current", "/api/runtime/system", "/api/runtime/hdr", "/api/runtime/hdr-calibration" }) {
+    EXPECT_EQ(client->request("GET", path, "", headers)->status_code, "403 Forbidden") << path;
+  }
+  headers.emplace("Content-Type", "application/json");
+  EXPECT_EQ(client->request("POST", "/api/perf/frame-rates", "{}", headers)->status_code, "403 Forbidden");
+}
+
+TEST_F(ConfigHttpRoutes, NativePanelCanShareListRenameAndRevokeALocalFolder) {
+  const auto previous_path = config::sunshine.config_file;
+  const auto previous_config = config::nvhttp.file_mappings;
+  const auto previous_shares = file_mapping_store::global().snapshot();
+  auto restore = util::fail_guard([&] {
+    config::sunshine.config_file = previous_path;
+    config::nvhttp.file_mappings = previous_config;
+    file_mapping_store::global().replace(previous_shares);
+  });
+  config::sunshine.config_file = (directory / "sunshine.conf").string();
+  file_mapping_store::global().replace({});
+  ASSERT_TRUE(confighttp::local_auth_token::initialize());
+  std::string credential;
+  std::ifstream(directory / "local-auth.token") >> credential;
+  ASSERT_EQ(credential.size(), 64u);
+  const web::CaseInsensitiveMultimap headers { { "Content-Type", "application/json" }, { "X-Sunshine-Local-Token", credential } };
+  const std::string path = "/api/v1/file-mapping/mappings";
+  auto client = connect();
+  const auto folder = directory / "shared";
+  ASSERT_TRUE(std::filesystem::create_directory(folder));
+  const auto create = client->request("POST", path, nlohmann::json { { "path", folder.generic_string() } }.dump(), headers);
+  ASSERT_EQ(create->status_code, "200 OK");
+  const auto id = nlohmann::json::parse(create->content.string()).at("mapping").at("id").get<std::string>();
+  const auto entry = path + "/" + id;
+  ASSERT_EQ(client->request("PATCH", entry, R"({"name":"renamed"})", headers)->status_code, "200 OK");
+  auto frame_headers = headers;
+  frame_headers.emplace("Sec-Fetch-Site", "same-origin");
+  frame_headers.emplace("Referer", "http://127.0.0.1:48081/");
+  const auto list = client->request("GET", path, "", frame_headers);
+  ASSERT_EQ(list->status_code, "200 OK");
+  const auto listed = nlohmann::json::parse(list->content.string());
+  ASSERT_EQ(listed.at("mappings").size(), 1u);
+  EXPECT_EQ(listed.at("mappings").at(0).at("name"), "renamed");
+  EXPECT_EQ(client->request("DELETE", entry, "", headers)->status_code, "200 OK");
+  EXPECT_TRUE(file_mapping_store::global().snapshot().empty());
 }
 
 TEST_F(ConfigHttpRoutes, RejectsCrossSiteBrowserApiRequests) {
@@ -228,7 +390,7 @@ TEST_F(ConfigHttpRoutes, FirstRunPasswordStillRejectsCrossSiteSources) {
   auto client = connect();
   const auto response = client->request("POST", "/api/password", "{}", { { "Content-Type", "application/json" }, { "Origin", "https://evil.example" } });
   EXPECT_EQ(response->status_code, "403 Forbidden");
-  const auto unauthenticated = client->request("GET", "/api/v1/file-mapping/mappings");
+  const auto unauthenticated = client->request("GET", "/api/runtime/sessions");
   EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized");
   const auto body = nlohmann::json::parse(unauthenticated->content.string());
   EXPECT_EQ(body["code"], "unauthenticated");
@@ -297,6 +459,8 @@ TEST_F(ConfigHttpRoutes, EveryRegisteredRouteDispatchesItsMethodPathAndCapturesO
   std::vector<Case> cases;
   for (auto &[pattern, methods] : server->resource) {
     auto path = pattern.str.substr(1, pattern.str.size() - 2);
+    // The poster route has nested alternatives and only accepts packaged names.
+    if (path.starts_with("/(privacy-screen/")) path = "/privacy-screen/do-not-disturb/door-hanger.jpg";
     replace(path, "([0-9]+)", "42");
     // Captures with a narrower alphabet need a sample the pattern accepts.
     replace(path, "([0-9a-f]+)", "ab12");
@@ -420,6 +584,54 @@ TEST_F(ConfigHttpRoutes, InvalidBase64CoverReturnsBadRequestWithoutCreatingAFile
     EXPECT_FALSE(json["error"].get<std::string>().empty());
     EXPECT_FALSE(std::filesystem::exists(path));
   }
+}
+
+TEST_F(ConfigHttpRoutes, LiveLogOffsetsOnlyResumeWithinTheSameGeneration) {
+  const auto path = directory / "live.log";
+  const auto old_path = config::sunshine.log_file;
+  auto restore = util::fail_guard([&] { config::sunshine.log_file = old_path; });
+  config::sunshine.log_file = file_handler::path_to_utf8(path);
+  std::ofstream(path, std::ios::binary) << "one\n";
+  auto client = connect();
+  const auto read_tail = [&](const std::string &offset, const std::string &generation) {
+    return client->request("GET", "/api/logs", "", { { "Authorization", authorization() }, { "X-Log-Offset", offset }, { "X-Log-Generation", generation } });
+  };
+  const auto first = read_tail("0", "previous-host");
+  ASSERT_EQ(first->content.string(), "one\n");
+  ASSERT_EQ(first->header.count("X-Log-Generation"), 1);
+  const auto generation = first->header.find("X-Log-Generation")->second;
+  ASSERT_FALSE(generation.empty());
+  EXPECT_EQ(read_tail("4", "previous-host")->content.string(), "one\n");
+  const auto same = read_tail("4", generation);
+  EXPECT_EQ(same->status_code, "304 Not Modified");
+  ASSERT_EQ(same->header.count("X-Log-Generation"), 1);
+  EXPECT_EQ(same->header.find("X-Log-Generation")->second, generation);
+
+  std::ofstream(path, std::ios::binary | std::ios::app) << "two\n";
+  EXPECT_EQ(read_tail("4", generation)->content.string(), "two\n");
+  EXPECT_EQ(read_tail("4", "previous-host")->content.string(), "one\ntwo\n");
+  std::ofstream(path, std::ios::binary) << "new\n";
+  const auto replaced = read_tail("4", generation);
+  EXPECT_EQ(replaced->content.string(), "new\n");
+  ASSERT_EQ(replaced->header.count("X-Log-Generation"), 1);
+  EXPECT_NE(replaced->header.find("X-Log-Generation")->second, generation);
+
+  // Simulate the file sink reopening between polls. Even a larger replacement
+  // must invalidate both the in-memory prefix and the offset-only cursor.
+  const auto previous = replaced->header.find("X-Log-Generation")->second;
+  ++logging::file_generation;
+  std::ofstream(path, std::ios::binary) << "other\n";
+  EXPECT_EQ(read_tail("4", previous)->content.string(), "other\n");
+  constexpr auto mib = 1024 * 1024;
+  std::filesystem::resize_file(path, 8 * mib);
+  const auto large = read_tail("0", previous);
+  ASSERT_EQ(large->header.count("X-Log-Generation"), 1);
+  ++logging::file_generation;
+  std::filesystem::resize_file(path, 9 * mib);
+  const auto rotated = read_tail(std::to_string(8 * mib), large->header.find("X-Log-Generation")->second);
+  ASSERT_EQ(rotated->header.count("X-Log-Range"), 1);
+  EXPECT_EQ(rotated->header.find("X-Log-Range")->second, "full");
+  EXPECT_EQ(rotated->content.string().size(), 4 * mib);
 }
 
 TEST_F(ConfigHttpRoutes, FullLogDownloadStreamsFilesBeyondTheResponseBufferLimit) {

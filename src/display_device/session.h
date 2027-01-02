@@ -2,12 +2,12 @@
 
 // standard includes
 #include <mutex>
+#include <atomic>
 #include <optional>
 #include <string>
-// lib includes
-#include <boost/atomic.hpp>
 // local includes
 #include "settings.h"
+#include "privacy_session.h"
 #include "vdd_utils.h"
 
 namespace display_device {
@@ -78,6 +78,7 @@ namespace display_device {
         vdd_unavailable,
         vdd_create_failed,
         parse_fail,
+        privacy_screen_fail,
         topology_fail,
         primary_display_fail,
         modes_fail,
@@ -95,6 +96,8 @@ namespace display_device {
       std::string message;
       std::string hint;
       bool cleanup_on_failure { false };
+      std::shared_ptr<std::atomic_bool> privacy_lease {};
+      std::string privacy_display_id; /**< The display captured under the privacy lease. */
     };
 
     /**
@@ -118,7 +121,13 @@ namespace display_device {
      * ```
      */
     configure_result_t
-    configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false);
+    configure_display(const config::video_t &config, const rtsp_stream::launch_session_t &session, bool is_reconfigure = false, const display_intent_t *resolved_intent = nullptr);
+
+#ifdef _WIN32
+    // Bind additional clients to the same protected capture until their tickets/streams end.
+    bool
+    bind_privacy_screen(rtsp_stream::launch_session_t &session);
+#endif
 
     /**
      * @brief Revert the display configuration and restore the previous state.
@@ -139,7 +148,46 @@ namespace display_device {
      * ```
      */
     void
-    restore_state();
+    restore_state(bool shutting_down = false, privacy_session_t::lease_t releasing = {});
+#ifdef _WIN32
+    void revoke_privacy_tickets();
+#endif
+
+    /**
+     * @brief Restore the display state unless a stream is on its way: an NVHTTP launch or resume in
+     *        preparation, or a ticket awaiting its RTSP handshake, owns the display from its first
+     *        display step and configures it next, so a restore now would undo its work. The request is
+     *        kept until that stream gives up (restore_state_if_deferred) or ends as a paused
+     *        application (cancel_deferred_restore). The check and the restore run under the session
+     *        mutex, as the configuration does.
+     * @see restore_state for the description.
+     */
+    void
+    restore_state_if_no_session_starting(bool configured_only = false);
+
+    /**
+     * @brief Complete a display restore that was deferred while a session was starting,
+     *        if no session is starting, active or still being joined anymore.
+     */
+    void
+    restore_state_if_deferred();
+
+    /// Remember a prepared display even if another ticket still prevents restoration.
+    void
+    defer_restore(std::string stopped_instance = {});
+
+    bool
+    has_deferred_restore() const {
+      return deferred_restore_.load() != nullptr;
+    }
+
+    /**
+     * @brief Drop a deferred display restore: the application stays paused on the streaming layout,
+     *        and a restore deferred by an earlier cancel must not undo it later. It does not take the
+     *        session mutex, which a configuration or a restore can hold for seconds.
+     */
+    void
+    cancel_deferred_restore();
 
     /**
      * @brief Reset the persistence and currently held initial display state.
@@ -255,11 +303,19 @@ namespace display_device {
     struct pending_vdd_context_t {
       boost::optional<active_topology_t> initial_topology;
       boost::optional<device_info_map_t> pre_vdd_devices;
+      bool monitor_created = false; /**< 新建或重建后尚未成功应用过显示配置的 VDD monitor，含恢复重建。 */
 
+      /**
+       * 清除拓扑和快照。新建标记只在 VDD 显示配置成功应用时一并清除，
+       * RDP 跳过、会话清理和物理显示配置都不消费它。
+       * @param vdd_configuration_applied 本次是否成功应用了 VDD 的显示配置。
+       */
       void
-      reset() {
+      clear(bool vdd_configuration_applied) {
+        const bool keep_monitor_created { monitor_created && !vdd_configuration_applied };
         initial_topology.reset();
         pre_vdd_devices.reset();
+        monitor_created = keep_monitor_created;
       }
     };
 
@@ -268,6 +324,20 @@ namespace display_device {
      * @note Cannot be defaulted in declaration because of forward declared StateRetryTimer.
      */
     explicit session_t();
+
+#ifdef _WIN32
+    privacy_session_t privacy_;
+    std::string privacy_display_id_; /**< Display captured by the current privacy session. */
+
+    std::shared_ptr<std::atomic_bool>
+    start_physical_screen_session(physical_screen_mode_e mode, const std::string &device_id, const std::string &image, std::string &failure);
+
+    void
+    stop_privacy_screen();
+
+    void
+    terminate_privacy_streams(std::uint64_t generation, revert_reason_e reason);
+#endif
 
     /**
      * @brief An implementation of `restore_state` without a mutex lock.
@@ -288,7 +358,7 @@ namespace display_device {
      * @brief 执行依赖可访问交互式 Windows 会话的 VDD 显示操作。
      */
     static vdd_stage_result_e
-    apply_vdd_display_stage(const parsed_config_t &config, const boost::optional<device_info_map_t> &pre_vdd_devices);
+    apply_vdd_display_stage(const parsed_config_t &config, const boost::optional<device_info_map_t> &pre_vdd_devices, bool monitor_created);
 
     settings_t settings; /**< A class for managing display device settings. */
     std::mutex mutex; /**< A mutex for ensuring thread-safety. */
@@ -296,13 +366,14 @@ namespace display_device {
     std::string current_vdd_identifier; /**< Identity passed to the driver when creating this monitor. */
     std::string current_vdd_device_id;
     std::optional<vdd_utils::hdr_brightness_t> current_vdd_hdr_brightness; /**< HDR capabilities currently programmed into VDD. */
-    std::string original_output_name; /**< Original output_name value before VDD device ID was set. */
+    std::optional<std::string> original_output_name; /**< Original output_name, including Auto (empty), before selecting a VDD. */
     boost::optional<parsed_config_t::device_prep_e> current_device_prep; /**< Current device preparation mode, respecting client overrides. */
     boost::optional<parsed_config_t::vdd_prep_e> current_vdd_prep; /**< Current VDD preparation mode for VDD mode sessions. */
     boost::optional<bool> current_use_vdd; /**< Whether current session is using VDD mode. */
     pending_vdd_context_t pending_vdd_; /**< 在显示配置成功或清理前保留的 VDD 创建基线。 */
     bool pending_restore_ = false; /**< Flag indicating if there is a pending restore settings operation waiting for unlock. */
-    boost::atomic<int> polling_retry_count_ {0}; /**< Retry counter for polling restore mechanism. */
+    // Null means no request. An empty token is an ordinary session exit.
+    std::atomic<std::shared_ptr<const std::string>> deferred_restore_;
 
     /**
      * @brief An instance of StateRetryTimer.
@@ -316,11 +387,14 @@ namespace display_device {
      * @param session 用于标识和配置显示器的启动会话。
      * @param pre_vdd_devices 接收新建显示器前捕获的物理显示器快照；
      *        有值但为空表示主机确实无头。
+     * @param monitor_created 接收本次准备是否新建或重建了 VDD monitor，
+     *        包括等待设备失败后的恢复重建。
      */
     vdd_stage_result_e
     prepare_vdd(parsed_config_t &config,
       const rtsp_stream::launch_session_t &session,
-      boost::optional<device_info_map_t> &pre_vdd_devices);
+      boost::optional<device_info_map_t> &pre_vdd_devices,
+      bool &monitor_created);
 
     vdd_mode_update_e
     update_vdd_resolution(const parsed_config_t &config,

@@ -222,6 +222,17 @@ namespace web::detail {
       if (completed) return;
       connect_deadline.cancel();
       auto self = this->shared_from_this();
+      // Serialize only submission of the write with revocation, never the network round trip.
+      std::unique_lock<std::mutex> permission;
+      if (config.acquire_write_permission) {
+        try {
+          permission = config.acquire_write_permission();
+        }
+        catch (...) {
+          return finish(net::error::operation_aborted);
+        }
+        if (!permission) return finish(net::error::operation_aborted);
+      }
       http::async_write(stream, message, [self](error_code ec, auto) {
         if (self->completed) return;
         if (ec)

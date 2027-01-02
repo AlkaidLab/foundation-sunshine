@@ -20,9 +20,11 @@ static const float3x3 LmsToSmpteC = {
 
 float3 PqToSdrLinear(float3 signal)
 {
-    float3 p = pow(signal, 32.0 / 2523.0);
-    return 100.0 * pow(max(p - 3424.0 / 4096.0, 0.0) /
-                       (2413.0 / 128.0 - (2392.0 / 128.0) * p), 16384.0 / 2610.0);
+    // PQ signals are in [0, 1]. Keep the non-negative bases explicit for FXC.
+    float3 p = pow(max(signal, 0.0), 32.0 / 2523.0);
+    float3 numerator = max(p - 3424.0 / 4096.0, 0.0);
+    float3 denominator = 2413.0 / 128.0 - (2392.0 / 128.0) * p;
+    return 100.0 * pow(max(numerator / denominator, 0.0), 16384.0 / 2610.0);
 }
 
 // Section 5.2.4: reduce chroma at constant ICtCp intensity and hue until the
@@ -30,24 +32,36 @@ float3 PqToSdrLinear(float3 signal)
 // scaling Ct and Cp together is equivalent to interpolating from (I,I,I).
 float3 LimitSdrGamut(float3 rgb709, float3 target, float3x3 lms_to_target)
 {
-    [branch] if (all(target >= 0.0) && all(target <= 1.0)) return target;
-    if (all(target >= 1.0)) return 1.0;
-    float3 lms_pq = NitsToPQ(mul(Rec709ToLms, rgb709) * 100.0);
-    float intensity = (lms_pq.x + lms_pq.y) * 0.5;
-    if (intensity >= 0.50807842) return 1.0; // PQ at 100 cd/m²
-    float lo = 0.0, hi = 1.0;
-    float3 boundary = target;
-    [loop] for (int step = 0; step < 12; ++step) {
-        float mid = (lo + hi) * 0.5;
-        float3 candidate = mul(lms_to_target, PqToSdrLinear(lerp(intensity, lms_pq, mid)));
-        if (all(candidate >= 0.0) && all(candidate <= 1.0)) {
-            lo = mid;
+    // Single exit: fxc cannot prove the result is initialized when the early
+    // returns are reached through [branch]. Reshaping into one chain keeps
+    // the warning armed for a future path that forgets to assign.
+    float3 result;
+    [branch] if (all(target >= 0.0) && all(target <= 1.0)) {
+        result = target;
+    } else if (all(target >= 1.0)) {
+        result = float3(1.0, 1.0, 1.0);
+    } else {
+        float3 lms_pq = NitsToPQ(mul(Rec709ToLms, rgb709) * 100.0);
+        float intensity = (lms_pq.x + lms_pq.y) * 0.5;
+        if (intensity >= 0.50807842) {
+            result = float3(1.0, 1.0, 1.0); // PQ at 100 cd/m²
         } else {
-            hi = mid;
-            boundary = candidate;
+            float lo = 0.0, hi = 1.0;
+            float3 boundary = target;
+            [loop] for (int step = 0; step < 12; ++step) {
+                float mid = (lo + hi) * 0.5;
+                float3 candidate = mul(lms_to_target, PqToSdrLinear(lerp(intensity, lms_pq, mid)));
+                if (all(candidate >= 0.0) && all(candidate <= 1.0)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                    boundary = candidate;
+                }
+            }
+            result = saturate(boundary);
         }
     }
-    return saturate(boundary);
+    return result;
 }
 
 // Report ITU-R BT.2446-1, Method B, section 5.2 and Fig. 6.
@@ -56,11 +70,11 @@ float3 MethodBScRgbToSdr(float3 rgb)
     // scRGB already has BT.709 primaries. Changing only Y at fixed u'v'
     // scales all linear RGB components equally, including negative components.
     float y = dot(rgb, float3(0.212639, 0.715169, 0.072192));
-    if (y <= 0.0) return 0.0;
+    if (y <= 0.0) return float3(0.0, 0.0, 0.0);
 
     // Invert the 1000-nit HLG reference OOTF (gamma 1.2), then render
     // the same scene light at 291 nits with gamma 1.0 (section 5.2.1).
-    float bridge_y = 291.0 * pow(y * (80.0 / 1000.0), 1.0 / 1.2);
+    float bridge_y = 291.0 * pow(max(y * (80.0 / 1000.0), 0.0), 1.0 / 1.2);
     // 78% BT.1886 signal is 55.0842 nits. Choose the width of the log
     // shoulder so it joins with unit slope and maps 291 to nominal SDR white.
     const float knee = 55.0842;
@@ -84,11 +98,17 @@ float3 MethodBScRgbToSdr(float3 rgb)
         sdr = Rec709toRec2020(sdr);
     }
     // Inverse BT.1886, reference black 0, reference white 100 cd/m².
-    return pow(sdr, 1.0 / 2.4);
+    return pow(max(sdr, 0.0), 1.0 / 2.4);
 }
 
 float3 CONVERT_FUNCTION(float3 input)
 {
-    if (sdr_output_primaries != 0) return MethodBScRgbToSdr(input);
-    return ApplySRGBCurve(saturate(input));
+    // Single exit, same reason as LimitSdrGamut.
+    float3 result;
+    if (sdr_output_primaries != 0) {
+        result = MethodBScRgbToSdr(input);
+    } else {
+        result = ApplySRGBCurve(saturate(input));
+    }
+    return result;
 }

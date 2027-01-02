@@ -113,6 +113,8 @@ namespace {
     const fs::path fixture = fs::path { SUNSHINE_ASSETS_DIR } / "web";
     const fs::path html = fixture / "index.html";
     const fs::path plain = fixture / "assets/locale/asset-route-test.json";
+    const fs::path plus = fixture / "assets/locale/C++.json";
+    const fs::path spaces = fixture / "assets/locale/C  .json";
     const fs::path shipped = fs::path { plain.string() + ".br" };
     const fs::path hashed = fixture / "assets/generated/asset-route-test-Abc12345.js";
     const fs::path hashedShipped = fs::path { hashed.string() + ".br" };
@@ -189,7 +191,7 @@ namespace {
       config::sunshine.credentials_file = old_credentials;
       http::origin_web_ui_allowed = old_origin;
       http::test_credentials_exist = old_creds;
-      for (const auto &file : { html, shipped, hashedShipped, legacy, legacyGzip, legacyMarker, cert, key }) {
+      for (const auto &file : { html, plus, spaces, shipped, hashedShipped, legacy, legacyGzip, legacyMarker, cert, key }) {
         std::error_code ignored;
         fs::remove(file, ignored);
       }
@@ -211,6 +213,43 @@ TEST(AssetCodec, DecodesCompleteStreamsAndFailsClosed) {
   EXPECT_FALSE(brotli_decode(brotli_abc + "x", 1024).has_value());
   EXPECT_FALSE(brotli_decode(brotli_abc, 2).has_value());
   EXPECT_FALSE(brotli_decode("", 1024).has_value());
+}
+
+#ifdef _WIN32
+TEST_F(AssetHttpsRoutes, ServesBundledPrivacyPosterOnlyAfterAuthentication) {
+  constexpr auto poster = "privacy-screen/do-not-disturb/door-hanger.jpg";
+  std::ifstream input(fs::path { SUNSHINE_SOURCE_DIR } / "src_assets/windows/assets" / poster, std::ios::binary);
+  ASSERT_TRUE(input.is_open());
+  const std::string jpeg { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+  ASSERT_TRUE(jpeg.starts_with("\xff\xd8\xff"));
+
+  const auto installed = fixture.parent_path() / poster;
+  fs::create_directories(installed.parent_path());
+  auto remove_poster = util::fail_guard([&] {
+    std::error_code ignored;
+    fs::remove(installed, ignored);
+  });
+  write_file(installed, jpeg);
+
+  const auto url = std::string { "/" } + poster;
+  EXPECT_EQ(get(url)->status_code, "303 See Other");
+  const auto image = get(url, { { "Authorization", authorization } });
+  ASSERT_EQ(image->status_code, "200 OK");
+  EXPECT_EQ(header(*image, "Content-Type"), "image/jpeg");
+  EXPECT_EQ(image->content.string(), jpeg);
+  const auto etag = header(*image, "ETag");
+  ASSERT_FALSE(etag.empty());
+  EXPECT_EQ(get(url, { { "Authorization", authorization }, { "If-None-Match", etag } })->status_code, "304 Not Modified");
+}
+#endif
+
+TEST_F(AssetHttpsRoutes, PlusSignsAndSpacesNameDifferentAssets) {
+  write_file(plus, "literal plus");
+  write_file(spaces, "spaces");
+  EXPECT_EQ(get("/assets/locale/C++.json")->content.string(), "literal plus");
+  EXPECT_EQ(get("/assets/locale/C%2B%2b.json")->content.string(), "literal plus");
+  EXPECT_EQ(get("/assets/locale/C%20%20.json")->content.string(), "spaces");
+  EXPECT_EQ(get("/assets/locale/C%XY.json")->status_code, "400 Bad Request");
 }
 
 TEST_F(AssetHttpsRoutes, ServesSingleCopyAssetsWithNegotiation) {

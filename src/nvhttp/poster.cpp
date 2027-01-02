@@ -12,9 +12,11 @@
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #include "../stb_image.h"
-#define STB_IMAGE_WRITE_STATIC
-#define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "../stb_image_write.h"
+#ifndef _WIN32
+  #define STB_IMAGE_WRITE_STATIC
+  #define STB_IMAGE_WRITE_IMPLEMENTATION
+  #include "../stb_image_write.h"
+#endif
 #pragma GCC diagnostic pop
 
 #include <algorithm>
@@ -27,7 +29,9 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -42,6 +46,8 @@
   #ifndef NOMINMAX
     #define NOMINMAX
   #endif
+  #include <webp/decode.h>
+  #include <webp/encode.h>
   #include <windows.h>
 #elif defined(__linux__)
   #include <sys/resource.h>
@@ -75,10 +81,6 @@ namespace nvhttp::apps::poster {
       int source_channels = 0;
     };
 
-    struct jpg_buffer_t {
-      std::vector<unsigned char> bytes;
-    };
-
     struct work_queue_t {
       std::mutex mutex;
       std::condition_variable condition;
@@ -89,12 +91,12 @@ namespace nvhttp::apps::poster {
       };
       std::deque<queued_source_t> pending;
       std::unordered_set<std::string> queued;
-      std::unordered_set<std::string> attempted;  // source versions attempted in this process
+      std::unordered_map<std::string, std::chrono::steady_clock::time_point> retry_after;
       bool started = false;
       bool busy = false;  // the worker holds a source
       std::string current;  // queue key held by the worker
       bool worker_running = false;  // a worker can produce previews
-      bool cache_available = true;  // startup cleanup found a usable cache directory
+      std::chrono::steady_clock::time_point cache_retry_after {};
     };
 
     struct digest_cache_t {
@@ -225,8 +227,33 @@ namespace nvhttp::apps::poster {
     }
 
     std::filesystem::path
-    preview_cache_path(const source_info_t &source, bool alpha) {
-      return cache_root() / (source.key + (alpha ? "-preview.png" : "-preview.jpg"));
+    preview_cache_path(const source_info_t &source, const char *extension) {
+      return cache_root() / (source.key + "-preview." + extension);
+    }
+
+    std::optional<std::filesystem::path>
+    cached_preview(const source_info_t &source) {
+      std::error_code error;
+#ifdef _WIN32
+      static constexpr std::array extensions { "webp" };
+#else
+      static constexpr std::array extensions { "png", "jpg" };
+#endif
+      for (const auto extension : extensions) {
+        const auto path = preview_cache_path(source, extension);
+        if (!std::filesystem::is_regular_file(path, error)) continue;
+#ifdef _WIN32
+        // Check the RIFF length and image header without decoding every cache hit.
+        std::array<std::uint8_t, 32> header {};
+        std::ifstream input(path, std::ios::binary);
+        if (!input.read(reinterpret_cast<char *>(header.data()), header.size())) continue;
+        const auto length = std::uint64_t { header[4] } | (std::uint64_t { header[5] } << 8) |
+                            (std::uint64_t { header[6] } << 16) | (std::uint64_t { header[7] } << 24);
+        if (length + 8 != std::filesystem::file_size(path, error) || !WebPGetInfo(header.data(), header.size(), nullptr, nullptr)) continue;
+#endif
+        return path;
+      }
+      return std::nullopt;
     }
 
     bool
@@ -234,6 +261,9 @@ namespace nvhttp::apps::poster {
       std::ifstream input(path, std::ios::binary | std::ios::ate);
       if (!input) return false;
       const auto end = input.tellg();
+#ifdef _WIN32
+      if (end > std::streamoff { 64 * 1024 * 1024 }) return false;
+#endif
       if (end < 0 || static_cast<std::uintmax_t>(end) > std::numeric_limits<int>::max()) return false;
       bytes.resize(static_cast<std::size_t>(end));
       input.seekg(0);
@@ -247,13 +277,17 @@ namespace nvhttp::apps::poster {
       int channels = 0;
       int width = 0;
       int height = 0;
-      auto *decoded = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 4);
-      if (decoded == nullptr || width <= 0 || height <= 0) return false;
+#ifdef _WIN32
+      // Bound RGBA allocation and coordinate products before decoding a wallpaper.
+      if (bytes.empty() || !stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels) ||
+          width > 32768 || height > 32768 || std::int64_t { width } * height > 64 * 1024 * 1024) return false;
+#endif
+      std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> decoded(stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 4), stbi_image_free);
+      if (!decoded || width <= 0 || height <= 0) return false;
       pixels.width = width;
       pixels.height = height;
       pixels.source_channels = channels;
-      pixels.rgba.assign(decoded, decoded + static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
-      stbi_image_free(decoded);
+      pixels.rgba.assign(decoded.get(), decoded.get() + static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
       return true;
     }
 
@@ -271,6 +305,11 @@ namespace nvhttp::apps::poster {
       }
       return result;
     }
+
+#ifndef _WIN32
+    struct jpg_buffer_t {
+      std::vector<unsigned char> bytes;
+    };
 
     void
     jpg_write(void *context, void *data, int size) {
@@ -302,9 +341,10 @@ namespace nvhttp::apps::poster {
       if (!stbi_write_jpg_to_func(jpg_write, &output, width, height, 3, rgb.data(), quality) || output.bytes.empty()) return std::nullopt;
       return output.bytes;
     }
+#endif
 
     bool
-    write_atomically(const std::filesystem::path &path, const std::vector<unsigned char> &bytes) {
+    write_atomically(const std::filesystem::path &path, std::span<const unsigned char> bytes) {
       // Build the temporary name as a filesystem path so non-ASCII parent directories use the same name for write and
       // rename. The process ID separates temporary files from other Sunshine instances.
       auto temporary = path;
@@ -313,6 +353,7 @@ namespace nvhttp::apps::poster {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output) return false;
         output.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        output.close();
         if (!output) {
           std::error_code ignored;
           std::filesystem::remove(temporary, ignored);
@@ -341,24 +382,49 @@ namespace nvhttp::apps::poster {
     void
     build_variants(const std::filesystem::path &path) {
       const auto source = source_info(path);
-      if (!source || source->size <= preview_limit_bytes) return;
-      // Repeated requests can enqueue the same version. A cache hit or attempted key prevents repeated decoding.
+      if (!source || source->size <= passthrough_bytes) return;
+      // Avoid re-encoding on every poll while allowing transient failures to recover.
       // Use error_code filesystem APIs so an invalid cache path becomes a miss instead of an exception.
-      std::error_code probe_error;
-      if (std::filesystem::is_regular_file(preview_cache_path(*source, true), probe_error) || std::filesystem::is_regular_file(preview_cache_path(*source, false), probe_error)) return;
+      if (cached_preview(*source)) return;
       {
         auto &queue = work_queue();
         std::lock_guard lock(queue.mutex);
-        // Do not start work when the cache directory cannot accept files.
-        if (!queue.cache_available) return;
-        if (!queue.attempted.insert(source->key).second) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < queue.cache_retry_after) return;
+        std::erase_if(queue.retry_after, [now](const auto &entry) { return entry.second <= now; });
+        if (!queue.retry_after.emplace(source->key, now + std::chrono::seconds(30)).second) return;
       }
+      std::error_code error;
+      std::filesystem::create_directories(cache_root(), error);
+      if (error) return;
       pixels_t pixels;
       if (!load_pixels(path, pixels)) return;
 
-      const auto alpha = pixels.source_channels == 2 || pixels.source_channels == 4;
       bool full_written = false;
       bool preview_written = false;
+#ifdef _WIN32
+      const auto longest = std::max(pixels.width, pixels.height);
+      const auto side = std::min(longest, preview_longest_side);
+      const auto scaled = [=](int n) {
+        return std::max(1, static_cast<int>((std::int64_t { n } * side + longest / 2) / longest));
+      };
+      const int width = scaled(pixels.width);
+      const int height = scaled(pixels.height);
+      const auto rgba = side == longest ? std::move(pixels.rgba) : resize_rgba(pixels, width, height);
+      for (const int quality : { 85, 65, 40, 15, 0 }) {
+        std::uint8_t *data = nullptr;
+        const auto size = WebPEncodeRGBA(rgba.data(), width, height, width * 4, static_cast<float>(quality), &data);
+        std::unique_ptr<std::uint8_t, decltype(&WebPFree)> encoded(data, WebPFree);
+        if (!size || !encoded) {
+          BOOST_LOG(warning) << "WebP preview encoding failed";
+          return;
+        }
+        if (size > preview_limit_bytes && quality > 0) continue;
+        preview_written = write_atomically(preview_cache_path(*source, "webp"), { data, size });
+        break;
+      }
+#else
+      const auto alpha = pixels.source_channels == 2 || pixels.source_channels == 4;
       if (const auto full_png = encode_png(pixels.rgba, pixels.width, pixels.height)) {
         if (full_png->size() < source->size) full_written = write_atomically(full_cache_path(*source), *full_png);
       }
@@ -372,18 +438,19 @@ namespace nvhttp::apps::poster {
         const auto resized = resize_rgba(pixels, width, height);
         std::optional<std::vector<unsigned char>> encoded = alpha ? encode_png(resized, width, height) : encode_jpeg(resized, width, height, 85);
         if (encoded && encoded->size() <= preview_limit_bytes) {
-          preview_written = write_atomically(preview_cache_path(*source, alpha), *encoded);
+          preview_written = write_atomically(preview_cache_path(*source, alpha ? "png" : "jpg"), *encoded);
           break;
         }
         width = std::max(1, static_cast<int>(width * 0.8));
         height = std::max(1, static_cast<int>(height * 0.8));
       }
+#endif
       if (!full_written && !preview_written) return;
       if (preview_written) {
         auto &queue = work_queue();
         std::lock_guard lock(queue.mutex);
         // A successful write can be rebuilt after eviction. Failed writes remain throttled to avoid repeated encoding.
-        queue.attempted.erase(source->key);
+        queue.retry_after.erase(source->key);
       }
       // Maintain the cache limit after each successful cache write.
       const auto maintenance = cleanup_cache_dir(cache_root());
@@ -398,13 +465,11 @@ namespace nvhttp::apps::poster {
       try {
         // Remove stale temporary files and enforce the cache limit before processing tasks.
         const auto cleanup = cleanup_cache_dir(cache_root());
-        auto &queue = work_queue();
-        {
-          std::lock_guard lock(queue.mutex);
-          queue.cache_available = cleanup.available;
-        }
         if (!cleanup.available) {
-          BOOST_LOG(warning) << "Poster cache directory is not usable, posters are not cached in this run: " << file_handler::path_to_utf8(cache_root());
+          auto &queue = work_queue();
+          std::lock_guard lock(queue.mutex);
+          queue.cache_retry_after = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+          BOOST_LOG(warning) << "Poster cache unavailable, retrying on demand after 30 seconds";
         }
         else if (cleanup.removed_temporary != 0 || cleanup.evicted != 0) {
           BOOST_LOG(info) << "Poster cache startup removed " << cleanup.removed_temporary << " temporary file(s) and " << cleanup.evicted << " old cache file(s)";
@@ -457,15 +522,10 @@ namespace nvhttp::apps::poster {
       const auto chosen_full = std::filesystem::is_regular_file(full_path, probe_error) ? full_path : source->path;
       auto chosen = chosen_full;
       if (preview_request) {
-        const auto png_preview = preview_cache_path(*source, true);
-        const auto jpg_preview = preview_cache_path(*source, false);
-        if (std::filesystem::is_regular_file(png_preview, probe_error)) {
-          chosen = png_preview;
+        if (const auto cached = cached_preview(*source)) {
+          chosen = *cached;
         }
-        else if (std::filesystem::is_regular_file(jpg_preview, probe_error)) {
-          chosen = jpg_preview;
-        }
-        else if (source->size > preview_limit_bytes) {
+        else if (source->size > passthrough_bytes) {
           return std::nullopt;
         }
       }
@@ -493,7 +553,7 @@ namespace nvhttp::apps::poster {
       std::unique_lock lock(queue.mutex);
       for (;;) {
         // No worker or usable cache means no preview can be produced.
-        if (!queue.worker_running || !queue.cache_available) return std::nullopt;
+        if (!queue.worker_running || std::chrono::steady_clock::now() < queue.cache_retry_after) return std::nullopt;
         const bool queued = queue.queued.count(source.normalized) != 0;
         const bool in_progress = queue.busy && queue.current == source.normalized;
         // Nothing pending means no preview will appear.
@@ -614,6 +674,38 @@ namespace nvhttp::apps::poster {
   preview(const std::filesystem::path &source) {
     return representation(source, true);
   }
+
+#ifdef _WIN32
+  std::optional<representation_t>
+  cached_wallpaper(const std::filesystem::path &setting, const std::wstring &owner) {
+    if (owner.empty()) return std::nullopt;
+    // Retain only the last verified desktop key, never a raw source path or an unrelated poster.
+    static std::mutex mutex;
+    static std::wstring last_owner;
+    static std::string last_key;
+    auto source = setting.empty() ? std::nullopt : source_info(setting);
+    if (!source) {
+      std::lock_guard lock(mutex);
+      if (last_owner != owner || last_key.empty()) return std::nullopt;
+      source.emplace();
+      source->key = last_key;
+    }
+    auto path = cached_preview(*source);
+    if (!path) {
+      // Earlier desktop previews used the same source key and a dedicated suffix.
+      source->key += "-desktop-v1";
+      path = cached_preview(*source);
+    }
+    if (!path) return std::nullopt;
+    auto result = full(*path);
+    if (result) {
+      std::lock_guard lock(mutex);
+      last_owner = owner;
+      last_key = source->key;
+    }
+    return result;
+  }
+#endif
 
   std::optional<representation_t>
   preview_when_ready(const std::filesystem::path &source, std::chrono::milliseconds limit) {

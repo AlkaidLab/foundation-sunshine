@@ -8,6 +8,10 @@
     "method": "GET"
   },
   {
+    "pattern": "^/remote-connect/?$",
+    "method": "GET"
+  },
+  {
     "pattern": "^/apps/?$",
     "method": "GET"
   },
@@ -369,6 +373,11 @@
     "method": "GET"
   },
   {
+    "pattern": "^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic)|minimal/(?:soft-gold|pine-mist|dawn-arc))\\.jpg)$",
+    "method": "GET",
+    "windows": true
+  },
+  {
     "pattern": "^/assets\\/.+$",
     "method": "GET"
   },
@@ -439,6 +448,46 @@
   {
     "pattern": "^/api/clients/update$",
     "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/invite$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/invite/cancel$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/clients/approve-remote-enrollment$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/clients/undo-remote-enrollment$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/clients/remote-access$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/clients/revoke-remote-access$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/apply$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/enabled$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/custom-peer$",
+    "method": "POST"
+  },
+  {
+    "pattern": "^/api/remote-connect/peers$",
+    "method": "GET"
   },
   {
     "pattern": "^/api/network/listeners$",
@@ -647,5 +696,13 @@
   {
     "pattern": "^/api/telemetry/status$",
     "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "GET"
+  },
+  {
+    "pattern": "^/api/ui/home-layout$",
+    "method": "PUT"
   }
 ]

@@ -1,6 +1,6 @@
 /**
  * @file src/confighttp/client_sessions.h
- * @brief Ends the streaming sessions of every paired client before the pairing list is cleared.
+ * @brief Ends streaming sessions using the client list captured before unpairing.
  */
 #pragma once
 

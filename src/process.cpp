@@ -192,19 +192,12 @@ namespace proc {
     return cmd_path.parent_path();
   }
   int
-  proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  proc_t::execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session, launch_origin_e origin) {
     std::lock_guard lifecycle(_lifecycle_mutex);
-    // Ensure starting from a clean slate
+    if (running()) return 409;
     terminate();
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    if (iter == _apps.end()) {
-      BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
-      return 404;
-    }
-    _app_id = app_id;
-    _app = *iter;
+    _app_id = util::from_view(app.id);
+    _app = app;
     client_interface::record_session_start(_app.id);
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;
@@ -255,14 +248,15 @@ namespace proc {
         _env["SUNSHINE_CLIENT_TOUCH"] = std::move(value);
       }
     }
-    // The launch splash: a command that starts a game shows its name and stage on the streamed display until the window is up (the Desktop has no command).
-    // A launcher that reports its own stages writes them to the file named here.
+    // Only launches with a splash get a fresh status-file context and send splash updates.
+    // Clear the previous launch's context even for direct activations and Desktop.
     const bool splash_launcher_reports = launch_splash::command_reports_stages(_app.cmd);
-    if (!_app.cmd.empty()) {
-      if (const auto splash = launch_splash::begin(_app, launch_splash::kind_e::launch)) {
-        _env["SUNSHINE_LAUNCH_ID"] = splash->id;
-        _env["SUNSHINE_LAUNCH_STATUS_FILE"] = splash->status_file.string();
-      }
+    _env.erase("SUNSHINE_LAUNCH_ID");
+    _env.erase("SUNSHINE_LAUNCH_STATUS_FILE");
+    const auto splash = launch_splash::begin(_app, launch_splash::kind_e::launch);
+    if (splash) {
+      _env["SUNSHINE_LAUNCH_ID"] = splash->id;
+      _env["SUNSHINE_LAUNCH_STATUS_FILE"] = splash->status_file.string();
     }
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
@@ -302,7 +296,7 @@ namespace proc {
         // permission_denied is typically returned when the user impersonation fails, which can happen when user is not signed in yet.
         if (!(_app.cmd.empty() && ec == std::errc::permission_denied)) {
           BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
-          launch_splash::fail("prep");
+          if (splash) launch_splash::fail("prep");
           return -1;
         }
 
@@ -321,7 +315,7 @@ namespace proc {
       auto ret = child.exit_code();
       if (ret != 0) {
         BOOST_LOG(error) << '[' << cmd.do_cmd << "] exited with code ["sv << ret << ']';
-        launch_splash::fail("prep");
+        if (splash) launch_splash::fail("prep");
         return -1;
       }
     }
@@ -350,19 +344,21 @@ namespace proc {
                                               boost_path_from_utf8(_app.working_dir);
       BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << boost_path_to_utf8(working_dir) << ']';
       // the splash is on the streamed display before the game starts (the game was seen first in a 2026-11-12 test); never longer than launch_splash::shown_wait_ms
-      launch_splash::wait_shown();
+      if (splash) launch_splash::wait_shown();
       // the game's settings and display for this stream; a game that starts directly may get size arguments for it
       const std::string stream_arguments = sparxie::before_launch(_app.name, _app.cmd, { launch_session->width, launch_session->height, launch_session->fps });
       _process = platf::run_command(_app.elevated, true, _app.cmd + stream_arguments, working_dir, _env, _pipe.get(), ec, &_process_group);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << ec.message();
-        launch_splash::fail("start");
+        if (splash) launch_splash::fail("start");
         return -1;
       }
-      launch_splash::note_started(static_cast<std::uint32_t>(_process.id()), splash_launcher_reports);
+      if (splash) launch_splash::note_started(static_cast<std::uint32_t>(_process.id()), splash_launcher_reports);
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
+    _launch_origin = origin;
+    launch_session->app_instance = instance_id();
 
     fg.disable();
 
@@ -370,17 +366,7 @@ namespace proc {
   }
 
   int
-  proc_t::running() {
-#ifndef _WIN32
-    // On POSIX OSes, we must periodically wait for our children to avoid
-    // them becoming zombies. This must be synchronized carefully with
-    // calls to bp::wait() and platf::process_group_running() which both
-    // invoke waitpid() under the hood.
-    auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
-    });
-#endif
-
+  proc_t::live_app_id() {
     if (placebo) {
       return _app_id;
     }
@@ -399,6 +385,53 @@ namespace proc {
       placebo = true;
       return _app_id;
     }
+    return 0;
+  }
+
+  std::string
+  proc_t::instance_id() const {
+    return std::to_string(_app_launch_time.time_since_epoch().count());
+  }
+
+  std::optional<std::pair<int, std::string>>
+  proc_t::resume_target(bool require_instance) {
+    std::unique_lock lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (require_instance && !lifecycle) return std::nullopt;
+    // Legacy clients may resume during Panel cleanup, without an instance token.
+    const auto id = running();
+    return std::pair { id, lifecycle && id > 0 ? instance_id() : std::string {} };
+  }
+
+  proc_t::resume_guard_t
+  proc_t::lock_resume_instance(const rtsp_stream::launch_session_t &ticket) {
+    if (!ticket.require_same_instance) return {};
+    // Avoid blocking the RTSP loop on a launch or an application's undo commands.
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex, std::try_to_lock);
+    if (!lifecycle) return { {}, resume_guard_t::status_e::busy };
+    if (!ticket.matches_instance(live_app_id(), instance_id())) return { {}, resume_guard_t::status_e::stale };
+    return { std::move(lifecycle) };
+  }
+
+  std::unique_lock<std::recursive_mutex>
+  proc_t::lock_stopped_instance(const std::string &instance) {
+    std::unique_lock<std::recursive_mutex> lifecycle(_lifecycle_mutex);
+    if (instance != instance_id() || live_app_id() > 0) return {};
+    return lifecycle;
+  }
+
+  int
+  proc_t::running() {
+#ifndef _WIN32
+    // On POSIX OSes, we must periodically wait for our children to avoid
+    // them becoming zombies. This must be synchronized carefully with
+    // calls to bp::wait() and platf::process_group_running() which both
+    // invoke waitpid() under the hood.
+    auto reaper = util::fail_guard([]() {
+      while (waitpid(-1, nullptr, WNOHANG) > 0);
+    });
+#endif
+
+    if (const auto id = live_app_id(); id != 0) return id;
 
     // Perform cleanup actions now if needed
     if (_process) {
@@ -407,6 +440,22 @@ namespace proc {
     }
 
     return 0;
+  }
+
+  bool
+  proc_t::placebo_running() const {
+    return placebo;
+  }
+
+  bool
+  proc_t::terminate_stream_app() {
+    // A Panel launch can replace the old app while RTSP is joining sessions.
+    // Check the owner and terminate under the same lifecycle lock.
+    if (rtsp_stream::session_starting()) return false;
+    std::lock_guard lifecycle(_lifecycle_mutex);
+    if (!can_terminate_from_tray(_launch_origin, rtsp_stream::session_starting())) return false;
+    terminate();
+    return true;
   }
 
   void
@@ -478,6 +527,7 @@ namespace proc {
     }
 
     _app_id = -1;
+    _launch_origin = launch_origin_e::standalone;
 
     // Reset mouse mode to auto when app terminates
     platf::set_mouse_mode(0);
@@ -627,6 +677,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.rtx_hdr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;
@@ -639,6 +690,7 @@ namespace proc {
     if (_app_id == app_id && _app_id > 0) {
       return _app.dlssnr;
     }
+    std::shared_lock lock { apps_guard() };
     const auto app_id_string = std::to_string(app_id);
     const auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id_string](const auto &app) {
       return app.id == app_id_string;
@@ -923,8 +975,8 @@ namespace proc {
     // 特殊处理：桌面壁纸
     if (app_image_path == "desktop") {
 #ifdef _WIN32
-      wchar_t wallpaperPathW[MAX_PATH];
-      SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaperPathW, 0);
+      wchar_t wallpaperPathW[MAX_PATH] {};
+      if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, wallpaperPathW, 0) || !wallpaperPathW[0] || std::wstring_view(wallpaperPathW) == L"(None)") return {};
       auto wallpaperPath = platf::to_utf8(std::wstring(wallpaperPathW));
       BOOST_LOG(info) << "Use desktop image ["sv << wallpaperPath << ']';
       return wallpaperPath;
@@ -1052,22 +1104,25 @@ namespace proc {
   std::optional<proc::proc_t>
   parse(const std::string &file_name) {
     pt::ptree tree;
+    int app_index = -1;
+    int menu_index = -1;
 
     try {
       file_handler::read_json(file_name, tree);
 
       auto &apps_node = tree.get_child("apps"s);
-      auto &env_vars = tree.get_child("env"s);
       auto this_env = boost::this_process::environment();
 
-      for (auto &[name, val] : env_vars) {
-        this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
+      if (auto env_vars = tree.get_child_optional("env"s)) {
+        for (auto &[name, val] : *env_vars) {
+          this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
+        }
       }
 
       std::set<std::string> ids;
       std::vector<proc::ctx_t> apps;
-      int i = 0;
       for (auto &[_, app_node] : apps_node) {
+        ++app_index;
         proc::ctx_t ctx;
 
         auto prep_nodes_opt = app_node.get_child_optional("prep-cmd"s);
@@ -1124,12 +1179,14 @@ namespace proc {
 
           menu_cmds.reserve(menu_nodes.size());
           for (auto &[_, menu_node] : menu_nodes) {
+            ++menu_index;
             auto id = menu_node.get<std::string>("id"s);
             auto name = menu_node.get<std::string>("name"s);
             auto do_cmd = parse_env_val(this_env, menu_node.get<std::string>("cmd"s));
             auto elevated = menu_node.get_optional<bool>("elevated");
             menu_cmds.emplace_back(std::move(id), std::move(name), std::move(do_cmd), std::move(elevated.value_or(false)));
           }
+          menu_index = -1;
         }
 
         std::vector<std::string> detached;
@@ -1230,7 +1287,7 @@ namespace proc {
         }
 
         ctx.default_id = app_node.get<std::string>(std::string { default_apps::default_id_key }, "");
-        auto possible_ids = calculate_app_id(default_apps::id_name(app_node, name), ctx.image_path, i++);
+        auto possible_ids = calculate_app_id(default_apps::id_name(app_node, name), ctx.image_path, app_index);
         if (ids.count(std::get<0>(possible_ids)) == 0) {
           // Avoid using index to generate id if possible
           ctx.id = std::get<0>(possible_ids);
@@ -1261,7 +1318,14 @@ namespace proc {
       };
     }
     catch (std::exception &e) {
-      BOOST_LOG(error) << e.what();
+      std::ostringstream context;
+      if (app_index >= 0) {
+        context << " at apps[" << app_index << ']';
+      }
+      if (menu_index >= 0) {
+        context << ".menu-cmd[" << menu_index << ']';
+      }
+      BOOST_LOG(error) << "Could not load application list [" << file_name << "]" << context.str() << ": " << e.what();
     }
 
     return std::nullopt;

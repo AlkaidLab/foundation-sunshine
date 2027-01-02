@@ -1,6 +1,7 @@
 // These host defaults are shared by config loading and the configuration difference list.
 export const NVENC_DEFAULTS = Object.freeze({
-  nvenc_preset: 4,
+  nvenc_preset: 1,
+  nvenc_frame_budget_guard: 'disabled',
   nvenc_spatial_aq: 'enabled',
 })
 

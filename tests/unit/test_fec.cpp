@@ -5,6 +5,26 @@
 #include <memory>
 #include <vector>
 
+TEST(VideoFec, PrefixAndSuffixKeepFullFrameShardPositions) {
+  video_fec::frame_t frame;
+  frame.count = 3;
+  for (std::size_t i = 0; i < frame.count; ++i) frame.blocks[i].data = 3;
+  const std::string_view data = "0011223344556677x"; // Last data shard needs padding.
+  const auto all = video_fec::slice_blocks(frame, data, 0, 2);
+  EXPECT_EQ(all[0].payload, "001122");
+  EXPECT_EQ(all[2].payload, "6677x");
+  for (std::size_t split = 0; split < 9; ++split) {
+    const auto prefix = video_fec::slice_blocks(frame, data.substr(0, split * 2), 0, 2);
+    const auto tail = video_fec::slice_blocks(frame, data.substr(split * 2), split, 2);
+    for (std::size_t i = 0; i < frame.count; ++i) {
+      EXPECT_EQ(std::string(prefix[i].payload) + std::string(tail[i].payload), all[i].payload);
+      if (!tail[i].payload.empty()) {
+        EXPECT_EQ(tail[i].first_shard, prefix[i].payload.size() / 2);
+      }
+    }
+  }
+}
+
 TEST(VideoFec, PreferenceParserRejectsInvalidAndOutOfRangeInput) {
   for (const auto input : { "", "4x", "-3", "101", "999999999999999999999", " 1", "+1" })
     EXPECT_FALSE(video_fec::parse_preference(input));
@@ -181,10 +201,12 @@ TEST(VideoFec, FramePlansPreserveDataAndProtocolBounds) {
         const auto &block = frame->blocks[i];
         actual_data += block.data;
         EXPECT_GT(block.data, 0);
-        if (block.parity)
+        if (block.parity) {
           EXPECT_LE(block.data + block.parity, 255);
-        else
+        }
+        else {
           EXPECT_LE(block.data, 1023);
+        }
       }
       EXPECT_EQ(actual_data, data);
     }
@@ -506,7 +528,9 @@ TEST(VideoFec, StartupZeroIsNotARelease) {
   EXPECT_GT(control.percentage(100, 2, 1000), 0);  // arms without any penalty
   for (std::int64_t t = 2000; t <= 10000; t += 1000) {
     ASSERT_TRUE(control.report(static_cast<unsigned>(t / 1000 + 1), 10000, 0, t));
-    if (t == 5000) EXPECT_GT(control.percentage(100, 2, t), 0);  // still protected mid-window
+    if (t == 5000) {
+      EXPECT_GT(control.percentage(100, 2, t), 0);  // still protected mid-window
+    }
   }
   ASSERT_TRUE(control.report(12, 10000, 0, 11000));
   EXPECT_EQ(control.percentage(100, 2, 11000), 0);  // released after the plain window, not 20 s

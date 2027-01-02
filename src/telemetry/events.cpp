@@ -403,6 +403,7 @@ namespace telemetry {
     const std::vector<std::string_view> os_choices { "windows", "macos", "linux", "ios", "ipados", "android", "tvos", "other" };
     // the Worker takes h264 | hevc | av1 | other (the experimental formats count as other)
     const std::vector<std::string_view> codec_choices { "h264", "hevc", "av1", "other" };
+    const std::vector<std::string_view> path_choices { "unknown", "lan", "wan", "easytier", "other_overlay", "usb" };
     const std::vector<std::string_view> transport_choices { "enet", "altp", "other" };
     const std::vector<std::string_view> app_kind_choices { "desktop", "bigscreen", "sparxie", "steam", "other" };
     const std::vector<std::string_view> result_choices { "normal", "error", "timeout", "kicked" };
@@ -450,6 +451,7 @@ namespace telemetry {
         { "hdr", type_e::boolean },
         { "audio_codec", type_e::choice, 0, 0, { "opus", "other" } },
         { "transport", type_e::choice, 0, 0, transport_choices },
+        { "network_path", type_e::choice, 0, 0, path_choices },
         { "app_kind", type_e::choice, 0, 0, app_kind_choices },
         { "sparxie_game", type_e::catalogue, 0, 40 },
       };
@@ -467,6 +469,7 @@ namespace telemetry {
         { "fps", type_e::integer, 0, 1000 },
         { "hdr", type_e::boolean },
         { "transport", type_e::choice, 0, 0, transport_choices },
+        { "network_path", type_e::choice, 0, 0, path_choices },
       };
     }
 
@@ -478,6 +481,24 @@ namespace telemetry {
         t.push_back({ kind_e::usage, "app_exit", { { "uptime_s", type_e::integer, 0, 31536000 } } });
         // the one record that a choice was turned off (opt_out.h): which choice, nothing else; the host sends it itself, a page cannot
         t.push_back({ kind_e::usage, "opt_out", { { "choice", type_e::choice, 0, 0, opt_out_choices, true } } });
+        // Host only. Outcomes share the same routine sampling, including failures.
+        t.push_back({ kind_e::usage, "remote_connect_config", {
+          { "enabled", type_e::boolean, 0, 0, {}, true },
+          { "bound_nodes", type_e::integer, 0, 3, {}, true },
+          { "devices", type_e::integer, 0, 4, {}, true },
+        } });
+        t.push_back({ kind_e::usage, "remote_enrollment", {
+          { "action", type_e::choice, 0, 0, {
+            "invite_created", "invite_cancelled", "invite_expired", "invite_replaced", "invite_used",
+            "approval_requested", "approval_accepted", "approval_timeout", "approval_undone",
+            "enrollment_success", "enrollment_failed", "device_paused", "device_resumed" }, true },
+          { "method", type_e::choice, 0, 0, { "lan", "invite", "overlay", "unknown" }, true },
+        } });
+        t.push_back({ kind_e::experience, "remote_core_health", {
+          { "stage", type_e::choice, 0, 0, { "start", "unexpected_exit", "recovery", "credential_refresh" }, true },
+          { "result", type_e::choice, 0, 0, { "ok", "failed" }, true },
+          { "duration_ms", type_e::integer, 0, 600000 },
+        } });
         t.push_back({ kind_e::usage, "stream_start", stream_dims() });
         auto end = stream_dims();
         end.push_back({ "duration_s", type_e::integer, 0, 604800 });
@@ -541,6 +562,7 @@ namespace telemetry {
                                                               // the dimensions the reports split by (codec) and the length of the session; not in the contract's list, proposed to the controller
                                                               { "codec", type_e::choice, 0, 0, codec_choices },
                                                               { "transport", type_e::choice, 0, 0, transport_choices },
+                                                              { "network_path", type_e::choice, 0, 0, path_choices },
                                                               { "duration_s", type_e::integer, 0, 604800 },
                                                               { "encoder", type_e::catalogue, 0, 48 },
                                                               { "capture_backend", type_e::catalogue, 0, 48 },
@@ -990,6 +1012,7 @@ namespace telemetry {
         { "min_log_level", { "0", "1", "2", "3", "4", "5", "6", "verbose", "debug", "info", "warning", "error", "fatal", "none" } },
         { "gamepad", { "auto", "x360", "ds4", "ds5", "switch", "xone" } },
         { "stop_on_last_video_session", { "enabled", "disabled", "true", "false" } },
+        { "stop_and_terminate_on_last_video_session", { "enabled", "disabled", "true", "false" } },
         { "mat_live", { "enabled", "disabled", "true", "false" } },
         { "vdd_keep_enabled", { "enabled", "disabled", "true", "false" } },
         { "vdd_reuse", { "enabled", "disabled", "true", "false" } },
@@ -1001,7 +1024,7 @@ namespace telemetry {
         { "min_threads", {}, 1 },
         { "max_bitrate", {}, 0, { 0, 8000, 15000, 30000, 60000, 100000, 200000 } },
         { "sw_tune", { "hq", "film", "animation", "grain", "stillimage", "psnr", "ssim", "fastdecode", "zerolatency" } },
-        { "nvenc_twopass", { "disabled", "quarter_res", "full_res" } },
+        { "nvenc_twopass", { "disabled", "quarter_res", "full_res", "auto" } },
         { "nvenc_spatial_aq", { "enabled", "disabled", "true", "false" } },
         { "locale", { "en", "zh", "zh-CN", "zh-TW", "ja", "ko", "de", "fr", "es", "pt", "ru", "it", "pl", "tr", "uk", "vi", "id", "th", "ar", "hi", "cs", "sv", "bg", "hu", "nl", "en_US", "en_GB", "zh_CN", "zh_TW", "pt_BR", "es_MX", "fr_FR" } },
       };
@@ -1218,7 +1241,7 @@ namespace telemetry {
     std::map<std::string, acc_t> groups;
     for (std::size_t i = 0; i < events.size(); ++i) {
       const auto &e = events[i];
-      if (!high_volume_event(e.name) || !e.report_id.empty() || !e.report_install.empty() || !e.props.is_object()) {
+      if (!high_volume_event(e) || !e.report_id.empty() || !e.report_install.empty() || !e.props.is_object()) {
         out.push_back(e);
         origin.push_back({ i });
         continue;
@@ -1226,7 +1249,9 @@ namespace telemetry {
       const bool additive = e.name == "page_vitals" || e.name == "api_latency";
       json dims = json::object();
       for (auto it = e.props.begin(); it != e.props.end(); ++it)
-        if (!it.value().is_number() && !(additive && it.value().is_array())) dims[it.key()] = it.value();
+        if (e.name == "remote_connect_config" || (!it.value().is_number() && !(additive && it.value().is_array()))) dims[it.key()] = it.value();
+      // Keep UTC days separate in the daily dashboard, even across a midnight flush.
+      if (remote_counter(e)) dims["day"] = e.t / 86'400'000;
       const auto key = e.product + '\0' + e.name + '\0' + std::string { kind_name(e.kind) } + '\0' + e.version + '\0' + std::to_string(e.priority) + '\0' + dims.dump();
       auto found = groups.find(key);
       if (found == groups.end()) {
@@ -1259,6 +1284,12 @@ namespace telemetry {
     }
     for (auto &[key, a] : groups) {
       auto &target = out[a.out_at];
+      // The existing feedback intake reads error occurrences from props.count only.
+      if (target.name == "error") {
+        target.props["count"] = target.count;
+        target.count = 1;
+        continue;
+      }
       const bool additive = target.name == "page_vitals" || target.name == "api_latency";
       for (const auto &[prop, total] : a.sum) {
         const double value = additive ? total : total / static_cast<double>(a.seen[prop]);

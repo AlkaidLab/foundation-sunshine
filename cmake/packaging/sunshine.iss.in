@@ -122,6 +122,7 @@ english.ComponentToolsDesc=dxgi-info, audio-info for troubleshooting display and
 english.StatusResetPermissions=Resetting file permissions...
 english.StatusUpdatePath=Updating system PATH...
 english.StatusMigrateConfig=Migrating configuration files...
+english.MsgRemoteMigrationFailed=Could not migrate the remote connection settings. Check the installer log for details and rerun setup.
 english.StatusFirewall=Configuring firewall rules...
 english.StatusInstallVDD=Installing virtual display driver...
 english.StatusInstallUsbip=Installing USB/IP (usbip-win2)...
@@ -173,6 +174,7 @@ chinesesimplified.ComponentToolsDesc=dxgi-info、audio-info 等，用于排查�
 chinesesimplified.StatusResetPermissions=正在重置文件权限...
 chinesesimplified.StatusUpdatePath=正在更新系统 PATH...
 chinesesimplified.StatusMigrateConfig=正在迁移配置文件...
+chinesesimplified.MsgRemoteMigrationFailed=无法迁移组网配置。请查看安装日志，再重新运行安装程序。
 chinesesimplified.StatusFirewall=正在配置防火墙规则...
 chinesesimplified.StatusInstallVDD=正在安装基地虚拟显示器...
 chinesesimplified.StatusInstallUsbip=正在安装 USB/IP（usbip-win2）...
@@ -260,6 +262,10 @@ Source: "{#MySourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignorever
 Source: "{#MySourceDir}\tools\sunshinesvc.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\qiin-tabtip.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\alkaidlab_pyrowave_probe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: application
+#if @SUNSHINE_BUNDLED_STRICT_EASYTIER@
+Source: "{#MySourceDir}\tools\foundation-easytier\easytier-core.exe"; DestDir: "{app}\tools\foundation-easytier"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\tools\foundation-easytier\wintun.dll"; DestDir: "{app}\tools\foundation-easytier"; Flags: ignoreversion; Components: application
+#endif
 #if @SUNSHINE_MAT_CAPTURE_AVAILABLE@
 Source: "{#MySourceDir}\tools\mat-capture\sunshine-plugin-mat-capture.exe"; DestDir: "{app}\tools\mat-capture"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\tools\mat-capture\*.dll"; DestDir: "{app}\tools\mat-capture"; Flags: onlyifdoesntexist uninsrestartdelete; Components: application
@@ -290,11 +296,13 @@ Source: "{#MySourceDir}\scripts\languages\*"; DestDir: "{app}\scripts\languages"
 Source: "{#MySourceDir}\scripts\install-service.bat"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\uninstall-service.bat"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\remove-shell-menus.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\scripts\portable-autostart.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\sleep.bat"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 
 ; Migration scripts
 Source: "{#MySourceDir}\scripts\migrate-config.bat"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\migrate-images.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
+Source: "{#MySourceDir}\scripts\migrate-remote-connect.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 Source: "{#MySourceDir}\scripts\IMAGE_MIGRATION.md"; DestDir: "{app}\scripts"; Flags: ignoreversion; Components: application
 
 ; PATH management
@@ -356,6 +364,9 @@ Source: "{#MySourceDir}\scripts\vmouse\install-vmouse.bat"; DestDir: "{app}\scri
 Source: "{#MySourceDir}\scripts\vmouse\uninstall-vmouse.bat"; DestDir: "{app}\scripts\vmouse"; Flags: ignoreversion
 Source: "{#MySourceDir}\scripts\vmouse\driver\*"; DestDir: "{app}\scripts\vmouse\driver"; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist
 
+; Keep the original archive intact for on-demand installation by the Panel.
+Source: "{#MySourceDir}\scripts\vbcable\@VBCABLE_ASSET_NAME@"; DestDir: "{app}\scripts\vbcable"; Flags: ignoreversion skipifsourcedoesntexist; Components: application
+
 ; Virtual audio sink (microphone / VB-Cable) scripts
 ; Legacy scripts remain available for manual maintenance; the Panel owns the
 ; component flow and does not install VB-CABLE during Sunshine setup.
@@ -370,13 +381,11 @@ Source: "{#MySourceDir}\tools\audio-info.exe"; DestDir: "{app}\tools"; Flags: ig
 [Icons]
 ; Start Menu shortcuts
 Name: "{group}\Sunshine"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--shortcut"; IconFilename: "{app}\{#MyAppExeName}"
-Name: "{group}\Sunshine GUI"; Filename: "{app}\assets\gui\{#MyAppGUIExeName}"; IconFilename: "{app}\assets\gui\{#MyAppGUIExeName}"; Components: gui
 Name: "{group}\Sunshine Tools"; Filename: "{app}\tools"; IconFilename: "{app}\{#MyAppExeName}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 ; Desktop shortcuts (optional, controlled by Tasks)
 Name: "{autodesktop}\Sunshine"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--shortcut"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
-Name: "{autodesktop}\Sunshine GUI"; Filename: "{app}\assets\gui\{#MyAppGUIExeName}"; IconFilename: "{app}\assets\gui\{#MyAppGUIExeName}"; Tasks: desktopicon; Components: gui
 
 ; Install dir shortcut
 Name: "{app}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--shortcut"; IconFilename: "{app}\{#MyAppExeName}"
@@ -386,12 +395,14 @@ Name: "{app}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--sh
 Root: HKLM64; Subkey: "SOFTWARE\AlkaidLab\Sunshine"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue
 
 [Run]
+; Clean up a broken legacy portable shortcut for the user who launched Setup.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\portable-autostart.ps1"" -Action CleanupLegacy"; Flags: runhidden waituntilterminated runasoriginaluser
 ; Post-install: drop explicit ACEs (inherit from parent) + clear READONLY
 ; attribute on files & dirs. The latter is what fixes the rare "Sunshine
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /reset /T /C"; StatusMsg: "{cm:StatusResetPermissions}"; Flags: runhidden waituntilterminated logoutput; Check: ShouldRepairInstallPermissions; BeforeInstall: EvtPermissions
 Filename: "{sys}\attrib.exe"; Parameters: "-R ""{app}\*.*"" /S /D"; Flags: runhidden waituntilterminated logoutput; Check: PermissionsRepairStarted
 Filename: "{app}\scripts\update-path.bat"; Parameters: "add"; StatusMsg: "{cm:StatusUpdatePath}"; Flags: runhidden waituntilterminated; BeforeInstall: EvtPath
-Filename: "{app}\scripts\migrate-config.bat"; StatusMsg: "{cm:StatusMigrateConfig}"; Flags: runhidden waituntilterminated; BeforeInstall: EvtConfig
+Filename: "{app}\scripts\migrate-config.bat"; StatusMsg: "{cm:StatusMigrateConfig}"; Flags: runhidden waituntilterminated; BeforeInstall: EvtConfig; AfterInstall: MigrateRemoteConnect
 ; Maintenance installs remove components that were selected before but are
 ; unchecked now. The program, settings and paired clients stay in {app}.
 Filename: "{app}\scripts\delete-firewall-rule.bat"; StatusMsg: "{cm:StatusFirewall}"; Flags: runhidden waituntilterminated; Check: ShouldRemoveComponent('firewall')
@@ -404,7 +415,7 @@ Filename: "{app}\scripts\install-gamepad.bat"; StatusMsg: "{cm:StatusInstallGame
 Filename: "{app}\scripts\install-usbip.bat"; StatusMsg: "{cm:StatusInstallUsbip}"; Flags: runhidden waituntilterminated; Components: usbip; BeforeInstall: EvtUsbip; AfterInstall: EvtUsbipDone
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\usbip-win2-root.ps1"" -Action install"; StatusMsg: "{cm:StatusInstallUsbipRoot}"; Flags: runhidden waituntilterminated; Check: ShouldRunUsbipRootInstall
 Filename: "{app}\scripts\vmouse\install-vmouse.bat"; StatusMsg: "{cm:StatusInstallVmouse}"; Flags: runhidden waituntilterminated; Components: vmouse; BeforeInstall: EvtVmouse; AfterInstall: EvtVmouseDone
-Filename: "{app}\scripts\install-service.bat"; Parameters: "{code:GetServiceInstallParameters}"; StatusMsg: "{cm:StatusInstallService}"; Flags: runhidden waituntilterminated logoutput; AfterInstall: VerifyServiceInstalled; BeforeInstall: EvtServiceStart
+Filename: "{app}\scripts\install-service.bat"; Parameters: "{code:GetServiceInstallParameters}"; StatusMsg: "{cm:StatusInstallService}"; Flags: runhidden waituntilterminated logoutput; Check: RemoteMigrationReady; AfterInstall: VerifyServiceInstalled; BeforeInstall: EvtServiceStart
 Filename: "{app}\scripts\autostart-service.bat"; StatusMsg: "{cm:StatusAutostart}"; Flags: runhidden waituntilterminated logoutput; Components: autostart; Check: ShouldConfigureServiceAutostart; BeforeInstall: EvtAutostart; AfterInstall: VerifyServiceAutostart
 
 ; Finish page actions - user selectable
@@ -422,23 +433,21 @@ Filename: "{cm:DocumentationURL}"; Description: "{cm:FinishOpenDocs}"; Flags: po
 ; ShellExecute, so a layered GUI just gets a normal UAC prompt instead.
 ; WorkingDir has to be spelled out now: Inno derives it from Filename when it
 ; is blank, which would hand the GUI {sys} instead of its own directory.
-Filename: "{cmd}"; Parameters: "/c start """" ""{app}\assets\gui\{#MyAppGUIExeName}"""; WorkingDir: "{app}\assets\gui"; Description: "{cm:FinishLaunchGUI}"; Flags: postinstall nowait runhidden skipifsilent runasoriginaluser; Components: gui
+Filename: "{cmd}"; Parameters: "/c start """" ""{app}\assets\gui\{#MyAppGUIExeName}"""; WorkingDir: "{app}\assets\gui"; Description: "{cm:FinishLaunchGUI}"; Flags: postinstall nowait runhidden skipifsilent runasoriginaluser; Components: gui; Check: RemoteMigrationReady
 
 [UninstallRun]
 ; Remove the per-user GUI startup entry before terminating the agent.
 Filename: "{app}\assets\gui\{#MyAppGUIExeName}"; Parameters: "--remove-autostart"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveGUIAutoStart"; Check: FileExists(ExpandConstant('{app}\assets\gui\{#MyAppGUIExeName}'))
-; Stop running processes first. We force-kill the service binary
-; (sunshinesvc.exe) here as well, otherwise `sc stop` later may block waiting
-; on its stop handler — which is the typical "uninstaller appears frozen" symptom.
-Filename: "{sys}\taskkill.exe"; Parameters: "/f /im sunshine-gui.exe"; Flags: runhidden; RunOnceId: "KillGUI"
-Filename: "{sys}\taskkill.exe"; Parameters: "/f /im sunshine.exe"; Flags: runhidden; RunOnceId: "KillSunshine"
+; Remove the service before ending its host and GUI so neither supervisor can relaunch the GUI.
+Filename: "{app}\scripts\uninstall-service.bat"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallService"
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im sunshinesvc.exe"; Flags: runhidden; RunOnceId: "KillSunshineSvc"
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im sunshine.exe"; Flags: runhidden; RunOnceId: "KillSunshine"
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im sunshine-gui.exe"; Flags: runhidden; RunOnceId: "KillGUI"
 ; Stop the GUI first so it cannot recreate the verbs while they are removed.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\scripts\remove-shell-menus.ps1"" -InstallRoot ""{app}"""; Flags: runhidden waituntilterminated logoutput; RunOnceId: "RemoveOwnedShellMenus"; Check: FileExists(ExpandConstant('{app}\scripts\remove-shell-menus.ps1'))
 Filename: "{app}\tools\mat-capture\sunshine-plugin-mat-capture.exe"; Parameters: "--wait-for-stop"; Flags: runhidden waituntilterminated; RunOnceId: "WaitMatCapture"; Check: FileExists(ExpandConstant('{app}\tools\mat-capture\sunshine-plugin-mat-capture.exe'))
 ; Remove system components
 Filename: "{app}\scripts\delete-firewall-rule.bat"; Flags: runhidden waituntilterminated; RunOnceId: "DelFirewall"
-Filename: "{app}\scripts\uninstall-service.bat"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallService"
 Filename: "{app}\scripts\uninstall-vdd.bat"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallVDD"
 Filename: "{app}\scripts\vmouse\uninstall-vmouse.bat"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallVmouse"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\usbip-win2-root.ps1"" -Action uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallUsbipRoot"
@@ -446,6 +455,7 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--restore-nvprefs-undo"; Flags: 
 Filename: "{app}\scripts\update-path.bat"; Parameters: "remove"; Flags: runhidden waituntilterminated; RunOnceId: "RemovePath"
 
 [UninstallDelete]
+Type: files; Name: "{app}\.remote-connect-migration-pending"
 ; Clean up portable scripts that shouldn't be in installed version
 Type: files; Name: "{app}\install_portable.bat"
 Type: files; Name: "{app}\uninstall_portable.bat"
@@ -489,7 +499,7 @@ var
   // registration. Surfaced through GetCustomSetupExitCode() so unattended
   // callers still see a failure — the GUI updater runs us with /VERYSILENT
   // and treats exit code 0 as "update installed successfully".
-  ServiceVerifyFailed: Boolean;
+  ServiceVerifyFailed, RemoteMigrationFailed: Boolean;
   // Autostart could not be configured (most often security software refusing the change).
   // Not fatal: the service is installed and running, so the install finishes successfully and
   // the done page carries the warning instead of a failure exit code (#1511).
@@ -694,6 +704,47 @@ procedure EvtPermissions(); begin PermissionsRepairInProgress := True; EmitInsta
 function PermissionsRepairStarted(): Boolean; begin Result := PermissionsRepairInProgress; end;
 procedure EvtPath(); begin EmitInstallerEvent('path', 'running', 'StatusUpdatePath', 0); end;
 procedure EvtConfig(); begin EmitInstallerEvent('config', 'running', 'StatusMigrateConfig', 0); end;
+procedure MigrateRemoteConnect();
+var
+  ResultCode, I: Integer;
+  ReportPath, MarkerPath: String;
+  Lines: TArrayOfString;
+begin
+  ReportPath := ExpandConstant('{tmp}\remote-connect-migration.txt');
+  MarkerPath := ExpandConstant('{app}\.remote-connect-migration-pending');
+  DeleteFile(ReportPath);
+  // Persist the gate across reboots once the new files have been installed.
+  if not SaveStringToFile(MarkerPath, 'pending', False) then
+  begin
+    RemoteMigrationFailed := True;
+    ResultCode := 1;
+    Log('Could not create the remote connection migration startup marker.');
+  end
+  else if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      ExpandConstant('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{app}\scripts\migrate-remote-connect.ps1" -RepairPermissions -ReportPath "') + ReportPath + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    RemoteMigrationFailed := True;
+  if LoadStringsFromFile(ReportPath, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      Log('remote-connect migration: ' + Lines[I]);
+  if not RemoteMigrationFailed and not DeleteFile(MarkerPath) then
+  begin
+    RemoteMigrationFailed := True;
+    ResultCode := 1;
+    Log('Could not clear the remote connection migration startup marker.');
+  end;
+  if RemoteMigrationFailed then
+  begin
+    Log('Remote connection migration failed: ' + IntToStr(ResultCode));
+    EmitInstallerEvent('config', 'failed', 'StatusMigrateConfig', ResultCode);
+    if not WizardSilent then
+      InstallerMessageBox(CustomMessage('MsgRemoteMigrationFailed'), mbError, MB_OK, IDOK);
+  end;
+end;
+function RemoteMigrationReady(): Boolean;
+begin
+  Result := not RemoteMigrationFailed;
+end;
 procedure EvtFirewall(); begin DeleteFile(ExpandConstant('{app}\scripts\result-firewall.txt')); EmitInstallerEvent('firewall', 'running', 'StatusFirewall', 0); end;
 procedure EvtGamepad(); begin EmitInstallerEvent('gamepad', 'running', 'StatusInstallGamepad', 0); end;
 procedure EvtUsbip(); begin EmitInstallerEvent('usbip', 'running', 'StatusInstallUsbip', 0); end;
@@ -819,7 +870,7 @@ end;
 
 function ShouldConfigureServiceAutostart(): Boolean;
 begin
-  Result := (not ServiceVerifyFailed);
+  Result := RemoteMigrationReady() and (not ServiceVerifyFailed);
 end;
 
 // A log left by an earlier run must not pass for this run's diagnosis: both copies are cleared
@@ -1719,7 +1770,7 @@ begin
   DecideRestart();
   // A VDD failure is not fatal (the service, the panel and the rest run without it): the run
   // ends successfully and the warning plus the VDD page carry the repair path.
-  if ServiceVerifyFailed or ServiceStartFailed then
+  if RemoteMigrationFailed or ServiceVerifyFailed or ServiceStartFailed then
     Result := 100
   else if RebootReasons <> '' then
     Result := 3010
@@ -1960,12 +2011,19 @@ var
   Params: String;
   ResultCode: Integer;
   Waited: Integer;
+  NsisConsent: Boolean;
 begin
   ExistingInnoInstall := DetectExistingInnoInstall();
   Result := True;
 
   if not DetectOldNSISInstall() then
     Exit;
+
+  // The setup UI only starts an engine when a person clicked install or update in it, so the
+  // shell passes that click as SUNSHINE_NSIS_CONSENT=1 and the migration below runs without
+  // another prompt. A raw silent run (a script driving the engine directly) has nobody behind
+  // it, keeps the default answer, and stays blocked.
+  NsisConsent := InstallerParameterValue('SUNSHINE_NSIS_CONSENT') = '1';
 
   // An entry that still has its uninstaller names the installation to remove first. Only when
   // neither entry has one is what remains stale metadata, to clean up rather than block the install.
@@ -1980,6 +2038,7 @@ begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('Stale NSIS uninstall entries remain: automatic registry cleanup failed. Delete the stale entries under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
       end
       else if WizardSilent then
@@ -1995,9 +2054,19 @@ begin
   UninstallExe := GetOldNSISUninstallExe(UninstallString);
   InstallDir := GetOldNSISInstallDir(UninstallString);
 
-  // Do not silently run an older uninstaller that could remove user data.
-  if InstallerMessageBox(CustomMessage('MsgOldNSISDetected'), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
+  // Do not silently run an older uninstaller that could remove user data. Keep the phrase
+  // 'Old NSIS Sunshine detected' out of the consented log line: the shell classifies a failed
+  // run as the old-NSIS refusal only when the log still contains it.
+  if NsisConsent then
+    Log('Old NSIS migration: the installer shell confirmed the removal, so the old version is uninstalled before the new one is installed.')
+  else if InstallerMessageBox(CustomMessage('MsgOldNSISDetected'), mbConfirmation, MB_YESNO, IDNO) <> IDYES then
   begin
+    // A silent run answers the prompt with its default (No); an interactive run
+    // may genuinely decline. Log the reason that actually applies.
+    if WizardSilent then
+      Log('Old NSIS Sunshine detected (its uninstaller is present): a silent run cannot confirm its removal, so the install is blocked. Uninstall the old Sunshine first, or run the installer interactively and confirm.')
+    else
+      Log('Old NSIS Sunshine detected (its uninstaller is present): the install was declined interactively, so the old installation is kept. Run the installer again and confirm its removal, or uninstall the old Sunshine first.');
     Result := False;
     Exit;
   end;
@@ -2024,24 +2093,32 @@ begin
   if not DetectOldNSISInstall() then
     Exit;
 
-  // Still detected. If the install directory is empty/gone, the uninstaller
-  // succeeded at removing files but failed to delete its own registry key
-  // (a known NSIS issue when launched with _?=). Offer to clean it up so
-  // the user is not stuck in an unrecoverable state.
-  if (InstallDir = '') or (not DirExists(InstallDir)) or
-     (not FileExists(UninstallExe)) then
+  // Still detected. If the install directory is empty/gone and no live uninstaller remains
+  // anywhere, the uninstaller succeeded at removing files but failed to delete its own registry
+  // key (a known NSIS issue when launched with _?=). Offer to clean it up so the user is not
+  // stuck in an unrecoverable state. A second live entry (a registry view or an install the
+  // migration has not run yet) keeps its entry: cleaning it would unregister an uninstaller
+  // that can still run, so the run blocks and the next one migrates the remaining entry.
+  if (GetLiveOldNSISUninstallString() = '') and
+     ((InstallDir = '') or (not DirExists(InstallDir)) or
+      (not FileExists(UninstallExe))) then
   begin
-    if InstallerMessageBox(CustomMessage('MsgOldNSISStaleRegistry'), mbConfirmation, MB_YESNO, IDNO) = IDYES then
+    if NsisConsent or (InstallerMessageBox(CustomMessage('MsgOldNSISStaleRegistry'), mbConfirmation, MB_YESNO, IDNO) = IDYES) then
     begin
       if not CleanupOldNSISRegistry() then
       begin
         InstallerMessageBox(CustomMessage('MsgOldNSISCleanupFailed'), mbError, MB_OK, IDOK);
+        Log('Old NSIS Sunshine detected (its stale registry entries could not be cleaned up): the install is blocked. Delete them under HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine and HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sunshine manually, then run the installer again.');
         Result := False;
-      end;
+      end
+      else if NsisConsent then
+        Log('The old uninstaller left stale NSIS registry entries behind: cleaned up because the installer shell consented.');
       Exit;
     end;
   end;
 
+  if NsisConsent then
+    Log('Old NSIS Sunshine detected (its uninstaller is still present after the removal attempt): the install is blocked. Run the installer again to retry the removal, or uninstall the old Sunshine first.');
   InstallerMessageBox(CustomMessage('MsgOldNSISFailed'), mbError, MB_OK, IDOK);
   Result := False;
 end;
@@ -2191,7 +2268,28 @@ begin
   Sleep(1000);
 end;
 
-// Clean up portable scripts during install
+// Only retire the plain launcher created by an older installation at this path.
+procedure RemoveLegacyGuiShortcut(const LinkPath: String);
+var
+  Shell, Shortcut: Variant;
+  Target, Arguments: String;
+begin
+  if not FileExists(LinkPath) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(LinkPath);
+    Target := Shortcut.TargetPath;
+    Arguments := Shortcut.Arguments;
+    if (CompareText(Target, ExpandConstant('{app}\assets\gui\{#MyAppGUIExeName}')) = 0) and
+       (Arguments = '') then
+      if not DeleteFile(LinkPath) then
+        Log('Could not remove legacy GUI shortcut: ' + LinkPath);
+  except
+    Log('Keeping unreadable GUI shortcut: ' + LinkPath);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Report: String;
@@ -2225,9 +2323,21 @@ begin
     // Delete portable scripts in installed version
     DeleteFile(ExpandConstant('{app}\install_portable.bat'));
     DeleteFile(ExpandConstant('{app}\uninstall_portable.bat'));
+    if ExistingInnoInstall then
+    begin
+      RemoveLegacyGuiShortcut(ExpandConstant('{group}\Sunshine GUI.lnk'));
+      RemoveLegacyGuiShortcut(ExpandConstant('{autodesktop}\Sunshine GUI.lnk'));
+    end;
+    // The remote-access runtime moved from tools\EasyTier-Strict to tools\foundation-easytier. The
+    // old folder is removed only now that the new one is in place: [InstallDelete] is the first
+    // step of the installation and Setup does not undo it on a rollback, and the previous version
+    // starts its runtime from that folder.
+    if FileExists(ExpandConstant('{app}\tools\foundation-easytier\easytier-core.exe')) then
+      if not DelTree(ExpandConstant('{app}\tools\EasyTier-Strict'), True, True, True) then
+        Log('The previous EasyTier runtime folder could not be removed.');
     EmitInstallerEvent('install', 'done', 'InstallFinished', GetCustomSetupExitCode());
     // a service that was verified is reported as done (a failure was reported where it was found)
-    if not ServiceVerifyFailed then
+    if not RemoteMigrationFailed and not ServiceVerifyFailed then
       JournalComponent('service', 'verify', 0);
     JournalFinish(GetCustomSetupExitCode());
   end;

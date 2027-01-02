@@ -139,6 +139,192 @@ TEST(WindowsCursorImage, RejectsMalformedCursorShapes) {
   ));
 }
 
+TEST(WindowsCursorImage, UnrotatesVddColorCursorAtNinetyDegrees) {
+  platf::dxgi::vdd_capture_t::cursor_snapshot cursor;
+  cursor.valid = true;
+  cursor.visible = true;
+  cursor.shape_updated = true;
+  cursor.x = 7;
+  cursor.y = 11;
+  cursor.width = 2;
+  cursor.height = 3;
+  cursor.pitch = 8;
+  cursor.xhot = 0;
+  cursor.yhot = 1;
+  cursor.shape_type = 1;
+  cursor.shape_buffer.resize(2u * 3u * 4u);
+  for (std::uint8_t pixel = 0; pixel < 6; ++pixel) {
+    cursor.shape_buffer[static_cast<std::size_t>(pixel) * 4u] =
+      static_cast<std::uint8_t>(pixel + 1u);
+  }
+
+  ASSERT_TRUE(platf::dxgi::unrotate_vdd_cursor(
+    cursor,
+    DXGI_MODE_ROTATION_ROTATE90,
+    720,
+    1280));
+
+  EXPECT_EQ(cursor.x, 706);
+  EXPECT_EQ(cursor.y, 7);
+  EXPECT_EQ(cursor.width, 3u);
+  EXPECT_EQ(cursor.height, 2u);
+  EXPECT_EQ(cursor.pitch, 12u);
+  EXPECT_EQ(cursor.xhot, 1);
+  EXPECT_EQ(cursor.yhot, 0);
+  EXPECT_EQ(cursor.shape_buffer.size(), 24u);
+  EXPECT_EQ((std::vector<std::uint8_t> {
+              cursor.shape_buffer[0],
+              cursor.shape_buffer[4],
+              cursor.shape_buffer[8],
+              cursor.shape_buffer[12],
+              cursor.shape_buffer[16],
+              cursor.shape_buffer[20],
+            }),
+    (std::vector<std::uint8_t> { 5, 3, 1, 6, 4, 2 }));
+}
+
+TEST(WindowsCursorImage, UnrotatesVddColorCursorAtOneHundredEightyDegrees) {
+  platf::dxgi::vdd_capture_t::cursor_snapshot cursor;
+  cursor.shape_updated = true;
+  cursor.x = 7;
+  cursor.y = 11;
+  cursor.width = 2;
+  cursor.height = 3;
+  cursor.pitch = 8;
+  cursor.xhot = 0;
+  cursor.yhot = 1;
+  cursor.shape_type = 1;
+  cursor.shape_buffer.resize(2u * 3u * 4u);
+  for (std::uint8_t pixel = 0; pixel < 6; ++pixel) {
+    cursor.shape_buffer[static_cast<std::size_t>(pixel) * 4u] =
+      static_cast<std::uint8_t>(pixel + 1u);
+  }
+
+  ASSERT_TRUE(platf::dxgi::unrotate_vdd_cursor(
+    cursor,
+    DXGI_MODE_ROTATION_ROTATE180,
+    720,
+    1280));
+
+  EXPECT_EQ(cursor.x, 711);
+  EXPECT_EQ(cursor.y, 1266);
+  EXPECT_EQ(cursor.width, 2u);
+  EXPECT_EQ(cursor.height, 3u);
+  EXPECT_EQ(cursor.xhot, 1);
+  EXPECT_EQ(cursor.yhot, 1);
+  EXPECT_EQ((std::vector<std::uint8_t> {
+              cursor.shape_buffer[0],
+              cursor.shape_buffer[4],
+              cursor.shape_buffer[8],
+              cursor.shape_buffer[12],
+              cursor.shape_buffer[16],
+              cursor.shape_buffer[20],
+            }),
+    (std::vector<std::uint8_t> { 6, 5, 4, 3, 2, 1 }));
+}
+
+TEST(WindowsCursorImage, UnrotatesVddColorCursorAtTwoHundredSeventyDegrees) {
+  platf::dxgi::vdd_capture_t::cursor_snapshot cursor;
+  cursor.shape_updated = true;
+  cursor.x = 7;
+  cursor.y = 11;
+  cursor.width = 2;
+  cursor.height = 3;
+  cursor.pitch = 8;
+  cursor.xhot = 0;
+  cursor.yhot = 1;
+  cursor.shape_type = 1;
+  cursor.shape_buffer.resize(2u * 3u * 4u);
+  for (std::uint8_t pixel = 0; pixel < 6; ++pixel) {
+    cursor.shape_buffer[static_cast<std::size_t>(pixel) * 4u] =
+      static_cast<std::uint8_t>(pixel + 1u);
+  }
+
+  ASSERT_TRUE(platf::dxgi::unrotate_vdd_cursor(
+    cursor,
+    DXGI_MODE_ROTATION_ROTATE270,
+    720,
+    1280));
+
+  EXPECT_EQ(cursor.x, 11);
+  EXPECT_EQ(cursor.y, 1271);
+  EXPECT_EQ(cursor.width, 3u);
+  EXPECT_EQ(cursor.height, 2u);
+  EXPECT_EQ(cursor.xhot, 1);
+  EXPECT_EQ(cursor.yhot, 1);
+  EXPECT_EQ((std::vector<std::uint8_t> {
+              cursor.shape_buffer[0],
+              cursor.shape_buffer[4],
+              cursor.shape_buffer[8],
+              cursor.shape_buffer[12],
+              cursor.shape_buffer[16],
+              cursor.shape_buffer[20],
+            }),
+    (std::vector<std::uint8_t> { 2, 4, 6, 1, 3, 5 }));
+}
+
+TEST(WindowsCursorImage, UnrotatesVddMonochromePlanesAtNinetyDegrees) {
+  platf::dxgi::vdd_capture_t::cursor_snapshot cursor;
+  cursor.shape_updated = true;
+  cursor.width = 2;
+  cursor.height = 4;
+  cursor.pitch = 1;
+  cursor.xhot = 1;
+  cursor.yhot = 0;
+  cursor.shape_type = 0;
+  cursor.shape_buffer = { 0x80, 0x40, 0x40, 0x80 };
+
+  ASSERT_TRUE(platf::dxgi::unrotate_vdd_cursor(
+    cursor,
+    DXGI_MODE_ROTATION_ROTATE90,
+    720,
+    1280));
+
+  EXPECT_EQ(cursor.width, 2u);
+  EXPECT_EQ(cursor.height, 4u);
+  EXPECT_EQ(cursor.pitch, 1u);
+  EXPECT_EQ(cursor.xhot, 1);
+  EXPECT_EQ(cursor.yhot, 1);
+  EXPECT_EQ(cursor.shape_buffer, (std::vector<std::uint8_t> { 0x40, 0x80, 0x80, 0x40 }));
+}
+
+TEST(WindowsCursorImage, UnrotatesVddPortraitPointerPositionAndHotspot) {
+  struct sample_t {
+    INT32 pointer_x;
+    INT32 pointer_y;
+    INT32 panel_left;
+    INT32 panel_top;
+  };
+
+  for (const auto &sample : {
+         sample_t { 360, 640, 639, 328 },
+         sample_t { 620, 100, 99, 68 },
+         sample_t { 100, 1180, 1179, 588 },
+       }) {
+    platf::dxgi::vdd_capture_t::cursor_snapshot cursor;
+    cursor.x = sample.panel_left;
+    cursor.y = sample.panel_top;
+    cursor.width = 32;
+    cursor.height = 32;
+    cursor.xhot = 1;
+    cursor.yhot = 31;
+    cursor.shape_type = 1;
+
+    ASSERT_TRUE(platf::dxgi::unrotate_vdd_cursor(
+      cursor,
+      DXGI_MODE_ROTATION_ROTATE90,
+      720,
+      1280));
+
+    EXPECT_EQ(cursor.x, sample.pointer_x);
+    EXPECT_EQ(cursor.y, sample.pointer_y - 1);
+    EXPECT_EQ(cursor.xhot, 0);
+    EXPECT_EQ(cursor.yhot, 1);
+    EXPECT_EQ(cursor.x + cursor.xhot, sample.pointer_x);
+    EXPECT_EQ(cursor.y + cursor.yhot, sample.pointer_y);
+  }
+}
+
 TEST(WindowsCursorImage, RepublishesDesktopDuplicationShapeOnLocalModeActivation) {
   constexpr std::uint32_t session_id = 0xDDC00001u;
   struct session_guard_t {

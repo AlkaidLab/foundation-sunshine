@@ -215,9 +215,9 @@ TEST(DoctorVdd, StatesMapToStatuses) {
   vdd_fact_t facts { .supported_platform = false };
   EXPECT_EQ(evaluate_vdd(facts, lang_e::zh)[0].status, status_e::skip);
 
-  facts = { .supported_platform = true, .installed = false, .capture = "vdd" };
+  facts = { .supported_platform = true, .installed = false, .required = true };
   EXPECT_EQ(evaluate_vdd(facts, lang_e::zh)[0].status, status_e::fail);
-  facts.capture = "ddx";
+  facts.required = false;
   EXPECT_EQ(evaluate_vdd(facts, lang_e::zh)[0].status, status_e::warn);
 
   facts = { .supported_platform = true, .installed = true, .running = false, .problem_code_valid = true, .problem_code = 14, .os_build = 22631 };
@@ -452,8 +452,26 @@ TEST(DoctorFix, LevelsFromTheKindAndEffectsBeforeTheyRun) {
   EXPECT_EQ(vigem->level, 3);
   EXPECT_NE(vigem->effect.find("DS4Windows"), std::string::npos);
   EXPECT_EQ(find(items, "input.usb")->fix.action->target, "driver:usbip");
-  vdd_fact_t vdd { .supported_platform = true, .installed = false, .capture = "vdd" };
+  vdd_fact_t vdd { .supported_platform = true, .installed = false, .required = true };
   EXPECT_EQ(evaluate_vdd(vdd, lang_e::en)[0].fix.action->target, "driver:vdd");
+}
+
+TEST(DoctorNetwork, OptionalMeshAdapterIsNotADirectConnectionTest) {
+  network_fact_t facts;
+  facts.checked = true;
+  facts.mesh_verdict = "unknown";
+  facts.mesh_adapter_down = true;
+  auto items = evaluate_network(facts, lang_e::zh);
+  ASSERT_NE(find(items, "network.mesh"), nullptr);
+  EXPECT_EQ(find(items, "network.mesh")->status, status_e::skip);
+  EXPECT_NE(find(items, "network.mesh")->detail.find("不检测 V+"), std::string::npos);
+  facts.mesh_adapter_down = false;
+  items = evaluate_network(facts, lang_e::zh);
+  EXPECT_EQ(find(items, "network.mesh")->status, status_e::warn);
+  EXPECT_NE(find(items, "network.mesh")->detail.find("无法确认"), std::string::npos);
+  facts.mesh_verdict = "verified";
+  items = evaluate_network(facts, lang_e::zh);
+  EXPECT_NE(find(items, "network.mesh")->detail.find("曾有客户端"), std::string::npos);
 }
 
 TEST(DoctorNetwork, NatIpv6AndTheExternalProbe) {

@@ -2,6 +2,7 @@
   <div class="apps-page">
     <MPage v-show="!pageOpen" wide :title="$t('apps.applications_title')">
       <template #actions>
+        <MButton variant="tonal" icon="add" @click="newApp">{{ $t('apps.add_new') }}</MButton>
         <MOverflow :items="menuItems" :label="$t('shell.more')" @select="onMenu" />
       </template>
 
@@ -74,7 +75,7 @@
             :key="card.id"
             class="m-item m-split-item apps-row"
             :data-row="card.title"
-            :class="{ 'is-selected': selectionMode && selectedIds.includes(card.id), 'is-over': dragOver === card.id && dragFrom !== card.id }"
+            :class="{ 'is-selected': selectionMode && selectedIndices.has(card.index), 'is-over': dragOver === card.id && dragFrom !== card.id }"
             role="listitem"
             :draggable="canReorder || undefined"
             @dragstart="dragFrom = card.id"
@@ -94,7 +95,7 @@
               <span v-if="card.tags.length" class="apps-row__tags">
                 <i v-for="tag in card.tags" :key="tag.key" class="apps-tag" :data-tip="tag.title"><MIcon :name="tag.icon" /><b v-if="tag.count">{{ tag.count }}</b></i>
               </span>
-              <MIcon v-if="selectionMode" class="apps-row__check" :name="selectedIds.includes(card.id) ? 'check_circle' : 'radio_button_unchecked'" :fill="selectedIds.includes(card.id)" />
+              <MIcon v-if="selectionMode" class="apps-row__check" :name="selectedIndices.has(card.index) ? 'check_circle' : 'radio_button_unchecked'" :fill="selectedIndices.has(card.index)" />
             </button>
             <i class="m-split-item__divider" aria-hidden="true" />
             <button type="button" class="m-split-item__gear" :aria-label="$t('shell.more')" :data-tip="$t('shell.more')" @click="onCardMenu($event, card)"><MIcon name="more_vert" /></button>
@@ -112,7 +113,7 @@
       <MFooter v-if="ready && apps.length">{{ $t('apps.applications_desc') }}</MFooter>
       <MSceneFab v-if="isLoaded">
         <!-- 添加: one FAB; where the host can scan, a FAB menu of 手动添加 and 扫描游戏库 (M3 Expressive FAB menu in place of two stacked FABs) -->
-        <MFabMenu v-if="canScan() || spxAvailable" icon="add" :label="$t('apps.add_new')" :items="fabItems" @select="onFab" />
+        <MFabMenu v-if="canScan() || spxAvailable" class="apps-fab-menu" icon="add" :label="$t('apps.add_new')" :items="fabItems" @select="onFab" />
         <MFab v-else class="apps-fab" extended icon="add" :label="$t('apps.add_new')" @click="newApp" />
       </MSceneFab>
     </MPage>
@@ -234,6 +235,7 @@
 </template>
 
 <script setup>
+import { useRuntimeSessions } from '../composables/useRuntimeSessions.js'
 import { computed, inject, reactive, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostData } from '../composables/hostData.js'
@@ -428,13 +430,11 @@ const cards = computed(() =>
   }))
 )
 // which applications run now (the sessions of the host), refreshed while the page is open
-const running = ref(new Set())
-let runTimer = 0
-async function pollRunning() {
-  try { const data = await apiJson('/api/runtime/sessions'); running.value = new Set((data?.sessions || []).map((s) => s.app_name).filter(Boolean)) } catch { running.value = new Set() }
-}
-onMounted(() => { pollRunning(); runTimer = setInterval(pollRunning, 5000) })
-onBeforeUnmount(() => clearInterval(runTimer))
+const { sessions, refresh: pollRunning } = useRuntimeSessions()
+const running = computed((previous) => {
+  const next = new Set(sessions.value.map((s) => s.app_name).filter(Boolean))
+  return previous && previous.size === next.size && [...next].every((name) => previous.has(name)) ? previous : next
+})
 const filterMode = ref('all')
 const sortMode = ref('custom')
 // the cards as they are shown: filtered by state, then sorted (the saved order is only changed in the custom order)
@@ -633,7 +633,10 @@ onMounted(async () => {
   const request = /^#guide-(scan|add|restore)$/.exec(window.location.hash)?.[1]
   if (!request) return
   window.history.replaceState(null, '', window.location.pathname + window.location.search)
-  if (request === 'add') newApp()
+  if (request === 'add') {
+    // the header button may have opened the editor during the load: keep what the user typed
+    if (!editingApp.value) newApp()
+  }
   else if (request === 'restore') restoreDefaultApps()
   else if (canScan()) openScanOptions()
 })
@@ -650,3 +653,16 @@ const handleScanEdit = (app) => {
   closeScanResult()
 }
 </script>
+
+<style scoped>
+  /* the wallpaper can be close in tone to the FAB's container color: an outline keeps the add action visible */
+  .apps-fab {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline) 70%, transparent),
+      0 6px 16px color-mix(in srgb, var(--md-sys-color-shadow) 24%, transparent);
+  }
+
+  .apps-fab-menu :deep(.m-fabmenu__fab) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline) 70%, transparent);
+  }
+</style>

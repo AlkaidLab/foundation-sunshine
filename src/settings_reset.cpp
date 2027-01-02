@@ -212,10 +212,13 @@ namespace settings_reset {
   kept_keys() {
     static const std::vector<std::string_view> keys {
       "session_binding",
+      "service_token_uiaccess",
       "vdd_keep_enabled",
       "vdd_headless_create",
       "tray_locale",
       "widget_token",
+      "file_mappings",
+      "file_mapping_port",
       "clients",
       "locale",
       "port",

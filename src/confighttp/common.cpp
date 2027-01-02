@@ -76,7 +76,7 @@ namespace confighttp {
    * @param contentType The expected content type.
    * @return true if the request's Content-Type matches the expected type.
    *
-   * Backport of upstream LizardByte/Sunshine 738ac93a0ec1 (CVE-2025-53095).
+   * Backport of upstream SunshineStream/Sunshine 738ac93a0ec1 (CVE-2025-53095).
    * AlkaidLab does not have upstream's bad_request() helper, so the bad-request
    * response is inlined here.
    */

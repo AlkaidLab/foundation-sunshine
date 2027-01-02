@@ -476,6 +476,9 @@ namespace display_device::w_utils {
   set_display_scale_result_t
   set_display_scale(const std::string &display_name, const std::string &device_id, int scale_percent);
 
+  bool
+  is_physical_artwork_output(const DISPLAYCONFIG_PATH_INFO &path, const std::string &name);
+
   /**
    * @brief Get the active path matching the device id.
    * @param device_id Id to search for in the the list.

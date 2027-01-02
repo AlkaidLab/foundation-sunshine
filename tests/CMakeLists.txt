@@ -54,6 +54,12 @@ if (WIN32)
 endif ()
 add_test(NAME endpoint_refresh_unit_tests COMMAND endpoint_refresh_unit_tests)
 
+add_executable(dns_txt_unit_tests ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_dns_txt.cpp)
+target_link_libraries(dns_txt_unit_tests PRIVATE gtest_main alkaidlab::dns sunshine_project_options sunshine_coverage)
+target_compile_options(dns_txt_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+set_target_properties(dns_txt_unit_tests PROPERTIES CXX_STANDARD 23)
+add_test(NAME dns_txt_unit_tests COMMAND dns_txt_unit_tests)
+
 # Adapter contract only: DSP fidelity belongs to the SDK, wire validation to common-c.
 add_executable(authored_ir_extended_unit_tests
         ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp
@@ -206,7 +212,9 @@ if (WIN32)
     set_target_properties(audio_devices_dump PROPERTIES CXX_STANDARD 23 LINK_SEARCH_START_STATIC 1)
 endif ()
 
-add_executable(video_idle_policy_unit_tests ${CMAKE_SOURCE_DIR}/tests/unit/test_video_idle_policy.cpp)
+add_executable(video_idle_policy_unit_tests
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_idle_policy.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_video_recovery.cpp)
 target_include_directories(video_idle_policy_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
 target_link_libraries(video_idle_policy_unit_tests PRIVATE gtest_main sunshine_project_options sunshine_coverage)
 set_target_properties(video_idle_policy_unit_tests PROPERTIES CXX_STANDARD 23)
@@ -317,6 +325,9 @@ target_link_libraries(poster_unit_tests PRIVATE gtest_main OpenSSL::Crypto Boost
         Boost::property_tree
         sunshine::host_headers sunshine_project_options sunshine_coverage)
 target_compile_definitions(poster_unit_tests PRIVATE ${SUNSHINE_DEFINITIONS})
+if (WIN32)
+    target_link_libraries(poster_unit_tests PRIVATE webp)
+endif ()
 set_target_properties(poster_unit_tests PROPERTIES CXX_STANDARD 23)
 add_test(NAME poster_unit_tests COMMAND poster_unit_tests)
 
@@ -456,6 +467,7 @@ add_test(NAME display_bounded_call_unit_tests COMMAND display_bounded_call_unit_
 
 add_executable(display_settings_restore_unit_tests
         unit/test_display_settings_restore.cpp
+        unit/test_privacy_screen_layout.cpp
         ${CMAKE_SOURCE_DIR}/src/display_device/to_string.cpp
         ${CMAKE_SOURCE_DIR}/src/platform/windows/display_device/settings_restore.cpp)
 target_link_libraries(display_settings_restore_unit_tests PRIVATE gtest_main Boost::boost Boost::log Boost::format
@@ -889,6 +901,7 @@ add_executable(session_auth_routes_unit_tests
         ${CMAKE_SOURCE_DIR}/src/confighttp/common.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/session_store.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/login_throttle.cpp
+        ${CMAKE_SOURCE_DIR}/src/confighttp/ui_layout.cpp
         ${CMAKE_SOURCE_DIR}/src/http/server.cpp
         ${CMAKE_SOURCE_DIR}/src/http/client.cpp
         ${CMAKE_SOURCE_DIR}/src/http/types.cpp
@@ -900,7 +913,8 @@ target_link_libraries(session_auth_routes_unit_tests PRIVATE ${SUNSHINE_EXTERNAL
 set(_asset_route_test_definitions ${SUNSHINE_DEFINITIONS})
 list(FILTER _asset_route_test_definitions EXCLUDE REGEX "^SUNSHINE_ASSETS_DIR=")
 target_compile_definitions(session_auth_routes_unit_tests PRIVATE ${_asset_route_test_definitions}
-        SUNSHINE_ASSETS_DIR="${CMAKE_CURRENT_BINARY_DIR}/asset-route-fixture")
+        SUNSHINE_ASSETS_DIR="${CMAKE_CURRENT_BINARY_DIR}/asset-route-fixture"
+        SUNSHINE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(session_auth_routes_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(session_auth_routes_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
@@ -992,6 +1006,7 @@ target_link_libraries(network_reachability_unit_tests PRIVATE gtest_main nlohman
 target_compile_options(network_reachability_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(network_reachability_unit_tests PROPERTIES CXX_STANDARD 23)
 if (WIN32)
+    target_link_libraries(network_reachability_unit_tests PRIVATE advapi32 authz)
     set_target_properties(network_reachability_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
 endif ()
 add_test(NAME network_reachability_unit_tests COMMAND network_reachability_unit_tests)
@@ -1415,6 +1430,14 @@ if (WIN32)
             LINK_SEARCH_START_STATIC 1)
     add_test(NAME vdd_prerequisite_unit_tests COMMAND vdd_prerequisite_unit_tests)
 
+    add_executable(vdd_idle_restart_unit_tests unit/test_vdd_idle_restart.cpp)
+    target_include_directories(vdd_idle_restart_unit_tests PRIVATE "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(vdd_idle_restart_unit_tests PRIVATE gtest_main Boost::optional
+            nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
+    set_target_properties(vdd_idle_restart_unit_tests PROPERTIES CXX_STANDARD 23)
+    add_test(NAME vdd_idle_restart_unit_tests COMMAND vdd_idle_restart_unit_tests)
+    set_tests_properties(vdd_idle_restart_unit_tests PROPERTIES TIMEOUT 15)
+
     add_executable(credential_store_unit_tests
             ${CMAKE_SOURCE_DIR}/src/ai/credential_store.cpp
             ${CMAKE_SOURCE_DIR}/tests/unit/test_credential_store.cpp)
@@ -1442,6 +1465,7 @@ endif ()
 
 add_executable(loopback_usbip_bridge_unit_tests
         ${CMAKE_SOURCE_DIR}/src/remote_usb/loopback_usbip_bridge.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_dualsense_pipe.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_loopback_usbip_bridge.cpp)
 target_include_directories(loopback_usbip_bridge_unit_tests PRIVATE
         "${CMAKE_SOURCE_DIR}")
@@ -1582,6 +1606,52 @@ set(TEST_DEFINITIONS)  # list will be appended as needed
 # this indicates we're building tests in case sunshine needs to adjust some code or add private tests
 list(APPEND TEST_DEFINITIONS SUNSHINE_TESTS)
 
+# Exercise enrollment and revocation with a fake core, without opening a tunnel.
+set(REMOTE_CONNECT_TEST_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_connector_status.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_core_config.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_credential_transaction.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_device_record_store.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_host_key.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_lan_access.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_lan_enrollment.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/unit/test_remote_connect_service.cpp)
+add_executable(remote_connect_unit_tests
+        ${REMOTE_CONNECT_TEST_SOURCES}
+        ${CMAKE_SOURCE_DIR}/src/tray/tray_state.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/connector_status.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/core_config.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/peer_url.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/credential_transaction.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/device_authorization.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/device_record_store.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/host_key.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/lan_access.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/lan_enrollment.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/settings.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/protected_file.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/service.cpp)
+target_link_libraries(remote_connect_unit_tests PRIVATE
+        sunshine_http
+        ${SUNSHINE_IDNA_LIBRARY}
+        gtest_main Boost::asio Boost::beast Boost::log Boost::property_tree OpenSSL::Crypto
+        enet nlohmann_json::nlohmann_json sunshine_project_options sunshine_coverage)
+target_compile_options(remote_connect_unit_tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+target_compile_definitions(remote_connect_unit_tests PRIVATE SUNSHINE_TESTS)
+set_target_properties(remote_connect_unit_tests PROPERTIES CXX_STANDARD 23)
+if (WIN32)
+    target_link_libraries(remote_connect_unit_tests PRIVATE advapi32 iphlpapi ws2_32)
+    set_target_properties(remote_connect_unit_tests PROPERTIES LINK_SEARCH_START_STATIC 1)
+endif ()
+add_test(NAME remote_connect_unit_tests COMMAND remote_connect_unit_tests)
+
+# Opt-in live DNSSEC check. It is excluded from the default build and CTest run.
+add_executable(remote_connect_dnssec_probe EXCLUDE_FROM_ALL
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/remote_connect_dnssec_probe.cpp)
+target_link_libraries(remote_connect_dnssec_probe PRIVATE alkaidlab::dns sunshine_project_options Threads::Threads)
+target_compile_options(remote_connect_dnssec_probe PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
+set_target_properties(remote_connect_dnssec_probe PROPERTIES CXX_STANDARD 23)
+
 # Focused pending-pairing suite. It links the pairing registry, the Web UI
 # route module and their direct dependencies instead of the full host graph.
 add_executable(pairing_pending_unit_tests
@@ -1591,6 +1661,7 @@ add_executable(pairing_pending_unit_tests
         ${CMAKE_SOURCE_DIR}/src/client_family.cpp
         ${CMAKE_SOURCE_DIR}/src/nvhttp/pairing.cpp
         ${CMAKE_SOURCE_DIR}/src/nvhttp/pairing_pending.cpp
+        ${CMAKE_SOURCE_DIR}/src/remote_connect/lan_access.cpp
         ${CMAKE_SOURCE_DIR}/src/nvhttp/preset_pin.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/pairing.cpp
         ${CMAKE_SOURCE_DIR}/src/confighttp/auth.cpp
@@ -1635,7 +1706,7 @@ else ()
     target_link_libraries(pairing_pending_unit_tests PRIVATE m)
 endif ()
 target_compile_definitions(pairing_pending_unit_tests PRIVATE
-        ${SUNSHINE_DEFINITIONS} ${TEST_DEFINITIONS})
+        ${SUNSHINE_DEFINITIONS} ${TEST_DEFINITIONS} PAIRING_PENDING_TEST_STUBS)
 target_compile_options(pairing_pending_unit_tests PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 set_target_properties(pairing_pending_unit_tests PROPERTIES CXX_STANDARD 23)
@@ -1655,6 +1726,7 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_hdr_calibratio
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_authored_ir_extended.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_devices.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_display_settings_restore.cpp)
+list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_privacy_screen_layout.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_sink_plan.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_default_wait.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_audio_sink_switch.cpp)
@@ -1665,6 +1737,8 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_cover_download
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_encoder_probe_guard.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_gpu_driver_guard.cpp)
 list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/unit/test_background_probe.cpp)
+# The remote access suite links its own host and runtime stubs.
+list(REMOVE_ITEM TEST_SOURCES ${REMOTE_CONNECT_TEST_SOURCES})
 # MAT harnesses have independent entrypoints and explicit test targets.
 list(FILTER TEST_SOURCES EXCLUDE REGEX "/tests/mat-live/")
 # These files already run in registered standalone suites. Keep one copy of
@@ -1690,6 +1764,7 @@ list(REMOVE_ITEM TEST_SOURCES ${CMAKE_SOURCE_DIR}/tests/usbip/external_readonly_
         ${CMAKE_SOURCE_DIR}/tests/unit/test_frame_contract.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_http_util.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_input_activity.cpp
+        ${CMAKE_SOURCE_DIR}/tests/unit/test_dualsense_pipe.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_loopback_usbip_bridge.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_pen_barrel_roll.cpp
         ${CMAKE_SOURCE_DIR}/tests/unit/test_perf_frame_rates.cpp
@@ -1748,6 +1823,9 @@ if (WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE Pyrowave::Runtime sunshine_windows_resources)
     # ds5_native_client.cpp is part of the host sources and needs the core headers and libraries.
     target_link_libraries(${PROJECT_NAME} PRIVATE alkaidlab_ds5_core alkaidlab_usbip_core)
+else ()
+    # Only the Windows host sources already include the NVENC frame budget policy.
+    target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR}/src/nvenc/frame_budget.cpp)
 endif ()
 # The network overview in the host sources uses the STUN codec on every platform.
 # Asset routes decode the shipped Brotli copy for clients without Accept-Encoding: br.

@@ -65,9 +65,9 @@ namespace amf {
      * @brief Perform reference frame invalidation (RFI).
      * @param first_frame First frame index of the invalidation range.
      * @param last_frame Last frame index of the invalidation range.
-     * @return `true` on success, `false` on error (caller should force IDR).
+     * @return Recovery P frame or the reason an IDR is needed.
      */
-    virtual bool
+    virtual video::rfi_result_e
     invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) = 0;
 
     /**

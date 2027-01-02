@@ -972,6 +972,23 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
 
       wan_encryption_mode = 1
 
+`dscp_tagging <https://localhost:47990/config/#dscp_tagging>`__
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Description**
+   Allow clients to request DSCP priority tags for audio and video packets.
+   Disabling this option may reduce audio crackling on Wi-Fi with routers that mishandle tagged traffic.
+   On Windows this also disables local traffic prioritization for audio and video.
+   Control traffic is unaffected. Restart Sunshine after changing this setting.
+
+**Default**
+   ``enabled``
+
+**Example**
+   .. code-block:: text
+
+      dscp_tagging = disabled
+
 `ping_timeout <https://localhost:47990/config/#ping_timeout>`__
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -1086,6 +1103,7 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
 
 **Description**
    Percentage of error correcting packets per data packet in each video frame.
+   With automatic FEC disabled and the client following the host, setting this value to 0 disables video RS parity packets.
 
    .. warning:: Higher values can correct for more network packet loss, but at the cost of increasing bandwidth usage.
 
@@ -1093,7 +1111,7 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    ``20``
 
 **Range**
-   ``1-255``
+   ``0-255``
 
 **Example**
    .. code-block:: text
@@ -1278,30 +1296,28 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    ========== ===========
    Value      Description
    ========== ===========
-   1          P1 (fastest)
+   1          P1 (fastest, default)
    2          P2
    3          P3
-   4          P4 (default)
+   4          P4
    5          P5
    6          P6
    7          P7 (slowest)
    ========== ===========
 
 **Default**
-   ``4``
+   ``1``
 
 **Example**
    .. code-block:: text
 
-      nvenc_preset = 4
+      nvenc_preset = 1
 
 `nvenc_frame_budget_guard <https://localhost:47990/config/#nvenc_frame_budget_guard>`__
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Description**
-   Automatically lowers the performance preset when its estimated encode time would not fit within a fixed fraction of the frame interval (for example, 4K 120fps clamps the default P4 down to P1 on a single-NVENC GPU).
-   This keeps encoding from falling behind the stream regardless of the configured preset.
-   Estimates are calibrated on recent high-end GPUs with a conservative margin.
+   At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
 
    .. note:: This option only applies when using NVENC `encoder`_.
 
@@ -1315,12 +1331,12 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    ========== ===========
    Value      Description
    ========== ===========
-   enabled    Clamp the preset to the frame budget (recommended)
+   enabled    Clamp the preset to the frame budget
    disabled   Never change the configured preset
    ========== ===========
 
 **Default**
-   ``enabled``
+   ``disabled``
 
 **Example**
    .. code-block:: text
@@ -1345,6 +1361,7 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    =========== ===========
    Value       Description
    =========== ===========
+   auto        Native NVENC uses one pass for HEVC and AV1 with CBR or VBR from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.
    disabled    One pass (fastest)
    quarter_res Two passes, first pass at quarter resolution (faster)
    full_res    Two passes, first pass at full resolution (slower)

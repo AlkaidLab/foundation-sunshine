@@ -61,7 +61,7 @@ ANNOUNCE 前选择普通音频。严格 MAT 请求被拒绝。已经选择 MAT �
 ## 系统组件版本
 
 采集钩子和原生 worker 依赖 `audioeng.dll` 与 Dolby Access（`DolbyMatEnc.dll`、
-`DolbyMatEngine.dll`）的内部偏移，只在
+`DolbyMatEngine.dll`）的未公开实现细节，只在
 [`mat_compat.h`](../src/spatial_audio/mat_compat.h) 列出的已验证文件哈希上运行。
 Windows 累积更新或 Dolby Access 商店更新改变这些文件后，MAT 不可用，普通音频不受影响：
 
