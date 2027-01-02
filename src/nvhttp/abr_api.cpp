@@ -26,6 +26,7 @@ namespace nvhttp::abr_api {
       std::string name;
       int bitrate = 0;
       std::string app_name;
+      int host_rtt_ms = 0;
     };
 
     void
@@ -51,7 +52,7 @@ namespace nvhttp::abr_api {
         auto sessions_info = stream::session::get_all_sessions_info();
         for (const auto &si : sessions_info) {
           if (si.state == "RUNNING" && net::peer_address_matches(peer, si.client_address)) {
-            return { si.client_name, si.bitrate, si.app_name };
+            return { si.client_name, si.bitrate, si.app_name, si.rtt_ms.value_or(0) };
           }
         }
       }
@@ -245,7 +246,8 @@ namespace nvhttp::abr_api {
     auto headers = json_headers();
 
     try {
-      auto client_name = resolve_client(request).name;
+      const auto client = resolve_client(request);
+      const auto &client_name = client.name;
       if (client_name.empty()) {
         json err;
         err["error"] = "No active streaming session for this client";
@@ -270,6 +272,7 @@ namespace nvhttp::abr_api {
       feedback.decode_fps = body.value("decodeFps", 0.0);
       feedback.dropped_frames = body.value("droppedFrames", 0);
       feedback.current_bitrate_kbps = body.value("currentBitrate", 0);
+      feedback.host_rtt_ms = client.host_rtt_ms;
 
       auto action = abr::process_feedback(client_name, feedback);
       bool bitrate_applied = true;
